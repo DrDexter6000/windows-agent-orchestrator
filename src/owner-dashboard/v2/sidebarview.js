@@ -14,9 +14,9 @@
 // 03 交付 keeps the three tabs' content unchanged; the Activity list inside it keeps its own
 // stable frame.
 
-import { chevron, h, invalidateRegion, mount, seatToneOf, seatWordOf, silentSquare, skeletonNodes, SYM_CLASS } from "./views.js";
+import { chevron, h, invalidateRegion, laneNameNode, mount, seatToneOf, seatWordOf, silentSquare, skeletonNodes, SYM_CLASS } from "./views.js";
 import { dialNode, stageTrack } from "./views.js";
-import { formatAgo, formatDurationClock, formatLaneName, formatWhen, failureWords, t, tn } from "./i18n.js";
+import { formatAgo, formatDurationClock, formatWhen, failureWords, t, tn } from "./i18n.js";
 import { TABS, activeTab } from "./detail.js";
 import { newestRowHeight, renderActivity } from "./activityview.js";
 import { renderMarkdown } from "./markdown.js";
@@ -169,7 +169,7 @@ function consultLine(consult, lang, actions) {
  * reviewer's detail (through the fragment, like every other way to a run). A reviewer with no run to open is text.
  * `q1Declared` is the review's own fact: whether a Q1 verdict was asked for at all (batch 240).
  */
-function seatSwitchNode(vm, lang, actions) {
+function seatSwitchNode(vm, lang, actions, brands) {
   const d = vm.deliverable;
   if (d.kind !== "consult" || d.seats.length === 0) return null;
   return h(
@@ -178,17 +178,20 @@ function seatSwitchNode(vm, lang, actions) {
     h("span", { text: t(lang, "sb.seatsw") }),
     d.seats.map((seat) => {
       const seatFacts = { replied: seat.replied, runState: seat.runState, q1Declared: d.q1Declared };
-      const label = `${formatLaneName(seat.lane) || "—"} · ${seatWordOf(seat.q1, lang, seatFacts)}`;
-      if (seat.runId === null) return h("span", { class: `seatsw-off lane-name ${seatToneOf(seat.q1, seatFacts)}`, text: label });
-      return h("button", { type: "button", class: `lane-name ${seatToneOf(seat.q1, seatFacts)}`, "aria-pressed": seat.current ? "true" : "false", "data-fk": `seatsw:${seat.runId}`, on: { click: () => actions.openWorker(seat.runId) }, text: label });
+      const words = h("span", { text: ` · ${seatWordOf(seat.q1, lang, seatFacts)}` });
+      const name = seat.lane === null || seat.lane === undefined || seat.lane === ""
+        ? h("span", { text: "—" })
+        : laneNameNode(seat.lane, brands);
+      if (seat.runId === null) return h("span", { class: `seatsw-off ${seatToneOf(seat.q1, seatFacts)}` }, name, words);
+      return h("button", { type: "button", class: seatToneOf(seat.q1, seatFacts), "aria-pressed": seat.current ? "true" : "false", "data-fk": `seatsw:${seat.runId}`, on: { click: () => actions.openWorker(seat.runId) } }, name, words);
     }),
   );
 }
 
-function topPanelNodes(vm, lang, actions, arrived) {
+function topPanelNodes(vm, lang, actions, arrived, brands) {
   const health = vm.health;
   return [
-    seatSwitchNode(vm, lang, actions),
+    seatSwitchNode(vm, lang, actions, brands),
     h(
       "div",
       { class: "panel" },
@@ -196,7 +199,7 @@ function topPanelNodes(vm, lang, actions, arrived) {
       h("p", { class: "panel-sub" },
         vm.lane === null || vm.lane === undefined || vm.lane === ""
           ? h("span", { text: "—" })
-          : h("span", { class: "lane-name", text: formatLaneName(vm.lane) }),
+          : laneNameNode(vm.lane, brands),
         // 最近动静（第 240e 批）：只有服务端给出事件时刻时才写；读不到就只留车道与项目，不拿"现在"兜底。
         ` · ${health.progressAgoMs === null
           ? vm.projectName ?? "—"
@@ -325,7 +328,7 @@ function verificationNode(verification, lang) {
  * verdict word; line 2 the run's own state and whether it answered. The lines keep a minimum width, and a narrow
  * column wraps them one under the other — never the right-hand words squeezed into one character per line.
  */
-function seatRow(seat, scope, q1Declared, lang, actions) {
+function seatRow(seat, scope, q1Declared, lang, actions, brands) {
   const seatFacts = { replied: seat.replied, runState: seat.runState, q1Declared };
   const verdict = seatWordOf(seat.q1, lang, seatFacts);
   const tone = seatToneOf(seat.q1, seatFacts);
@@ -336,7 +339,7 @@ function seatRow(seat, scope, q1Declared, lang, actions) {
     h(
       "span",
       { class: "seat-line seat-line-main" },
-      h("span", { class: "seat-lane lane-name mono", text: formatLaneName(seat.lane) }),
+      laneNameNode(seat.lane, brands, "seat-lane"),
       seat.current ? h("span", { class: "tag", text: t(lang, "sb.d.thisSeat") }) : null,
       h("span", { class: `seat-q1 ${tone === "seat-unfinished" || seat.q1 === "FIX_FIRST" ? "tone-bad" : ""}`.trim(), text: verdict }),
     ),
@@ -364,7 +367,7 @@ function verdictNotes(group, lang) {
   return notes;
 }
 
-function reviewsNode(reviews, lang, actions) {
+function reviewsNode(reviews, lang, actions, brands) {
   if (reviews.length === 0) return null;
   return h(
     "div",
@@ -377,7 +380,7 @@ function reviewsNode(reviews, lang, actions) {
         { class: "sb-review" },
         sectionHead(t(lang, "sb.d.reviews"), review.consultId === null ? null : h("span", { class: "mono", text: ` ${review.consultId}` })),
         notes.length === 0 && early === null ? null : h("p", { class: "sb-line" }, notes, early),
-        h("ul", { class: "seats" }, review.seats.map((seat) => seatRow(seat, `r${index}`, review.q1Declared, lang, actions))),
+        h("ul", { class: "seats" }, review.seats.map((seat) => seatRow(seat, `r${index}`, review.q1Declared, lang, actions, brands))),
         review.rowsTruncated ? h("p", { class: "muted", text: t(lang, "sb.d.seatsCut") }) : null,
       );
     }),
@@ -424,7 +427,7 @@ function imagesNode(d, wanted, views, sui, lang, actions) {
   );
 }
 
-function deliverableNodes(vm, lang, sui, wanted, views, actions) {
+function deliverableNodes(vm, lang, sui, wanted, views, actions, brands) {
   const d = vm.deliverable;
   if (d.kind === "none") return [h("p", { class: "empty", text: t(lang, "sb.d.none") })];
   if (d.kind === "research") {
@@ -445,7 +448,7 @@ function deliverableNodes(vm, lang, sui, wanted, views, actions) {
       d.reviewedRunId === null
         ? null
         : h("p", { class: "sb-line" }, h("button", { type: "button", class: "link-btn", "data-fk": "reviewed", on: { click: () => actions.openWorker(d.reviewedRunId) }, text: t(lang, "sb.openReviewed") })),
-      h("ul", { class: "seats" }, d.seats.map((seat) => seatRow(seat, "c", d.q1Declared, lang, actions))),
+      h("ul", { class: "seats" }, d.seats.map((seat) => seatRow(seat, "c", d.q1Declared, lang, actions, brands))),
       d.rowsTruncated ? h("p", { class: "muted", text: t(lang, "sb.d.seatsCut") }) : null,
     ];
   }
@@ -462,7 +465,7 @@ function deliverableNodes(vm, lang, sui, wanted, views, actions) {
     d.kind === "image" && d.state === "bound" ? imagesNode(d, wanted, views, sui, lang, actions) : null,
     verificationNode(d.verification, lang),
     decisionNode(d.decision, lang, actions),
-    reviewsNode(d.reviews, lang, actions),
+    reviewsNode(d.reviews, lang, actions, brands),
   ];
 }
 
@@ -655,10 +658,10 @@ function segNode(tab, lang, actions) {
 }
 
 const headSignature = (vm, lang, copy = null) => JSON.stringify(["head", vm.runId, vm.note, vm.title, vm.subtitle, vm.ask, copy, lang]);
-const topSignature = (vm, lang) => JSON.stringify(["top", vm.runId, vm.note, vm.title, vm.type, vm.lane, vm.projectName, vm.elapsedMs, vm.health, vm.status, vm.track, vm.notes, vm.round, vm.rounds, vm.consult, vm.problem, vm.refMs, vm.stale, vm.deliverable.kind === "consult" ? vm.deliverable.seats : null, lang]);
+const topSignature = (vm, lang, brands) => JSON.stringify(["top", vm.runId, vm.note, vm.title, vm.type, vm.lane, vm.projectName, vm.elapsedMs, vm.health, vm.status, vm.track, vm.notes, vm.round, vm.rounds, vm.consult, vm.problem, vm.refMs, vm.stale, vm.deliverable.kind === "consult" ? vm.deliverable.seats : null, lang, brands]);
 const tabsSignature = (tab, lang) => JSON.stringify(["tabs", tab, lang]);
-const panelSignature = (vm, tab, lang, sui, wanted, views) => (tab === "deliverable"
-  ? JSON.stringify(["deliverable", vm.deliverable, sui.filesOpen, sui.imageOpen, wanted, views, lang])
+const panelSignature = (vm, tab, lang, sui, wanted, views, brands) => (tab === "deliverable"
+  ? JSON.stringify(["deliverable", vm.deliverable, sui.filesOpen, sui.imageOpen, wanted, views, lang, brands])
   : JSON.stringify(["brief", vm.brief, sui.briefOpen, lang]));
 
 /**
@@ -669,7 +672,7 @@ const panelSignature = (vm, tab, lang, sui, wanted, views) => (tab === "delivera
  *
  * Closing hides the column at once: it is a column now, not a drawer that slides back.
  */
-export function renderSidebar(root, vm, lang, sui, wanted, views, actions, activity = null) {
+export function renderSidebar(root, vm, lang, sui, wanted, views, actions, activity = null, brands = {}) {
   if (vm === null) {
     root.setAttribute("hidden", "");
     lastMarks.delete(root);
@@ -690,7 +693,7 @@ export function renderSidebar(root, vm, lang, sui, wanted, views, actions, activ
   changed = mount(frame.head, headSignature(vm, lang, copy), () => headNodes(vm, lang, actions, copy)) || changed;
 
   const arrived = arrivedCells(root, vm);
-  changed = mount(frame.top, topSignature(vm, lang), () => topPanelNodes(vm, lang, actions, arrived)) || changed;
+  changed = mount(frame.top, topSignature(vm, lang), () => topPanelNodes(vm, lang, actions, arrived, brands)) || changed;
 
   frame.tabs.setAttribute("aria-label", t(lang, "sb.tabs"));
   changed = mount(frame.tabs, tabsSignature(tab, lang), () => [segNode(tab, lang, actions)]) || changed;
@@ -705,8 +708,8 @@ export function renderSidebar(root, vm, lang, sui, wanted, views, actions, activ
     // older signature for this node (switching Brief -> Activity -> Brief must draw Brief again).
     invalidateRegion(frame.panel);
   } else {
-    changed = mount(frame.panel, panelSignature(vm, tab, lang, sui, wanted, views), () => (tab === "deliverable"
-      ? deliverableNodes(vm, lang, sui, wanted, views, actions)
+    changed = mount(frame.panel, panelSignature(vm, tab, lang, sui, wanted, views, brands), () => (tab === "deliverable"
+      ? deliverableNodes(vm, lang, sui, wanted, views, actions, brands)
       : briefNodes(vm, lang, sui, actions))) || changed;
   }
 

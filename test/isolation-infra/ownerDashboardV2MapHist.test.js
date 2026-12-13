@@ -256,7 +256,7 @@ const fakeSelection = {
   addRange(range) { this.ranges.push(range); this.rangeCount = 1; this.isCollapsed = false; this.anchorNode = range.node; },
 };
 const fakeDocument = {
-  activeElement: null, createElement: (tag) => new FakeNode(tag), createTextNode: (text) => new FakeText(text),
+  activeElement: null, createElement: (tag) => new FakeNode(tag), createElementNS: (ns, tag) => new FakeNode(tag), createTextNode: (text) => new FakeText(text),
   // Only the copy-refused fallback selects its text (selectRefText); the fake range remembers its node.
   createRange: () => ({ node: null, selectNodeContents(node) { this.node = node; } }),
 };
@@ -270,6 +270,13 @@ const { renderSidebar } = await import("../../src/owner-dashboard/v2/sidebarview
 
 const find = (root, pred) => { const out = []; root.walk((n) => { if (pred(n)) out.push(n); }); return out; };
 const byClass = (root, cls) => find(root, (n) => n.className.split(" ").includes(cls));
+/** The words a two-line row says: the status word and the details, in the sentence shape the panel copies. */
+const rowWords = (node) => {
+  const st = byClass(node, "rl-st")[0];
+  if (st === undefined) return node.textContent;
+  const dt = byClass(node, "rl-dt")[0];
+  return [st.textContent, dt === undefined ? "" : dt.textContent].filter(Boolean).join(" · ");
+};
 const byTag = (root, tag) => find(root, (n) => n.tag === tag);
 const region = (tag = "div") => { const node = new FakeNode(tag); fakeDocument.activeElement = null; return node; };
 const recorder = () => {
@@ -281,7 +288,7 @@ const recorder = () => {
   };
 };
 const SUI = (over = {}) => ({ tab: null, filesOpen: false, imageOpen: null, copy: null, ...over });
-const UI0 = (over = {}) => ({ selected: null, legacyOpen: { wait: false }, resolvedOpen: false, copy: null, startingOpen: false, folds: {}, ...over });
+const UI0 = (over = {}) => ({ selected: null, legacyOpen: { wait: false }, resolvedOpen: false, copy: null, startingOpen: false, folds: {}, pick: null, brands: {}, ...over });
 const pageOf = (vm, lang = "en", actions = recorder(), openKey = null) => { const root = region(); renderWorkersPage(root, vm, lang, actions, openKey); return { root, actions }; };
 
 // =====================================================================
@@ -487,7 +494,7 @@ test("E1 the waiting row carries no copy box any more: the Copy for the Lead liv
   const bodies = await getShop();
   const vm = workers.nowPage({ page: "now", project: null, projectName: null, refMs: GEN_MS, bodies: { overview: bodies.overview, workers: bodies.workers, attention: bodies.attention } });
   const root = region();
-  renderMain(root, vm, "en", UI0(), recorder());
+  renderMain(root, vm, "en", UI0({ folds: { "sec:wait": true } }), recorder());
   assert.equal(byClass(root, "copybox").length, 0, "no copy box on the page");
   const row = byClass(root, "row").find((node) => node.getAttribute("data-fk")?.startsWith("need:"));
   assert.ok(row, "a waiting row");
@@ -523,7 +530,7 @@ test("F1 (240) the finished section shows the first five and hands the rest to H
   assert.equal(vm.recent.entries.length, 12, "fixture: twelve finished entries inside two hours");
   const root = region();
   const actions = recorder();
-  renderMain(root, vm, "en", UI0(), actions);
+  renderMain(root, vm, "en", UI0({ folds: { "sec:done": true } }), actions);
   const finishedSec = byClass(root, "sec").find((s) => byTag(s, "b")[0]?.textContent === "Just finished");
   assert.ok(finishedSec, "the Just-finished section is drawn");
   const rows = byClass(root, "row").filter((r) => typeof r.getAttribute("data-fk") === "string" && r.getAttribute("data-fk").startsWith("row:"));
@@ -537,12 +544,12 @@ test("F1 (240) the finished section shows the first five and hands the rest to H
   assert.equal(find(root, (n) => n.getAttribute("data-fk") === "more:recent").length, 0, "no in-place fold any more");
   // The same in Chinese; the Owner's own hide stays the page's, not the language's.
   const zh = region();
-  renderMain(zh, vm, "zh", UI0(), recorder());
+  renderMain(zh, vm, "zh", UI0({ folds: { "sec:done": true } }), recorder());
   assert.equal(byClass(zh, "row").length, 5);
   assert.equal(find(zh, (n) => n.getAttribute("data-fk") === "more:hist")[0].textContent, "还有 7 件 · 去历史 ›");
   // Five or fewer: no button at all.
   const five = region();
-  renderMain(five, await finishedVmOf(wideFinishedSnapshot(4)), "en", UI0(), recorder());
+  renderMain(five, await finishedVmOf(wideFinishedSnapshot(4)), "en", UI0({ folds: { "sec:done": true } }), recorder());
   assert.equal(byClass(five, "row").length, 5);
   assert.equal(find(five, (n) => n.getAttribute("data-fk") === "more:hist").length, 0, "five is not more");
 });
@@ -682,7 +689,7 @@ test("H1 the controls: a search box, then ONE line of four dropdown triggers (ty
   assert.deepEqual(type.page.actions.calls.pop(), ["setFilter", "type", null], "All … clears it");
   // A chosen value: the trigger shows it, outlined (data-set), and its menu marks it.
   const chosen = pageOf(await histVmOf({ ...workers.emptyView(), type: "code", lane: "opus" }), "en", recorder(), "type");
-  assert.deepEqual(byClass(chosen.root, "wk-ddt").map((n) => n.textContent), ["Coding", "Status", "Project", "Opus"]);
+  assert.deepEqual(byClass(chosen.root, "wk-ddt").map((n) => n.textContent), ["Coding", "Status", "Project", "opus"], "the lane trigger shows the brand mark + the id (the upper case is CSS)");
   assert.deepEqual(byClass(chosen.root, "wk-dd").map((n) => n.getAttribute("data-set")), ["true", null, null, "true"]);
   assert.deepEqual(byClass(chosen.root, "wk-ddm")[0].children.filter((n) => n.getAttribute("aria-checked") === "true").map((n) => n.textContent), ["Coding"]);
   assert.equal(byClass(chosen.root, "chip").length, 0, "no chip with a cross: the trigger itself shows what is chosen");
@@ -704,28 +711,29 @@ test("H2 (240) the list is one compact column of TWO-LINE rows — the same comp
   for (const row of rows) {
     assert.ok(row.className.split(" ").includes("row-2"), "the Now page's two-line row component");
     assert.equal(byClass(row, "row-title").length, 1, "line 1: the title");
-    assert.equal(byClass(row, "row-sub").length, 1, "line 2: the words");
+    assert.equal(byClass(row, "rl2").length, 1, "line 2: the lane and the words");
   }
-  // The CSS puts the title (and its round tag) on the first line, the words on the second.
+  // The CSS puts the title (and its round tag) on the first line, the lane and the words on the second.
   const rule = /\.row-2\s*\{([^}]*)\}/.exec(cssSource)[1];
   assert.match(rule, /grid-template-rows:\s*auto auto/);
-  assert.match(/\.row-2 \.row-sub\s*\{([^}]*)\}/.exec(cssSource)[1], /grid-row:\s*2/);
-  assert.match(/\.row-2 \.round-tag\s*\{([^}]*)\}/.exec(cssSource)[1], /grid-row:\s*1/, "the round tag rides the first line");
+  assert.match(/\.row-2 \.rl\.rl2\s*\{([^}]*)\}/.exec(cssSource)[1], /grid-row:\s*2/, "the lane line is the second row");
+  assert.doesNotMatch(cssSource, /\.row-2 \.round-tag/, "the round tag is not grid-placed: it rides the title inside the row's first line");
   const groupRow = rows.find((r) => r.getAttribute("data-fk") === "row:run_rev", "the reviewed task's row answers to the reviewed run");
   assert.ok(groupRow, "the review hangs on its task: one row");
   assert.ok(!rows.some((r) => r.getAttribute("data-fk") === "row:run_s2"), "a reviewer is not a row of its own");
-  assert.match(byClass(groupRow, "row-sub")[0].textContent, /^Glm-pro · /, "line 2 opens with the lane (no AI label)");
-  assert.match(groupRow.textContent, /2\/3 answered/, "its sub says how many answered");
+  assert.equal(byClass(groupRow, "rl2")[0].children[0].textContent, "glm-pro", "line 2 opens with the lane (no AI label; the wire id, the case is CSS)");
+  assert.match(groupRow.textContent, /2\/3 answered/, "the details say how many answered");
   groupRow.click();
   assert.deepEqual(actions.calls.pop(), ["openRun", "run_rev"], "opening it opens the task's newest run");
   const solo = rows.find((r) => r.getAttribute("data-fk") === "row:run_fail");
   assert.ok(solo, "solo runs have their rows");
-  assert.match(solo.textContent, /Glm-pro/, "the sub opens with the lane");
+  assert.match(solo.textContent, /glm-pro/, "the lane line opens with the lane (the wire id; the case is CSS)");
   solo.click();
   assert.deepEqual(actions.calls.pop(), ["openRun", "run_fail"]);
   // AI · state · time: a plainly finished row's line 2 is the status words with when it ended.
   const plain = rows.find((r) => r.getAttribute("data-fk") === "row:run_done1");
-  assert.match(byClass(plain, "row-sub")[0].textContent, /^Glm-pro · Done · 1h ago$/, "the lane, the state and the time on one line");
+  assert.equal(byClass(plain, "rl-st")[0].textContent, "Done", "the status word at line 1's right");
+  assert.equal(byClass(plain, "rl-dt")[0].textContent, "1h ago", "the time at line 2's right");
   // A task with several rounds shows 'Round 2' on the first line (the same tag the Now page draws).
   const two = await chain(snapshotOf({ runs: [
     snapRun("run_round1", { title: "Two rounds", terminalAt: ago(2 * HOUR) }),
@@ -756,7 +764,8 @@ test("H2b (240e, 240f) a review group's History row: two or more reviewers name 
   // 240f (Owner's regression): a multi-seat review names the review itself — one representative's lane would read
   // as that seat's own business.
   assert.equal(byClass(row, "lane-name").length, 0, "no single representative's lane on a multi-seat review row");
-  assert.match(byClass(row, "row-sub")[0].textContent, /^Review · 2 reviewers · 2\/2 answered · Done$/, "line 2: the review's words, then the state");
+  assert.equal(byClass(row, "rl2")[0].children[0].textContent, "Review · 2 reviewers", "line 2 opens with the review's own words");
+  assert.equal(byClass(row, "rl-st")[0].textContent, "Done", "the state at line 1's right");
   // One reviewer: the row names that seat's lane, as before (240e) — a lane-name node, first letter upper case.
   const single = await chain(snapshotOf({
     runs: [snapRun("run_ph_one", { title: "Solo review", taskType: "plan_review", laneId: "opus", agentId: "opus", startedAt: ago(3 * HOUR), terminalAt: ago(2 * HOUR) })],
@@ -766,8 +775,9 @@ test("H2b (240e, 240f) a review group's History row: two or more reviewers name 
   const singleRow = find(singleRoot, (n) => n.getAttribute("data-fk") === "row:run_ph_one")[0];
   const lanes = byClass(singleRow, "lane-name");
   assert.equal(lanes.length, 1, "the lane name is one lane-name node (told apart by colour, no square — Owner 240e)");
-  assert.equal(lanes[0].textContent, "Opus", "first letter upper case, not the raw id");
-  assert.match(byClass(singleRow, "row-sub")[0].textContent, /^Opus · 1\/1 answered · Done$/, "line 2: the lane, then the words");
+  assert.equal(lanes[0].textContent, "opus", "the wire id (the upper case is CSS)");
+  assert.match(singleRow.textContent, /1\/1 answered/, "the answers in the details");
+  assert.equal(byClass(singleRow, "rl-st")[0].textContent, "Done");
 });
 
 test("H3 no fixed-width element can push the page wider than the viewport (the narrow overflow stays structurally impossible)", () => {
@@ -780,9 +790,10 @@ test("H3 no fixed-width element can push the page wider than the viewport (the n
   assert.match(cssRule(".wk-ddm"), /position:\s*absolute/, "a menu floats over the list: it can never widen the page or push the rows");
   assert.match(cssRule(".wk-ddm"), /max-height:\s*260px/, "and a long list scrolls inside itself");
   assert.match(cssRule(".wk-top"), /flex-wrap:\s*wrap/, "the control row wraps: narrow screens give each control its own line");
-  // The row cells that could overflow give way: the title shrinks, the sub stays short.
+  // The row cells that could overflow give way: the title and the lane shrink, the status word is never cut.
   assert.match(cssRule(".row-title"), /min-width:\s*0/);
-  assert.match(cssRule(".row-sub"), /max-width:\s*55%/);
+  assert.match(cssRule(".rl-st"), /white-space:\s*nowrap/);
+  assert.match(cssRule(".rl-dt"), /white-space:\s*nowrap/);
 });
 
 test("H4 the waiting filter: 等拍板 finds the runs whose delivery waits for the Lead; 进行中 includes dispatching runs", async () => {
@@ -1408,7 +1419,7 @@ test("A-voice one run, one voice: the same square class, the same aria words and
 
   const rowOf = (root, fk) => find(root, (n) => n.getAttribute("data-fk") === fk)[0];
   const renderHist = () => { const r = region(); renderWorkersPage(r, histVm, "en", recorder()); return r; };
-  const renderNow = () => { const r = region(); renderMain(r, nowVm, "en", UI0(), recorder()); return r; };
+  const renderNow = () => { const r = region(); renderMain(r, nowVm, "en", UI0({ folds: { "sec:wait": true, "sec:done": true } }), recorder()); return r; };
   const hist = renderHist();
   const now = renderNow();
 
@@ -1426,7 +1437,7 @@ test("A-voice one run, one voice: the same square class, the same aria words and
     assert.ok(h, runId + ": drawn on the History list");
     const hs = squareOf(h).className.split(" ").find((c) => c.startsWith("sym-"));
     assert.equal(hs, "sym-" + want.tone, runId + ": the tone is the one the rules give — " + want.why);
-    assert.match(h.textContent, want.word, runId + ": the History row says it (" + want.why + ")");
+    assert.match(rowWords(h), want.word, runId + ": the History row says it (" + want.why + ")");
     // The Now page draws every run of this fixture: a finished one as a "just finished" row, the going one as a
     // card, one that waits for the Lead as its waiting card. The node MUST be there — a missing one is a failure,
     // never a skipped comparison.
@@ -1443,7 +1454,7 @@ test("A-voice one run, one voice: the same square class, the same aria words and
     else if (waitingItem !== undefined) {
       const itemWord = waitingItem.kind === "consult_split" ? /Reviewers disagree/ : /Failed/;
       assert.match(nowRow.textContent, itemWord, runId + ": the waiting row speaks with its item");
-    } else assert.match(nowRow.textContent, want.word, runId + ": and says it");
+    } else assert.match(rowWords(nowRow), want.word, runId + ": and says it");
   }
   // The reviewers of the split review are not rows of their own: the review hangs on the reviewed task.
   assert.equal(rowOf(hist, "row:run_s2"), undefined, "a reviewer is no History row");
@@ -1491,13 +1502,13 @@ async function listLooks(bodies, runId, lang) {
   renderWorkersPage(hist, workers.buildWorkers(bodies, { refMs: GEN_MS, view: workers.emptyView(), startingOpen: true }), lang, recorder());
   const now = region();
   const nowVm = workers.nowPage({ page: "now", project: null, projectName: null, refMs: GEN_MS, bodies: { overview: bodies.overview, workers: bodies.workers, attention: bodies.attention } });
-  renderMain(now, nowVm, lang, { ...UI0(), legacyOpen: { wait: true } }, recorder());
+  renderMain(now, nowVm, lang, { ...UI0(), legacyOpen: { wait: true }, folds: { "sec:wait": true, "sec:done": true } }, recorder());
   const waiting = [...nowVm.wait.items, ...nowVm.wait.legacy].find((item) => item.entry?.runIds.includes(runId));
   const node = { hist: atFk(hist, `row:${runId}`), now: atFk(now, `card:${runId}`, `row:${runId}`, ...(waiting === undefined ? [] : [`need:${waiting.id}`])) };
   const out = {};
   for (const [page, row] of Object.entries(node)) {
     assert.ok(row, `${runId}: drawn on the ${page} page`);
-    out[page] = looksOf(byClass(row, "sym")[0], row.textContent);
+    out[page] = looksOf(byClass(row, "sym")[0], rowWords(row));
   }
   return out;
 }
@@ -1505,10 +1516,10 @@ async function listLooks(bodies, runId, lang) {
 /** Any node of the Now page, by its focus key: the Need-you card (`need:…`), the anomaly row (`anom:…`), a card, a just-finished row. */
 function nowLooks(bodies, fk, lang) {
   const now = region();
-  renderMain(now, workers.nowPage({ page: "now", project: null, projectName: null, refMs: GEN_MS, bodies: { overview: bodies.overview, workers: bodies.workers, attention: bodies.attention } }), lang, UI0(), recorder());
+  renderMain(now, workers.nowPage({ page: "now", project: null, projectName: null, refMs: GEN_MS, bodies: { overview: bodies.overview, workers: bodies.workers, attention: bodies.attention } }), lang, UI0({ folds: { "sec:wait": true, "sec:done": true } }), recorder());
   const node = atFk(now, fk);
   assert.ok(node, `the Now page draws ${fk}`);
-  return looksOf(byClass(node, "sym")[0], node.textContent);
+  return looksOf(byClass(node, "sym")[0], rowWords(node));
 }
 
 test("S1 list and panel say the same about a finished delivery: nobody took it and no decide item hangs on it → the good colour 'Done · not accepted yet'; branch not visible → the empty square 'Done · delivery not visible'; branch taken back → plain Done", async () => {
@@ -1738,7 +1749,7 @@ test("A-quota every decide kind has its own human sentence (never the raw key), 
 });
 
 test("A-layout no element of any page carries a fixed pixel width that could push a narrow screen sideways", () => {
-  for (const selector of [".wk-search", ".wk-ddt", ".wk-ddm", ".row", ".row-2", ".row-title", ".row-sub", ".stages", ".lanes", ".pz-proj", ".pz-day", ".pz-task", ".pz-rests-h", ".pz-rest-proj", ".copy-lead-btn", ".tabbar", ".card", ".r1"]) {
+  for (const selector of [".wk-search", ".wk-ddt", ".wk-ddm", ".row", ".row-2", ".row-title", ".rl-st", ".stages", ".q", ".pz-proj", ".pz-day", ".pz-task", ".pz-rests-h", ".pz-rest-proj", ".copy-lead-btn", ".tabbar", ".card", ".r1"]) {
     const rule = cssRule(selector);
     assert.ok(rule !== "", selector + " has a rule");
     assert.doesNotMatch(rule, /[^-]width:\s*\d{3,}px/, selector + ": no fixed pixel width");
@@ -1815,7 +1826,7 @@ test("Y4 (238) a landed delivery nobody recorded: the History row says so in the
   assert.equal(nowVm.wait.total, 0);
   assert.equal(nowVm.handling.total, 0);
   const nowRoot = region();
-  renderMain(nowRoot, nowVm, "en", UI0(), recorder());
+  renderMain(nowRoot, nowVm, "en", UI0({ folds: { "sec:wait": true, "sec:done": true } }), recorder());
   assert.equal(find(nowRoot, (n) => String(n.getAttribute("data-fk") ?? "").endsWith("run_landed")).length, 0, "nothing to click on the Now page");
   // The map draws it nowhere either.
   const pano = workers.buildPano(bodies, { refMs: GEN_MS });
@@ -1857,7 +1868,7 @@ test("Z1 (242a/270) an unresolved failure stays in History — the old one and t
     const card = entry.card;
     assert.deepEqual([card.tone, card.mark], ["bad", "wk.status.expired"], `${runId}: 失败色 + 未收尾的标记`);
     assert.deepEqual(card.voice, ["wk.out.failed", "wk.status.expired"]);
-    assert.match(views.taskVoiceOf(entry, "en"), /Failed · Unresolved/, `${runId}: 历史行的字面标记`);
+    assert.equal([i18n.t("en", card.voice[0]), i18n.t("en", card.voice[1])].join(" · "), "Failed · Unresolved", `${runId}: 历史行的字面标记（状态词 + 细节词，两段各自来自数据）`);
   }
   // 中英两套措辞（同一份 state 词表）。
   assert.equal(i18n.t("en", "wk.status.expired"), "Unresolved");

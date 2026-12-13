@@ -15,7 +15,9 @@
 // data-fk key and focused again.
 
 import { PAGES, TASK_TYPES, TRACK_STAGES } from "./model.js";
-import { formatAgo, formatClock, formatDurationClock, formatLaneName, formatWhen, failureWords, t, tn } from "./i18n.js";
+import { pickedLanesOf } from "./workers.js";
+import { BRANDS, WINDOW_ICONS } from "./brands.js";
+import { formatAgo, formatClock, formatDuration, formatDurationClock, formatWhen, failureWords, t, tn } from "./i18n.js";
 
 // ===== DOM helpers =====
 
@@ -69,6 +71,65 @@ export function addContentIn(root) {
   for (const child of root.children ?? []) {
     if (child !== null && typeof child === "object" && child.nodeType === 1) addClass(child, "content-in");
   }
+}
+
+// ===== brand marks, window icons, lane names =====
+
+const SVG_NS = "http://www.w3.org/2000/svg";
+
+/** One path of an SVG mark: a stroke number draws a line of that width, otherwise the shape is filled. */
+function svgPathNode(def) {
+  const path = document.createElementNS(SVG_NS, "path");
+  path.setAttribute("d", def.d);
+  if (def.stroke !== undefined) {
+    path.setAttribute("fill", "none");
+    path.setAttribute("stroke", "currentColor");
+    path.setAttribute("stroke-width", String(def.stroke));
+  } else {
+    path.setAttribute("fill", "currentColor");
+  }
+  if (def.transform !== undefined) path.setAttribute("transform", def.transform);
+  return path;
+}
+
+/** A brand's logo: an svg 1em high, one currentColor, silent to the screen reader (the name is read as text). */
+export function brandMarkNode(brand) {
+  const def = typeof brand === "string" ? BRANDS[brand] : null;
+  if (def === null) return null;
+  const svg = document.createElementNS(SVG_NS, "svg");
+  svg.setAttribute("class", "ico");
+  svg.setAttribute("viewBox", def.viewBox);
+  svg.setAttribute("aria-hidden", "true");
+  for (const path of def.paths) svg.append(svgPathNode(path));
+  return svg;
+}
+
+/** A quota-window icon (WINDOW_ICONS): role img, its words carried in <title> and aria-label. */
+export function windowIconNode(kind, label) {
+  const def = WINDOW_ICONS[kind];
+  if (def === undefined) return null;
+  const svg = document.createElementNS(SVG_NS, "svg");
+  svg.setAttribute("class", "ico");
+  svg.setAttribute("viewBox", def.viewBox);
+  svg.setAttribute("role", "img");
+  svg.setAttribute("aria-label", label);
+  const title = document.createElementNS(SVG_NS, "title");
+  title.textContent = label;
+  svg.append(title);
+  for (const path of def.paths) svg.append(svgPathNode(path));
+  return svg;
+}
+
+/** The brand key a lane runs on (the quota answer's laneBrands), or null when it has none. */
+const brandOfLane = (lane, brands) => (typeof lane === "string" && brands !== null && typeof brands === "object" && typeof brands[lane] === "string" ? brands[lane] : null);
+
+/**
+ * THE lane-name node, everywhere a lane id is written on the page: the brand's logo (when the quota
+ * answer names one for it) plus the id itself. Upper case and bold by CSS (.lane-name) — the text
+ * node keeps the wire id's own characters, so copying, search and screen readers read it verbatim.
+ */
+export function laneNameNode(lane, brands = {}, extraClass = "") {
+  return h("span", { class: extraClass === "" ? "lane-name" : `lane-name ${extraClass}`, title: lane ?? "" }, brandMarkNode(brandOfLane(lane, brands)), lane ?? "");
 }
 
 const signatures = new WeakMap();
@@ -438,24 +499,24 @@ export function seatToneOf(q1, seat = {}) {
  * the first one). A chip without a run to open is plain text. A chip says the state of the SEAT's run: an ended
  * seat with no answer did not finish (bad), a running one has not answered yet (dashed).
  */
-export function seatsNode(chips, lang, actions) {
+export function seatsNode(chips, lang, actions, brands = {}) {
   return h("div", { class: "seats" }, chips.map((chip) => {
     const tone = `seat ${seatToneOf(chip.q1, chip)}`;
-    const body = [h("span", { class: "lab lane-name", text: formatLaneName(chip.lane) || chip.runId || "" }), h("span", { text: seatWordOf(chip.q1, lang, chip) })];
+    const name = typeof chip.lane === "string" && chip.lane !== "" ? laneNameNode(chip.lane, brands) : h("span", { class: "lab lane-name", text: chip.runId ?? "" });
+    const body = [name, h("span", { text: seatWordOf(chip.q1, lang, chip) })];
     if (typeof chip.runId !== "string") return h("span", { class: tone }, body);
     return h("button", { type: "button", class: tone, "data-fk": `seat:${chip.runId}`, on: { click: () => actions.openRun(chip.runId) } }, body);
   }));
 }
 
-/** One numbered section header: 01 正在干 3, with an optional right-hand note (the oldest wait). */
-function secNode(no, name, count, side = null) {
+/** One numbered section header: 01 订阅余量, the count (or "shown / whole") beside the name. */
+function secNode(no, name, count) {
   return h(
     "h2",
     { class: "sec" },
     h("em", { text: no }),
     h("b", { text: name }),
     count === null ? null : h("span", { class: "sec-n mono", text: String(count) }),
-    side,
   );
 }
 
@@ -522,10 +583,10 @@ function entryStatus(entry, lang) {
 }
 
 /** The details fold of a run: Lane / project / start / delivered commit / reference — only the facts that exist. */
-function runDetailRows(card, lane, startedMs, runId, lang) {
+function runDetailRows(card, lane, startedMs, runId, lang, brands) {
   const kv = [];
   if (card?.projectName !== null && card?.projectName !== undefined) kv.push(...kvRow(t(lang, "at.d.project"), card.projectName));
-  if (lane !== null && lane !== undefined && lane !== "") kv.push(...kvRow(t(lang, "at.d.lane"), h("span", { class: "lane-name mono", text: formatLaneName(lane) })));
+  if (lane !== null && lane !== undefined && lane !== "") kv.push(...kvRow(t(lang, "at.d.lane"), laneNameNode(lane, brands)));
   if (startedMs !== null && startedMs !== undefined) kv.push(...kvRow(t(lang, "card.started"), formatWhen(startedMs)));
   if (card?.delivery?.commit !== null && card?.delivery?.commit !== undefined && card?.delivery?.commit !== false) kv.push(...kvRow(t(lang, "card.commit"), h("span", { class: "mono", text: card.delivery.commit })));
   kv.push(...kvRow(t(lang, "at.d.ref"), h("span", { class: "mono", text: runId })));
@@ -546,6 +607,7 @@ const seatCardsOf = (entry) => (entry.kind === "group" ? entry.cards : entry.rev
  * CSS (a pseudo-element, never a handler on a non-button), with the reviewers and the fold above it.
  */
 function runCardNode(entry, lang, ui, actions) {
+  const brands = ui.brands ?? {};
   const card = entry.kind === "card" ? entry.card : null;
   const facts = entry.facts ?? null;
   // A bare entry (no facts): the card itself is the representative, so the hat still says what it is.
@@ -558,14 +620,14 @@ function runCardNode(entry, lang, ui, actions) {
   // 240f (narrow review): the gold band and the hat read the ONE fact derivation — no page-local member
   // picking. The hat names the KIND the representative is doing: a work round its task type, a review seat its
   // own review type (delivery review / plan review). Every known type is covered; only "untyped" stays bare.
-  const laneInfo = laneCellOf(entry, facts, lang);
+  const laneCell = laneCellOf(entry, facts, lang, brands);
   const hatType = representative !== null && HAT_TYPES.has(representative.type) ? representative.type : null;
   const hat = hatType === null ? null : h("span", { class: "lane-hat", text: t(lang, `type.${hatType}`) });
   const status = entryStatus(entry, lang);
   const top = [
     h("div", { class: "r0" },
       h("div", { class: "r0-lane" },
-        h("span", { class: laneInfo.className, title: laneInfo.title, text: laneInfo.text }),
+        laneCell,
         hat),
       dialNode("run", entry.sinceMs, lang, "tm")),
     h("div", { class: "r1" }, symbol(face.tone, faceWord(face, lang)), h("span", { class: "card-title", title, text: title }), roundTag(entry.rounds, lang), sttNode(status.word, status.tone)),
@@ -580,6 +642,7 @@ function runCardNode(entry, lang, ui, actions) {
     detailRun === null || detailRun === undefined ? null : detailRun.startedMs,
     runId,
     lang,
+    brands,
   );
   const seats = seatCardsOf(entry);
   return h(
@@ -591,7 +654,7 @@ function runCardNode(entry, lang, ui, actions) {
       top,
       entry.track === null || entry.track === undefined ? null : stageTrack(entry.track, lang),
     ),
-    seats.length === 0 ? null : seatsNode(seats.map((seat) => ({ runId: seat.runId, lane: seat.lane, q1: seat.q1, runState: seat.outcome, ended: seat.outcome !== null })), lang, actions),
+    seats.length === 0 ? null : seatsNode(seats.map((seat) => ({ runId: seat.runId, lane: seat.lane, q1: seat.q1, runState: seat.outcome, ended: seat.outcome !== null })), lang, actions, brands),
     foldNode(foldKey, open, t(lang, "card.detail"), detail, actions),
   );
 }
@@ -601,19 +664,19 @@ function runCardNode(entry, lang, ui, actions) {
  * the review itself — "2 reviewers" — since the hat next to it already says which kind of review this is; with one
  * reviewer it names that seat's lane (240f). Every other task names the representative's lane.
  */
-function laneCellOf(entry, facts, lang) {
+function laneCellOf(entry, facts, lang, brands) {
   if (entry.kind === "group") {
     const review = facts === null ? null : facts.review;
     const total = review === null ? entry.seatsTotal : review.seatsTotal;
     const lane = facts !== null ? facts.lane : entry.cards[0]?.lane ?? null;
     if (total >= 2 || lane === null || lane === "") {
       const words = tn(lang, "card.reviewers", Number.isInteger(total) ? total : 0);
-      return { className: "lane", title: words, text: words };
+      return h("span", { class: "lane", title: words, text: words });
     }
-    return { className: "lane lane-name", title: lane, text: formatLaneName(lane) };
+    return laneNameNode(lane, brands, "lane");
   }
   const lane = facts !== null ? facts.lane : entry.card?.lane ?? null;
-  return { className: "lane lane-name", title: lane ?? "", text: formatLaneName(lane ?? "") };
+  return laneNameNode(lane ?? "", brands, "lane");
 }
 
 /** A starting run: the same card at dispatch (its track's first cell is the current one). */
@@ -640,30 +703,46 @@ function reviewWords(review, lang) {
 }
 
 /**
- * The one voice of a task in a row (Now's finished rows, the History list): the representative's words — going or
- * ended, exactly the run's own — and, when a review hangs on the task, the reviewers' words after them.
+ * The status word at a row's right, in the status' own tone class (run accent, waiting warn, failure bad,
+ * done and everything neutral grey): the prototype's rl-st on / warn / bad.
  */
-export function taskVoiceOf(entry, lang) {
-  if (entry.kind === "group") return groupVoiceOf(entry, lang);
-  const review = entry.review ?? null;
-  if (review === null) return rowVoiceOf(entry.card, lang);
-  // Delivered, the reviewers still out: the review's progress is the task's news.
-  if (!review.finished && entry.card.outcome !== null && !entry.card.decideAttached) return reviewWords(review, lang);
-  return `${rowVoiceOf(entry.card, lang)} · ${reviewWords(review, lang)}`;
+const RL_ST_CLASS = Object.freeze({ run: " on", warn: " warn", bad: " bad" });
+const rlStNode = (word, tone) => h("span", { class: `rl-st${RL_ST_CLASS[tone] ?? ""}`, text: word });
+
+/** Interleave the details of one line with " · " (strings and nodes alike; empty parts drop out). */
+function detailParts(parts) {
+  const out = [];
+  for (const part of parts.flat()) {
+    if (part === null || part === undefined || part === false || part === "") continue;
+    if (out.length > 0) out.push(" · ");
+    out.push(part);
+  }
+  return out;
 }
 
 /**
- * One compact row — the SAME component for "Just finished", "Waiting for the Lead", "Being handled" and every
- * History row: square, title, "round N" when the task has several rounds, then one line of words under it. The
- * row itself is the button that opens the run; the square's colour and word come from its face, the words from
- * the caller. `open` (null: not a selectable list) marks the row of the run whose detail is open.
+ * One compact row — the SAME two-line component for "Just finished", "Waiting for the Lead", "Being handled"
+ * and every History row: line 1 the title with its round tag and the status word at the right; line 2 the lane
+ * (logo + id), the details (time · reviewers · delivery facts) at the right. Status and details arrive as
+ * separate words from the model — nothing is split out of a sentence here. The row itself is the button that
+ * opens the run; the square's colour and word come from its face. `open` (null: not a selectable list) marks
+ * the row of the run whose detail is open.
  */
-function compactRowNode({ face, title, rounds, sub, fk, lang, open = null, onClick }) {
-  const children = [
-    symbol(face.tone, faceWord(face, lang)),
+function compactRowNode({ face, title, rounds, label, status, details = [], fk, lang, brands = {}, open = null, onClick }) {
+  const line1 = [
     h("span", { class: "row-title", title, text: title }),
     roundTag(rounds, lang),
-    h("span", { class: "row-sub" }, sub),
+    rlStNode(status.word, status.tone),
+  ];
+  const laneCell = label === null || label === undefined ? null : labelNodeOf(label, lang, brands);
+  const line2 = [];
+  if (laneCell !== null) line2.push(laneCell);
+  const extra = detailParts(details);
+  if (extra.length > 0) line2.push(h("span", { class: "rl-dt" }, extra));
+  const children = [
+    symbol(face.tone, faceWord(face, lang)),
+    h("span", { class: "rl" }, line1),
+    h("span", { class: "rl rl2" }, line2),
   ];
   const classes = open === true ? "row row-2 row-open" : "row row-2";
   // A task with no run to open (a lane's quota item whose runs are not listed) is a row, not a button.
@@ -682,25 +761,59 @@ function compactRowNode({ face, title, rounds, sub, fk, lang, open = null, onCli
  * with two or more reviewers ("Review · N reviewers"), the representative's lane otherwise. Views only pick the
  * words — no page-local member pick.
  */
-function labelNodeOf(label, lang) {
+function labelNodeOf(label, lang, brands = {}) {
   if (label === null || label === undefined || label.kind === "none") return null;
   if (label.kind === "review") return h("span", { text: tn(lang, "card.review", label.seatsTotal) });
   if (label.lane === null || label.lane === undefined || label.lane === "") return null;
-  return h("span", { class: "lane-name", text: formatLaneName(label.lane) });
+  return laneNameNode(label.lane, brands);
 }
 
-/** The same label as words (the map's task line carries it in its title). */
+/** The same label as words (the map's task line carries it in its title); a lane keeps the wire id. */
 function labelWordsOf(label, lang) {
   if (label === null || label === undefined || label.kind === "none") return null;
   if (label.kind === "review") return tn(lang, "card.review", label.seatsTotal);
-  return label.lane === null || label.lane === undefined || label.lane === "" ? null : formatLaneName(label.lane);
+  return label.lane === null || label.lane === undefined || label.lane === "" ? null : label.lane;
+}
+
+/**
+ * The status and the details of a TASK's row, from the data alone (never split out of a sentence):
+ *   a review-only task   the review group's own word, the seats' count as the detail;
+ *   an ended task        the run's status mark, the delivery facts and (a plain outcome) how long ago as details;
+ *   a going task         the run's ONE status word (the same mark the square and the panel say), what it did
+ *                        lately — and, with a review still out, the seats' words — as the details.
+ */
+function rowWordsOf(entry, lang) {
+  if (entry.kind === "group") {
+    const details = [t(lang, "ov.seats", { in: entry.seatsIn, total: entry.seatsTotal })];
+    if (entry.seatFailedCount > 0) details.push(tn(lang, "wk.seatFailed", entry.seatFailedCount));
+    if (entry.seatDecideCount > 0) details.push(tn(lang, "wk.seatNeeds", entry.seatDecideCount));
+    return { word: faceWord(entry.face, lang), tone: sttToneOf(entry.face.tone), details };
+  }
+  const card = entry.card;
+  const face = faceOf(entry);
+  if (card.outcome !== null) {
+    const [mark, ...facts] = card.voice;
+    const details = facts.map((key) => t(lang, key));
+    if (entry.review !== null && entry.review !== undefined) details.push(reviewWords(entry.review, lang));
+    if (card.ago && card.endedAgoMs !== null) details.push(formatAgo(lang, card.endedAgoMs));
+    return { word: t(lang, mark), tone: sttToneOf(card.tone), details };
+  }
+  // Going: the run's one status word first (the card's square and the panel say the same one), then what it
+  // did lately — a quiet run's own "no activity" clock is that lately.
+  const [mark] = card.voice;
+  const details = [];
+  const lately = latelyOf(card, lang);
+  if (lately !== null) details.push(lately);
+  if (entry.review !== null && entry.review !== undefined && !entry.review.finished) details.push(reviewWords(entry.review, lang));
+  return { word: t(lang, mark), tone: sttToneOf(card.tone), details };
 }
 
 /**
  * A finished task as the compact row, in the list's own order (created newest first, batch 240) — and, with the
- * same component, every History row: line 1 the title and its round, line 2 lane · state · time · the reviewers' count.
+ * same component, every History row: line 1 the title and its round, the status at the right; line 2 the lane,
+ * the time and the details at the right.
  */
-export function taskRowNode(entry, lang, actions, open = null) {
+export function taskRowNode(entry, lang, actions, open = null, brands = {}) {
   const card = entry.kind === "card" ? entry.card : null;
   const runId = card !== null ? card.runId : entry.cards[0].runId;
   const title = card !== null ? card.title : entry.title;
@@ -709,15 +822,13 @@ export function taskRowNode(entry, lang, actions, open = null) {
   // reviewers name the review, a single reviewer names its seat's lane (240e). A task with work rounds keeps the
   // 240e row: the newest work round's lane (History and "Just finished" show the run, not a running reviewer).
   const label = facts !== null && facts.card === null
-    ? labelNodeOf(facts.rowLabel, lang)
+    ? facts.rowLabel
     : (() => {
       const lane = card !== null ? card.lane : entry.cards[0].lane;
-      return lane === null || lane === undefined || lane === "" ? null : h("span", { class: "lane-name", text: formatLaneName(lane) });
+      return lane === null || lane === undefined || lane === "" ? { kind: "none" } : { kind: "lane", lane };
     })();
-  const sub = [];
-  if (label !== null) sub.push(label, " · ");
-  sub.push(taskVoiceOf(entry, lang));
-  return compactRowNode({ face: faceOf(entry), title, rounds: entry.rounds, sub, fk: `row:${runId}`, lang, open, onClick: () => actions.openRun(runId) });
+  const { word, tone, details } = rowWordsOf(entry, lang);
+  return compactRowNode({ face: faceOf(entry), title, rounds: entry.rounds, label, status: { word, tone }, details, fk: `row:${runId}`, lang, brands, open, onClick: () => actions.openRun(runId) });
 }
 
 // ----- the waiting list ("等主控处理"): the finished rows' component, one row per task -----
@@ -760,25 +871,21 @@ function answeredWordsOf(entry, lang) {
 }
 
 /**
- * A waiting TASK as a compact row: the same component as "Just finished". Its square, status word and waiting
- * time are the item's that speaks (the server decide item — orange — or the unhandled failure — red); the title
- * and rounds are the task's; the second line names the representative's lane (240f), the state, the wait ("H:MM")
- * and the shown session's reviewers.
+ * A waiting TASK as a compact row: the same two-line component as "Just finished". Its square and the status
+ * word at line 1's right are the speaking item's own (the server decide item — orange — or the unhandled
+ * failure — red); the title and rounds are the task's; line 2 names the representative's lane (240f) and,
+ * at its right, the shown session's reviewers and the wait.
  */
-function waitingRowNode(item, lang, actions) {
+function waitingRowNode(item, lang, actions, brands = {}) {
   const parts = waitRowParts(item, lang);
   const facts = parts.entry?.facts ?? null;
   const status = waitStatus(item, lang, facts);
-  const sub = [];
-  const add = (part) => { if (sub.length > 0) sub.push(" · "); sub.push(part); };
-  const label = labelNodeOf(parts.label, lang);
-  if (label !== null) add(label);
-  add(sttNode(status.word, status.tone));
-  const dial = item.sinceMs === null ? null : dialNode("wait", item.sinceMs, lang);
-  if (dial !== null) add(dial);
+  const details = [];
   const reviewers = answeredWordsOf(parts.entry, lang);
-  if (reviewers !== null) add(h("span", { text: reviewers }));
-  return compactRowNode({ face: item.face, title: parts.title, rounds: parts.rounds, sub, fk: `need:${item.id}`, lang, onClick: parts.runId === null ? null : () => actions.openRun(parts.runId) });
+  if (reviewers !== null) details.push(reviewers);
+  const dial = item.sinceMs === null ? null : dialNode("wait", item.sinceMs, lang);
+  if (dial !== null) details.push(dial);
+  return compactRowNode({ face: item.face, title: parts.title, rounds: parts.rounds, label: parts.label, status: { word: status.word, tone: status.tone }, details, fk: `need:${item.id}`, lang, brands, onClick: parts.runId === null ? null : () => actions.openRun(parts.runId) });
 }
 
 /**
@@ -808,24 +915,18 @@ function waitRowParts(item, lang) {
 }
 
 /**
- * Being handled (batch 238): the same compact component, the neutral square, and ONE line of words that says WHY
- * the Lead counts as already on it — "Being handled: newer round" / "Being handled: in <branch>".
- * No wait time: nobody is waiting. The words come from the server's handling fact only.
+ * Being handled (batch 238): the same two-line component, the neutral square, and the status word that says WHY
+ * the Lead counts as already on it — "Being handled: newer round" / "Being handled: in <branch>" — at line 1's
+ * right. No wait time: nobody is waiting. The words come from the server's handling fact only.
  */
-function handlingRowNode(item, lang, actions) {
+function handlingRowNode(item, lang, actions, brands = {}) {
   const parts = waitRowParts(item, lang);
   const handling = item.handling ?? null;
   const word = handling !== null && handling.kind === "merged_elsewhere"
     ? t(lang, "wk.handling.mergedElsewhere", { name: handling.evidence ?? "" })
     : t(lang, "wk.handling.newerRun");
-  const sub = [];
-  const label = labelNodeOf(parts.label, lang);
-  if (label !== null) {
-    sub.push(label, " · ");
-  }
-  sub.push(sttNode(word, ""));
   const face = { tone: "idle", mark: "wk.handling" };
-  return compactRowNode({ face, title: parts.title, rounds: parts.rounds, sub, fk: `handling:${item.id}`, lang, onClick: parts.runId === null ? null : () => actions.openRun(parts.runId) });
+  return compactRowNode({ face, title: parts.title, rounds: parts.rounds, label: parts.label, status: { word, tone: "" }, details: [], fk: `handling:${item.id}`, lang, brands, onClick: parts.runId === null ? null : () => actions.openRun(parts.runId) });
 }
 
 /** A section's fold: "N more · Show" under the fifth row, "Show less" while open (null at five or fewer). */
@@ -851,91 +952,204 @@ function historyMoreNode(hidden, lang, actions) {
   );
 }
 
-/** One lane of the lanes strip: the name and one note (N running / idle / why it is limited) — no square, no dot
- *  (Owner 240e: a square means a status, and the note already says it in words). */
-function laneChipNode(lane, lang) {
-  const note = lane.limit !== null
-    ? { text: t(lang, lane.limit === "quota_exhausted" ? "lane.quota" : "lane.throttled", { time: formatWhen(lane.observedAtMs) }), warn: true }
-    : lane.running > 0
-      ? { text: t(lang, "lane.busy", { n: lane.running }), warn: false }
-      : { text: t(lang, "lane.idle"), warn: false };
-  return h("div", { class: `lanechip${note.warn ? " lanechip-limit" : ""}` },
-    h("span", { class: "lane-name", text: formatLaneName(lane.laneKey) }),
-    h("small", { class: note.warn ? "tone-warn" : null, text: note.text }));
+// ===== section 01: the subscription quota cells =====
+
+const HOUR_MS = 3_600_000;
+
+/** The money word: ¥ / $ for the two named currencies, the code itself for every other. */
+const moneyWord = ({ currency, total }) => (currency === "CNY" ? "¥" : currency === "USD" ? "$" : `${currency} `) + String(total);
+
+/** A DeepSeek yuan balance under ¥5 is the warning colour (the Owner's own rule for the page). */
+const lowBalance = (cell, balance) => cell.brand === "deepseek" && balance.currency === "CNY" && balance.total < 5;
+
+/** The bar's fill: a style-property write (CSSOM), the page's one allowed way — the CSP refuses style attributes. */
+function qBarNode(left) {
+  const bar = h("div", { class: "q-bar", "aria-hidden": "true" }, h("u"));
+  bar.children[0].style.width = `${Math.max(0, Math.min(100, left))}%`;
+  return bar;
+}
+
+/** The words of one window's reset: regenerating hourly, never started, soon (a clock away) or a weekday away. */
+function qResetWords(win, lang, refMs) {
+  if (win.regen === true) return t(lang, "q.regen");
+  if (win.resetMs === null) return t(lang, "q.notStarted");
+  const rest = win.resetMs - refMs;
+  if (rest <= 24 * HOUR_MS) return t(lang, "q.reset.in", { t: formatDurationClock(lang, Math.max(0, rest)) });
+  return t(lang, "q.reset.at", { t: `${t(lang, `wd.${new Date(win.resetMs).getDay()}`)} ${formatClock(win.resetMs)}` });
+}
+
+/** One window row: the icon (300 min the clock, a week the calendar, any other length its duration in words),
+ *  the reset words, the percent — and, at 20% or less, all of it in the warning colour. */
+function qWindowNode(win, lang, refMs) {
+  const lead = win.mins === 300 ? windowIconNode("hours5", t(lang, "q.legend.hours5"))
+    : win.mins === 10080 ? windowIconNode("week", t(lang, "q.legend.week"))
+      : formatDuration(lang, win.mins * 60_000);
+  return h(
+    "div",
+    { class: `q-w${win.left <= 20 ? " low" : ""}` },
+    h("span", {}, lead, qResetWords(win, lang, refMs)),
+    h("strong", { text: `${win.left}%` }),
+    qBarNode(win.left),
+  );
+}
+
+/** One subscription cell: a button (aria-pressed) the Owner picks to see only its tasks. */
+function quotaCellNode(cell, lang, refMs, picked, actions) {
+  const body = [];
+  if (!cell.ok) body.push(h("p", { class: "q-none", text: t(lang, "q.read.failed") }));
+  else {
+    for (const win of cell.windows) body.push(qWindowNode(win, lang, refMs));
+    for (const balance of cell.balances) {
+      body.push(h("div", { class: `q-money${lowBalance(cell, balance) ? " low" : ""}` }, h("span", { text: t(lang, "q.money") }), h("strong", { text: moneyWord(balance) })));
+    }
+  }
+  // A throttle / quota mark of one of the cell's lanes: one line in the warning colour, inside its cell.
+  for (const mark of cell.marks) {
+    body.push(h("p", { class: "q-none tone-warn", title: mark.lane, text: t(lang, mark.kind === "quota_exhausted" ? "lane.quota" : "lane.throttled", { time: formatWhen(mark.observedAtMs) }) }));
+  }
+  // The lanes line: dropped when the one lane IS the title; running lanes carry the accent among several.
+  const lanesLine = cell.lanes.length === 1 && cell.lanes[0] === cell.title ? null : h(
+    "div",
+    { class: "q-l" },
+    cell.lanes.flatMap((lane, index) => [
+      index > 0 ? " · " : "",
+      h("span", { class: (cell.runningByLane?.[lane] ?? 0) > 0 && cell.lanes.length > 1 ? "lane-name lane-run" : "lane-name", text: lane }),
+    ]),
+  );
+  const runWord = cell.running > 0 ? h("span", { class: "q-run on", text: tn(lang, "q.run", cell.running) }) : h("span", { class: "q-run", text: t(lang, "ov.idle") });
+  return h(
+    "button",
+    {
+      type: "button",
+      class: "q",
+      "aria-pressed": picked ? "true" : "false",
+      "data-fk": `q:${cell.key}`,
+      on: { click: () => actions.toggleQuotaPick(cell.key) },
+    },
+    h("div", { class: "q-h" }, h("b", {}, brandMarkNode(cell.brand), h("span", { text: cell.title })), runWord),
+    lanesLine,
+    h("div", { class: "q-b" }, body),
+  );
+}
+
+/** The whole section 01: the grid of cells, then the legend, the read age and the refresh button. */
+function quotaNodes(quota, lang, ui, actions, refMs) {
+  const parts = [h("div", { class: "q-grid" }, quota.cells.map((cell) => quotaCellNode(cell, lang, refMs, ui.pick === cell.key, actions)))];
+  const age = quota.refreshing === true
+    ? t(lang, "q.refreshing")
+    : quota.readAtMs === null ? t(lang, "q.read.never") : t(lang, "q.read.ago", { ago: formatAgo(lang, Math.max(0, Date.now() - quota.readAtMs)) });
+  parts.push(h(
+    "div",
+    { class: "q-foot" },
+    h("span", { class: "q-key" },
+      windowIconNode("hours5", t(lang, "q.legend.hours5")),
+      h("span", { text: t(lang, "q.legend.hours5") }),
+      windowIconNode("week", t(lang, "q.legend.week")),
+      h("span", { text: t(lang, "q.legend.week") })),
+    h("span", { class: "q-age", text: age }),
+    h("button", {
+      type: "button",
+      class: "q-btn",
+      disabled: quota.refreshing === true,
+      "aria-label": t(lang, "q.refresh"),
+      "data-fk": "q:refresh",
+      on: { click: () => actions.refreshQuota() },
+      text: quota.refreshing === true ? t(lang, "q.refreshing") : t(lang, "q.refresh"),
+    }),
+  ));
+  return parts;
+}
+
+/** A folded section head: the whole line is the toggle (the prototype's fold); the count and, while folded,
+ *  the oldest wait, ride on it. The state is the page's own fold record (ui.folds, batch 291b). */
+function secFoldNode(foldKey, open, no, name, count, hint, actions) {
+  return h(
+    "button",
+    {
+      type: "button",
+      class: "q-fold",
+      "aria-expanded": open ? "true" : "false",
+      "data-fk": `fold:${foldKey}`,
+      on: { click: () => actions.toggleCardFold(foldKey) },
+    },
+    h("h2", { class: "sec" }, h("em", { text: no }), h("b", { text: name }), h("span", { class: "sec-n mono", text: String(count) }), hint, chevron(open)),
+  );
 }
 
 /** The waiting tasks older than 7 days: one fold at the END of the section (they are leftovers, not news). */
-function legacyFold(items, lang, ui, actions) {
+function legacyFold(items, lang, ui, actions, brands) {
   if (items.length === 0) return null;
   const open = ui.legacyOpen?.wait === true;
   return h(
     "div",
     { class: "legacy" },
     h("button", { type: "button", class: "disclosure", "aria-expanded": open ? "true" : "false", "data-fk": "legacy:wait", on: { click: () => actions.toggleLegacy("wait") } }, chevron(open), h("span", { text: t(lang, "at.legacy", { n: items.length }) })),
-    open ? h("div", { class: "rows legacy-rows" }, items.map((item) => waitingRowNode(item, lang, actions))) : null,
+    open ? h("div", { class: "rows legacy-rows" }, items.map((item) => waitingRowNode(item, lang, actions, brands))) : null,
   );
 }
 
 /** How many tasks each of the Now page's task sections draws before its fold (Owner 237b). */
 const SECTION_MAX = 5;
 
-/** The Worker lanes strip: one chip per listed lane, and one plain line when no lane is running (never an empty section). */
-function lanesNodes(lanes, lang) {
-  const parts = [];
-  if (lanes.length > 0) parts.push(h("div", { class: "lanes" }, lanes.map((lane) => laneChipNode(lane, lang))));
-  if (!lanes.some((lane) => lane.running > 0)) parts.push(h("p", { class: "lanes-none", text: t(lang, "lane.none") }));
-  return parts;
-}
+/** Every lane a task touches (its rounds and its reviewers): what a picked subscription filters 02 by. */
+const entryLaneSet = (entry) => new Set([...(entry.members ?? entry.cards ?? []).map((member) => member.lane), ...(entry.cards ?? []).map((member) => member.lane)].filter((lane) => typeof lane === "string" && lane !== ""));
 
 function nowNodes(vm, lang, ui, actions) {
+  const brands = ui.brands !== null && typeof ui.brands === "object" ? ui.brands : {};
   const parts = [pageTitle(lang, "now")];
   if (vm.staleMsg !== null && vm.staleMsg !== undefined) parts.push(h("p", { class: "message", role: "status", text: t(lang, vm.staleMsg) }));
-  let no = 0;
-  const nextNo = () => String(++no).padStart(2, "0");
-  let taskSections = 0;
-  // 01 Worker lanes (batch 240, renamed 240b): the top of the page, compact — the lanes in use, or one line saying nothing runs.
-  parts.push(secNode(nextNo(), t(lang, "ov.lanes"), null));
-  parts.push(...lanesNodes(vm.lanes, lang));
-  // 02 正在干: the unfinished runs (a review's reviewers one card).
-  if (vm.active.entries.length > 0 || vm.starting.count > 0) {
-    parts.push(secNode(nextNo(), t(lang, "wk.running"), vm.active.entries.length + vm.starting.count));
+  // 01 订阅余量 (Quota left): the subscription cells, then the lanes with no quota source behind them.
+  parts.push(secNode("01", t(lang, "now.lanes"), null));
+  parts.push(...quotaNodes(vm.quota, lang, ui, actions, vm.refMs));
+  // 02 正在干: the unfinished runs (a review's reviewers one card); a picked subscription narrows the cards
+  // to its own lanes and turns the count into "shown / whole".
+  const picked = pickedLanesOf(vm.quota, ui.pick);
+  const shownEntries = picked === null ? vm.active.entries : vm.active.entries.filter((entry) => [...entryLaneSet(entry)].some((lane) => picked.has(lane)));
+  const shownStarting = picked === null ? vm.starting.cards : vm.starting.cards.filter((card) => picked.has(card.lane));
+  const runningCount = shownEntries.length + shownStarting.length;
+  const totalCount = vm.active.entries.length + vm.starting.count;
+  parts.push(secNode("02", t(lang, "wk.running"), picked === null ? totalCount : `${runningCount} / ${totalCount}`));
+  if (runningCount > 0) {
     parts.push(h("div", { class: "cards" }, [
-      ...vm.active.entries.map((entry) => runCardNode(entry, lang, ui, actions)),
-      ...vm.starting.cards.map((card, index) => startingCardNode(card, lang, ui, actions, vm.starting.facts?.[index] ?? null)),
+      ...shownEntries.map((entry) => runCardNode(entry, lang, ui, actions)),
+      ...shownStarting.map((card, index) => {
+        const at = vm.starting.cards.indexOf(card);
+        return startingCardNode(card, lang, ui, actions, vm.starting.facts?.[at] ?? null);
+      }),
     ]));
-    taskSections += 1;
+  } else {
+    parts.push(h("p", { class: "lanes-none", text: t(lang, "now.none") }));
   }
-  // 03 等主控处理: the finished rows' compact component, the longest wait first, the oldest on the section line;
-  // the rest behind "N more", the seven-day-old leftovers behind their own fold at the very end.
-  if (vm.wait.total > 0) {
-    parts.push(secNode(nextNo(), t(lang, "now.wait"), vm.wait.total, dialNode("oldest", vm.wait.sinceMs, lang, "side")));
-    const open = ui.moreOpen?.wait === true;
-    const shown = open ? vm.wait.items : vm.wait.items.slice(0, SECTION_MAX);
-    parts.push(h("div", { class: "rows" }, shown.map((item) => waitingRowNode(item, lang, actions))));
-    parts.push(moreNode("wait", vm.wait.items.length - SECTION_MAX, open, lang, actions));
-    parts.push(legacyFold(vm.wait.legacy, lang, ui, actions));
-    taskSections += 1;
+  // 03 等主控处理: folded by default; the oldest wait rides the folded head. Being handled lives inside the
+  // same fold, under its own small head; the count is the WAITING tasks alone.
+  if (vm.wait.total > 0 || vm.handling.total > 0) {
+    const open = ui.folds?.["sec:wait"] === true;
+    parts.push(secFoldNode("sec:wait", open, "03", t(lang, "now.wait"), vm.wait.total, open ? null : dialNode("oldest", vm.wait.sinceMs, lang, "q-hint"), actions));
+    if (open) {
+      const waitOpen = ui.moreOpen?.wait === true;
+      const shown = waitOpen ? vm.wait.items : vm.wait.items.slice(0, SECTION_MAX);
+      parts.push(h("div", { class: "rows" }, shown.map((item) => waitingRowNode(item, lang, actions, brands))));
+      parts.push(moreNode("wait", vm.wait.items.length - SECTION_MAX, waitOpen, lang, actions));
+      parts.push(legacyFold(vm.wait.legacy, lang, ui, actions, brands));
+      if (vm.handling.total > 0) {
+        parts.push(h("p", { class: "q-sub", text: `${t(lang, "wk.handling")} ${vm.handling.total}` }));
+        const handlingOpen = ui.moreOpen?.handling === true;
+        const handlingShown = handlingOpen ? vm.handling.items : vm.handling.items.slice(0, SECTION_MAX);
+        parts.push(h("div", { class: "rows" }, handlingShown.map((item) => handlingRowNode(item, lang, actions, brands))));
+        parts.push(moreNode("handling", vm.handling.items.length - SECTION_MAX, handlingOpen, lang, actions));
+      }
+    }
   }
-  // 03b 主控在处理 (batch 238): the same compact rows, the neutral square, why it counts as handled, the first
-  // five, the rest behind "N more". No wait time and no "longest wait": nobody is waiting.
-  if (vm.handling.total > 0) {
-    parts.push(secNode(nextNo(), t(lang, "now.handling"), vm.handling.total));
-    const open = ui.moreOpen?.handling === true;
-    const shown = open ? vm.handling.items : vm.handling.items.slice(0, SECTION_MAX);
-    parts.push(h("div", { class: "rows" }, shown.map((item) => handlingRowNode(item, lang, actions))));
-    parts.push(moreNode("handling", vm.handling.items.length - SECTION_MAX, open, lang, actions));
-    taskSections += 1;
-  }
-  // 04 刚结束 (batch 240): only what ended within the last two hours (the model's window), the list's own order,
-  // the first five; the rest is History's — one button under the fifth row, never an in-place fold.
+  // 04 刚结束: folded by default, its count on the head; the first five inside, the rest is History's.
   if (vm.recent.entries.length > 0) {
-    parts.push(secNode(nextNo(), t(lang, "wk.finished"), null));
-    parts.push(h("div", { class: "rows" }, vm.recent.entries.slice(0, SECTION_MAX).map((entry) => taskRowNode(entry, lang, actions))));
-    const hidden = vm.recent.entries.length - SECTION_MAX;
-    if (hidden > 0) parts.push(historyMoreNode(hidden, lang, actions));
-    taskSections += 1;
+    const open = ui.folds?.["sec:done"] === true;
+    parts.push(secFoldNode("sec:done", open, "04", t(lang, "wk.finished"), vm.recent.entries.length, null, actions));
+    if (open) {
+      parts.push(h("div", { class: "rows" }, vm.recent.entries.slice(0, SECTION_MAX).map((entry) => taskRowNode(entry, lang, actions, null, brands))));
+      const hidden = vm.recent.entries.length - SECTION_MAX;
+      if (hidden > 0) parts.push(historyMoreNode(hidden, lang, actions));
+    }
   }
-  if (taskSections === 0) parts.push(h("p", { class: "empty", text: t(lang, "wk.empty.none") }));
   return parts;
 }
 

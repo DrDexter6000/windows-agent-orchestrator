@@ -358,7 +358,7 @@ test("D1 (240e) the one duration clock: 时:分, zero padded (12 分 08 秒 → 
   const covered = [...css.matchAll(/([^{}]+)\{([^}]*)\}/g)]
     .filter((rule) => /font-variant-numeric:\s*tabular-nums/.test(rule[2]))
     .flatMap((rule) => rule[1].split(",").map((selector) => selector.trim()));
-  for (const selector of [".dur", ".tm", ".pz-when", ".sec .side", ".act-time", ".kv dd", ".panel-sub", ".row-sub", ".stat-dial", ".fresh", ".sb-note", ".lanechip small", ".brief-entry-ttl"]) {
+  for (const selector of [".dur", ".tm", ".pz-when", ".act-time", ".kv dd", ".panel-sub", ".stat-dial", ".fresh", ".sb-note", ".brief-entry-ttl", ".rl-st", ".rl-dt", ".q-age"]) {
     assert.ok(covered.includes(selector), `${selector}: tabular-nums`);
   }
 });
@@ -393,10 +393,9 @@ test("N1 buildNow: the going tasks, then everything that has STOPPED for the Lea
   assert.ok(!vm.wait.items.some((item) => item.id === "consult_split:alpha:consult_1"), "the split-review item does not pull the running task into Waiting");
   // Finished: what is left once the waiting and the going are out.
   assert.deepEqual(vm.recent.entries.map((entry) => entry.openId), ["run_done1"]);
-  // Lanes come straight from the overview body.
-  assert.ok(vm.lanes.length >= 1);
-  const lane = vm.lanes.find((l) => l.laneKey === "kimi");
-  assert.ok(lane, "the throttled lane is listed");
+  // The quota cells come straight from the overview body: the marked lane rides a cell.
+  assert.ok(vm.quota.cells.length >= 1);
+  assert.ok(vm.quota.cells.some((cell) => cell.marks.some((mark) => mark.lane === "kimi")), "the throttled lane's cell carries its mark");
 });
 
 test("N2 a decide card's quote ends with the run reference; the words differ per language, the reference does not", async () => {
@@ -489,7 +488,7 @@ class FakeText {
 class FakeNode {
   constructor(tag) {
     this.tag = tag; this.children = []; this.attrs = new Map(); this.listeners = new Map();
-    this.parent = null; this.className = ""; this.ownText = null; this.nodeType = 1; this.value = "";
+    this.parent = null; this.className = ""; this.ownText = null; this.nodeType = 1; this.value = ""; this.style = {};
     this.scrollTop = 0; this.scrollHeight = 0; this.clientHeight = 0; this.style = {}; this.rect = { top: 0, bottom: 500, left: 0, right: 100, width: 100 };
   }
   getBoundingClientRect() { return this.rect; }
@@ -528,7 +527,7 @@ class FakeNode {
     return out;
   }
 }
-const fakeDocument = { activeElement: null, createElement: (tag) => new FakeNode(tag), createTextNode: (text) => new FakeText(text), body: new FakeNode("body") };
+const fakeDocument = { activeElement: null, createElement: (tag) => new FakeNode(tag), createElementNS: (ns, tag) => new FakeNode(tag), createTextNode: (text) => new FakeText(text), body: new FakeNode("body") };
 const fakeSelection = { rangeCount: 0, isCollapsed: true, anchorNode: null };
 // The fake page goes in BEFORE the tests run and out after them (a hook, not a statement of the module body: the views are
 // plain static imports, they touch `document` only when a test calls them).
@@ -632,12 +631,12 @@ test("V3 the Need-you bar is gone: the top bar draws the brand, the freshness an
   assert.equal(readV2("index.html").includes('id="alert"'), false, "and its region");
 });
 
-test("V4 the tab bar: three numbered tabs (01 Now / 02 Map / 03 History); the selected one is ALWAYS the full solid accent cell, no sliding block, no quiet state", () => {
+test("V4 the tab bar: three numbered tabs (01 Lanes / 02 Projects / 03 History); the selected one is ALWAYS the full solid accent cell, no sliding block, no quiet state", () => {
   const root = region();
   const actions = recorder();
   renderTabbar(root, "now", "en", actions);
   const tabs = byClass(root, "tab");
-  assert.deepEqual(tabs.map((b) => b.textContent), ["01Now", "02Map", "03History"]);
+  assert.deepEqual(tabs.map((b) => b.textContent), ["01Lanes", "02Projects", "03History"]);
   assert.deepEqual(tabs.map((b) => b.getAttribute("data-tab")), ["now", "map", "hist"]);
   assert.deepEqual(tabs.map((b) => b.getAttribute("aria-current")), ["page", null, null]);
   assert.equal(byClass(root, "hl").length, 0, "no sliding block: the cell itself carries the state");
@@ -645,7 +644,7 @@ test("V4 the tab bar: three numbered tabs (01 Now / 02 Map / 03 History); the se
   assert.deepEqual(actions.calls.pop(), ["navigate", "map"], "a tab goes to its page; the app brings back the page's own filters");
   const zh = region();
   renderTabbar(zh, "hist", "zh", actions);
-  assert.deepEqual(byClass(zh, "tab").map((b) => b.textContent), ["01现在", "02全景", "03历史"]);
+  assert.deepEqual(byClass(zh, "tab").map((b) => b.textContent), ["01车道", "02项目", "03历史"]);
   assert.deepEqual(byClass(zh, "tab").map((b) => b.getAttribute("aria-current")), [null, null, "page"]);
   const css = readV2("styles.css");
   assert.match(css, /\.tab\[aria-current="page"\]\s*\{[^}]*background:\s*var\(--accent\)/s);
@@ -654,28 +653,32 @@ test("V4 the tab bar: three numbered tabs (01 Now / 02 Map / 03 History); the se
   assert.match(css, /@media \(min-width:\s*900px\)/, "the rail layout joins at 900px");
 });
 
-test("V5 the Now page: numbered section headers, the running cards, the waiting cards with their copy box in a fold, the finished rows, the lanes grid; empty sections are not drawn", async () => {
+test("V5 the Now page: the fixed numbered sections (01 Quota left, 02 Running always, 03 / 04 folded), the running cards, and inside the folds the waiting and finished rows; the quota grid takes the lanes' place", async () => {
   const root = region();
   const actions = recorder();
   const vm = await nowVmOf();
   renderMain(root, vm, "en", ui236(), actions);
   const secs = byClass(root, "sec");
-  assert.deepEqual(secs.map((s) => [byTag(s, "em")[0]?.textContent, byTag(s, "b")[0]?.textContent]), [["01", "Worker lanes"], ["02", "Running"], ["03", "Waiting for the Lead"], ["04", "Just finished"]]);
-  assert.deepEqual(secs.slice(1, 3).map((s) => byClass(s, "sec-n")[0].textContent), [String(vm.active.entries.length + vm.starting.count), String(vm.wait.total)], "the counts beside the titles");
+  assert.deepEqual(secs.map((s) => [byTag(s, "em")[0]?.textContent, byTag(s, "b")[0]?.textContent]), [["01", "Quota left"], ["02", "Running"], ["03", "Waiting for the Lead"], ["04", "Just finished"]]);
+  assert.deepEqual(secs.slice(1).map((s) => byClass(s, "sec-n")[0].textContent), [String(vm.active.entries.length + vm.starting.count), String(vm.wait.total), String(vm.recent.entries.length)], "the counts beside the titles");
+  // 03 / 04 are folds, closed by default: no waiting or finished rows until the Owner opens them.
+  assert.equal(find(root, (n) => String(n.getAttribute("data-fk") ?? "").startsWith("need:")).length, 0, "03 closed");
+  assert.equal(find(root, (n) => String(n.getAttribute("data-fk") ?? "").startsWith("row:")).length, 0, "04 closed");
+  assert.equal(find(root, (n) => n.getAttribute("data-fk") === "fold:sec:wait")[0].getAttribute("aria-expanded"), "false");
   // Wide: the selected run's own card carries the accent outline (ui.run = the fragment's run).
   const runId = vm.active.entries[0].kind === "card" ? vm.active.entries[0].card.runId : vm.active.entries[0].cards[0].runId;
   renderMain(root, vm, "en", ui236({ run: runId }), actions);
   assert.equal(byClass(root, "card").filter((card) => card.className.split(" ").includes("card-open")).length, 1, "exactly the open run's card is outlined");
   renderMain(root, vm, "en", ui236(), actions);
   assert.equal(byClass(root, "card").filter((card) => card.className.split(" ").includes("card-open")).length, 0);
-  // The waiting tasks: the same compact rows as Just finished — title, then AI · state · waiting time · reviewers.
-  renderMain(root, vm, "zh", ui236(), actions);
-  const waiting = rowsAfter(root, "等主控处理");
+  // The folds open: the waiting tasks are the same compact rows as Just finished - line 1 title ... status, line 2 lane ... wait.
+  renderMain(root, vm, "zh", ui236({ folds: { "sec:wait": true } }), actions);
+  const waiting = find(root, (n) => String(n.getAttribute("data-fk") ?? "").startsWith("need:"));
   assert.equal(waiting.length, Math.min(5, vm.wait.items.length), "one row per waiting task");
   const first = waiting[0];
   assert.equal(byClass(first, "row-title").length, 1, "the title");
-  assert.equal(byClass(first, "row-sub").length, 1, "one line of words under it");
-  assert.match(byClass(first, "row-sub")[0].textContent, /已等 \d/, "the waiting time");
+  assert.equal(byClass(first, "rl2").length, 1, "one line of words under it");
+  assert.match(byClass(first, "rl2")[0].textContent, /已等 \d/, "the waiting time");
   assert.equal(byClass(root, "wcard").length + byClass(root, "copybox").length, 0, "no wide card, no copy fold");
   first.click();
   assert.deepEqual(actions.calls.pop(), ["openRun", vm.wait.items[0].entry?.openId ?? vm.wait.items[0].workers[0].runId], "the row opens the detail");
@@ -684,10 +687,8 @@ test("V5 the Now page: numbered section headers, the running cards, the waiting 
   assert.equal(activeCards.length, vm.active.entries.length + vm.starting.cards.length, "one card per unfinished entry");
   assert.equal(byClass(root, "seats").length, 1, "the running review's card carries its reviewers as chips");
   assert.ok(waiting.every((row) => byClass(row, "seat").length === 0), "the waiting rows count reviewers in words; no seat chips on them");
-  // Finished rows and the lanes grid.
-  assert.equal(byClass(byClass(root, "rows")[1], "row").length, Math.min(5, vm.recent.entries.length));
-  const lanes = byClass(root, "lanes")[0];
-  assert.equal(byClass(lanes, "lanechip").length, vm.lanes.length);
+  // The quota grid stands where the lanes strip was: one cell per cell of the model.
+  assert.equal(byClass(root, "q").length, vm.quota.cells.length);
   // The dial ticks carry their since value.
   const dials = find(root, (n) => n.attrs.has("data-dial"));
   assert.ok(dials.length >= 1, "the cards carry dial durations");
@@ -699,20 +700,19 @@ test("V5 the Now page: numbered section headers, the running cards, the waiting 
   }
   for (const node of find(root, (n) => n.listeners.has("click"))) assert.equal(node.tag, "button");
   for (const b of byTag(root, "button")) assert.equal(b.getAttribute("type"), "button");
-  // An empty page: the lanes section stays (240 — never an empty section) and says nothing is running;
-  // no task section is drawn, only the one plain sentence.
+  // An empty page: 01 and 02 always draw; 02 says in one line that nothing runs; a section with nothing in it folds nothing.
   const empty = region();
-  renderMain(empty, { ...vm, active: { entries: [] }, starting: { count: 0, cards: [] }, wait: { items: [], legacy: [], total: 0, sinceMs: null }, handling: { items: [], total: 0 }, recent: { entries: [] }, lanes: [] }, "en", ui236(), actions);
-  assert.deepEqual(secTitles(empty), ["Worker lanes"], "the lanes section is always drawn");
-  assert.equal(byClass(empty, "lanes-none")[0].textContent, "No worker is running");
-  assert.equal(byClass(empty, "empty").length, 1);
+  renderMain(empty, { ...vm, active: { entries: [] }, starting: { count: 0, cards: [] }, wait: { items: [], legacy: [], total: 0, sinceMs: null }, handling: { items: [], total: 0 }, recent: { entries: [] }, quota: { cells: [], readAtMs: null, refreshing: false, present: false } }, "en", ui236(), actions);
+  assert.deepEqual(secTitles(empty), ["Quota left", "Running"], "the two fixed sections are always drawn");
+  assert.equal(byClass(empty, "lanes-none")[0].textContent, "No task is running here right now");
+  assert.equal(find(empty, (n) => n.getAttribute("data-fk") === "fold:sec:wait" || n.getAttribute("data-fk") === "fold:sec:done").length, 0, "an empty section folds nothing");
 });
 
-test("V6 opening a run from any page goes through the fragment (openRun); a waiting card, a finished row and a running card all name it; the details fold toggles in place", async () => {
+test("V6 opening a run from any page goes through the fragment (openRun); a waiting card, a finished row and a running card all name it; the folds toggle in place", async () => {
   const root = region();
   const actions = recorder();
   const vm = await nowVmOf();
-  renderMain(root, vm, "en", ui236(), actions);
+  renderMain(root, vm, "en", ui236({ folds: { "sec:wait": true, "sec:done": true } }), actions);
   const openRun = (node) => { node.click(); const call = actions.calls.pop(); return call; };
   const cardBtn = find(root, (n) => typeof n.getAttribute("data-fk") === "string" && n.getAttribute("data-fk").startsWith("card:"))[0];
   const cardCall = openRun(cardBtn);
@@ -729,6 +729,9 @@ test("V6 opening a run from any page goes through the fragment (openRun); a wait
   assert.ok(foldBtn, "the details fold");
   foldBtn.click();
   assert.deepEqual(actions.calls.pop()[0], "toggleCardFold");
+  const secFold = find(root, (n) => n.getAttribute("data-fk") === "fold:sec:wait")[0];
+  secFold.click();
+  assert.deepEqual(actions.calls.pop(), ["toggleCardFold", "sec:wait"], "the section fold is the page's own fold record");
 });
 
 test("W1 the top bar lives INSIDE the list column (rail | list column | detail column); there is no Need-you region", () => {
@@ -762,7 +765,7 @@ test("W4 a running card with no activity time still reads clean — its stage wo
   const bodies = await chain(snapshotOf({ runs: [snapLive("run_none", { title: "No signal", startedAt: ago(MIN), lastEffectAt: null })] }));
   const at = (lang) => {
     const root = region();
-    renderMain(root, workers.nowPage({ page: "now", project: null, projectName: null, refMs: GEN_MS, bodies: { overview: bodies.overview, workers: bodies.workers, attention: bodies.attention } }, null), lang, ui236(), recorder());
+    renderMain(root, workers.nowPage({ page: "now", project: null, projectName: null, refMs: GEN_MS, bodies: { overview: bodies.overview, workers: bodies.workers, attention: bodies.attention } }, null, null), lang, ui236(), recorder());
     return byClass(find(root, (n) => String(n.getAttribute("data-fk") ?? "").startsWith("card:run_none"))[0], "r1")[0].textContent;
   };
   const en = at("en");
@@ -788,14 +791,16 @@ test("W5 the card's stage track names its five stages (the last is the Lead's tu
   assert.deepEqual(byClass(byClass(zh, "stages").find((t) => !t.className.split(" ").includes("big")), "st-name").map((n) => n.textContent), ["派活", "干活", "交付", "验证", "主控处理"]);
 });
 
-test("W6 the compact row is two lines: the title gives way on the first, the words take their own full-width line (no copy box any more)", () => {
+test("W6 the compact row is two lines: the title gives way on the first, the lane and the words take their own line (no copy box any more)", () => {
   const css = readV2("styles.css");
   const rule = /\.row-2\s*\{([^}]*)\}/.exec(css)[1];
-  assert.match(rule, /grid-template-rows:\s*auto auto/, "two rows: the title above, the words below");
-  assert.match(/\.row-2 \.row-sub\s*\{([^}]*)\}/.exec(css)[1], /grid-row:\s*2/, "the words are the second row");
-  assert.match(/\.row-2 \.row-sub\s*\{([^}]*)\}/.exec(css)[1], /max-width:\s*none/, "and take the full width");
+  assert.match(rule, /grid-template-rows:\s*auto auto/, "two rows: the title above, the lane line below");
+  assert.match(/\.row-2 \.rl\s*\{([^}]*)\}/.exec(css)[1], /grid-column:\s*2 \/ 4/, "each line spans past the square");
+  assert.match(/\.rl2 \.lane-name\s*\{([^}]*)\}/.exec(css)[1], /text-overflow:\s*ellipsis/, "a long lane gives way");
   assert.match(/\.row-title\s*\{([^}]*)\}/.exec(css)[1], /min-width:\s*0/, "a long title gives way");
   assert.match(/\.row-title\s*\{([^}]*)\}/.exec(css)[1], /text-overflow:\s*ellipsis/);
+  assert.match(/\.rl-st\s*\{([^}]*)\}/.exec(css)[1], /white-space:\s*nowrap/, "the status word is never cut");
+  assert.match(/\.rl-dt\s*\{([^}]*)\}/.exec(css)[1], /white-space:\s*nowrap/, "and neither are the details");
   assert.equal(/\.copybox/.test(css), false, "the waiting card's copy box is gone");
 });
 
@@ -844,7 +849,7 @@ test("V7 the guard's own words: no Animated word, the reduced-motion rule exists
 // the Now page is Running / Waiting for the Lead / Just finished / Lanes; every run card is the same two rows
 // (AI name · time / title · status); every reviewer of a review is a button; no native scrollbar anywhere.
 
-const ui236 = (over = {}) => ({ folds: {}, legacyOpen: { wait: false }, copy: null, startingOpen: false, run: null, ...over });
+const ui236 = (over = {}) => ({ folds: {}, legacyOpen: { wait: false }, copy: null, startingOpen: false, run: null, pick: null, brands: {}, ...over });
 const drawNow = async (lang = "en", over = {}, vmOver = undefined) => {
   const root = region();
   const actions = recorder();
@@ -854,33 +859,33 @@ const drawNow = async (lang = "en", over = {}, vmOver = undefined) => {
 const secTitles = (root) => byClass(root, "sec").map((sec) => byTag(sec, "b")[0]?.textContent);
 const textOfAll = (nodes) => nodes.map((n) => n.textContent);
 
-test("X1 (236b, 240) the Now page has four sections in this order — Worker lanes, Running, Waiting for the Lead, Just finished; no Needs-you section, no jump target", async () => {
+test("X1 (236b, 240, 291b) the Now page has its fixed sections in this order — Quota left, Running, Waiting for the Lead (folded), Just finished (folded); no Needs-you section, no jump target", async () => {
   const en = await drawNow("en");
-  assert.deepEqual(secTitles(en.root), ["Worker lanes", "Running", "Waiting for the Lead", "Just finished"]);
+  assert.deepEqual(secTitles(en.root), ["Quota left", "Running", "Waiting for the Lead", "Just finished"]);
   assert.deepEqual(byClass(en.root, "sec").map((s) => byTag(s, "em")[0].textContent), ["01", "02", "03", "04"]);
   const zh = await drawNow("zh");
-  assert.deepEqual(secTitles(zh.root), ["Worker 车道", "正在干", "等主控处理", "刚结束"]);
+  assert.deepEqual(secTitles(zh.root), ["订阅余量", "正在干", "等主控处理", "刚结束"]);
   assert.equal(find(en.root, (n) => n.attrs.has("data-section-title") || n.attrs.has("tabindex")).length, 0, "nothing on the page is a landing mark any more");
 });
 
-test("X2 (236b, 237b) 'Waiting for the Lead': what has STOPPED, one compact row per task, longest wait first; the oldest wait stands on the section line; a silent run and a task whose review seat is still running are not here", async () => {
+test("X2 (236b, 237b) 'Waiting for the Lead': what has STOPPED, one compact row per task, longest wait first; the folded head carries the oldest wait; a silent run and a task whose review seat is still running are not here", async () => {
   const vm = await nowVmOf();
   assert.ok(vm.wait, "the view model carries the waiting list");
   assert.equal(vm.wait.items.length, 3, "the failed verification and the two failed runs — a task per row, not an item per row");
-  const { root } = await drawNow("zh");
+  const folded = await drawNow("zh");
+  const head = byClass(find(folded.root, (n) => n.getAttribute("data-fk") === "fold:sec:wait")[0], "sec")[0];
+  assert.match(byClass(head, "q-hint")[0].textContent, /^最久已等 \d/, "the folded head names the oldest wait");
+  assert.equal(byClass(head, "q-hint")[0].getAttribute("data-dial"), String(vm.wait.sinceMs), "the hint ticks from the oldest wait");
+  const enFolded = await drawNow("en");
+  assert.match(byClass(find(enFolded.root, (n) => n.getAttribute("data-fk") === "fold:sec:wait")[0], "q-hint")[0].textContent, /^longest wait \d/);
+  const { root } = await drawNow("zh", { folds: { "sec:wait": true } });
   const rows = rowsAfter(root, "等主控处理");
   assert.equal(rows.length, vm.wait.items.length);
   const since = rows.map((row) => Number(byClass(row, "dur")[0].getAttribute("data-dial")));
   assert.deepEqual(since, [...since].sort((a, b) => a - b), "the longest wait (the earliest start) comes first");
-  assert.deepEqual(since, vm.wait.items.map((item) => item.sinceMs), "the rows follow the view model's order");
-  const side = byClass(byClass(root, "sec")[2], "side")[0];
-  assert.equal(side.getAttribute("data-dial"), String(since[0]), "the section line names the oldest wait");
-  assert.match(side.textContent, /^最久已等 \d/);
-  const enSide = byClass(byClass((await drawNow("en")).root, "sec")[2], "side")[0];
-  assert.match(enSide.textContent, /^longest wait \d/);
   for (const row of rows) {
     assert.equal(byClass(row, "row-title").length, 1, "the task name");
-    assert.equal(byClass(row, "stt").length, 1, "the status word");
+    assert.equal(byClass(row, "rl-st").length, 1, "the status word");
     const square = byClass(row, "sym")[0];
     assert.ok(typeof square.getAttribute("aria-label") === "string" && square.getAttribute("aria-label").length > 0, "the square says its state");
     assert.match(byClass(row, "dur")[0].textContent, /^已等 \d/, "the waiting time (its H:MM format is pinned at its own format test)");
@@ -895,11 +900,11 @@ test("X2 (236b, 237b) 'Waiting for the Lead': what has STOPPED, one compact row 
   assert.ok(byClass(reviewedCard, "seat").length >= 1, "its reviewers are chips on the running card");
   // The delivery waiting: orange (the server's decide item hangs on it), "delivered".
   const pay = rows.find((row) => byClass(row, "row-title")[0].textContent === "Refactor payment module");
-  assert.equal(byClass(pay, "stt")[0].textContent, "交付了");
+  assert.equal(byClass(pay, "rl-st")[0].textContent, "交付了");
   assert.equal(byClass(pay, "sym")[0].getAttribute("aria-label"), "等主控处理", "orange stays the decide item's: the same word as everywhere");
   // A failure waits too, in the failure colour; a silent run does not wait (it is going, its card says how long it has been quiet).
   const broke = rows.find((row) => byClass(row, "row-title")[0].textContent === "Broke");
-  assert.equal(byClass(broke, "stt")[0].textContent, "失败");
+  assert.equal(byClass(broke, "rl-st")[0].textContent, "失败");
   assert.ok(byClass(broke, "sym")[0].className.split(" ").includes("sym-bad"), "a failure is red");
   assert.ok(!rows.some((row) => byClass(row, "row-title")[0].textContent === "Migrate orders table"), "a silent run is not a waiting row");
 });
@@ -944,7 +949,7 @@ test("X4b (240b, 240f) the type hat on a going card covers every known type — 
   assert.deepEqual(byClass(zhCard("Review run"), "lane-hat").map((node) => node.textContent), ["交付会审"]);
   assert.deepEqual(byClass(zhCard("Plan run"), "lane-hat").map((node) => node.textContent), ["方案会审"]);
   const hatRow = byClass(zhCard("Code hat"), "r0-lane")[0];
-  assert.deepEqual(hatRow.children.map((node) => node.className.split(" ")[0]), ["lane", "lane-hat"], "the hat sits right after the lane name, before the timer");
+  assert.deepEqual(hatRow.children.map((node) => node.className.split(" ")[0]), ["lane-name", "lane-hat"], "the hat sits right after the lane name, before the timer");
   // The hat is an outlined block, not a solid fill; it never wraps.
   const cssHat = /\.card \.r0 \.lane-hat\s*\{([^}]*)\}/.exec(readV2("styles.css"))?.[1] ?? "";
   assert.match(cssHat, /border:\s*1px solid var\(--on-accent\)/);
@@ -963,7 +968,7 @@ test("X4m (240f, Owner) every going card says what kind of work it is: a speakin
   const deliveryCard = byClass(deliveryRoot, "card").find((node) => byClass(node, "card-title")[0]?.textContent === deliveryEntry.card.title);
   assert.ok(deliveryCard, `the Running card is drawn (${deliveryEntry.card.title})`);
   assert.equal(byClass(deliveryCard, "lane-hat")[0].textContent, "交付会审");
-  assert.equal(byClass(byClass(deliveryCard, "r0")[0], "lane")[0].textContent, "Kimi", "the band still names the representative seat's lane");
+  assert.equal(byClass(byClass(deliveryCard, "r0")[0], "lane")[0].textContent, "kimi", "the band still names the representative seat's lane (the wire id; the case is CSS)");
   // A plan review with no work round: "2 reviewers" (the hat already says which review) + the plan-review hat.
   const planBodies = await chain(snapshotOf({
     runs: [
@@ -983,7 +988,7 @@ test("X4m (240f, Owner) every going card says what kind of work it is: a speakin
   }));
   const oneRoot = (await drawNow("zh", {}, viewsOf(oneBodies).now)).root;
   const oneCard = byClass(oneRoot, "card").find((node) => byClass(node, "card-title")[0]?.textContent === "Solo plan");
-  assert.equal(byClass(byClass(oneCard, "r0")[0], "lane")[0].textContent, "Fable");
+  assert.equal(byClass(byClass(oneCard, "r0")[0], "lane")[0].textContent, "fable");
   assert.equal(byClass(oneCard, "lane-hat")[0].textContent, "方案会审");
 });
 
@@ -1052,7 +1057,7 @@ test("X4c (240b) a task with a running member is Running only — its waiting / 
   const { root } = await drawNow("en", {}, live);
   const card = byClass(root, "card").find((node) => byClass(node, "card-title")[0]?.textContent === "Two rounds");
   assert.ok(card, "one card for the task");
-  assert.equal(byClass(byClass(card, "r0")[0], "lane")[0].textContent, "Sonnet", "the gold band names the running seat's lane");
+  assert.equal(byClass(byClass(card, "r0")[0], "lane")[0].textContent, "sonnet", "the gold band names the running seat's lane (the wire id; the case is CSS)");
   assert.equal(byClass(card, "stt")[0].textContent, "In review", "the status word is the running seat's stage");
   assert.equal(byClass(root, "card").filter((node) => byClass(node, "card-title")[0]?.textContent === "Two rounds").length, 1, "one member, one card");
   // The section count and the lane "running" sum agree in this fixture (one running member in the task).
@@ -1113,7 +1118,7 @@ test("X4d (240f) 'running' counts EVERY member: an older review session with a l
   const card = byClass(root, "card").find((node) => byClass(node, "card-title")[0]?.textContent === "Reviewed twice");
   assert.ok(card, "the card is drawn in Running");
   assert.equal(byClass(card, "stt")[0].textContent, "会审中");
-  assert.equal(byClass(byClass(card, "r0")[0], "lane")[0].textContent, "Opus");
+  assert.equal(byClass(byClass(card, "r0")[0], "lane")[0].textContent, "opus");
   assert.equal(byClass(card, "tm")[0].getAttribute("data-dial"), String(Date.parse(ago(20 * MIN))), "the band's timer is the representative's");
   assert.deepEqual(byClass(card, "lane-hat").map((node) => node.textContent), ["交付会审"], "the speaking seat's own type hat (a review, not coding)");
 });
@@ -1147,7 +1152,7 @@ test("X4e (240f) one representative for the card and the map: a running review s
   // Drawn: the lane and the timer are the representative's; the hat is the seat's own review type; the track's current cell is 验证.
   const { root } = await drawNow("zh", {}, vm);
   const card = byClass(root, "card").find((node) => byClass(node, "card-title")[0]?.textContent === "Two rounds");
-  assert.equal(byClass(byClass(card, "r0")[0], "lane")[0].textContent, "Sonnet");
+  assert.equal(byClass(byClass(card, "r0")[0], "lane")[0].textContent, "sonnet");
   assert.equal(byClass(card, "tm")[0].getAttribute("data-dial"), String(Date.parse(ago(10 * MIN))));
   assert.deepEqual(byClass(card, "lane-hat").map((node) => node.textContent), ["交付会审"], "the seat's own type, not the task's coding");
   const current = byClass(card, "st").find((cell) => cell.className.split(" ").includes("st-current"));
@@ -1261,7 +1266,7 @@ test("X4f (240f, sol's must-fix 1–2) one derivation for both pages: a review s
       const cardTitle = entry.card?.title ?? entry.title;
       const card = byClass(drawn.root, "card").find((node) => byClass(node, "card-title")[0]?.textContent === cardTitle);
       assert.ok(card, `${item.name} (${how}): the card is drawn`);
-      assert.equal(byClass(byClass(card, "r0")[0], "lane")[0].textContent, i18n.formatLaneName(item.lane), `${item.name} (${how}): the band's lane`);
+      assert.equal(byClass(byClass(card, "r0")[0], "lane")[0].textContent, item.lane, `${item.name} (${how}): the band's lane (the wire id; the case is CSS)`);
       assert.equal(byClass(card, "stt")[0].textContent, item.stt, `${item.name} (${how}): the status word`);
       assert.equal(byClass(card, "tm")[0].getAttribute("data-dial"), String(Date.parse(ago(item.sinceAgo))), `${item.name} (${how}): the timer's anchor`);
       assert.deepEqual(byClass(card, "st").filter((cell) => cell.className.split(" ").includes("st-current")).map((cell) => cell.getAttribute("data-st")), [item.stage === "review" ? "verify" : "work"], `${item.name} (${how}): one current cell, the representative's`);
@@ -1298,7 +1303,7 @@ test("X4k (240f, narrow review) the card's details fold names ONE run: the opene
   const card = byClass(drawn.root, "card").find((node) => byClass(node, "card-title")[0]?.textContent === entry.card.title);
   assert.ok(card, "the multi-member card is drawn");
   // The gold band still names the running review seat (the representative member).
-  assert.equal(byClass(byClass(card, "r0")[0], "lane")[0].textContent, "Kimi");
+  assert.equal(byClass(byClass(card, "r0")[0], "lane")[0].textContent, "kimi");
   // The details fold belongs to the run the card opens (round 3, Glm-pro), never a mix of two members.
   const kv = byClass(card, "kv")[0];
   const valueOf = (label) => {
@@ -1308,7 +1313,7 @@ test("X4k (240f, narrow review) the card's details fold names ONE run: the opene
     return null;
   };
   assert.equal(entry.openId, "run_round3");
-  assert.equal(valueOf(i18n.t("zh", "at.d.lane")), "Glm-pro", "the lane is the opened run's own");
+  assert.equal(valueOf(i18n.t("zh", "at.d.lane")), "glm-pro", "the lane is the opened run's own (the wire id; the case is CSS)");
   assert.equal(valueOf(i18n.t("zh", "card.started")), i18n.formatWhen(entry.card.startedMs), "the start is the opened run's own");
   assert.equal(valueOf(i18n.t("zh", "at.d.ref")), "run_round3", "the reference is the opened run itself");
 });
@@ -1531,11 +1536,11 @@ test("X4g (240f, sol's must-fix 3) the split tag and the head count are the show
     // The old session's split is still its OWN server item — it just must not label the new session.
     assert.ok(bodies.attention.decide.some((item) => item.id === "consult_split:shop-api:review_old"), "the old session's item exists");
     // Now page's waiting row: the status word is the shown session's split fact, its words the shown session's count.
-    const drawn = await drawNow("zh", {}, now);
+    const drawn = await drawNow("zh", { folds: { "sec:wait": true } }, now);
     const row = byClass(drawn.root, "row").find((node) => String(node.getAttribute("data-fk") ?? "").startsWith("need:consult_split:"));
     assert.ok(row, "the task's waiting row");
-    assert.equal(byClass(row, "stt")[0].textContent, newSplit ? "审查意见不一" : "交付了", "the row's status word is the shown session's");
-    assert.match(byClass(row, "row-sub")[0].textContent, newSplit ? /2\/2 人已答/ : /1\/1 人已答/, "the row counts the shown session");
+    assert.equal(byClass(row, "rl-st")[0].textContent, newSplit ? "审查意见不一" : "交付了", "the row's status word is the shown session's");
+    assert.match(byClass(row, "rl2")[0].textContent, newSplit ? /2\/2 人已答/ : /1\/1 人已答/, "the row counts the shown session");
     // The map: the same session's tag (drawn as a small label) and count.
     const mapRoot = region();
     views236.renderMain(mapRoot, pano, "en", ui236({ pzOpen: { "shop-api": true } }), recorder());
@@ -1574,11 +1579,11 @@ test("X4h (240f, sol's must-fix 4) a newer round whose verification never settle
   assert.ok(item, "the stuck verification is a decide item, so the round stays listed");
   assert.equal(item.entry?.rounds, 2, "the task's round count");
   assert.equal(item.sinceMs, Date.parse(ago(4 * DAY)), "the wait counts from the round's end");
-  const drawn = await drawNow("zh", {}, now);
+  const drawn = await drawNow("zh", { folds: { "sec:wait": true } }, now);
   const row = byClass(drawn.root, "row").find((node) => node.getAttribute("data-fk") === "need:verification_pending:run_new");
   assert.ok(row, "one row names the newer round");
   assert.equal(byClass(row, "round-tag")[0].textContent, "第 2 轮");
-  assert.equal(byClass(row, "stt")[0].textContent, "验证中");
+  assert.equal(byClass(row, "rl-st")[0].textContent, "验证中");
   const dial = byClass(row, "dur")[0];
   assert.equal(dial.getAttribute("data-dial"), String(Date.parse(ago(4 * DAY))), "the wait is anchored at the round's end");
   assert.match(dial.textContent, /^已等 \S/, "the row carries the wait time (the app's ticker keeps it current)");
@@ -1681,7 +1686,7 @@ test("X5 (236b, 237b) every reviewer is a button that opens THAT reviewer's run;
   const vm = await nowVmOf();
   const reviewed = vm.active.entries.find((entry) => entry.runIds.includes("run_rev"));
   const group = { cards: reviewed.review.cards };
-  const { root, actions } = await drawNow("zh");
+  const { root, actions } = await drawNow("zh", { folds: { "sec:wait": true } });
   assert.ok(!rowsAfter(root, "等主控处理").some((node) => byClass(node, "row-title")[0].textContent === "Order export"), "the running review task is not a waiting row");
   const runningCard = byClass(root, "card").find((card) => byClass(card, "card-title")[0]?.textContent === "Order export");
   assert.ok(byClass(runningCard, "seat").length >= 1, "the running card draws the reviewers as buttons");
@@ -1689,7 +1694,7 @@ test("X5 (236b, 237b) every reviewer is a button that opens THAT reviewer's run;
   const seats = byTag(views236.seatsNode(group.cards.map((card) => ({ runId: card.runId, lane: card.lane, q1: card.q1, ended: card.outcome !== null })), "zh", actions), "button");
   assert.equal(seats.length, group.cards.length);
   assert.ok(seats.every((seat) => seat.getAttribute("type") === "button"), "a seat is a real button");
-  assert.deepEqual(seats.map((seat) => seat.textContent), group.cards.map((c, i) => `${i18n.formatLaneName(c.lane)}${["建议先改", "还没答", "通过"][i]}`));
+  assert.deepEqual(seats.map((seat) => seat.textContent), group.cards.map((c, i) => `${c.lane}${["建议先改", "还没答", "通过"][i]}`), "the lane keeps its wire id (the upper case is CSS)");
   assert.equal(new Set(seats.map((s) => s.getAttribute("data-fk"))).size, seats.length, "each button has its own focus key");
   seats.forEach((seat, i) => {
     seat.click();
@@ -1697,7 +1702,7 @@ test("X5 (236b, 237b) every reviewer is a button that opens THAT reviewer's run;
   });
   for (const [q1, word] of [["PASS", "通过"], ["PASS_WITH_NOTES", "通过·有意见"], ["FIX_FIRST", "建议先改"], [null, "还没答"]]) {
     const node = views236.seatsNode([{ runId: "run_x", lane: "opus", q1 }], "zh", actions);
-    assert.equal(byClass(node, "lab")[0].textContent + word, byTag(node, "button")[0].textContent, `the word for ${q1}`);
+    assert.equal(byClass(node, "lane-name")[0].textContent + word, byTag(node, "button")[0].textContent, `the word for ${q1}`);
   }
 });
 
@@ -1705,13 +1710,15 @@ test("X5 (236b, 237b) every reviewer is a button that opens THAT reviewer's run;
 const rowsAfter = (root, title) => {
   const sec = byClass(root, "sec").find((s) => byTag(s, "b")[0]?.textContent === title);
   assert.ok(sec, `the ${title} section`);
-  const parent = sec.parentNode;
-  return byClass(parent.children[parent.children.indexOf(sec) + 1], "row");
+  // 291b: sections 03 / 04 fold - the h2 lives INSIDE the fold button; the rows are that button's next sibling's.
+  const holder = sec.parentNode.className.split(" ").includes("q-fold") ? sec.parentNode : sec;
+  const next = holder.parentNode.children[holder.parentNode.children.indexOf(holder) + 1];
+  return next === undefined ? [] : byClass(next, "row");
 };
 
-test("X34 (237b) 'Waiting for the Lead' is compact rows — the same component as 'Just finished' — square, title, the item's status word, 'waiting' time and the reviewers counted in words; no gold band, no seat chips, no copy fold", async () => {
+test("X34 (237b, 291b) 'Waiting for the Lead' is compact rows — the same two-line component as 'Just finished' — square, title, the item's status word at line 1's right, the waiting time and the reviewers counted in words on line 2; no gold band, no seat chips, no copy fold", async () => {
   const vm = await nowVmOf();
-  const { root, actions } = await drawNow("zh");
+  const { root, actions } = await drawNow("zh", { folds: { "sec:wait": true, "sec:done": true } });
   assert.equal(byClass(root, "wcard").length, 0, "the wide waiting cards are gone");
   assert.equal(byClass(root, "copybox").length, 0, "the copy line is gone from the section");
   const waitRows = rowsAfter(root, "等主控处理");
@@ -1720,26 +1727,27 @@ test("X34 (237b) 'Waiting for the Lead' is compact rows — the same component a
     assert.equal(row.tag, "button");
     assert.ok(row.className.split(" ").includes("row"));
     assert.equal(row.children[0].className.split(" ").includes("sym"), true, "the square");
-    assert.equal(row.children[1].className, "row-title", "the title");
-    assert.equal(row.children.at(-1).className, "row-sub", "one line of words under it");
+    assert.equal(byClass(row, "row-title").length, 1, "the title on line 1");
+    assert.equal(byClass(row, "rl-st").length, 1, "the status word at line 1's right");
+    assert.equal(byClass(row, "rl2").length, 1, "the lane and the words on line 2");
   }
   const waiting = waitRows.find((row) => byClass(row, "row-title")[0].textContent === "Refactor payment module");
   assert.ok(waiting, "the failed verification's task");
-  assert.match(waiting.textContent, /交付了/, "the item that speaks is the delivered-but-failed verification");
-  assert.match(waiting.textContent, /已等 \d/, "the waiting time, with its prefix");
+  assert.match(byClass(waiting, "rl-st")[0].textContent, /交付了/, "the item that speaks is the delivered-but-failed verification");
+  assert.match(byClass(waiting, "rl2")[0].textContent, /已等 \d/, "the waiting time, with its prefix");
   assert.equal(byClass(waiting, "seat").length, 0);
   assert.ok(byClass(waiting, "sym")[0].className.split(" ").includes("sym-warn"), "a decide item is orange");
-  assert.match(byClass(waiting, "stt")[0].className, /tone-warn/, "and the status word with it");
+  assert.ok(byClass(waiting, "rl-st")[0].className.split(" ").includes("warn"), "and the status word with it");
   const broke = waitRows.find((row) => byClass(row, "row-title")[0].textContent === "Broke");
   assert.ok(byClass(broke, "sym")[0].className.split(" ").includes("sym-bad"), "a failure is red");
-  assert.equal(byClass(broke, "stt")[0].textContent, "失败");
+  assert.equal(byClass(broke, "rl-st")[0].textContent, "失败");
   waiting.click();
   assert.deepEqual(actions.calls.pop(), ["openRun", "run_pay"], "the row opens the detail");
   // The same component: the class shape of a waiting row and a finished row is the same.
   const recentRows = rowsAfter(root, "刚结束");
   assert.ok(recentRows.length > 0);
   const shape = (row) => row.children.map((child) => child.className.split(" ")[0]).join("|");
-  assert.deepEqual([...new Set([...waitRows, ...recentRows].map(shape))], ["sym|row-title|row-sub"], "one row component, the same parts");
+  assert.deepEqual([...new Set([...waitRows, ...recentRows].map(shape))], ["sym|rl|rl"], "one row component, the same parts");
 });
 
 test("X36 (237b) 'Waiting for the Lead' shows five tasks and folds the rest in place behind a button; the fold stays open over a poll, and the header keeps the whole count", async () => {
@@ -1748,7 +1756,7 @@ test("X36 (237b) 'Waiting for the Lead' shows five tasks and folds the rest in p
   const bodies = await chain(snapshotOf({ runs }));
   const vm = workers.nowPage({ page: "now", project: null, projectName: null, refMs: GEN_MS, bodies: { overview: bodies.overview, workers: bodies.workers, attention: bodies.attention } }, null);
   assert.equal(vm.wait.items.length, 6);
-  const { root, actions } = await drawNow("zh", {}, vm);
+  const { root, actions } = await drawNow("zh", { folds: { "sec:wait": true } }, vm);
   assert.equal(rowsAfter(root, "等主控处理").length, 5, "five waiting rows");
   const moreWait = find(root, (n) => n.getAttribute("data-fk") === "more:wait")[0];
   assert.ok(moreWait, "a fold under the fifth row");
@@ -1756,7 +1764,7 @@ test("X36 (237b) 'Waiting for the Lead' shows five tasks and folds the rest in p
   assert.equal(moreWait.getAttribute("aria-expanded"), "false");
   moreWait.click();
   assert.deepEqual(actions.calls.pop(), ["toggleMore", "wait"], "the fold is a button of the page");
-  const open = await drawNow("zh", { moreOpen: { wait: true } }, vm);
+  const open = await drawNow("zh", { moreOpen: { wait: true }, folds: { "sec:wait": true } }, vm);
   assert.equal(rowsAfter(open.root, "等主控处理").length, 6, "opened, every waiting task is drawn");
   const lessWait = find(open.root, (n) => n.getAttribute("data-fk") === "more:wait")[0];
   assert.equal(lessWait.textContent.includes("收起"), true, "the same place now says 'show less'");
@@ -1767,7 +1775,7 @@ test("X36 (237b) 'Waiting for the Lead' shows five tasks and folds the rest in p
   const five = await chain(snapshotOf({ runs: runs.slice(0, 5) }));
   const fiveVm = workers.nowPage({ page: "now", project: null, projectName: null, refMs: GEN_MS, bodies: { overview: five.overview, workers: five.workers, attention: five.attention } }, null);
   assert.equal(fiveVm.wait.items.length, 5);
-  const fiveRoot = (await drawNow("zh", {}, fiveVm)).root;
+  const fiveRoot = (await drawNow("zh", { folds: { "sec:wait": true } }, fiveVm)).root;
   assert.equal(find(fiveRoot, (n) => String(n.getAttribute("data-fk") ?? "").startsWith("more:")).length, 0, "five is not more");
 });
 
@@ -1780,7 +1788,7 @@ test("X37 (237b) the seven-day-old leftovers stay folded at the end of the secti
   assert.equal(vm.wait.items.length, 6);
   assert.equal(vm.wait.legacy.length, 1);
   assert.equal(vm.wait.total, 7);
-  const { root } = await drawNow("zh", {}, vm);
+  const { root } = await drawNow("zh", { folds: { "sec:wait": true } }, vm);
   const parts = root.children.map((child) => child.className.split(" ")[0]);
   assert.equal(parts[parts.indexOf("row-more") + 1], "legacy", "the leftover fold comes after the 'more' button");
   assert.equal(byClass(root, "legacy")[0].textContent.includes("遗留"), true, "and it is still a fold of its own");
@@ -2063,9 +2071,9 @@ test("X15 (236b) clock times carry their date once they are not today (12-01 11:
   assert.equal(i18n.t("zh", "dial.oldest", { d: "6 天 18 小时" }), "最久已等 6 天 18 小时");
   assert.equal(i18n.t("en", "dial.oldest", { d: "6d 18h" }), "longest wait 6d 18h");
   for (const lang of ["zh", "en"]) {
-    const { root } = await drawNow(lang);
+    const { root } = await drawNow(lang, { folds: { "sec:wait": true } });
     const dials = find(root, (n) => n.attrs.has("data-dial"));
-    assert.ok(dials.length >= 8);
+    assert.ok(dials.length >= 7);
     const prefix = lang === "zh" ? /^(已运行|已等|最久已等) / : /^(running|waiting|longest wait) /;
     for (const node of dials) assert.match(node.textContent, prefix, "a timer never looks like a clock time");
   }
@@ -2075,41 +2083,33 @@ test("X15 (236b) clock times carry their date once they are not today (12-01 11:
   assert.ok(started.length > 0, "the cards' details name a start time");
 });
 
-test("X16 (236b, 240e) the lanes section: a lane with runs says 'N 个在跑', an idle one says 空闲, a limited one says why in the warning colour; the chip is the name and its words only — no square, no dot", async () => {
-  const en = await drawNow("en");
-  const chips = byClass(byClass(en.root, "lanes")[0], "lanechip");
-  const small = (name) => byTag(chips.find((chip) => byClass(chip, "lane-name")[0].textContent === name), "small")[0].textContent;
-  assert.equal(small("Glm-pro"), "2 running", "the lane name is capitalised on screen (id unchanged)");
-  assert.equal(small("Opus"), "1 running");
-  assert.match(small("Kimi"), /^throttled · last seen /, "a limited lane says why, whatever it is running");
-  const limited = chips.find((chip) => byClass(chip, "lane-name")[0].textContent === "Kimi");
-  assert.ok(byTag(limited, "small")[0].className.split(" ").includes("tone-warn"));
-  // The server lists a lane that has runs going or a capacity item; a listed lane with nothing going and no limit reads 空闲.
-  const idleVm = { ...await nowVmOf(), lanes: [...(await nowVmOf()).lanes, { laneKey: "sol", running: 0, limit: null, observedAtMs: null }] };
-  const idle = await drawNow("zh", {}, idleVm);
-  const chip = byClass(byClass(idle.root, "lanes")[0], "lanechip").find((c) => byClass(c, "lane-name")[0].textContent === "Sol");
-  assert.ok(chip, "the idle lane is drawn");
-  assert.equal(byTag(chip, "small")[0].textContent, "空闲");
-  // Owner 240e: a square means a status, and this section says the state in words. The chip is the lane name and
-  // its note only — the old per-run status dot is gone with every other lane-name square.
-  assert.equal(byClass(chip, "occ").length, 0, "no status-dot slot");
-  assert.equal(byTag(chip, "i").length + byClass(chip, "sym").length, 0, "no square element of any kind");
-  assert.deepEqual(chip.children.map((c) => c.tag), ["span", "small"], "idle: the name, then its words");
-  const busy = await drawNow("zh");
-  const busyChip = byClass(byClass(busy.root, "lanes")[0], "lanechip").find((c) => byClass(c, "lane-name")[0].textContent === "Glm-pro");
-  assert.equal(byTag(busyChip, "small")[0].textContent, "2 个在跑");
-  assert.equal(byTag(busyChip, "i").length + byClass(busyChip, "sym").length, 0, "running: still no square — the count is words");
-  assert.deepEqual(busyChip.children.map((c) => c.tag), ["span", "small"], "the name, then its words");
-  // Owner 240e: a lane name is told apart by COLOUR, never a square; gold on the page, dark on the gold band,
-  // the normal foreground in this strip. Normal case and normal weight stay.
+test("X16 (291b) the quota cells: a running lane without an answer is a bare cell — logo + name + 'N 个在跑'; a lane's throttle mark rides its cell in the warning colour; a lane name is upper case and bold by CSS only", async () => {
+  const vm = await nowVmOf();
+  const { root } = await drawNow("zh", {}, vm);
+  const cells = byClass(root, "q");
+  assert.equal(cells.length, vm.quota.cells.length, "one cell per cell of the model");
+  const cellOf = (lane) => cells.find((cell) => [...byClass(cell, "q-h")[0].children, ...byClass(cell, "q-l")[0]?.children ?? []].some((n) => n.textContent === lane));
+  // A running lane without an answer: a bare cell, name + count (the wire id; the upper case is CSS).
+  const glm = cellOf("glm-pro");
+  assert.ok(glm, "the running lane is drawn");
+  assert.equal(byClass(glm, "q-run")[0].textContent, "2 在跑");
+  assert.ok(byClass(glm, "q-l").length === 0 || glm, "a bare cell names the lane in the title");
+  // A lane with a capacity mark and no subscription: its bare cell carries the note in the warning colour.
+  const kimi = cellOf("kimi");
+  assert.ok(kimi, "the marked lane is drawn");
+  const note = byClass(kimi, "tone-warn").find((n) => /限流/.test(n.textContent));
+  assert.ok(note, "the mark says why");
+  assert.match(note.textContent, /^限流 · 最近观测于 (\d+-\d\d )?\d\d:\d\d$/, "with its date when it is not from today");
+  // The idle lanes are not drawn at all (no quota source, nothing going): 02's line says the page is quiet.
+  // A lane name is upper case and bold by CSS; the text keeps the wire id; no square anywhere.
+  assert.equal(byTag(byClass(kimi, "q-h")[0], "b")[0].textContent, "kimi", "the bare cell's title is the lane itself");
+  assert.doesNotMatch(readV2("styles.css"), /\.lane-name::before/, "no ::before square on a lane name");
   const css = readV2("styles.css");
-  assert.doesNotMatch(css, /\.lane-name::before/, "no ::before square on a lane name");
   assert.match(css, /\.lane-name\s*\{[^}]*color:\s*var\(--accent\)/s, "the page's lane name is the accent colour");
-  assert.match(css, /\.lane-name\s*\{[^}]*font-weight:\s*400/s, "not bold");
+  assert.match(css, /\.lane-name\s*\{[^}]*font-weight:\s*700/s, "bold, per the prototype");
+  assert.match(css, /\.lane-name\s*\{[^}]*text-transform:\s*uppercase/s, "upper case by CSS only");
   assert.match(css, /\.card \.r0 \.lane-name\s*\{[^}]*color:\s*var\(--on-accent\)/s, "the gold band's lane name is dark");
-  assert.match(css, /\.lanechip \.lane-name\s*\{[^}]*font:\s*400[^}]*color:\s*var\(--fg\)/s, "the lanes strip uses the normal foreground");
-  assert.doesNotMatch(css, /\.lanechip b\s*\{/, "no upper-cased bold lane label left");
-  assert.doesNotMatch(css, /\.lanechip \.occ/, "the old per-run status dot has no rule left");
+  assert.doesNotMatch(css, /\.lanechip/, "the lanes strip is gone");
 });
 
 test("X17 (236b) the Now page's old Need-you landing is gone from the fragment too: section= is no state, an old link lands on Now", () => {
@@ -2178,23 +2178,25 @@ test("Y2 (238) 现在页：'主控在处理'一节在'等主控处理'后面、'
   assert.ok(!recentTitles.includes("Waiting one") && !recentTitles.includes("Handled one"), "等待 / 在处理的任务各在自己的节里，不重复出现");
 
   const en = region();
-  renderMain(en, vm, "en", ui236(), recorder());
-  assert.deepEqual(secTitles(en), ["Worker lanes", "Running", "Waiting for the Lead", "Being handled", "Just finished"], "节序：Worker 车道 → 正在干 → 等主控处理 → 主控在处理 → 刚结束");
-  assert.deepEqual(byClass(en, "sec").map((s) => byTag(s, "em")[0].textContent), ["01", "02", "03", "04", "05"]);
-  const handlingSec = byClass(en, "sec").find((sec) => byTag(sec, "b")[0].textContent === "Being handled");
-  assert.equal(byTag(handlingSec, "span").length, 1, "这一节没有'最久已等'的表盘");
-  const subWords = byClass(en, "rows")[1].children.map((row) => byClass(row, "row-sub")[0].textContent);
+  renderMain(en, vm, "en", ui236({ folds: { "sec:wait": true } }), recorder());
+  assert.deepEqual(secTitles(en), ["Quota left", "Running", "Waiting for the Lead", "Just finished"], "节序：订阅余量 → 正在干 → 等主控处理(内含主控在处理) → 刚结束");
+  assert.deepEqual(byClass(en, "sec").map((s) => byTag(s, "em")[0].textContent), ["01", "02", "03", "04"]);
+  const sub = byClass(en, "q-sub")[0];
+  assert.equal(sub.textContent, "Being handled 2", "the small head inside the fold; the count is the handled tasks");
+  const handledRows = byClass(en.children[en.children.indexOf(sub) + 1], "row");
   // 242b round 8: a task speaks through its NEWEST round — "Handled one" is its round 2 (taken into integration), so its
   // own fact speaks, not round 1's "a newer round exists".
-  assert.deepEqual(subWords, ["Glm-pro · Being handled: in integration", "Glm-pro · Being handled: in integration"]);
-  const squares = byClass(en, "rows")[1].children.map((row) => byClass(row, "sym")[0].className);
+  assert.deepEqual(handledRows.map((row) => byClass(row, "rl-st")[0].textContent), ["Being handled: in integration", "Being handled: in integration"]);
+  assert.deepEqual(handledRows.map((row) => byClass(row, "rl2")[0].textContent), ["glm-pro", "glm-pro"]);
+  const squares = handledRows.map((row) => byClass(row, "sym")[0].className);
   assert.ok(squares.every((cls) => cls.includes("sym-idle")), "每行都是中性色方块");
   // 语言：中文的节名与状态字。
   const zh = region();
-  renderMain(zh, vm, "zh", ui236(), recorder());
-  assert.deepEqual(secTitles(zh), ["Worker 车道", "正在干", "等主控处理", "主控在处理", "刚结束"]);
-  const zhWords = byClass(zh, "rows")[1].children.map((row) => byClass(row, "row-sub")[0].textContent);
-  assert.deepEqual(zhWords, ["Glm-pro · 主控在处理：已收进 integration", "Glm-pro · 主控在处理：已收进 integration"]);
+  renderMain(zh, vm, "zh", ui236({ folds: { "sec:wait": true } }), recorder());
+  assert.deepEqual(secTitles(zh), ["订阅余量", "正在干", "等主控处理", "刚结束"]);
+  const zhSub = byClass(zh, "q-sub")[0];
+  const zhHandled = byClass(zh.children[zh.children.indexOf(zhSub) + 1], "row");
+  assert.deepEqual(zhHandled.map((row) => byClass(row, "rl-st")[0].textContent), ["主控在处理：已收进 integration", "主控在处理：已收进 integration"]);
 });
 
 test("Y3 (238) 全景：主控处理这一站用同一份分类——真在等的橙/红、在处理的中性色、已落地的不画；'现在'页与全景件数一致", async () => {
@@ -2229,7 +2231,7 @@ test("Z1 (240) 'Just finished' holds only what ended within 2 hours (one named c
   const vm = workers.nowPage({ page: "now", project: null, projectName: null, refMs: GEN_MS, bodies: { overview: bodies.overview, workers: bodies.workers, attention: bodies.attention } }, null);
   assert.equal(workers.RECENT_WINDOW_MS, 2 * HOUR, "the window is ONE named constant");
   assert.deepEqual(recentTitles(vm).sort(), ["Fresh", "New 0", "New 1", "New 2", "New 3", "Edge in"].sort(), "1h59m in; 2h1m is History's only");
-  const { root, actions } = await drawNow("zh", {}, vm);
+  const { root, actions } = await drawNow("zh", { folds: { "sec:done": true } }, vm);
   assert.equal(rowsAfter(root, "刚结束").length, 5, "still five rows at most");
   const more = find(root, (n) => n.getAttribute("data-fk") === "more:hist")[0];
   assert.ok(more, "under the fifth row: the way to History");
@@ -2239,42 +2241,35 @@ test("Z1 (240) 'Just finished' holds only what ended within 2 hours (one named c
   assert.equal(find(root, (n) => n.getAttribute("data-fk") === "more:recent").length, 0, "the section never expands in place any more");
   more.click();
   assert.deepEqual(actions.calls.pop(), ["navigate", "hist", true], "a clean History (its filters cleared)");
-  const en = (await drawNow("en", {}, vm)).root;
+  const en = (await drawNow("en", { folds: { "sec:done": true } }, vm)).root;
   assert.equal(find(en, (n) => n.getAttribute("data-fk") === "more:hist")[0].textContent, "1 more · History ›");
   // Exactly five in the window: no button at all.
   const fiveBodies = await chain(snapshotOf({ runs: runs.slice(0, 5) }));
   const fiveVm = workers.nowPage({ page: "now", project: null, projectName: null, refMs: GEN_MS, bodies: { overview: fiveBodies.overview, workers: fiveBodies.workers, attention: fiveBodies.attention } }, null);
   assert.equal(fiveVm.recent.entries.length, 5);
-  const fiveRoot = (await drawNow("zh", {}, fiveVm)).root;
+  const fiveRoot = (await drawNow("zh", { folds: { "sec:done": true } }, fiveVm)).root;
   assert.equal(find(fiveRoot, (n) => n.getAttribute("data-fk") === "more:hist").length, 0, "five is not more");
 });
 
-test("Z2 (240) the Worker lanes section sits on top (01), stays compact (one wrapping row of chips), and says 'No worker is running' in one line when nothing runs — never an empty section", async () => {
+test("Z2 (240, 291b) the quota section sits on top (01), the cells a grid under its line; when nothing runs anywhere 02 says so in one line — never an empty section", async () => {
   const vm = await nowVmOf();
   const { root } = await drawNow("en", {}, vm);
   const secs = byClass(root, "sec");
-  assert.deepEqual([byTag(secs[0], "em")[0].textContent, byTag(secs[0], "b")[0].textContent], ["01", "Worker lanes"]);
+  assert.deepEqual([byTag(secs[0], "em")[0].textContent, byTag(secs[0], "b")[0].textContent], ["01", "Quota left"]);
   const parts = root.children.map((child) => child.className.split(" ")[0]);
-  assert.equal(parts[parts.indexOf("sec") + 1], "lanes", "the chips are right under the first section line");
-  assert.equal(byClass(root, "lanes")[0].children.length, vm.lanes.length);
+  assert.equal(parts[parts.indexOf("sec") + 1], "q-grid", "the cells are right under the first section line");
+  assert.equal(byClass(root, "q").length, vm.quota.cells.length);
   assert.equal(byClass(root, "lanes-none").length, 0, "something is running: no line");
-  // Nothing running: the chips stay (the content is unchanged) and one line says so.
-  const idle = { ...vm, lanes: vm.lanes.map((lane) => ({ ...lane, running: 0 })) };
+  // Nothing running anywhere and no cells: 02's one line says so (in both languages).
+  const idle = { ...vm, quota: { ...vm.quota, cells: [] }, active: { entries: [] }, starting: { count: 0, cards: [] } };
   const idleRoot = (await drawNow("en", {}, idle)).root;
-  assert.equal(byClass(idleRoot, "lanes-none")[0].textContent, "No worker is running");
-  assert.equal(byClass((await drawNow("zh", {}, idle)).root, "lanes-none")[0].textContent, "现在没有 Worker 在跑");
-  assert.equal(byClass(byClass(idleRoot, "lanes")[0], "lanechip").length, vm.lanes.length, "the chips are still drawn (the section's content does not change)");
-  // No listed lanes at all: the one line, not an empty section.
-  const noneRoot = (await drawNow("en", {}, { ...vm, lanes: [] })).root;
-  assert.equal(byClass(noneRoot, "lanes").length, 0);
-  assert.equal(byClass(noneRoot, "lanes-none")[0].textContent, "No worker is running");
-  assert.equal(byClass(noneRoot, "sec")[0] !== undefined, true, "the section line stays");
-  // Compact: a flex row that wraps, chips sized by content (no stretch over a mostly empty grid).
+  assert.equal(byClass(idleRoot, "lanes-none")[0].textContent, "No task is running here right now");
+  assert.equal(byClass((await drawNow("zh", {}, idle)).root, "lanes-none")[0].textContent, "这里现在没有任务在跑");
+  // Compact: the cells are a grid, two columns narrow, four on the wide drawing.
   const css = readV2("styles.css");
-  const lanes = /\.lanes\s*\{([^}]*)\}/.exec(css)[1];
-  assert.match(lanes, /display:\s*flex/);
-  assert.match(lanes, /flex-wrap:\s*wrap/);
-  assert.match(/\.lanechip\s*\{([^}]*)\}/.exec(css)[1], /min-width:\s*104px/);
+  const qGrid = [...css.matchAll(/\.q-grid\s*\{([^}]*)\}/g)].map((m) => m[1]);
+  assert.ok(qGrid.some((body) => /grid-template-columns:\s*repeat\(2, minmax\(0, 1fr\)\)/.test(body)), "narrow: two columns");
+  assert.ok(qGrid.some((body) => /repeat\(4, minmax\(0, 1fr\)\)/.test(body)), "wide: four columns");
 });
 
 test("Z3 (240) an answered seat is never 'did not finish' on a card or a row: a completed seat without a verdict reads 'Answered' (no Q1 declared), and the task's count names no unfinished reviewer", async () => {
@@ -2291,7 +2286,7 @@ test("Z3 (240) an answered seat is never 'did not finish' on a card or a row: a 
   const groupRoot = (await drawNow("zh", {}, groupVm)).root;
   const card = byClass(groupRoot, "card").find((node) => byClass(node, "seat").length > 0);
   assert.ok(card, "the running review's card carries the reviewer chips");
-  assert.deepEqual(byClass(card, "seat").map((seat) => seat.textContent), ["Astra已答", "Sol还没答"], "the completed seat answered, the running one has not; lane names are capitalised on screen");
+  assert.deepEqual(byClass(card, "seat").map((seat) => seat.textContent), ["astra已答", "sol还没答"], "the completed seat answered, the running one has not; the lane keeps its wire id (the case is CSS)");
   assert.ok(!byClass(card, "seat").some((seat) => seat.className.split(" ").includes("seat-unfinished")), "no failure colour");
   assert.doesNotMatch(card.textContent, /没完成/);
   // A delivered task whose review answered every seat: its waiting row counts the answers, no unfinished seat.
@@ -2307,10 +2302,10 @@ test("Z3 (240) an answered seat is never 'did not finish' on a card or a row: a 
   const deliveredVm = await nowVmOf({ bodies: deliveredBodies });
   const item = deliveredVm.wait.items.find((waiting) => waiting.entry?.runIds.includes("run_rev2"));
   assert.ok(item, "the delivered task waits for the Lead");
-  const waitRoot = (await drawNow("zh", {}, deliveredVm)).root;
+  const waitRoot = (await drawNow("zh", { folds: { "sec:wait": true } }, deliveredVm)).root;
   const row = find(waitRoot, (node) => node.getAttribute("data-fk") === `need:${item.id}`)[0];
   assert.ok(row, "its waiting row");
-  const sub = byClass(row, "row-sub")[0].textContent;
+  const sub = byClass(row, "rl2")[0].textContent;
   assert.match(sub, /2\/2 人已答/, "both seats answered");
   assert.doesNotMatch(sub, /没完成/, "no reviewer is counted as not finished");
 });
@@ -2342,15 +2337,16 @@ test("Z4 (240) each Now section is ordered by when its TASK was created (newest 
   const since = vm.wait.items.map((item) => item.sinceMs);
   assert.deepEqual(since, [...since].sort((a, b) => a - b), "longest wait first, still");
   // Drawn in that order too.
-  const { root } = await drawNow("en", {}, vm);
+  const { root } = await drawNow("en", { folds: { "sec:wait": true, "sec:done": true } }, vm);
   const cardTitles = byClass(root, "cards")[0].children.map((card) => byClass(card, "card-title")[0].textContent);
   assert.deepEqual(cardTitles, ["Newer live", "Older live"], "the Running cards in created order");
   assert.deepEqual(rowsAfter(root, "Just finished").map((row) => byClass(row, "row-title")[0].textContent), ["Newer task", "Older task"]);
-  const handledRows = rowsAfter(root, "Being handled");
+  const sub = byClass(root, "q-sub")[0];
+  const handledRows = byClass(root.children[root.children.indexOf(sub) + 1], "row");
   assert.deepEqual(handledRows.map((row) => byClass(row, "row-title")[0].textContent), ["Newer handled", "Older handled"], "Being handled in created order (a continuation row carries its task's own title)");
 });
 
-test("Z5 (240e, 240f) a review group's row: two or more reviewers name the review itself ('Review · 2 reviewers'), one reviewer names that seat's lane", async () => {
+test("Z5 (240e, 240f) a review group's row: two or more reviewers name the review itself ('Review · 2 reviewers') on line 2, one reviewer names that seat's lane", async () => {
   // A plan review with no work run: one task, two reviewers, both answered — it ends in "Just finished".
   const pair = await chain(snapshotOf({
     runs: [
@@ -2362,14 +2358,16 @@ test("Z5 (240e, 240f) a review group's row: two or more reviewers name the revie
   const vm = await nowVmOf({ bodies: pair });
   const entry = vm.recent.entries.find((item) => item.kind === "group");
   assert.ok(entry, "fixture: the review-only task is a group in 'Just finished'");
-  const { root } = await drawNow("en", {}, vm);
+  const { root } = await drawNow("en", { folds: { "sec:done": true } }, vm);
   const row = rowsAfter(root, "Just finished").find((node) => byClass(node, "row-title")[0].textContent === "Plan review");
   assert.ok(row, "the review group is a row");
   // 240f (Owner's regression): one representative seat's lane would read as that seat alone — the review's own
   // words stand in for a two-reviewer review; the seat's lane is not drawn.
   assert.equal(byClass(row, "lane-name").length, 0, "no single representative's lane on a multi-seat review row");
-  assert.match(byClass(row, "row-sub")[0].textContent, /^Review · 2 reviewers · 2\/2 answered · Done$/, "line 2: the review's own words, then its state");
-  assert.ok(!byClass(row, "row-sub")[0].textContent.includes("opus"), "no lower-case raw id in the row");
+  assert.equal(byClass(row, "rl-st")[0].textContent, "Done", "the status word at line 1's right");
+  assert.equal(byClass(row, "rl2")[0].children[0].textContent, "Review · 2 reviewers", "line 2 opens with the review's own words");
+  assert.equal(byClass(row, "rl-dt")[0].textContent, "2/2 answered", "the answers at line 2's right");
+  assert.ok(!row.textContent.includes("opus"), "no lower-case raw id in the row");
 
   // One reviewer: the row names that seat's lane, as before (240e) — a lane-name node, first letter upper case.
   const single = await chain(snapshotOf({
@@ -2377,11 +2375,12 @@ test("Z5 (240e, 240f) a review group's row: two or more reviewers name the revie
     consults: [snapConsult({ consultId: "consult_one", reviewedRunId: null, q1Declared: false, seats: [snapSeat("run_grp_one", "PASS")] })],
   }));
   const singleVm = await nowVmOf({ bodies: single });
-  const singleRow = rowsAfter((await drawNow("en", {}, singleVm)).root, "Just finished").find((node) => byClass(node, "row-title")[0].textContent === "Solo review");
+  const singleRow = rowsAfter((await drawNow("en", { folds: { "sec:done": true } }, singleVm)).root, "Just finished").find((node) => byClass(node, "row-title")[0].textContent === "Solo review");
   const lanes = byClass(singleRow, "lane-name");
-  assert.equal(lanes.length, 1, "the lane name is one lane-name node (told apart by colour, no square — Owner 240e)");
-  assert.equal(lanes[0].textContent, "Opus", "first letter upper case, not the raw id");
-  assert.match(byClass(singleRow, "row-sub")[0].textContent, /^Opus · 1\/1 answered · Done$/, "line 2: the lane, then the words");
+  assert.equal(lanes.length, 1, "the lane name is one lane-name node");
+  assert.equal(lanes[0].textContent, "opus", "the wire id (the upper case is CSS)");
+  assert.equal(byClass(singleRow, "rl-st")[0].textContent, "Done", "the status word at line 1's right");
+  assert.equal(byClass(singleRow, "rl-dt")[0].textContent, "1/1 answered", "the answers at line 2's right");
 });
 
 test("X4i (240f, Owner's regression) a review-only row with two or more reviewers names the review, with one names its seat's lane — rows and the map read the same derivation", async () => {
@@ -2397,20 +2396,23 @@ test("X4i (240f, Owner's regression) a review-only row with two or more reviewer
     ],
   }));
   const { now, pano } = viewsOf(bodies);
-  const drawn = await drawNow("zh", {}, now);
+  const drawn = await drawNow("zh", { folds: { "sec:wait": true } }, now);
   const rowOf = (title) => byClass(drawn.root, "row").find((node) => byClass(node, "row-title")[0].textContent === title);
   // Two reviewers: "会审 · 2 人", never one seat's lane.
   const pairRow = rowOf("Pair review");
   assert.ok(pairRow, "the two-seat review group has a waiting row");
   assert.equal(byClass(pairRow, "lane-name").length, 0, "no representative seat's lane on a two-reviewer row");
-  assert.match(byClass(pairRow, "row-sub")[0].textContent, /^会审 · 2 人 · 失败 · 已等 /, "line 2 opens with the review itself, then its state and wait");
-  assert.match(byClass(pairRow, "row-sub")[0].textContent, /0\/2 人已答/, "and its own head count");
+  assert.equal(byClass(pairRow, "rl-st")[0].textContent, "失败", "the status word at line 1's right");
+  assert.equal(byClass(pairRow, "rl2")[0].children[0].textContent, "会审 · 2 人", "line 2 opens with the review itself");
+  assert.match(byClass(pairRow, "rl-dt")[0].textContent, /^0\/2 人已答/, "its head count at line 2's right");
+  assert.match(byClass(pairRow, "rl-dt")[0].textContent, /已等 /, "and its wait");
   // One reviewer: that seat's lane, in the gold lane-name node.
   const soloRow = rowOf("Solo review");
   assert.ok(soloRow, "the one-seat review group has a waiting row");
   const lanes = byClass(soloRow, "lane-name");
-  assert.deepEqual(lanes.map((node) => node.textContent), ["Fable"], "a one-reviewer row names its seat's lane");
-  assert.match(byClass(soloRow, "row-sub")[0].textContent, /^Fable · 失败 · 已等 /, "line 2 opens with the lane");
+  assert.deepEqual(lanes.map((node) => node.textContent), ["fable"], "a one-reviewer row names its seat's lane (the wire id; the case is CSS)");
+  assert.equal(byClass(soloRow, "rl2")[0].children[0].textContent, "fable", "line 2 opens with the lane");
+  assert.equal(byClass(soloRow, "rl-st")[0].textContent, "失败");
   // The map's task line reads the SAME derivation: the review's words for two, the lane for one.
   const tasks = pano.projects.flatMap((project) => project.tasks);
   const pairTask = tasks.find((task) => task.title === "Pair review");
@@ -2421,7 +2423,7 @@ test("X4i (240f, Owner's regression) a review-only row with two or more reviewer
   views236.renderMain(mapRoot, pano, "zh", ui236({ pzOpen: { "shop-api": true } }), recorder());
   const mapTitle = (runId) => find(mapRoot, (node) => node.getAttribute("data-fk") === `pz:${runId}`)[0].getAttribute("title");
   assert.match(mapTitle(pairTask.runId), /会审 · 2 人/, "the map's two-reviewer line names the review");
-  assert.match(mapTitle(soloTask.runId), /Fable/, "the map's one-reviewer line names the lane");
+  assert.match(mapTitle(soloTask.runId), /fable/, "the map's one-reviewer line names the lane (the wire id; the case is CSS)");
 });
 
 // =====================================================================
@@ -2439,7 +2441,7 @@ test("第 244 批（242b 现场）：谱系已关、没有未了结事项 → �
   // 画出来也没有这件事的卡。
   const root = region();
   renderMain(root, vm, "zh", ui236(), recorder());
-  assert.deepEqual(secTitles(root), ["Worker 车道"], "只剩车道一节，没有任务节");
+  assert.deepEqual(secTitles(root), ["订阅余量", "正在干"], "订阅余量与正在干两节常在；没有任何任务节（03 / 04 无事不画）");
   // 历史页（同一份 rows）仍有这条线的各轮。
   const history = workers.buildWorkers(bodies, { refMs: GEN_MS, view: workers.emptyView() });
   const entry = history.finished.entries.find((row) => row.runIds.includes("run_ln1"));

@@ -39,7 +39,7 @@ const read = (...parts) => readFileSync(join(SRC, ...parts), "utf8");
 const readV2 = (name) => read("v2", name);
 
 const V2_JS = [
-  "activity.js", "activityview.js", "app.js", "api.js", "artifacts.js", "detail.js", "i18n.js", "markdown.js", "model.js", "sidebarview.js", "store.js", "views.js", "workers.js", "workersview.js",
+  "activity.js", "activityview.js", "app.js", "api.js", "artifacts.js", "brands.js", "detail.js", "i18n.js", "markdown.js", "model.js", "sidebarview.js", "store.js", "views.js", "workers.js", "workersview.js",
 ];
 const V2_FILES = ["index.html", "styles.css", ...V2_JS];
 const JS_TYPE = "text/javascript; charset=utf-8";
@@ -118,7 +118,7 @@ test("S3 the static table is a closed set: source routes, loaded names and the v
   const table = server.slice(server.indexOf("const STATIC_ASSETS"), server.indexOf("// Preload the fixed assets"));
   const routes = [...table.matchAll(/route: "([^"]+)"/g)].map((m) => m[1]).sort();
   assert.deepEqual(routes, [
-    "/v2", "/v2/", "/v2/activity.js", "/v2/activityview.js", "/v2/api.js", "/v2/app.js", "/v2/artifacts.js", "/v2/detail.js", "/v2/i18n.js", "/v2/markdown.js", "/v2/model.js", "/v2/sidebarview.js",
+    "/v2", "/v2/", "/v2/activity.js", "/v2/activityview.js", "/v2/api.js", "/v2/app.js", "/v2/artifacts.js", "/v2/brands.js", "/v2/detail.js", "/v2/i18n.js", "/v2/markdown.js", "/v2/model.js", "/v2/sidebarview.js",
     "/v2/store.js", "/v2/styles.css", "/v2/views.js", "/v2/workers.js", "/v2/workersview.js",
   ].sort(), "exactly the v2 routes; /v2/index.html is not a route and no legacy asset is served");
   // The loader is asked for exactly these file names (once each, however many routes share one).
@@ -339,7 +339,7 @@ test("P1 string table: EN and 中 have exactly the same keys, non-empty values, 
 });
 
 test("P2 data never goes through the table: no placeholder for run numbers, hashes, event codes, titles or refs", () => {
-  const allowed = new Set(["n", "d", "m", "h", "ago", "counts", "time", "lane", "name", "in", "total", "state", "kind"]);
+  const allowed = new Set(["n", "d", "m", "h", "ago", "counts", "time", "lane", "name", "in", "total", "state", "kind", "t"]);
   for (const lang of i18n.LANGS) {
     for (const [key, value] of Object.entries(i18n.STRINGS[lang])) {
       for (const name of placeholdersOf(value)) assert.ok(allowed.has(name), `${lang}.${key} uses {${name}}`);
@@ -363,10 +363,10 @@ test("P3 A6: the interface says Starting / 启动中, never queued", () => {
 });
 
 test("P4 t(): language fallback, key fallback, placeholders; tn(): one / other", () => {
-  assert.equal(i18n.t("en", "nav.now"), "Now");
-  assert.equal(i18n.t("zh", "nav.now"), "现在");
-  assert.equal(i18n.t("fr", "nav.now"), "Now", "unknown language -> English");
-  assert.equal(i18n.t(undefined, "nav.now"), "Now");
+  assert.equal(i18n.t("en", "nav.now"), "Lanes");
+  assert.equal(i18n.t("zh", "nav.now"), "车道");
+  assert.equal(i18n.t("fr", "nav.now"), "Lanes", "unknown language -> English");
+  assert.equal(i18n.t(undefined, "nav.now"), "Lanes");
   assert.equal(i18n.t("zh", "no.such.key"), "no.such.key", "missing everywhere -> the key");
   assert.equal(i18n.t("en", "top.off", { time: "10:41" }), "Offline · last 10:41");
   assert.equal(i18n.t("en", "top.off", {}), "Offline · last {time}", "an unfilled placeholder stays visible");
@@ -463,7 +463,7 @@ test("P9 request(): closed route set, no credential on the wire, outcomes withou
     await assert.rejects(() => api.request(path), /not one of the dashboard routes/, path);
   }
   assert.equal(calls.length, before, "a refused path never reaches the network");
-  assert.deepEqual([...api.API_PATHS], ["/api/overview", "/api/workers", "/api/attention", "/api/worker", "/api/artifact", "/api/worker/activity", "/api/worker/event", "/api/worker/stream"]);
+  assert.deepEqual([...api.API_PATHS], ["/api/overview", "/api/workers", "/api/attention", "/api/worker", "/api/artifact", "/api/worker/activity", "/api/worker/event", "/api/worker/stream", "/api/quota"]);
   // 241: the retired exchange route is not even in the set.
   assert.equal(api.API_PATHS.includes("/api/session"), false, "the exchange route is gone");
   // Batch 143b: the two Activity routes are now part of the set and go through the same request function.
@@ -1009,17 +1009,27 @@ test("P19 Overview blocks (real chain): order, markers, type rows, lanes, longes
   assert.equal(idle.idle, true);
   assert.deepEqual(idle.typeRows, []);
   assert.equal(idle.lastFinishedAgoMs, 5 * HOUR, "idle · last run finished 5h ago");
-  assert.deepEqual(vm.lanes, { inUse: 6, throttled: [{ laneKey: "kimi", quota: false, observedAtMs: GEN_MS - 35 * MIN }] });
 });
 
-test("P20 Overview lane row: only with a throttled or exhausted lane (real chain); quota reads as quota", async () => {
-  const calm = await chain(snapshotOf({ runs: [snapLive("run_x")] }));
-  assert.equal(model.buildOverview(calm, { refMs: GEN_MS, visit: visitFirst() }).lanes, null);
-  const quota = await chain(snapshotOf({ runs: [snapRun("run_q", {
-    laneId: "sol", agentId: "sol", state: "failed", failure: { category: "provider_capacity", code: "quota_exhausted" },
-    capacity: { code: "quota_exhausted", observedAt: ago(HOUR) }, terminalAt: ago(HOUR),
-  })] }));
-  assert.deepEqual(model.buildOverview(quota, { refMs: GEN_MS, visit: visitFirst() }).lanes, { inUse: 0, throttled: [{ laneKey: "sol", quota: true, observedAtMs: GEN_MS - HOUR }] });
+test("P20 buildQuota (real chain): a lane's throttle mark rides the cell that owns it; a marked lane with no subscription is a bare cell", async () => {
+  const bodies = await chain(snapshotOf({ runs: [
+    snapRun("run_q", { laneId: "kimi", agentId: "kimi", state: "failed", failure: { category: "provider_capacity", code: "quota_exhausted" }, capacity: { code: "quota_exhausted", observedAt: ago(HOUR) }, terminalAt: ago(HOUR) }),
+    snapLive("run_s", { laneId: "sol", agentId: "sol", startedAt: ago(MIN), lastEffectAt: ago(10_000) }),
+  ] }));
+  const quotaBody = { refreshing: false, readAt: GEN, subscriptions: [
+    { brand: "kimi", lanes: ["kimi"], status: "ok", windows: [{ windowMins: 300, leftPercent: 50, resetsAt: null, regen: false }], balances: [] },
+  ], laneBrands: { kimi: "kimi" } };
+  const vm = workers.buildQuota({ quota: { body: quotaBody, refreshing: false }, overview: bodies.overview });
+  assert.deepEqual(vm.cells.map((cell) => [cell.key, cell.title, cell.running, cell.marks.length]), [
+    ["sub:0", "Kimi", 0, 1], // the kimi mark rides its own subscription's cell
+    ["lane:sol", "sol", 1, 0], // running, no subscription: a bare cell, last
+  ]);
+  assert.deepEqual(vm.cells[0].marks, [{ lane: "kimi", kind: "quota_exhausted", observedAtMs: GEN_MS - HOUR }]);
+  // No quota answer at all: the cells come from the overview alone — the marked lane keeps its own bare
+  // cell (the mark must stay visible), the running lane theirs.
+  const bare = workers.buildQuota({ quota: null, overview: bodies.overview }, { refMs: GEN_MS });
+  assert.deepEqual(bare.cells.map((cell) => [cell.key, cell.marks.length]), [["lane:kimi", 1], ["lane:sol", 0]]);
+  assert.equal(bare.present, false);
 });
 
 test("P21 Overview block order (real chain): needs-you first, then alerts, then latest progress; idle one-liners last — an idle project with items is ordered by its items", async () => {
@@ -1449,9 +1459,17 @@ test("P40 quota exhausted counts in BOTH places, the same everywhere (real chain
   // Quota exhausted AND throttled: Needs you counts the quota only; Alerts adds the throttling.
   const both = await check([quota("run_q", "kimi", HOUR), limited], { needsYou: 1, alerts: 4 });
   assert.deepEqual(both.anomalies.items.map((i) => i.id).filter((id) => !id.startsWith("failed:")).sort(), ["capacity_alert:kimi", "rate_limited:opus"]);
-  // The Overview lane row names both lanes (once each).
-  const lanes = model.buildOverview(await chain(snapshotOf({ runs: [quota("run_q", "kimi", HOUR), limited] })), { refMs: GEN_MS, visit: visitFirst() }).lanes;
-  assert.deepEqual(lanes.throttled.map((l) => [l.laneKey, l.quota]), [["kimi", true], ["opus", false]]);
+  // The quota cells carry the same marks, once per lane, in the cell that owns it (a kimi subscription owns
+  // the exhausted lane; opus has no subscription and rides a bare cell).
+  const marksBodies = await chain(snapshotOf({ runs: [quota("run_q", "kimi", HOUR), limited] }));
+  const markedCells = workers.buildQuota({
+    quota: { body: { refreshing: false, readAt: GEN, subscriptions: [{ brand: "kimi", lanes: ["kimi"], status: "ok", windows: [], balances: [] }], laneBrands: {} }, refreshing: false },
+    overview: marksBodies.overview,
+  });
+  assert.deepEqual(markedCells.cells.map((cell) => [cell.key, cell.marks.map((mark) => [mark.lane, mark.kind])]), [
+    ["sub:0", [["kimi", "quota_exhausted"]]],
+    ["lane:opus", [["opus", "rate_limited"]]],
+  ]);
   // The two rows have different ids: selecting one does not select the other.
   assert.notEqual(itemById(both, "capacity:kimi").id, itemById(both, "capacity_alert:kimi").id);
 });
@@ -1509,6 +1527,8 @@ class FakeNode {
   constructor(tag) {
     this.tag = tag; this.children = []; this.attrs = new Map(); this.listeners = new Map();
     this.parent = null; this.className = ""; this.ownText = null; this.nodeType = 1;
+    // The one CSSOM surface the page writes (the quota bar's fill; the scroll thumbs elsewhere): style properties.
+    this.style = {};
   }
   get parentNode() { return this.parent; }
   get textContent() {
@@ -1553,6 +1573,8 @@ class FakeNode {
 const fakeDocument = {
   activeElement: null,
   createElement: (tag) => new FakeNode(tag),
+  // The SVG marks (brand logos, window icons) are built with createElementNS: the tag is what matters here.
+  createElementNS: (ns, tag) => new FakeNode(tag),
   createTextNode: (text) => new FakeText(text),
   createRange: () => ({ selectNodeContents(node) { this.node = node; } }),
 };
@@ -1588,9 +1610,10 @@ const noopActions = () => {
     openRun: rec("openRun"), openWorker: rec("openWorker"), closeRun: rec("closeRun"), toggleCardFold: rec("toggleCardFold"), toggleMenu: rec("toggleMenu"),
     setFilter: rec("setFilter"), setQuery: rec("setQuery"), toggleStarting: rec("toggleStarting"), toggleDropdown: rec("toggleDropdown"), closeDropdown: rec("closeDropdown"),
     setTab: rec("setTab"), toggleFiles: rec("toggleFiles"), toggleImage: rec("toggleImage"), copyWorkerRef: rec("copyWorkerRef"), togglePano: rec("togglePano"), togglePanoRest: rec("togglePanoRest"), copyOpenFailures: rec("copyOpenFailures"),
+    toggleQuotaPick: rec("toggleQuotaPick"), refreshQuota: rec("refreshQuota"),
   };
 };
-const UI0 = (over = {}) => ({ selected: null, legacyOpen: { wait: false }, resolvedOpen: false, copy: null, startingOpen: false, folds: {}, ...over });
+const UI0 = (over = {}) => ({ selected: null, legacyOpen: { wait: false }, resolvedOpen: false, copy: null, startingOpen: false, folds: {}, pick: null, brands: {}, ...over });
 /** The History page vm of a net: buildMain's body plus the view state (filters live in the fragment). */
 const workersVmOf = (net, view = workers.emptyView()) => workers.workersPage(mainOf(net, "hist", { project: view.project }), view);
 /** The Now page vm of a net (the Need-you section replaced the Attention page; batch 235a). */
@@ -1654,7 +1677,7 @@ test("V2 the Need-you bar is gone: nothing is drawn above the page, whatever is 
   assert.equal(byClass(root, "alert").length, 0);
   assert.ok(!/needs you|awaiting your decision|需要你|拍板/i.test(root.textContent));
   const page = region();
-  renderMain(page, await nowVmOf(), "en", UI0(), noopActions());
+  renderMain(page, await nowVmOf(), "en", UI0({ folds: { "sec:wait": true } }), noopActions());
   assert.ok(find(page, (n) => String(n.getAttribute("data-fk") ?? "").startsWith("need:")).length > 0, "the items that used to be counted in the bar are rows of the page's own section");
 });
 
@@ -1780,33 +1803,42 @@ test("V7 the Map: a capped list says so in a note; an empty directory says so (t
   assert.equal(byClass(root2, "pz-proj").length, 0);
 });
 
-test("V8 the Now page (real chain): numbered sections — Worker lanes, Running, Waiting for the Lead (one compact row per task that has stopped for the Lead, longest wait first, the older group folded at its END), Just finished", async () => {
+test("V8 the Now page (real chain): the fixed sections — 01 Quota left, 02 Running, 03 Waiting for the Lead FOLDED with its count and the oldest wait on the head, 04 Just finished folded with its count; opened, one compact row per waiting task, longest wait first", async () => {
   const root = region();
   const actions = noopActions();
   const vm = await nowVmOf();
   renderMain(root, vm, "en", UI0(), actions);
   const secs = byClass(root, "sec");
   assert.deepEqual(secs.map((s) => [byTag(s, "em")[0].textContent, byTag(s, "b")[0].textContent, byClass(s, "sec-n")[0]?.textContent ?? null]),
-    [["01", "Worker lanes", null], ["02", "Running", String(vm.active.entries.length + vm.starting.cards.length)], ["03", "Waiting for the Lead", "4"], ["04", "Just finished", null]]);
+    [["01", "Quota left", null], ["02", "Running", String(vm.active.entries.length + vm.starting.cards.length)], ["03", "Waiting for the Lead", String(vm.wait.total)], ["04", "Just finished", String(vm.recent.entries.length)]]);
   assert.equal(vm.wait.total, 4, "tasks, not runs: the stopped ones (the split review's task is Running while its seat is out), one folded away");
   // No section is a jump target any more.
   assert.equal(find(root, (n) => n.getAttribute("data-section-title") !== null || n.getAttribute("tabindex") !== null).length, 0);
-  // Every waiting task is a compact row, in the view model's order (the longest wait first).
-  const waitingRows = find(root, (n) => String(n.getAttribute("data-fk") ?? "").startsWith("need:"));
+  // 03 and 04 fold: closed by default, the folded 03 head carrying the oldest wait in the warning colour.
+  const waitFold = find(root, (n) => n.getAttribute("data-fk") === "fold:sec:wait")[0];
+  assert.equal(waitFold.getAttribute("aria-expanded"), "false");
+  assert.equal(find(root, (n) => String(n.getAttribute("data-fk") ?? "").startsWith("need:")).length, 0, "closed: no waiting rows are drawn");
+  assert.match(byClass(waitFold, "q-hint")[0].textContent, /^longest wait \d/, "the oldest wait rides the folded head");
+  const doneFold = find(root, (n) => n.getAttribute("data-fk") === "fold:sec:done")[0];
+  assert.equal(doneFold.getAttribute("aria-expanded"), "false");
+  assert.equal(find(root, (n) => String(n.getAttribute("data-fk") ?? "").startsWith("row:")).length, 0, "04 closed too");
+  // Opened: the waiting rows in the view model's order (the longest wait first), the status at line 1's right.
+  const open = region();
+  renderMain(open, vm, "en", UI0({ folds: { "sec:wait": true } }), actions);
+  const waitingRows = find(open, (n) => String(n.getAttribute("data-fk") ?? "").startsWith("need:"));
   assert.deepEqual(waitingRows.map((row) => byClass(row, "row-title")[0].textContent), vm.wait.items.map((item) => item.entry.card.title), "one row per waiting task, in the list's order");
   assert.equal(waitingRows.length, vm.wait.items.length);
   assert.deepEqual(vm.wait.items.map((item) => item.kind).sort(), ["failed", "failed", "verification_failed"], "what has STOPPED waits: the split review's task is Running while its seat is still out");
   const waiting = waitingRows.find((row) => row.getAttribute("data-fk") === `need:${vm.wait.items.find((i) => i.kind === "verification_failed").id}`);
-  assert.match(byClass(waiting, "row-sub")[0].textContent, /^Glm-pro · Delivered · waiting /, "the lane that did the work, then the item's status word");
+  assert.equal(byClass(waiting, "rl-st").length, 1, "the status word at line 1's right, from the data");
   assert.equal(byClass(waiting, "seat").length + byClass(waiting, "copybox").length + byClass(waiting, "acc").length, 0, "no chips, no copy line, no details fold");
-  assert.equal(byClass(root, "stages").length >= 1, true, "the running cards carry their track");
-  assert.equal(find(root, (n) => String(n.getAttribute("data-fk") ?? "").startsWith("anom:")).length, 0, "no compact anomaly rows: they are rows in the one list");
-  // The older-than-7-days group is ONE fold at the END of the section (leftovers, not news).
-  const legacy = byClass(root, "legacy");
+  assert.equal(byClass(open, "stages").length >= 1, true, "the running cards carry their track");
+  assert.equal(find(open, (n) => String(n.getAttribute("data-fk") ?? "").startsWith("anom:")).length, 0, "no compact anomaly rows: they are rows in the one list");
+  // The older-than-7-days group is ONE fold at the END of the section's rows (leftovers, not news).
+  const legacy = byClass(open, "legacy");
   assert.equal(legacy.length, 1, "one older-than-7-days fold (decide and anomalies together)");
   assert.equal(byClass(legacy[0], "disclosure")[0].textContent, "Older than 7 days (1)");
   assert.equal(byClass(legacy[0], "row").length, 0, "folded by default");
-  assert.equal(root.children.indexOf(legacy[0]), root.children.indexOf(byClass(root, "rows")[0]) + 1, "the fold sits right after the waiting rows");
   assert.equal(vm.wait.sinceMs, Math.min(...vm.wait.items.map((item) => item.sinceMs)), "'the longest wait' leaves the folded ones out");
 });
 
@@ -1814,12 +1846,12 @@ test("V8b a failure is a waiting row (its square is red, the row opens its run);
   const root = region();
   const actions = noopActions();
   const vm = await nowVmOf();
-  renderMain(root, vm, "en", UI0(), actions);
+  renderMain(root, vm, "en", UI0({ folds: { "sec:wait": true } }), actions);
   const failed = find(root, (n) => n.getAttribute("data-fk") === "need:failed:run_rl")[0];
   assert.ok(failed && failed.tag === "button", "the waiting row is the button");
   assert.equal(byClass(failed, "row-title")[0].textContent, "Throttled");
-  assert.equal(byClass(failed, "stt")[0].textContent, "Failed");
-  assert.equal(byClass(failed, "why").length, 0, "no reason line on the compact row");
+  assert.equal(byClass(failed, "rl-st")[0].textContent, "Failed");
+  assert.ok(byClass(failed, "rl-st")[0].className.split(" ").includes("bad"), "the failure tone rides the status word");
   failed.click();
   assert.deepEqual(actions.calls.pop(), ["openRun", "run_rl"]);
   assert.equal(find(root, (n) => n.getAttribute("data-fk") === "need:rate_limited:kimi").length, 0, "a throttled lane is not a thing waiting for the Lead");
@@ -1852,7 +1884,7 @@ test("V9 a waiting row: the sentence it stands for ends with the reference, in b
   const root = region();
   const actions = noopActions();
   const item = vm.wait.items.find((i) => i.kind === "verification_failed");
-  renderMain(root, vm, "en", UI0(), actions);
+  renderMain(root, vm, "en", UI0({ folds: { "sec:wait": true } }), actions);
   const row = find(root, (n) => n.getAttribute("data-fk") === `need:${item.id}`)[0];
   assert.ok(row, "the waiting row");
   assert.equal(row.tag, "button");
@@ -1866,7 +1898,7 @@ test("V9 a waiting row: the sentence it stands for ends with the reference, in b
   assert.ok(zhQuote.endsWith(item.ref));
   assert.notEqual(zhQuote, quote);
   const zhRoot = region();
-  renderMain(zhRoot, vm, "zh", UI0(), noopActions());
+  renderMain(zhRoot, vm, "zh", UI0({ folds: { "sec:wait": true } }), noopActions());
   assert.ok(find(zhRoot, (n) => n.getAttribute("data-fk") === `need:${item.id}`)[0], "the row is drawn in Chinese too");
 });
 
@@ -1874,7 +1906,7 @@ test("V10 opening a run from the Now page goes through the fragment, from every 
   const vm = await nowVmOf();
   const root = region();
   const actions = noopActions();
-  renderMain(root, vm, "en", UI0(), actions);
+  renderMain(root, vm, "en", UI0({ folds: { "sec:wait": true, "sec:done": true } }), actions);
   const click = (fk) => {
     find(root, (n) => n.getAttribute("data-fk") === fk)[0].click();
     return actions.calls.pop();
@@ -1887,11 +1919,11 @@ test("V10 opening a run from the Now page goes through the fragment, from every 
   assert.deepEqual(click(`row:${recentRun}`), ["openRun", recentRun], "a finished row");
 });
 
-test("V11 the older-than-7-days fold opens on request; an empty waiting list draws no section and the numbering closes up", async () => {
+test("V11 the older-than-7-days fold opens on request; nothing anywhere draws the two fixed sections only (03 skipped, 04 counted, the numbers never renumber)", async () => {
   const vm = await nowVmOf();
   const root = region();
   const actions = noopActions();
-  renderMain(root, vm, "en", { ...UI0(), legacyOpen: { wait: true } }, actions);
+  renderMain(root, vm, "en", { ...UI0(), legacyOpen: { wait: true }, folds: { "sec:wait": true } }, actions);
   const legacy = byClass(root, "legacy")[0];
   assert.equal(byClass(legacy, "disclosure")[0].getAttribute("aria-expanded"), "true");
   const folded = find(legacy, (n) => String(n.getAttribute("data-fk") ?? "").startsWith("need:"));
@@ -1899,33 +1931,86 @@ test("V11 the older-than-7-days fold opens on request; an empty waiting list dra
   assert.equal(byClass(legacy, "row-title")[0].textContent, "Old delivery");
   byClass(legacy, "disclosure")[0].click();
   assert.deepEqual(actions.calls.pop(), ["toggleLegacy", "wait"]);
-  // Nothing waits: no waiting section; the numbering follows what is drawn (Worker lanes 01, Just finished 02).
+  // Nothing at all: 03 has nothing to fold and is skipped; 04 keeps ITS number — the sections never renumber.
   const calm = await chain(snapshotOf({ runs: [snapRun("run_calm", { terminalAt: ago(30 * MIN) })] }));
   const quietRoot = region();
   renderMain(quietRoot, await nowVmOf(null, calm), "en", UI0(), actions);
-  assert.deepEqual(byClass(quietRoot, "sec").map((s) => [byTag(s, "em")[0].textContent, byTag(s, "b")[0].textContent]), [["01", "Worker lanes"], ["02", "Just finished"]]);
-  assert.equal(byClass(quietRoot, "lanes").length, 0, "no lanes strip without listed lanes");
-  assert.equal(byClass(quietRoot, "lanes-none")[0].textContent, "No worker is running", "the section is never empty");
+  assert.deepEqual(byClass(quietRoot, "sec").map((s) => [byTag(s, "em")[0].textContent, byTag(s, "b")[0].textContent]),
+    [["01", "Quota left"], ["02", "Running"], ["04", "Just finished"]]);
+  assert.equal(byClass(quietRoot, "lanes-none")[0].textContent, "No task is running here right now", "02 never draws empty: the line stands in");
+  assert.equal(byClass(quietRoot, "q").length, 0, "no quota cells without lanes to show");
 });
 
-test("V12 the lanes strip (real chain): one chip per listed lane, its name (capitalised, no square) and its words, and the throttled lane says why — with its date when it is not from today", async () => {
+test("V12 section 01, the quota cells (real chain): a bare cell per running lane without an answer; with a quota body, one cell per subscription — brand title, running count, windows with bars, balances, unreadable, pick", async () => {
+  const bodies = await getShop();
+  const mainAt = (quota) => workers.nowPage(mainOf(netOf(bodies, ["now"]), "now"), null, quota);
+  // Without a quota answer the cells come from the overview alone: one bare cell per RUNNING lane.
+  const vm0 = mainAt(null);
+  const root0 = region();
+  renderMain(root0, vm0, "en", UI0(), noopActions());
+  assert.ok(vm0.quota.cells.some((cell) => cell.running > 0), "the shop has lanes at work");
+  assert.deepEqual(byClass(root0, "q").length, vm0.quota.cells.length, "one cell per quota cell of the model");
+  assert.ok(byClass(root0, "q").every((cell) => cell.getAttribute("aria-pressed") === "false"), "every cell is an unpicked button");
+  // With a quota body: the subscriptions' own cells.
+  const DAY = 86_400_000;
+  const quotaVm = mainAt({ body: {
+    refreshing: false,
+    readAt: new Date(Date.now() - 6 * MIN).toISOString(),
+    subscriptions: [
+      { brand: "claude", lanes: ["glm-pro", "opus"], status: "ok", windows: [
+        { windowMins: 300, leftPercent: 84, resetsAt: new Date(GEN_MS + 130 * MIN).toISOString(), regen: false },
+        { windowMins: 10080, leftPercent: 12, resetsAt: new Date(GEN_MS + 3 * DAY).toISOString(), regen: false },
+      ], balances: [] },
+      { brand: "deepseek", lanes: ["sol"], status: "ok", windows: [], balances: [{ currency: "CNY", total: 4.2 }] },
+      { brand: "kimi", lanes: ["kimi"], status: "read_failed", windows: [], balances: [] },
+    ],
+    laneBrands: { "glm-pro": "glm" },
+  }, refreshing: false });
   const root = region();
-  const vm = await nowVmOf();
-  renderMain(root, vm, "en", UI0(), noopActions());
-  const lanes = byClass(root, "lanes")[0];
-  const chips = byClass(lanes, "lanechip");
-  assert.equal(chips.length, vm.lanes.length);
-  const laneWordOf = (chip) => byClass(chip, "lane-name")[0].textContent;
-  const kimi = chips.find((chip) => laneWordOf(chip) === "Kimi");
-  assert.ok(kimi, "the throttled lane is listed");
-  assert.ok(kimi.className.split(" ").includes("lanechip-limit"));
-  assert.match(byTag(kimi, "small")[0].textContent, /^throttled · last seen (\d+-\d\d )?\d\d:\d\d$/);
-  const busy = chips.find((chip) => vm.lanes.find((lane) => lane.laneKey.toLowerCase() === laneWordOf(chip).toLowerCase())?.running > 0);
-  assert.equal(byTag(busy, "small")[0].textContent, `${vm.lanes.find((lane) => lane.laneKey.toLowerCase() === laneWordOf(busy).toLowerCase()).running} running`);
+  const actions = noopActions();
+  renderMain(root, quotaVm, "en", UI0(), actions);
+  const cells = byClass(root, "q");
+  const titleOf = (cell) => byTag(byClass(cell, "q-h")[0], "b")[0].textContent;
+  // The three subscriptions first (in the answer's order); any lane left uncovered by them trails as a bare cell.
+  assert.deepEqual(quotaVm.quota.cells.slice(0, 3).map((cell) => [cell.key, cell.title, cell.bare]), [["sub:0", "Claude", false], ["sub:1", "DeepSeek", false], ["sub:2", "Kimi", false]]);
+  assert.deepEqual(cells.map(titleOf), quotaVm.quota.cells.map((cell) => cell.title), "one drawn cell per cell of the model");
+  // The windows: icon rows with the reset words, the percent, the bar; the low one carries the warning class.
+  const claude = cells[0];
+  const windows = byClass(claude, "q-w");
+  assert.equal(windows.length, 2);
+  assert.match(byClass(claude, "q-w")[0].textContent, /resets in \d/, "soon: a clock away");
+  assert.match(windows[1].textContent, /resets \w+ \d\d:\d\d/, "farther: weekday and clock");
+  assert.ok(windows[1].className.split(" ").includes("low"), "12% is the warning colour");
+  assert.ok(windows[0].children[0].children.some((n) => n.tag === "svg"), "the 5-hour window carries its icon");
+  // The money row: the word, the amount, the warning colour under ¥5 for DeepSeek.
+  const money = byClass(cells[1], "q-money")[0];
+  assert.match(money.textContent, /Balance/);
+  assert.equal(byTag(money, "strong")[0].textContent, "¥4.2");
+  assert.ok(money.className.split(" ").includes("low"), "a DeepSeek yuan balance under ¥5 is the warning colour");
+  // Read failed: the cell still draws, and says so.
+  assert.equal(byClass(cells[2], "q-none")[0].textContent, "Quota unreadable");
+  // The foot: legend, read age, refresh (its own action).
+  assert.match(byClass(root, "q-age")[0].textContent, /Read \d+m? ?ago|^Read just now/);
+  const refresh = find(root, (n) => n.getAttribute("data-fk") === "q:refresh")[0];
+  refresh.click();
+  assert.deepEqual(actions.calls.pop(), ["refreshQuota"], "the button refreshes through the app");
+  // A pick: the cell is pressed, a second click unpicks.
+  claude.click();
+  assert.deepEqual(actions.calls.pop(), ["toggleQuotaPick", "sub:0"]);
+  renderMain(root, quotaVm, "en", UI0({ pick: "sub:0" }), actions);
+  assert.equal(byClass(root, "q")[0].getAttribute("aria-pressed"), "true", "the picked cell is pressed");
+  // 中文: the words switch (the cell titles are data).
   const zh = region();
-  renderMain(zh, vm, "zh", UI0(), noopActions());
-  const zhKimi = byClass(byClass(zh, "lanes")[0], "lanechip").find((chip) => laneWordOf(chip) === "Kimi");
-  assert.match(byTag(zhKimi, "small")[0].textContent, /^限流 · 最近观测于 (\d+-\d\d )?\d\d:\d\d$/);
+  renderMain(zh, quotaVm, "zh", UI0(), noopActions());
+  assert.match(byClass(zh, "q-age")[0].textContent, /前读取$/);
+  assert.equal(byClass(byClass(zh, "q")[2], "q-none")[0].textContent, "读不到额度");
+  // While a read is in flight the button is disabled and worded.
+  const busyVm = { ...quotaVm, quota: { ...quotaVm.quota, refreshing: true } };
+  const busy = region();
+  renderMain(busy, busyVm, "en", UI0(), noopActions());
+  const busyBtn = find(busy, (n) => n.getAttribute("data-fk") === "q:refresh")[0];
+  assert.equal(busyBtn.getAttribute("disabled"), "");
+  assert.equal(busyBtn.textContent, "Reading…");
 });
 test("V13 Workers page: the project trigger shows the NAME in the accent, its menu clears it, and it survives the language switch (the page itself: ownerDashboardV2Workers.test.js)", async () => {
   const slug = "acme-8629bc9a";
@@ -1977,7 +2062,7 @@ test("V15 a quiet poll leaves the DOM alone; a real change redraws and keeps the
   const root = region();
   const actions = noopActions();
   const vm = await nowVmOf();
-  const ui = { ...UI0(), folds: { [`need:${vm.wait.items[0].id}`]: true } };
+  const ui = { ...UI0(), folds: { "sec:wait": true } };
   assert.equal(renderMain(root, vm, "en", ui, actions), true, "first draw");
   const before = root.children[0];
   const again = await nowVmOf();
@@ -1986,8 +2071,9 @@ test("V15 a quiet poll leaves the DOM alone; a real change redraws and keeps the
   // A change of UI state does redraw.
   assert.equal(renderMain(root, vm, "en", { ...ui, folds: {} }, actions), true, "a fold toggle redraws");
   assert.equal(renderMain(root, vm, "en", { ...ui }, actions), true);
-  // Focus a card's button, then change the language: it is redrawn and focused again.
+  // Focus a waiting row's button, then change the language: it is redrawn and focused again.
   const key = `need:${vm.wait.items[0].id}`;
+  renderMain(root, vm, "en", ui, actions);
   find(root, (n) => n.getAttribute("data-fk") === key)[0].focus();
   assert.equal(fakeDocument.activeElement.getAttribute("data-fk"), key);
   assert.equal(renderMain(root, vm, "zh", ui, actions), true);
@@ -2012,7 +2098,7 @@ test("V15b the waiting row carries no machine reference; a poll that changes it 
 
 test("V16 switching language keeps the page, the folds and every expansion", async () => {
   const vm = await nowVmOf("shop-api");
-  const ui = { ...UI0(), legacyOpen: { wait: true }, moreOpen: { wait: true } };
+  const ui = { ...UI0(), legacyOpen: { wait: true }, moreOpen: { wait: true }, folds: { "sec:wait": true } };
   const en = region();
   const zh = region();
   renderMain(en, vm, "en", ui, noopActions());
@@ -2024,7 +2110,7 @@ test("V16 switching language keeps the page, the folds and every expansion", asy
     rows: byClass(root, "row").length,
     legacy: byClass(root, "legacy").length,
     legacyRows: byClass(root, "legacy-rows").length,
-    lanes: byClass(root, "lanechip").length,
+    cells: byClass(root, "q").length,
   });
   assert.deepEqual(state(zh), state(en));
   assert.ok(state(en).legacyRows > 0, "the legacy fold is open in both");
@@ -2034,7 +2120,7 @@ test("V17 text only: server text with markup characters is drawn as text, verbat
   const evil = "<img src=x onerror=alert(1)>&amp;";
   const bodies = await chain(snapshotOf({ runs: [snapRun("run_evil", { title: evil, deliveryRequested: true, delivery: snapDelivery({ settledAt: ago(3 * HOUR) }) })] }));
   const root = region();
-  renderMain(root, workers.nowPage(mainOf(netOf(bodies, ["now"]), "now"), null), "en", UI0(), noopActions());
+  renderMain(root, workers.nowPage(mainOf(netOf(bodies, ["now"]), "now"), null), "en", UI0({ folds: { "sec:wait": true } }), noopActions());
   assert.ok(root.textContent.includes(evil), "shown exactly as received");
   assert.equal(find(root, (n) => n.tag === "img" || n.tag === "script").length, 0, "no element was created from it");
 });
@@ -2042,7 +2128,7 @@ test("V17 text only: server text with markup characters is drawn as text, verbat
 test("V18 the arrow keys walk to a run's card or row: focusCard puts the focus on it; false when it is not drawn (no section landing exists any more)", async () => {
   const vm = await nowVmOf();
   const root = region();
-  renderMain(root, vm, "en", UI0(), noopActions());
+  renderMain(root, vm, "en", UI0({ folds: { "sec:wait": true, "sec:done": true } }), noopActions());
   const runId = vm.active.entries[0].kind === "card" ? vm.active.entries[0].card.runId : vm.active.entries[0].cards[0].runId;
   assert.equal(focusCard(root, runId), true);
   assert.equal(fakeDocument.activeElement.getAttribute("data-fk"), `card:${runId}`);
@@ -2066,14 +2152,14 @@ const codeOf = (name) => sourceOf(name).replace(/\/\*[\s\S]*?\*\//g, "").replace
 // read-only pages of the same worker transcript and go through the same single request function.
 // Batch 144 (decision 0131 section 4) adds the Activity tab's event stream: read through that same single
 // fetch call too (its reading and the feed's use of the frames are in ownerDashboardV2Activity.test.js).
-test("G1 the page may read ONLY /api/overview, /api/workers, /api/attention, /api/worker, /api/artifact, /api/worker/activity, /api/worker/event, /api/worker/stream", () => {
+test("G1 the page may read ONLY /api/overview, /api/workers, /api/attention, /api/worker, /api/artifact, /api/worker/activity, /api/worker/event, /api/worker/stream, /api/quota", () => {
   const found = new Set();
   for (const [, text] of allJs()) for (const m of text.matchAll(/\/api\/([A-Za-z0-9_-]+)(\/[A-Za-z0-9_-]+)?/g)) found.add(m[1] + (m[2] ?? ""));
-  assert.deepEqual([...found].sort(), ["artifact", "attention", "overview", "worker", "worker/activity", "worker/event", "worker/stream", "workers"], "no other endpoint anywhere in the v2 code (241: /api/session is gone)");
+  assert.deepEqual([...found].sort(), ["artifact", "attention", "overview", "quota", "worker", "worker/activity", "worker/event", "worker/stream", "workers"], "no other endpoint anywhere in the v2 code (241: /api/session is gone)");
   // No query string is spelled out in code: the only queries are the ones api.js builds for its own closed key sets.
   assert.ok(!/\/api\/[A-Za-z]+\?/.test(allJs().map(([name]) => codeOf(name)).join("\n")), "no query string literal on a data route");
   assert.doesNotMatch(readV2("index.html"), /\/api\//);
-  assert.deepEqual([...api.API_PATHS].sort(), ["/api/artifact", "/api/attention", "/api/overview", "/api/worker", "/api/worker/activity", "/api/worker/event", "/api/worker/stream", "/api/workers"]);
+  assert.deepEqual([...api.API_PATHS].sort(), ["/api/artifact", "/api/attention", "/api/overview", "/api/quota", "/api/worker", "/api/worker/activity", "/api/worker/event", "/api/worker/stream", "/api/workers"]);
   // The pages ask for no route outside the set.
   for (const page of model.PAGES) for (const path of [...model.endpointsFor(page), ...model.endpointsFor(page, "shop-api")]) assert.ok(api.isDataPath(path), `${page}: ${path}`);
 });
@@ -2112,10 +2198,13 @@ test("G4 same-origin only: every reference in the page is under /v2/ (or the dat
   const refs = [...html.matchAll(/\b(?:href|src)="([^"]+)"/g)].map((m) => m[1]);
   assert.deepEqual(refs.sort(), ["/v2/app.js", "/v2/styles.css", refs.find((r) => r.startsWith("data:image/png")) ].sort());
   // Batch 143b: the stylesheet's motion credit names the motion-prompt library once, in a comment (the
-  // design requires the attribution). It is the ONLY external URL a /v2 file may contain.
+  // design requires the attribution). It is the ONLY external URL a /v2 file may contain. The SVG
+  // namespace (views.js builds the logos with createElementNS) is a namespace identifier, not a URL
+  // anything is fetched from — stripped like the credit.
   const MOTION_CREDIT = "https://showheyohtaki.github.io/motion-prompt/";
+  const SVG_NS = "http://www.w3.org/2000/svg";
   for (const name of V2_FILES) {
-    const source = readV2(name).split(MOTION_CREDIT).join("");
+    const source = readV2(name).split(MOTION_CREDIT).join("").split(SVG_NS).join("");
     assert.doesNotMatch(source, /https?:\/\/|\/\/[a-z0-9.-]+\.[a-z]{2,}/i, `${name}: no external URL`);
   }
   assert.equal(readV2("styles.css").split(MOTION_CREDIT).length - 1, 1, "the credit URL appears once (a comment) in the stylesheet");
@@ -2400,7 +2489,7 @@ test("G10 geometry: radius 0 everywhere, 1.5px component borders, 1px separators
   assert.match(cssRule(".card"), /border:\s*1\.5px solid var\(--line2\)/);
   assert.match(cssRule(".rows"), /border:\s*1\.5px solid var\(--line2\)/);
   assert.match(cssRule(".panel"), /border:\s*1\.5px solid var\(--line2\)/);
-  assert.match(cssRule(".lanes"), /border:\s*1\.5px solid var\(--line2\)/);
+  assert.match(cssRule(".q"), /border:\s*1\.5px solid var\(--line2\)/);
   assert.match(cssRule(".row"), /border-top:\s*1px solid var\(--line\)/);
   assert.match(cssRule(".pz-head"), /border-bottom:\s*1\.5px solid var\(--line2\)/);
   assert.match(cssRule(".act-row"), /border-bottom:\s*1px solid var\(--line\)/);
@@ -2409,7 +2498,7 @@ test("G10 geometry: radius 0 everywhere, 1.5px component borders, 1px separators
   assert.match(body, /background-color:\s*var\(--bg\)/);
   assert.match(body, /background-image:\s*linear-gradient\((?:var\(--line\)[^)]*\)|90deg,\s*var\(--line\)[^)]*\)),\s*linear-gradient\(90deg,\s*var\(--line\)[^)]*\)/);
   assert.match(body, /background-size:\s*24px 24px/);
-  for (const selector of [".card", ".rows", ".panel", ".lanes", ".pz-proj", ".pz-day", ".ref", ".seg", ".icon-btn"]) {
+  for (const selector of [".card", ".rows", ".panel", ".q", ".pz-proj", ".pz-day", ".ref", ".seg", ".icon-btn"]) {
     assert.match(cssRule(selector), /background:\s*var\(--surf\)|background-color:\s*var\(--surf\)/, `${selector} is a solid face`);
   }
   // The exceptions: the floating filter menu (236c) and the floating "N new events" button (237) — one shadow tier, the
@@ -2435,14 +2524,13 @@ test("G10 geometry: radius 0 everywhere, 1.5px component borders, 1px separators
     assert.match(cssRule(selector), /text-transform:\s*uppercase/, `${selector} is a label`);
     assert.match(cssRule(selector), /letter-spacing:\s*0\.1(?:[0-9]+)?em/, `${selector} carries tracking`);
   }
-  // Lane names are the exception (Owner 240b/240e): normal case, normal weight, told apart by COLOUR — the
-  // square before the name is gone; a square means a status, and the row's leftmost square is that status.
-  assert.doesNotMatch(cssRule(".lanechip .lane-name"), /text-transform:\s*uppercase/);
-  assert.doesNotMatch(cssRule(".seat .lab"), /text-transform:\s*uppercase/);
+  // Lane names read upper case and bold (batch 291b, the prototype) — by CSS only, the text keeps the
+  // wire id; the square before the name is gone (a square means a status).
+  assert.match(cssRule(".lane-name"), /text-transform:\s*uppercase/);
+  assert.match(cssRule(".lane-name"), /font-weight:\s*700/);
   assert.doesNotMatch(css, /\.lane-name::before/, "a lane name carries no square any more");
   assert.match(cssRule(".lane-name"), /color:\s*var\(--accent\)/, "the page's lane name is gold");
   assert.match(cssRule(".card .r0 .lane-name"), /color:\s*var\(--on-accent\)/, "the gold band's lane name is dark");
-  assert.match(cssRule(".lanechip .lane-name"), /color:\s*var\(--fg\)/, "the lanes strip uses the normal foreground");
 });
 
 test("G13 the shell's own geometry: the rail is 88px wide, the bottom bar 52px tall, the list column about 440px, the selected tab the one solid accent block; Chinese stays left-aligned in the same layout", () => {
@@ -2535,7 +2623,7 @@ test("G15b (273) the map's fold line and the copy buttons are wired: the fold st
   // The ONE copy action: the ONE quote, the clipboard, then "Copied" or the whole text selected under the button.
   assert.match(app, /async copyOpenFailures\(key, quote\) \{[\s\S]*?writeText\(openFailuresQuote\(quote, state\.lang\)\);[\s\S]*?copy: \{ key, result \} \};[\s\S]*?copiedForAWhile\(\);\s*else selectRefText\(mainEl, `copy-lead:\$\{key\}`\);/);
   // History is drawn with the same result (its button shows the check, or the refused text stands under it).
-  assert.match(app, /renderWorkersPage\(mainEl, vm, state\.lang, actions, state\.ui\.dd, state\.ui\.copy\)/);
+  assert.match(app, /renderWorkersPage\(mainEl, vm, state\.lang, actions, state\.ui\.dd, state\.ui\.copy, brands\)/);
   // The text comes from the ONE pure function; both surfaces call the ONE action.
   assert.match(codeOf("views.js"), /export function openFailuresQuote\(/);
   assert.match(codeOf("views.js"), /actions\.copyOpenFailures\(key, quote\)/);

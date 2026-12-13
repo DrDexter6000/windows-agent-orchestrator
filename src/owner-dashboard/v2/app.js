@@ -34,12 +34,12 @@ import {
 import { LANG_STORAGE_KEY, THEME_STORAGE_KEY, formatDurationClock, isLang, isTheme, resolveLang, resolveTheme, t } from "./i18n.js";
 import { readStored, writeStored } from "./store.js";
 import {
-  activityPath, artifactPath, eventPath, readStream, request, requestImage, streamPath, workerPath,
+  activityPath, artifactPath, eventPath, quotaPath, readStream, request, requestImage, streamPath, workerPath,
 } from "./api.js";
 import { activeTab, buildSidebar, createDetailFeed, imagesWanted } from "./detail.js";
 import { activityRef, buildActivityView, createActivityFeed } from "./activity.js";
 import { createImageStore } from "./artifacts.js";
-import { closesSidebar, evidenceSeqFor, mapPage, neighborRun, nowPage, sidebarKeyAction, workersPage } from "./workers.js";
+import { closesSidebar, evidenceSeqFor, mapPage, neighborRun, nowPage, parseQuota, sidebarKeyAction, workersPage } from "./workers.js";
 import { addContentIn, askQuote, focusCard, openFailuresQuote, placeThumbs, renderMain, renderTabbar, renderTopbar, selectRefText, thinThumb } from "./views.js";
 import { focusDropdown, renderWorkersPage } from "./workersview.js";
 import { followZone, keepTabBarPlace, renderSidebar } from "./sidebarview.js";
@@ -56,7 +56,7 @@ const COPIED_MS = 1600;
 /** What a page remembers of its state when the Owner leaves it: the project and (History) the filters and the search. */
 const PAGE_MEMO_KEYS = Object.freeze(["project", "lane", "type", "status", "health", "q"]);
 
-const freshUi = () => ({ legacyOpen: { wait: false }, startingOpen: false, folds: {}, moreOpen: { wait: false }, dd: null });
+const freshUi = () => ({ legacyOpen: { wait: false }, startingOpen: false, folds: {}, moreOpen: { wait: false }, dd: null, pick: null });
 /** The detail column's own state: the tab picked (null: the default of the run's state), folds (files, brief entries), the open image, the copy results. */
 const freshSui = () => ({ tab: null, filesOpen: false, imageOpen: null, briefOpen: {}, copy: null, eventCopy: null });
 
@@ -113,6 +113,10 @@ async function boot() {
     // the scroll position. The detail degrading to a message does NOT arm it — coming back from a
     // brief "loading" keeps the follow state the tab left with.
     activityLeftByTab: false,
+    // The last /api/quota answer: its body (null until one arrives — a route the server does not have
+    // leaves it null forever) and whether a read is in flight. Its failure never touches the freshness
+    // judgement: the quota cells draw from the last body, everything else draws as usual.
+    quota: { body: null, refreshing: false },
   };
 
   // ----- the open run: its detail, the images of its Deliverable, and the Activity stream -----
@@ -259,20 +263,22 @@ async function boot() {
     const body = buildMain({ net: state.net, page: state.ps.page, project: state.ps.project, visit, nowMs });
     const loadingNow = body.page === "message" && body.kind === "loading";
     const wasLoading = state.mainLoading === true;
+    // The lane -> brand map of the last quota answer: every lane name on every page takes its logo from here.
+    const brands = parseQuota(state.quota.body)?.laneBrands ?? {};
     let open = null;
     if (body.page === "hist") {
       const vm = workersPage(body, state.ps, state.ui.startingOpen);
       state.sequence = vm.sequence;
-      renderWorkersPage(mainEl, vm, state.lang, actions, state.ui.dd, state.ui.copy);
+      renderWorkersPage(mainEl, vm, state.lang, actions, state.ui.dd, state.ui.copy, brands);
       open = vm.open;
     } else {
       state.sequence = [];
       if (body.page === "now") {
-        renderMain(mainEl, nowPage(body, state.ps.project), state.lang, { ...state.ui, run: state.ps.run }, actions);
+        renderMain(mainEl, nowPage(body, state.ps.project, state.quota), state.lang, { ...state.ui, run: state.ps.run, brands }, actions);
       } else if (body.page === "map") {
-        renderMain(mainEl, mapPage(body), state.lang, { ...state.ui, run: state.ps.run, pzOpen: state.pzOpen, pzRestOpen: state.pzRestOpen }, actions);
+        renderMain(mainEl, mapPage(body), state.lang, { ...state.ui, run: state.ps.run, brands, pzOpen: state.pzOpen, pzRestOpen: state.pzRestOpen }, actions);
       } else {
-        renderMain(mainEl, body, state.lang, state.ui, actions);
+        renderMain(mainEl, body, state.lang, { ...state.ui, brands }, actions);
       }
       open = openOf(body);
     }
@@ -306,7 +312,7 @@ async function boot() {
     const activityView = showing ? buildActivityView(activity.get()) : null;
     const sidebarWasLoading = state.sidebarLoading === true;
     state.sidebarLoading = sidebar !== null && sidebar.kind === "message" && sidebar.message === "loading";
-    renderSidebar(sidebarEl, sidebar, state.lang, state.sui, wanted, images.view(), actions, activityView);
+    renderSidebar(sidebarEl, sidebar, state.lang, state.sui, wanted, images.view(), actions, activityView, brands);
     // The re-judge reads the scroll AFTER the tab's content is attached (the redraw above may have
     // replaced it, and a shrunken list clamps the scroll): the column's scroll position is the truth now.
     if (showing && state.activityLeftByTab && activity.get().runId === sidebar.runId && activity.get().phase === "ready") {
@@ -314,7 +320,7 @@ async function boot() {
       state.autoOlder = 0;
       // The mark follows the scroll position at once, not one poll later.
       const moved = followingAt(sidebarEl.scrollTop) ? activity.follow() : activity.pause("scroll");
-      if (moved) renderSidebar(sidebarEl, sidebar, state.lang, state.sui, wanted, images.view(), actions, buildActivityView(activity.get()));
+      if (moved) renderSidebar(sidebarEl, sidebar, state.lang, state.sui, wanted, images.view(), actions, buildActivityView(activity.get()), brands);
     }
     // The tab's event stream is held only while the tab is on screen: leaving the tab cancels it
     // right after this draw (a hidden tab shows no status, so nothing stale is ever drawn), and
@@ -348,6 +354,7 @@ async function boot() {
   let polling = false;
   let serverInstance = null; // the server instance this page was loaded from
   let pollAgain = false;
+  let quotaRefreshSeq = 0; // the refresh button's in-flight read (a newer one takes over)
 
   function schedule(delayMs) {
     clearTimeout(timer);
@@ -372,7 +379,12 @@ async function boot() {
       // that poll reads nothing (once a minute it re-reads the newest page).
       detail.refresh();
       pollActivity();
-      const results = await Promise.all(paths.map((path) => request(path)));
+      // /api/quota rides along on every page (its laneBrands name the logos of the whole site); the
+      // server decides by itself whether to really read the providers. Its failure stays out of the
+      // cycle: the lists keep their own freshness judgement, the cells keep their last body.
+      const results = await Promise.all([...paths.map((path) => request(path)), request(quotaPath())]);
+      const quotaResult = results.pop();
+      if (quotaResult.ok) state.quota = { ...state.quota, body: quotaResult.body };
       // The server was restarted, perhaps on new code: this page's own files may be old. The fragment keeps the place.
       const instance = results.map((result) => result.body?.instance).find((value) => typeof value === "string");
       const restarted = serverInstance !== null && instance !== undefined && instance !== serverInstance;
@@ -480,6 +492,24 @@ async function boot() {
     /** "Waiting for the Lead" / "Being handled" show their first five tasks; this opens / folds the rest (kept while the page stays). */
     toggleMore(section) {
       state.ui = { ...state.ui, moreOpen: { ...state.ui.moreOpen, [section]: !(state.ui.moreOpen?.[section] === true) } };
+      render();
+    },
+    // ----- the lanes page's quota cells -----
+    /** A subscription cell picked shows only its tasks; a second click unpicks it. */
+    toggleQuotaPick(key) {
+      state.ui = { ...state.ui, pick: state.ui.pick === key ? null : key };
+      render();
+    },
+    /** The refresh button: one ?refresh=1 read. The answer lands at once (it is whatever the server has
+     *  on hand); the next regular poll picks the fresh read up. The in-flight flag keeps the button worded. */
+    async refreshQuota() {
+      if (state.quota.refreshing) return;
+      state.quota = { ...state.quota, refreshing: true };
+      const seq = ++quotaRefreshSeq;
+      render();
+      const result = await request(quotaPath(true)).catch(() => ({ ok: false }));
+      if (seq !== quotaRefreshSeq) return; // a newer refresh took over
+      state.quota = { refreshing: false, body: result.ok ? result.body : state.quota.body };
       render();
     },
     // ----- the History page and the detail column -----

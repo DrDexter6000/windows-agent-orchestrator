@@ -21,8 +21,8 @@
 //   .wk-search  the search box                   — built once; only its value and words are synced
 //   .wk-list    the column of rows               — redrawn when it changes
 
-import { claim, chevron, copyLeadButton, copyLeadFallback, dayCard, h, mount, taskRowNode } from "./views.js";
-import { formatLaneName, t, tn } from "./i18n.js";
+import { claim, chevron, copyLeadButton, copyLeadFallback, dayCard, h, laneNameNode, mount, taskRowNode } from "./views.js";
+import { t, tn } from "./i18n.js";
 import { TYPE_CHIPS, STATUS_CHIPS, hasFilters } from "./workers.js";
 
 const WORKERS_MARKER = "workers-page";
@@ -31,7 +31,7 @@ const WORKERS_MARKER = "workers-page";
 
 /** The word of a filter value: a data name (project name, lane) as sent, else the interface word. */
 function valueWord(chip, lang) {
-  if (chip.name !== null) return chip.key === "lane" ? formatLaneName(chip.name) : chip.name;
+  if (chip.name !== null) return chip.name;
   return t(lang, chip.key === "health" ? `health.${chip.value}` : chip.key === "type" ? `type.${chip.value}` : `wk.status.${chip.value}`);
 }
 
@@ -61,13 +61,13 @@ function entriesOf(key, vm, lang) {
     ? TYPE_CHIPS.map((value) => ({ value, word: t(lang, `type.${value}`) }))
     : key === "status"
       ? STATUS_CHIPS.map((value) => ({ value, word: t(lang, `wk.status.${value}`) }))
-      : vm.options[key].map((option) => ({ value: option.value, word: key === "lane" ? formatLaneName(option.name ?? option.value) : option.name ?? option.value }));
+      : vm.options[key].map((option) => ({ value: option.value, word: option.name ?? option.value }));
   const chosen = vm.view[key];
-  return chosen === null || listed.some((entry) => entry.value === chosen) ? listed : [...listed, { value: chosen, word: key === "lane" ? formatLaneName(chosen) : chosen }];
+  return chosen === null || listed.some((entry) => entry.value === chosen) ? listed : [...listed, { value: chosen, word: chosen }];
 }
 
 /** One dropdown: its trigger, and while it is the open one, the thin menu floating under it. */
-function dropdownNode(key, vm, lang, actions, openKey) {
+function dropdownNode(key, vm, lang, actions, openKey, brands) {
   const chosen = vm.view[key];
   const label = t(lang, `dd.${key}`);
   const entries = entriesOf(key, vm, lang);
@@ -97,7 +97,8 @@ function dropdownNode(key, vm, lang, actions, openKey) {
         keydown: (event) => { if (open) walk(event, null); },
       },
     },
-    h("span", { text: word }),
+    // A chosen lane shows as the brand's logo + the id; the interface word is only for the unset trigger.
+    key === "lane" && chosen !== null ? laneNameNode(chosen, brands) : h("span", { text: word }),
     chevron(open),
   );
   if (!open) return h("div", { class: "wk-dd", "data-set": chosen === null ? null : "true" }, trigger);
@@ -107,17 +108,16 @@ function dropdownNode(key, vm, lang, actions, openKey) {
     "aria-checked": (chosen ?? null) === entry.value ? "true" : "false",
     "data-fk": `ddi:${key}:${entry.value ?? "all"}`,
     on: { click: () => actions.setFilter(key, entry.value) },
-    text: entry.word,
-  }));
+  }, key === "lane" && entry.value !== null ? laneNameNode(entry.value, brands) : null, entry.value === null || key !== "lane" ? h("span", { text: entry.word }) : null));
   const menu = h("div", { class: "wk-ddm", role: "menu", "aria-label": label, on: { keydown: (event) => walk(event, event.target) } }, items);
   return h("div", { class: "wk-dd", "data-open": "true", "data-set": chosen === null ? null : "true" }, trigger, menu);
 }
 
 /** The control line: the four dropdowns, then a chip for the one filter with no control of its own (health). */
-function filterNodes(vm, lang, actions, openKey) {
+function filterNodes(vm, lang, actions, openKey, brands) {
   const loose = vm.chips.filter((chip) => chip.key === "health"); // the search's own box carries q
   return [
-    h("div", { class: "wk-ddbar" }, DROPDOWNS.map((key) => dropdownNode(key, vm, lang, actions, openKey))),
+    h("div", { class: "wk-ddbar" }, DROPDOWNS.map((key) => dropdownNode(key, vm, lang, actions, openKey, brands))),
     loose.length === 0 ? null : h("div", { class: "chips" }, loose.map((chip) => chipNode(chip, lang, actions))),
   ];
 }
@@ -134,7 +134,7 @@ export function focusDropdown(root, key) {
 }
 
 /** The words of the control line: the controls and the open menu, never the search text (it has its own box). */
-const filterSignature = (vm, lang, openKey) => JSON.stringify([vm.view, vm.chips, vm.options, openKey, lang]);
+const filterSignature = (vm, lang, openKey, brands) => JSON.stringify([vm.view, vm.chips, vm.options, openKey, lang, brands]);
 
 // ===== the rows =====
 
@@ -144,26 +144,26 @@ const filterSignature = (vm, lang, openKey) => JSON.stringify([vm.view, vm.chips
  * reviewer); the row is the open one while ANY of the task's runs is open — the detail's own links walk to the
  * earlier rounds and the reviewers.
  */
-function taskRow(entry, openRunId, lang, actions) {
+function taskRow(entry, openRunId, lang, actions, brands) {
   const open = openRunId !== null && entry.runIds.includes(openRunId);
-  return taskRowNode(entry, lang, actions, open);
+  return taskRowNode(entry, lang, actions, open, brands);
 }
 
 /** A starting run (the Starting line's own row): the same component, the task's own status. */
-function startingRow(card, openRunId, lang, actions) {
+function startingRow(card, openRunId, lang, actions, brands) {
   const entry = { kind: "card", card, rounds: 1, review: null, face: { tone: card.tone, mark: card.mark } };
-  return taskRowNode(entry, lang, actions, openRunId === card.runId);
+  return taskRowNode(entry, lang, actions, openRunId === card.runId, brands);
 }
 
 /** The visible order is the list's own sequence (one created-newest-first order; the Starting cards join it when open). */
-function rowNodes(vm, lang, actions) {
+function rowNodes(vm, lang, actions, brands) {
   const byId = new Map();
   for (const entry of [...vm.running.entries, ...vm.finished.entries]) byId.set(entry.openId, entry);
   const openRunId = vm.open?.runId ?? null;
   return vm.sequence.map((runId) => {
     const found = byId.get(runId);
     // A Starting card of the open line: its own row.
-    return found === undefined ? startingRow(vm.starting.cards.find((card) => card.runId === runId), openRunId, lang, actions) : taskRow(found, openRunId, lang, actions);
+    return found === undefined ? startingRow(vm.starting.cards.find((card) => card.runId === runId), openRunId, lang, actions, brands) : taskRow(found, openRunId, lang, actions, brands);
   });
 }
 
@@ -204,7 +204,7 @@ function matchedNode(vm, lang, actions, copy) {
   );
 }
 
-function listNodes(vm, lang, actions, copy) {
+function listNodes(vm, lang, actions, copy, brands) {
   if (vm.empty === "none") return [vm.staleMsg ? h("p", { class: "message", role: "status", text: t(lang, vm.staleMsg) }) : null, h("p", { class: "empty", text: t(lang, "wk.empty.none") }), vm.truncated ? h("p", { class: "note", text: t(lang, "ov.truncated") }) : null];
   return [
     vm.staleMsg ? h("p", { class: "message", role: "status", text: t(lang, vm.staleMsg) }) : null,
@@ -212,7 +212,7 @@ function listNodes(vm, lang, actions, copy) {
     matchedNode(vm, lang, actions, copy),
     vm.empty === "filtered" ? h("p", { class: "empty", text: t(lang, "wk.empty.filtered") }) : null,
     vm.empty === "filtered" ? null : startingNode(vm.starting, lang, actions),
-    vm.empty === "filtered" ? null : h("div", { class: "rows hist-rows" }, rowNodes(vm, lang, actions)),
+    vm.empty === "filtered" ? null : h("div", { class: "rows hist-rows" }, rowNodes(vm, lang, actions, brands)),
   ];
 }
 
@@ -259,14 +259,15 @@ function syncSearch(input, q, lang) {
  * Draw the History page into `root`. Everything it shows is in the view model: the filters, the
  * search and the open run (they live in the URL fragment) and whether the Starting line is open.
  * `copy` is the app's last "Copy for the Lead" result (its key, result and full text); null for none.
+ * `brands` is the quota answer's lane -> brand map: the lane names take their logos from it.
  */
-export function renderWorkersPage(root, vm, lang, actions, openKey = null, copy = null) {
+export function renderWorkersPage(root, vm, lang, actions, openKey = null, copy = null, brands = {}) {
   const frame = ensureFrame(root, lang, actions);
   const [, day, top, list] = frame.children;
   const [search, filters] = top.children;
   filters.setAttribute("aria-label", t(lang, "wk.filters"));
   mount(day, JSON.stringify(["day", vm.day ?? null, lang]), () => (vm.day === null || vm.day === undefined ? [] : [dayCard(vm.day, lang)]));
-  mount(filters, filterSignature(vm, lang, openKey), () => filterNodes(vm, lang, actions, openKey));
+  mount(filters, filterSignature(vm, lang, openKey, brands), () => filterNodes(vm, lang, actions, openKey, brands));
   syncSearch(search, vm.q, lang);
-  mount(list, JSON.stringify([vm, lang, copy]), () => listNodes(vm, lang, actions, copy));
+  mount(list, JSON.stringify([vm, lang, copy, brands]), () => listNodes(vm, lang, actions, copy, brands));
 }

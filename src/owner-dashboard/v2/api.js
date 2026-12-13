@@ -34,7 +34,7 @@
 
 export const API_PATHS = Object.freeze([
   "/api/overview", "/api/workers", "/api/attention", "/api/worker", "/api/artifact",
-  "/api/worker/activity", "/api/worker/event", "/api/worker/stream",
+  "/api/worker/activity", "/api/worker/event", "/api/worker/stream", "/api/quota",
 ]);
 export const REQUEST_TIMEOUT_MS = 10_000;
 /** How long the stream may stay silent (no bytes at all) before it counts as a failed attempt. */
@@ -69,6 +69,8 @@ const STREAM_CURSOR_RE = /^1\.[0-9a-f]{16}\.[0-9a-f]{16}\.[0-9a-z]{1,11}\.[0-9a-
 /** Per route: the closed query keys, each with its shape and whether it is required. */
 const QUERY_SHAPES = Object.freeze({
   "/api/overview": {},
+  // The quota snapshot: the answer is whatever the server has on hand; refresh=1 asks it to go read now.
+  "/api/quota": { refresh: { re: /^1$/, required: false } },
   "/api/workers": { project: { re: SLUG_RE, required: false } },
   "/api/attention": { project: { re: SLUG_RE, required: false } },
   "/api/worker": { runId: { re: RUN_ID_RE, required: true } },
@@ -129,6 +131,8 @@ function build(base, entries) {
 
 /** /api/workers, narrowed to one project (the server filters before its row cap) when given. */
 export const workersPath = (project = null) => build("/api/workers", [["project", project]]);
+/** The quota snapshot; refresh asks the server to go read the providers now (the answer is still immediate). */
+export const quotaPath = (refresh = false) => build("/api/quota", [["refresh", refresh === true ? "1" : null]]);
 /** One worker's detail. */
 export const workerPath = (runId) => build("/api/worker", [["runId", runId]]);
 /** One delivered image, bound to the delivery commit and the file's index in the changed list. */
