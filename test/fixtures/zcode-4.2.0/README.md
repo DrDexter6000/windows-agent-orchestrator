@@ -16,3 +16,8 @@ What both show: the launching turn ends with `step-finish(stop)` and the session
 `running` in `backgroundJobs`. When the job ends, ZCode adds a user message that starts with `<task-notification>` and
 carries the job's `<task-id>`, opens a new turn by itself, and the assistant's later messages have that user message as
 their parent. A subagent's own stream and model-request notifications carry its `childSessionId` as `sessionId`.
+
+`background-notifications-batched.jsonl` (no `note` lines): three background commands, two ending together and one during
+the turn the first notification opened. The second and third notifications join that running turn instead of opening
+their own, and every later assistant message keeps the **first** notification as its parent. So "the answer to the
+latest notification" cannot be found by parent; it is the one that comes after it.
