@@ -624,7 +624,7 @@ function runCardNode(entry, lang, ui, actions) {
       "aria-expanded": open ? "true" : "false",
       "data-fk": `acc:${foldKey}`,
       on: { click: () => actions.toggleCardFold(foldKey) },
-    }, band, open ? null : row, chevron(open)),
+    }, band, open ? h("span", { class: "sr-only", text: title }) : row, chevron(open)),
     !open ? null : h("button", { type: "button", class: "card-main", "data-fk": foldKey, on: { click: () => actions.openRun(runId) } }, row),
     !open || entry.track === null || entry.track === undefined ? null : stageTrack(entry.track, lang),
     !open || seats.length === 0 ? null : seatsNode(seats.map((seat) => ({ runId: seat.runId, lane: seat.lane, q1: seat.q1, runState: seat.outcome, ended: seat.outcome !== null })), lang, actions, brands),

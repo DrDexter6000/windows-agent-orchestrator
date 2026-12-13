@@ -901,7 +901,8 @@ test("C2 an open card: its band folds it, its title row opens the run, every rev
     for (const main of mains) assert.equal(byTag(main, "button").length, 0, "no button inside the main button");
     for (const seat of byClass(card, "seat")) assert.ok(!mains.some((main) => main.contains(seat)), "a reviewer is not inside the main button");
     assert.deepEqual(mains[0].children.map((child) => child.className), ["r1"], "the title row, nothing else");
-    assert.deepEqual(byClass(card, "card-fold").map((fold) => byClass(fold, "r1").length), [0]);
+    const fold = byClass(card, "card-fold")[0];
+    assert.deepEqual([byClass(fold, "r1").length, byClass(fold, "sr-only")[0].textContent], [0, byClass(mains[0], "card-title")[0].textContent], "the fold still names its task");
   }
   const folded = (await drawNow("en", { ...UI(), folds: {} })).root;
   for (const card of byClass(folded, "card")) assert.deepEqual(byTag(card, "button").map((node) => node.className), ["card-fold"], "folded: one button");

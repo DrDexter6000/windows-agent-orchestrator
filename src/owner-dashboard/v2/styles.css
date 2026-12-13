@@ -484,7 +484,7 @@ button:focus-visible, input:focus-visible, select:focus-visible {
 .card-fold::after { content: ""; position: absolute; inset: 0; }
 .card-fold[aria-expanded="true"]::after { bottom: auto; height: 30px; }
 .card-fold .chev { position: absolute; z-index: 1; top: 47px; right: 14px; color: var(--mute); }
-.card-fold .chev::before { content: ""; position: absolute; inset: -18px; } /* a finger-sized arrow: the title row around it opens the run */
+.card-fold::before { content: ""; position: absolute; z-index: 1; top: 31px; right: 0; width: 36px; height: 40px; } /* the arrow's own column: the title row beside it opens the run */
 .card-fold:hover .chev { color: var(--fg); }
 
 /* "Round 2": the small label of a task that has been through more than one round. */
