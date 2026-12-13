@@ -557,7 +557,7 @@ button.row:hover { background: var(--accent-soft); }
   white-space: nowrap;
   font-variant-numeric: tabular-nums;
 }
-.rl-dt .dur, .q-hint .dur { font: inherit; }
+.rl-dt .dur, .q-hint.dur { font-family: inherit; }
 .rl-st.on { color: var(--accent); }
 .rl-st.warn { color: var(--warn); }
 .rl-st.bad { color: var(--bad); }
