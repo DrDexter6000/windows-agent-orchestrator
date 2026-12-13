@@ -85,13 +85,16 @@ flowchart LR
   L -- "run_delivery_decide" --> R["Decision recorded<br/>in the transcript"]
 ```
 
+<sub>\* This is the standard path, not a fixed one; your Lead adapts it to the task. Councils are not just for deliveries either: a plan or a task brief can go to other model families before any work starts.</sub>
+
 Non-delivery runs, stopping, continuing and correcting a run: [`SKILL.md`](SKILL.md).
 
 ## Built by using it
 
-WAO began when an upgrade broke the orchestrator its author relied on, a tool that kept
-its state machine in prompts. Research started in mid-June 2026 and the first public
-commit landed on 2026-06-29.
+An upgrade broke the orchestrator WAO's author relied on, a tool that kept its state machine
+in prompts. The search for a replacement began in mid-June 2026 and found nothing lean enough:
+no extra UI, just a fit for the workflow already in place. So the author built one, and the
+first public commit landed on 2026-06-29.
 
 As of 2026-12-13:
 
@@ -104,7 +107,7 @@ As of 2026-12-13:
 ## What's new in v0.16.0 (2026-12-10)
 
 - **Four new lanes** — `minimax` (MiniMax Code CLI) and `carbon` / `neon` / `hydrogen` (Google Antigravity CLI, commands run in the OS sandbox).
-- **Owner dashboard v3** — narrow-screen first, three pages (Now / Map / History), one row per task, and a long-lived link you can bookmark.
+- **Owner dashboard v3** — narrow-screen first, best opened in your Lead host's built-in browser; three pages (Now / Map / History), one row per task, and a long-lived link you can bookmark.
 - **Continue after accept** — an accepted delivery can still be continued; worktrees and sessions are released by `wao worktree reclaim`.
 - Upgrade notes and full changelog: [`docs/changelog-2026-12-10-v0.16.0.md`](docs/changelog-2026-12-10-v0.16.0.md).
 
