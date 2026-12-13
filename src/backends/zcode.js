@@ -109,6 +109,16 @@
 // 这些兜底门：短宽限窗内没有新 started/retry_scheduled、也没有本轮 assistant 的
 // step-finish 即 done(failed)（第 122 批 TD-359，见 UPSTREAM_FAILURE_GRACE_MS）。
 // 快速门只在快照拉取成功、快照请求晚于失败、完成判据跑过之后判；turn.terminal 不加速。
+// 第 280 批（zcode 4.2.0 后台活）：Agent 与后台 Bash 一律在后台跑——启动轮以
+// step-finish(stop) 结束、会话转 idle，而任务还在 projection.backgroundJobs 里
+// running；结束时通知以 <task-notification> 用户消息到达（可能自己开新一轮，也
+// 可能并进正在跑的轮——第 2 轮实测，回答挂在第一条通知下）。完成判据成立
+// （stop）时多问一句 session/read：本运行启动的任务（toolCallId 对得上本轮新消
+// 息里的工具调用）还在 running、或已结束但通知未到（有界 30s，
+// BACKGROUND_NOTIFICATION_GRACE_MS），就不收口；锚点扩为「原始 prompt + 各条通
+// 知」，收口覆盖全部轮次；等待期子会话
+// （backgroundJobs.childSessionId）的流分片算"流在收"的生命体征。读不到
+// （session/read 报错 / 没有 backgroundJobs 数组——旧版本）照旧直接收口。
 // 通信失败 =
 // 进程死 = done(failed)（stdio 无 HTTP 重试面；请求超时/传输关闭同路径）。
 //
@@ -319,6 +329,10 @@ const RETRY_DELAY_MAX_MS = 3_600_000;
 // （它可能先于晚一拍到达的 step-finish）；本门只在快照拉取成功、且快照请求晚于
 // 失败、完成判据跑过之后判。
 const UPSTREAM_FAILURE_GRACE_MS = 5_000;
+// 第 280 批：任务已结束但 <task-notification> 用户消息还没到的有界等待（自首见起
+// 算）。超时且会话 idle 才按已有内容收口，不得无限等（行为合同见
+// BACKGROUND 批注与 test/fixtures/zcode-4.2.0/README.md 的录制形状）。
+const BACKGROUND_NOTIFICATION_GRACE_MS = 30_000;
 // 流在收时向转录发 runtime_activity("streaming") 的最小间隔：一分钟一条——流活着
 // 时，任何满 60s 的观察窗内至少有一条（更短的单次等待可能遇不上，体征年龄仍按
 // 最后一条算）。
@@ -523,24 +537,41 @@ function partIdOf(part) {
   return oneIdentity(part?.id, part?.partId);
 }
 
+// <task-notification> 用户消息的身份（第 280 批，test/fixtures/zcode-4.2.0/ 实测
+// 形状：正文以 <task-notification> 开头，带 <task-id> 与 <tool-use-id>）。非通知
+// 消息返回 null；缺字段按 null 记。
+function taskNotificationIdentity(text) {
+  if (typeof text !== "string" || !text.startsWith("<task-notification>")) return null;
+  const pick = (tag) => {
+    const value = new RegExp(`<${tag}>([^<]*)</${tag}>`).exec(text)?.[1] ?? "";
+    return value.length > 0 ? value : null;
+  };
+  return { taskId: pick("task-id"), toolUseId: pick("tool-use-id") };
+}
+
 /**
  * 本轮锚点解析（纯函数）：newMsgs = 基线之后的消息（含 ident 与宿主 parts 文本）。
- * 锚点 U = 新 user 消息；多条时优先取 parts 含 sentContent 精确等值回显者
- * （live 实证 echo t≈1s 在场；上游偶发不回显时唯一候选即锚点，零候选=null 续
- * 等、多候选无回显=歧义 null 续等——两者均由既有有界收口兜底，绝不猜）。
- * @returns {{ id:string } | null}
+ * 原始锚点 = notificationIds 之外的 user 消息；多条时优先取 parts 含 sentContent
+ * 精确等值回显者（live 实证 echo t≈1s 在场；上游偶发不回显时唯一候选即锚点，
+ * 零候选=续等、多候选无回显=歧义续等——由既有有界收口兜底，绝不猜）。
+ * notificationIds = 已确认属于本运行的通知消息 id（第 280 批：通知可能自己开
+ * 新一轮、也可能并进正在跑的轮，按消息顺序追加为后续锚点）。
+ * @returns {string[]} 锚点 id，按消息顺序（可为空数组——续等，由有界收口兜底）
  */
-function resolveTurnAnchor(newMsgs, sentContent) {
-  const users = newMsgs.filter((x) => x.ident?.role === "user");
-  if (users.length === 0) return null;
-  if (users.length === 1) return { id: users[0].ident.id };
-  if (typeof sentContent === "string" && sentContent.length > 0) {
+function resolveTurnAnchors(newMsgs, sentContent, notificationIds) {
+  const users = newMsgs.filter((x) => x.ident?.role === "user" && !notificationIds.has(x.ident.id));
+  const anchors = [];
+  if (users.length === 1) anchors.push(users[0].ident.id);
+  else if (users.length > 1 && typeof sentContent === "string" && sentContent.length > 0) {
     const echoed = users.filter((u) => (u.message?.parts ?? []).some(
       (p) => p?.type === "text" && p.text === sentContent,
     ));
-    if (echoed.length === 1) return { id: echoed[0].ident.id };
+    if (echoed.length === 1) anchors.push(echoed[0].ident.id);
   }
-  return null;
+  for (const x of newMsgs) {
+    if (x.ident?.role === "user" && notificationIds.has(x.ident.id)) anchors.push(x.ident.id);
+  }
+  return anchors;
 }
 
 // session/usage 分量 → metrics 轴的 1:1 映射。字段名 = 上游 CRn 实现的实际形状
@@ -1849,6 +1880,9 @@ export class ZcodeBackend {
    *     生效——silentTimeout 在场只以它为界，缺席以 ZERO_PART_POLL_LIMIT
    *     思考预算（120 拍）有界（首 part 延迟实证 run_20261001195259045cle1ft；
    *     kimiWeb R9 F3 同族）。
+   *   - 完成判据成立（stop）后先查后台活（session/read → projection.
+   *     backgroundJobs，_backgroundJobsUnresolved）：本运行启动的任务还在
+   *     running、或已结束但通知未到（有界宽限），就不收口继续轮询——第 280 批。
    *   - 一拍没等到应答 = 该拍无进展（不判完成、不产新证据），下一拍接着等同一
    *     个请求；收口时仍在途则三道门文案写明已等秒数。
    *   - 轮询被拒（传输关闭/进程死/致命协议错误/写 stdin 失败）→ done(failed)
@@ -1887,7 +1921,26 @@ export class ZcodeBackend {
     // 请求链的到达时刻与续命窗也用这只钟（通知到达即在 handleFrame 记时刻，
     // 与停滞门同一时间系）。
     upstreamRequests.adoptClock(stallNow);
-    const streamChunksOf = () => (typeof wire.streamChunkCount === "function" ? wire.streamChunkCount(sessionId) : 0);
+    // 第 280 批后台活归属面（跨轮累计）：runToolCallIds = 本运行新消息里出现过的
+    // 工具调用 id；runTaskIds = backgroundJobs 里确认属于本运行的任务 id；
+    // notifiedTaskIds = 通知已到的任务；notifWaitStart = 任务已结束但通知未到的
+    // 首见时刻（BACKGROUND_NOTIFICATION_GRACE_MS 有界）；backgroundChildSessions
+    // = 本运行后台任务的子会话（其流分片算等待期的生命体征——主会话 idle 时主
+    // 会话没有流）。
+    const runToolCallIds = new Set();
+    const runTaskIds = new Set();
+    const notifiedTaskIds = new Set();
+    const notifWaitStart = new Map();
+    const backgroundChildSessions = new Set();
+    // 流分片读数：主会话 + 本运行后台任务的子会话。别的会话不作证（⑥g 纪律——
+    // 只放宽给已确认属于本运行任务的子会话，绝不放宽给任意会话）。
+    const streamChunksOf = () => {
+      let total = typeof wire.streamChunkCount === "function" ? wire.streamChunkCount(sessionId) : 0;
+      for (const childSessionId of backgroundChildSessions) {
+        total += typeof wire.streamChunkCount === "function" ? wire.streamChunkCount(childSessionId) : 0;
+      }
+      return total;
+    };
     let lastStreamChunks = streamChunksOf();
     let lastStreamChunkAt = null;
     let lastStreamEmitAt = null;
@@ -2191,30 +2244,68 @@ export class ZcodeBackend {
           } else {
             noProgressPolls += 1;
           }
-          // 完成判据（身份式）：锚点 U = 本轮新 user 消息（回显优先消歧）；完成 =
-          // 存在新 assistant 消息 A（A.parentID === U.id）且 A 的末位 part 是
-          // step-finish(stop|error)。旧位置式判据（全局尾部 + 序号 ≥ 基线）在头部
-          // 插入下可被旧 stop 右移击穿——B′ 关闭；parent 不匹配的新 assistant
-          // （⑨k）不构成完成，续等由有界收口兜底。
-          const anchor = resolveTurnAnchor(newMsgs, sentContent);
-          let finishReason = null;
-          if (anchor !== null) {
-            for (const { ident, message } of newMsgs) {
-              if (ident.role !== "assistant" || ident.parentID !== anchor.id) continue;
-              const own = Array.isArray(message?.parts) ? message.parts : [];
-              const lastOwn = own.length > 0 ? own[own.length - 1] : null;
-              if (lastOwn?.type === "step-finish"
-                && (lastOwn.reason === "stop" || lastOwn.reason === "error")) {
-                finishReason = lastOwn.reason;
-                break;
+          // 完成判据（身份式，B′ 根修）：锚点 = 原始 prompt（回显优先消歧）+ 各条
+          // <task-notification> 用户消息（只认 task-id / tool-use-id 对得上本运行
+          // 任务的——工具调用与任务归属跨轮累计在 runToolCallIds / runTaskIds）。
+          // 回答 = 位置在最后一条本运行通知之后、父为任一锚点的 assistant 消息，
+          // 以末位 step-finish(stop|error) 收尾才成立（第 280 批第 2 轮：多条通知
+          // 会并进同一轮、回答挂在第一条通知下——按挂在哪条下判永不成立）。中间
+          // 候选（tool-calls 收尾）不算完成；parent 不匹配的新 assistant（⑨k）
+          // 不构成完成，续等由有界收口兜底。
+          for (const { message } of newMsgs) {
+            for (const part of Array.isArray(message?.parts) ? message.parts : []) {
+              if (part?.type === "tool" && typeof part.callId === "string" && part.callId.length > 0) {
+                runToolCallIds.add(part.callId);
               }
             }
           }
+          const notificationIds = new Set();
+          for (const { ident, message } of newMsgs) {
+            if (ident?.role !== "user") continue;
+            const identity = taskNotificationIdentity(
+              (Array.isArray(message?.parts) ? message.parts : [])
+                .find((p) => p?.type === "text" && typeof p.text === "string")?.text ?? null,
+            );
+            if (identity === null) continue;
+            if ((identity.taskId !== null && runTaskIds.has(identity.taskId))
+              || (identity.toolUseId !== null && runToolCallIds.has(identity.toolUseId))) {
+              notificationIds.add(ident.id);
+              if (identity.taskId !== null) notifiedTaskIds.add(identity.taskId);
+            }
+          }
+          const anchors = resolveTurnAnchors(newMsgs, sentContent, notificationIds);
+          const anchorIds = new Set(anchors);
+          let lastNotificationIndex = -1;
+          for (let i = 0; i < newMsgs.length; i += 1) {
+            if (newMsgs[i].ident?.role === "user" && notificationIds.has(newMsgs[i].ident.id)) {
+              lastNotificationIndex = i;
+            }
+          }
+          let finishReason = null;
+          for (let i = lastNotificationIndex + 1; i < newMsgs.length; i += 1) {
+            const { ident, message } = newMsgs[i];
+            if (ident.role !== "assistant" || !anchorIds.has(ident.parentID)) continue;
+            const own = Array.isArray(message?.parts) ? message.parts : [];
+            const lastOwn = own.length > 0 ? own[own.length - 1] : null;
+            // 只认最后一个候选（终位 stop|error；中间步 tool-calls 会覆盖回 null）。
+            finishReason = lastOwn?.type === "step-finish"
+              && (lastOwn.reason === "stop" || lastOwn.reason === "error")
+              ? lastOwn.reason
+              : null;
+          }
           if (finishReason === "stop") {
-            yield* this._completeTurn({
-              wire, child, sessionId, newMsgs, anchor, sentContent, finish, toolLedger,
+            // 完成判据成立也要多问一句（第 280 批）：本运行的后台活没收完就不收
+            // 口，继续轮询等通知/新一轮；读不到照旧直接收口。
+            const backgroundUnresolved = await this._backgroundJobsUnresolved({
+              wire, sessionId, runToolCallIds, runTaskIds, notifiedTaskIds,
+              notifWaitStart, backgroundChildSessions, now: stallNow,
             });
-            return;
+            if (!backgroundUnresolved) {
+              yield* this._completeTurn({
+                wire, child, sessionId, newMsgs, anchors, sentContent, finish, toolLedger,
+              });
+              return;
+            }
           }
           if (finishReason === "error") {
             finish();
@@ -2374,27 +2465,78 @@ export class ZcodeBackend {
   }
 
   /**
+   * 第 280 批：完成判据成立后的后台活判定。session/read 读
+   * result.projection.backgroundJobs（test/fixtures/zcode-4.2.0/ 两份录制数据的
+   * 实测形状），只认本运行启动的任务（toolCallId 对得上本轮新消息里的工具调用；
+   * 历史确认过的 taskId 也算——续接运行的旧会话残留任务不得因它们等待）。
+   * 返回 true = 有未了的活：还在 running；或已结束但通知未到且宽限（自首见起
+   * BACKGROUND_NOTIFICATION_GRACE_MS）未过 / 会话非 idle——不收口，继续轮询。
+   * 返回 false = 全部已了，或 session/read 报错 / 没有 backgroundJobs 数组
+   * （旧版本）——调用方照今天的做法直接收口。
+   */
+  async _backgroundJobsUnresolved({
+    wire, sessionId, runToolCallIds, runTaskIds, notifiedTaskIds, notifWaitStart,
+    backgroundChildSessions, now,
+  }) {
+    let read;
+    try {
+      read = await wire.request("session/read", { sessionId });
+    } catch {
+      return false;
+    }
+    const jobs = read?.projection?.backgroundJobs;
+    if (!Array.isArray(jobs)) return false;
+    let unresolved = false;
+    for (const job of jobs) {
+      if (!job || typeof job !== "object") continue;
+      const taskId = typeof job.taskId === "string" && job.taskId.length > 0 ? job.taskId : null;
+      const toolCallId = typeof job.toolCallId === "string" && job.toolCallId.length > 0 ? job.toolCallId : null;
+      if (!(toolCallId !== null && runToolCallIds.has(toolCallId))
+        && !(taskId !== null && runTaskIds.has(taskId))) continue;
+      if (taskId !== null) runTaskIds.add(taskId);
+      if (typeof job.childSessionId === "string" && job.childSessionId.length > 0) {
+        // 子会话流分片是等待期的生命体征（判定见 _streamEvents 的 streamChunksOf）。
+        backgroundChildSessions.add(job.childSessionId);
+      }
+      if (job.status === "running") {
+        unresolved = true;
+        continue;
+      }
+      if (taskId !== null && notifiedTaskIds.has(taskId)) continue;
+      // 已结束、通知未到：自首见起有界等；超时且会话 idle 才按已有内容收口。
+      const idle = read?.session?.status === "idle" || read?.projection?.status === "idle";
+      const seenAt = notifWaitStart.get(taskId) ?? now();
+      notifWaitStart.set(taskId, seenAt);
+      if (now() - seenAt < BACKGROUND_NOTIFICATION_GRACE_MS || !idle) unresolved = true;
+    }
+    return unresolved;
+  }
+
+  /**
    * completed 轮发射序列：usage（session/usage——reportsTokenUsage=true 的通道；
    * 失败按通信失败收口）→ 进程回收 → tool part 证据（本轮消息的 type:"tool"
    * 帧逐帧投影——身份键台账，证据先行）→ 台账补漏
    * （TD-199：终态先补未发证据）→ user echo → assistant 发言分段（身份切片：只取
-   * parentID===锚点 U 的新 assistant 消息的 text parts——回显启发式退役：echo
-   * 是 user 消息自己的 part，parent 过滤天然排除；一条消息的全部 text parts 首尾
-   * 相接一段（决定 0128：分段单位 = 整条消息），换了消息才是新的一段，每段一个
-   * assistant message 事件，最后一条即回答——约定见 docs/02-architecture.md §2.2；
-   * 全部为空的复检保留，N1 教训）→ metrics（分量在场才发）→ done(completed)。
+   * parentID===锚点的新 assistant 消息的 text parts——锚点 = 原始 prompt + 各条
+   * 通知（第 280 批：收口覆盖本运行全部轮次）；回显启发式退役：echo 是 user 消息
+   * 自己的 part，parent 过滤天然排除；一条消息的全部 text parts 首尾相接一段
+   * （决定 0128：分段单位 = 整条消息），换了消息才是新的一段，每段一个 assistant
+   * message 事件，最后一条即回答——约定见 docs/02-architecture.md §2.2；全部为
+   * 空的复检保留，N1 教训）→ metrics（分量在场才发）→ done(completed)。
    */
-  async *_completeTurn({ wire, child, sessionId, newMsgs, anchor, sentContent, finish, toolLedger }) {
-    // 身份切片 + 发言分段：本轮 assistant 发言 = 宿主为锚点 U 的新 assistant 消息的
-    // text parts——**一条 assistant 消息的全部 text parts 按顺序首尾相接是一段**
+  async *_completeTurn({ wire, child, sessionId, newMsgs, anchors, sentContent, finish, toolLedger }) {
+    // 身份切片 + 发言分段：本轮 assistant 发言 = 宿主为任一锚点的新 assistant 消息
+    // 的 text parts——**一条 assistant 消息的全部 text parts 按顺序首尾相接是一段**
     // （决定 0128：分段单位是整条消息/一步，与基线在同一消息内的拼法相同；消息内
     // 的 reasoning / tool 等 part 不切段），换了一条 assistant 消息才是新的一段，
-    // 纯空白段丢弃。真实形状实录见 test/fixtures/zcode-3.19.1/README.md（ZCode
+    // 纯空白段丢弃。newMsgs 保持快照顺序，跨锚点即跨轮的时间先后——最后一段就是
+    // 运行的回答。真实形状实录见 test/fixtures/zcode-3.19.1/README.md（ZCode
     // 3.19.1 实测 session/messages：每条 assistant 消息是一步，叙述是带工具调用的
     // 那一步的 text，最终回答是最后一步——不调工具——的 text，与本切分一致）。
+    const anchorIds = new Set(anchors);
     const segments = [];
     for (const { ident, message } of newMsgs) {
-      if (ident.role !== "assistant" || ident.parentID !== anchor.id) continue;
+      if (ident.role !== "assistant" || !anchorIds.has(ident.parentID)) continue;
       segments.push((Array.isArray(message?.parts) ? message.parts : [])
         .filter((part) => part?.type === "text" && typeof part.text === "string")
         .map((part) => part.text)
@@ -2442,8 +2584,9 @@ export class ZcodeBackend {
     }
     const metrics = metricsEventFromUsage(usageResult);
     if (metrics !== null) {
-      // 首个请求的用量（有逐步 tokens 才写；缺就不写字段）。
-      const firstRequest = firstRequestFromStepParts(newMsgs, anchor.id);
+      // 首个请求的用量（本运行的第一个请求 = 原始 prompt 轮；有逐步 tokens 才写，
+      // 缺就不写字段）。
+      const firstRequest = firstRequestFromStepParts(newMsgs, anchors[0]);
       if (firstRequest !== null) metrics.firstRequest = firstRequest;
       yield metrics;
     }

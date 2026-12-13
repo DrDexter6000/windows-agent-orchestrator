@@ -125,6 +125,9 @@ function fakeZcodePeer(child, {
   staleTurnStarted = null,   // [method, params] 元组或元组数组：setMode 应答后立即推送（send 之前的残留轮通知）
   sendNotifyBefore = null,   // [method, params] 元组：session/send 应答**之前**先推这条通知
   sendNotifySameChunk = null, // [method, params] 元组：与 send 应答写在同一个 stdout 块里
+  read = null,               // session/read 脚本：(pollCount) => result | null——null = 错误帧
+                             // （第 280 批：完成判据成立后的后台活判定）。缺省按旧版本
+                             // 形状回 {}（无 projection.backgroundJobs——照旧直接收口）。
 } = {}) {
   const activeSessions = new Set();
   const clientFrames = [];
@@ -235,6 +238,19 @@ function fakeZcodePeer(child, {
         return;
       }
       send({ id: frame.id, result: usage });
+      return;
+    }
+    if (frame.method === "session/read") {
+      if (typeof read === "function") {
+        const value = read(polls);
+        if (value === null) {
+          send({ id: frame.id, error: { code: -32000, data: { name: "ProtocolRequestError" }, message: "session/read unavailable (fake)" } });
+          return;
+        }
+        send({ id: frame.id, result: value });
+        return;
+      }
+      send({ id: frame.id, result: {} });
       return;
     }
     if (frame.method === "session/stop") {
@@ -4986,5 +5002,593 @@ test("zcode ⑫h: 输入晚来——Bash 首拍 input 空壳不投占位/不锁�
   assert.equal(events.filter((e) => e.kind === "tool_use").length, 0, "Bash 家族永不落 tool_use 占位");
   const results = events.filter((e) => e.kind === "tool_result");
   assert.equal(results.length, 1);
+  child.kill();
+});
+
+// ===== ⑬ 第 280 批：后台活没收完不判完成（zcode 4.2.0 录制数据回放）=====
+//
+// 事实依据 = test/fixtures/zcode-4.2.0/ 两份真实录制（background-subagent /
+// background-command）：Agent 与后台 Bash 启动轮以 step-finish(stop) 结束、会话
+// 转 idle，任务还在 projection.backgroundJobs 里 running；结束时通知以
+// <task-notification> 用户消息（带 <task-id> 与 <tool-use-id>）到达——可能自己开
+// 新一轮（回答 parent 挂通知消息），也可能并进正在跑的轮、回答挂在第一条通知下
+// （第 2 轮实测，⑬i/⑬j）。session/read
+// 结果形状 = {session:{status}, projection:{status, turnCount, currentTurnId,
+// backgroundJobs:[{taskId, toolCallId, toolName, taskKind, childSessionId?,
+// status, startedAt, completedAt?}]}}。
+const bgJob = (over = {}) => ({
+  taskId: "agent_bg_1",
+  toolCallId: "call_bg_1",
+  toolName: "Agent",
+  taskKind: "subagent",
+  childSessionId: "sess_sub_child_1",
+  status: "running",
+  startedAt: "2026-12-13T00:45:07.217Z",
+  ...over,
+});
+const bgRead = (jobs, status = "idle") => ({
+  session: { status },
+  projection: { status, turnCount: 1, currentTurnId: "turn_bg_1", backgroundJobs: jobs },
+});
+const bgNotificationMsg = (taskId = "agent_bg_1", toolUseId = "call_bg_1") => userMsg(
+  "<task-notification>\n"
+  + `<task-id>${taskId}</task-id>\n`
+  + `<tool-use-id>${toolUseId}</tool-use-id>\n`
+  + "<output-file><path></output-file>\n"
+  + "<status>completed</status>\n"
+  + '<summary>Agent "Find limit values in src" finished</summary>\n'
+  + "<note>A task-notification fires each time a background task reaches a terminal state.</note>",
+);
+// 启动轮快照（录制形状：带工具调用的步 step-finish(tool-calls) 收尾，叙述步
+// step-finish(stop) 收尾——完成判据只认 stop）。工具 part 必须带 callId：任务
+// 归属靠它对上 backgroundJobs.toolCallId。
+const bgLaunchPart = toolPart({
+  callId: "call_bg_1",
+  tool: "Agent",
+  status: "completed",
+  input: { subagent_type: "Explore", prompt: "find the limits" },
+  output: "spawned in background",
+});
+const bgTurn1 = () => [
+  userMsg("do the task"),
+  // 工具步的 step-finish 不带 tokens（逐步计量缺席的形状）——首请求用量取首个
+  // 带 tokens 的 step-finish（即原始 prompt 轮的叙述步）。
+  assistantPartsMsg([bgLaunchPart, { type: "step-finish", reason: "tool-calls" }]),
+  assistantMsg("launched in background", "stop"),
+];
+const bgTurn2 = () => [...bgTurn1(), bgNotificationMsg(), assistantMsg("found: limit1 = 7, limit2 = 14", "stop")];
+
+test("zcode ⑬a: 子代理后台活——running 不收口；通知到了看新一轮回答；收口覆盖两轮发言", async () => {
+  const { handle, child, peer } = await runScenario({
+    peerOptions: {
+      messages: (n) => {
+        if (n <= 1) return [];
+        if (n <= 4) return bgTurn1();
+        return bgTurn2();
+      },
+      read: (n) => bgRead([bgJob({ status: n <= 4 ? "running" : "completed" })]),
+    },
+  });
+  const events = await collect(handle);
+  const done = events.at(-1);
+  assert.equal(done.reason, "completed", "任务还在 running 时绝不判完成；通知轮回答到位才收口");
+  const assistant = events.filter((e) => e.kind === "message" && e.role === "assistant");
+  assert.deepEqual(
+    assistant.map((e) => e.parts[0].text),
+    ["launched in background", "found: limit1 = 7, limit2 = 14"],
+    "锚点 = 原始 prompt + 通知：两轮发言都投影，最后一条即回答",
+  );
+  assert.equal(events.filter((e) => e.kind === "message" && e.role === "user").length, 1, "user echo 仍只发原始 prompt 一次");
+  assert.equal(events.filter((e) => e.kind === "tool_use").length, 1, "启动轮的 Agent 工具证据照投影");
+  const reads = peer.framesOf("session/read");
+  assert.equal(reads.length, 4, "每个 stop 拍恰好一次 session/read（轮询期判活）");
+  assert.deepEqual(reads[0].params, { sessionId: SESSION_ID }, "session/read 参数形状 = {sessionId}");
+  child.kill();
+
+  // 快路径反例腿：任务与通知、新一轮回答在同一次快照里才首次可见——tool-use-id
+  // 对上本轮工具调用即算本运行通知（不依赖此前拍见过的 backgroundJobs）。
+  const fast = await runScenario({
+    peerOptions: {
+      messages: (n) => (n <= 1 ? [] : bgTurn2()),
+      read: () => bgRead([bgJob({ status: "completed", completedAt: "2026-12-13T00:45:30.937Z" })]),
+    },
+  });
+  const fastEvents = await collect(fast.handle);
+  assert.equal(fastEvents.at(-1).reason, "completed", "同拍全到位：分类不依赖历史 backgroundJobs");
+  assert.equal(fastEvents.filter((e) => e.kind === "message" && e.role === "assistant").length, 2);
+  fast.child.kill();
+});
+
+test("zcode ⑬b: 后台命令（Bash run_in_background）同规则——running 扣住，通知轮回答后收口", async () => {
+  const shellPart = toolPart({
+    callId: "call_bgsh_1",
+    tool: "Bash",
+    status: "completed",
+    input: { command: "sleep 20; echo finished-marker", run_in_background: true },
+    output: "started in background",
+  });
+  const launch = () => [
+    userMsg("do the task"),
+    assistantPartsMsg([shellPart, { type: "step-finish", reason: "tool-calls", tokens: {} }]),
+    assistantMsg("LAUNCHED", "stop"),
+  ];
+  const settled = () => [
+    ...launch(),
+    bgNotificationMsg("exec_bgsh_1", "call_bgsh_1"),
+    assistantMsg("finished-marker", "stop"),
+  ];
+  const { handle, child, peer } = await runScenario({
+    peerOptions: {
+      messages: (n) => {
+        if (n <= 1) return [];
+        if (n <= 5) return launch();
+        return settled();
+      },
+      read: (n) => bgRead([bgJob({
+        taskId: "exec_bgsh_1",
+        toolCallId: "call_bgsh_1",
+        toolName: "Bash",
+        taskKind: "bash",
+        childSessionId: undefined,
+        status: n <= 5 ? "running" : "completed",
+      })]),
+    },
+  });
+  const events = await collect(handle);
+  const done = events.at(-1);
+  assert.equal(done.reason, "completed");
+  assert.deepEqual(
+    events.filter((e) => e.kind === "message" && e.role === "assistant").map((e) => e.parts[0].text),
+    ["LAUNCHED", "finished-marker"],
+  );
+  assert.equal(events.filter((e) => e.kind === "command").length, 1, "后台命令的 command 证据照投影");
+  assert.ok(peer.framesOf("session/read").length >= 2);
+  child.kill();
+
+  // 反例腿：通知轮以 step-finish(error) 结束 → 照现有 error 路径失败（第 280 批
+  // 合同第 4 条），不等其它后台活、不投错误轮的发言。
+  const erroredTurn = await runScenario({
+    peerOptions: {
+      messages: (n) => {
+        if (n <= 1) return [];
+        if (n <= 3) return launch();
+        return [
+          ...launch(),
+          bgNotificationMsg("exec_bgsh_1", "call_bgsh_1"),
+          assistantMsg("upstream blew up", "error"),
+        ];
+      },
+      read: () => bgRead([bgJob({
+        taskId: "exec_bgsh_1",
+        toolCallId: "call_bgsh_1",
+        toolName: "Bash",
+        taskKind: "bash",
+        childSessionId: undefined,
+        status: "completed",
+      })]),
+    },
+  });
+  const erroredTurnEvents = await collect(erroredTurn.handle);
+  const erroredDone = erroredTurnEvents.at(-1);
+  assert.equal(erroredDone.reason, "failed");
+  assert.match(erroredDone.error, /step-finish reason error/);
+  assert.equal(
+    erroredTurnEvents.filter((e) => e.kind === "message" && e.role === "assistant").length,
+    0,
+    "失败轮零 assistant 投影（与既有 error 路径一致）",
+  );
+  erroredTurn.child.kill();
+});
+
+test("zcode ⑬c: 任务已结束但通知迟到——30s 具名宽限内不收口；超时且 idle 按已有内容收口，不无限等", async () => {
+  let fakeNow = 0;
+  const { handle, child, peer } = await runScenario({
+    peerOptions: {
+      messages: (n) => (n <= 1 ? [] : bgTurn1()),
+      read: (n) => bgRead([bgJob({ status: n <= 2 ? "running" : "completed" })]),
+    },
+  });
+  const events = await collect(handle, {
+    pollInterval: 2,
+    stallClock: () => fakeNow,
+    onPollTick: () => { fakeNow += 30_000; },
+  });
+  const done = events.at(-1);
+  assert.equal(done.reason, "completed", "通知迟到超时 + 会话 idle：按已有内容有界收口");
+  const assistant = events.filter((e) => e.kind === "message" && e.role === "assistant");
+  assert.deepEqual(assistant.map((e) => e.parts[0].text), ["launched in background"], "只有已到的内容");
+  // p2（t=60s）running 扣住；p3（t=90s）completed 首见（宽限起点）；p4（t=120s）
+  // 满 30s 且 idle → 收口。恰三次 session/read，多一拍都不等。
+  assert.equal(peer.framesOf("session/read").length, 3);
+  child.kill();
+
+  // 反例腿：超时点会话非 idle（通知轮正在开）→ 不收口，照常等通知轮回答。
+  fakeNow = 0;
+  const busy = await runScenario({
+    peerOptions: {
+      messages: (n) => {
+        if (n <= 1) return [];
+        if (n <= 4) return bgTurn1();
+        return bgTurn2();
+      },
+      read: (n) => bgRead(
+        [bgJob({ status: n <= 2 ? "running" : "completed" })],
+        n === 4 ? "running" : "idle",
+      ),
+    },
+  });
+  const busyEvents = await collect(busy.handle, {
+    pollInterval: 2,
+    stallClock: () => fakeNow,
+    onPollTick: () => { fakeNow += 30_000; },
+  });
+  assert.equal(busyEvents.at(-1).reason, "completed", "p4 超时点会话 running：不收口，等 p5 通知轮回答到位才收口");
+  assert.deepEqual(
+    busyEvents.filter((e) => e.kind === "message" && e.role === "assistant").map((e) => e.parts[0].text),
+    ["launched in background", "found: limit1 = 7, limit2 = 14"],
+    "不是按已有内容收口——通知轮的发言也收进来了",
+  );
+  busy.child.kill();
+});
+
+test("zcode ⑬d: 旧会话残留的后台任务不作数——toolCallId 对不上本轮工具调用就照常收口", async () => {
+  const { handle, child, peer } = await runScenario({
+    peerOptions: {
+      messages: (n) => (n <= 1 ? [] : bgTurn1()),
+      read: () => bgRead([bgJob({
+        taskId: "agent_from_prior_run",
+        toolCallId: "call_from_prior_run",
+        childSessionId: "sess_sub_from_prior_run",
+      })]),
+    },
+  });
+  const events = await collect(handle);
+  const done = events.at(-1);
+  assert.equal(done.reason, "completed", "续接运行的旧任务不扣住本轮收口");
+  assert.equal(peer.framesOf("session/read").length, 1, "首个 stop 拍即收口");
+  child.kill();
+});
+
+test("zcode ⑬e: 新一轮再起新后台活——照同一规则循环；收口覆盖三轮发言", async () => {
+  const secondPart = toolPart({
+    callId: "call_bg_2",
+    tool: "Agent",
+    status: "completed",
+    input: { subagent_type: "Explore", prompt: "find the ceilings" },
+    output: "spawned in background",
+  });
+  const turn2 = () => [
+    ...bgTurn1(),
+    bgNotificationMsg(),
+    assistantPartsMsg([secondPart, { type: "step-finish", reason: "tool-calls", tokens: {} }]),
+    assistantMsg("second agent launched", "stop"),
+  ];
+  const turn3 = () => [
+    ...turn2(),
+    bgNotificationMsg("agent_bg_2", "call_bg_2"),
+    // 末轮 tokens 用可区分的值：首请求用量必须仍取原始 prompt 轮的第一个
+    // step-finish（input 60），不是最后一轮的（777）。
+    assistantPartsMsg([
+      { type: "text", text: "all limits found" },
+      { type: "step-finish", reason: "stop", tokens: { input: 777, output: 1 } },
+    ]),
+  ];
+  const { handle, child, peer } = await runScenario({
+    peerOptions: {
+      messages: (n) => {
+        if (n <= 1) return [];
+        if (n <= 4) return bgTurn1();
+        if (n <= 7) return turn2();
+        return turn3();
+      },
+      read: (n) => bgRead(
+        n <= 4
+          ? [bgJob()]
+          : n <= 7
+            ? [bgJob({ status: "completed" }), bgJob({ taskId: "agent_bg_2", toolCallId: "call_bg_2", status: "running" })]
+            : [bgJob({ status: "completed" }), bgJob({ taskId: "agent_bg_2", toolCallId: "call_bg_2", status: "completed" })],
+      ),
+    },
+  });
+  const events = await collect(handle);
+  const done = events.at(-1);
+  assert.equal(done.reason, "completed", "第二枚后台活照样扣住收口，直到它的通知轮回答到位");
+  assert.deepEqual(
+    events.filter((e) => e.kind === "message" && e.role === "assistant").map((e) => e.parts[0].text),
+    ["launched in background", "second agent launched", "all limits found"],
+    "三轮发言都投影（锚点 = prompt + 两条通知）",
+  );
+  assert.equal(events.filter((e) => e.kind === "tool_use").length, 2, "两枚 Agent 调用的证据都在");
+  assert.equal(peer.framesOf("session/read").length, 7);
+  const metrics = events.filter((e) => e.kind === "metrics");
+  assert.equal(metrics.length, 1);
+  assert.deepEqual(
+    metrics[0].firstRequest,
+    { input: 60 },
+    "首请求用量仍取本运行第一个请求（原始 prompt 轮），不漂移到最后一轮",
+  );
+  child.kill();
+});
+
+test("zcode ⑬f: session/read 报错 / 没有 backgroundJobs（旧版本）→ 照旧直接收口；没起后台活的运行只多一次 session/read", async () => {
+  // 腿 1：session/read 错误帧 → 完成判据照旧收口。
+  const errored = await runScenario({
+    peerOptions: {
+      messages: (n) => (n <= 1 ? [] : [userMsg("do the task"), assistantMsg("done text", "stop")]),
+      read: () => null,
+    },
+  });
+  const erroredEvents = await collect(errored.handle);
+  assert.equal(erroredEvents.at(-1).reason, "completed", "读不到 = 保持今天的行为");
+  assert.equal(errored.peer.framesOf("session/read").length, 1, "没起后台活的运行：只多一次 session/read");
+  errored.child.kill();
+
+  // 腿 2：读到了但没有 backgroundJobs 数组（旧版本形状）→ 同样照旧。
+  const legacy = await runScenario({
+    peerOptions: {
+      messages: (n) => (n <= 1 ? [] : [userMsg("do the task"), assistantMsg("done text", "stop")]),
+      read: () => ({ session: { status: "idle" }, projection: { status: "idle", turnCount: 1 } }),
+    },
+  });
+  const legacyEvents = await collect(legacy.handle);
+  assert.equal(legacyEvents.at(-1).reason, "completed");
+  legacy.child.kill();
+
+  // 腿 3：backgroundJobs 是空数组（本运行没起过后台活的形状）→ 首个 stop 拍即收口。
+  const empty = await runScenario({
+    peerOptions: {
+      messages: (n) => (n <= 1 ? [] : [userMsg("do the task"), assistantMsg("done text", "stop")]),
+      read: () => bgRead([]),
+    },
+  });
+  const emptyEvents = await collect(empty.handle);
+  assert.equal(emptyEvents.at(-1).reason, "completed");
+  assert.equal(empty.peer.framesOf("session/read").length, 1);
+  empty.child.kill();
+});
+
+test("zcode ⑬g: 等待期只有子会话在流——子会话分片算生命体征，停滞门不误收；外来分片照旧不续命", async () => {
+  let fakeNow = 0;
+  const { handle, child, peer } = await runScenario({
+    peerOptions: {
+      messages: (n) => {
+        if (n <= 1) return [];
+        if (n <= 19) return bgTurn1();
+        return bgTurn2();
+      },
+      read: (n) => bgRead([bgJob({ status: n <= 19 ? "running" : "completed" })]),
+    },
+  });
+  const events = await collect(handle, {
+    pollInterval: 2,
+    stallClock: () => fakeNow,
+    onPollTick: () => {
+      fakeNow += 30_000;
+      // 子代理会话的分片：主会话 idle、主会话零流，活的是子会话。
+      peer.notify(...streamChunk("sess_sub_child_1"));
+    },
+  });
+  const done = events.at(-1);
+  assert.equal(done.reason, "completed", "子会话在收流 = 有生命体征，300s 停滞门不收口");
+  assert.ok(!JSON.stringify(events).includes("turn stalled"), "等待期从未被判停滞");
+  assert.ok(events.some((e) => e.kind === "runtime_activity" && e.status === "streaming"), "子会话流也落 streaming 事实");
+  assert.deepEqual(
+    events.filter((e) => e.kind === "message" && e.role === "assistant").map((e) => e.parts[0].text),
+    ["launched in background", "found: limit1 = 7, limit2 = 14"],
+  );
+  child.kill();
+
+  // 反例腿：别的会话（非本运行任务的子会话）的分片不作证——停滞门照旧收口。
+  fakeNow = 0;
+  const foreign = await runScenario({
+    peerOptions: {
+      messages: (n) => (n <= 1 ? [] : bgTurn1()),
+      read: () => bgRead([bgJob({ status: "running", childSessionId: "sess_sub_child_1" })]),
+    },
+  });
+  const foreignEvents = await collect(foreign.handle, {
+    pollInterval: 2,
+    stallClock: () => fakeNow,
+    onPollTick: () => {
+      fakeNow += 30_000;
+      peer.notify(...streamChunk("sess_some_other_session"));
+    },
+  });
+  const foreignDone = foreignEvents.at(-1);
+  assert.equal(foreignDone.reason, "failed");
+  assert.match(foreignDone.error, /turn stalled/, "外来分片不续命——现有停滞门照旧收口");
+});
+
+test("zcode ⑬h: 新一轮的上游请求失败被快速门跟踪（tracker 随 turn.started 换轮）→ done(failed) 带上游摘要", async () => {
+  let fakeNow = 0;
+  const NEW_TURN = "turn_bg_2";
+  const { handle, child, peer } = await runScenario({
+    peerOptions: {
+      messages: (n) => (n <= 1 ? [] : bgTurn1()),
+      read: () => bgRead([bgJob()]),
+    },
+  });
+  const events = await collect(handle, {
+    pollInterval: 2,
+    stallClock: () => fakeNow,
+    onPollTick: () => {
+      fakeNow += 30_000;
+      const tick = peer.polls();
+      if (tick === 3) {
+        // 通知轮自己开新一轮 + 该轮主轮请求不可重试失败（第 280 批合同：照现有
+        // error 路径失败；快速门必须跟踪的是新一轮的 turnId）。
+        peer.notify(...turnStarted(NEW_TURN));
+        peer.notify(...reqStatus({
+          turnId: NEW_TURN,
+          requestId: "req_bg2",
+          status: "model_request_failed",
+          attempt: 11,
+          maxAttempts: 11,
+          retryable: false,
+          statusCode: 503,
+        }));
+      }
+    },
+  });
+  const done = events.at(-1);
+  assert.equal(done.reason, "failed", "新一轮上游请求不可重试失败：不等后台活，快速失败收口");
+  assert.match(done.error, /zcode turn failed \(upstream main-turn request failed and will not be retried\)/);
+  assert.match(
+    done.error,
+    /; upstream: last main-turn request model_request_failed \(statusCode 503, attempt 11\/11\)$/,
+    "上游摘要来自新一轮（tracker 已随 turn.started 换轮）",
+  );
+  child.kill();
+});
+
+test("zcode ⑬i: 三条通知并进同一轮（第 2 轮实测表逐快照回放）——只在最终回答收口，发言/工具证据齐全", async () => {
+  // 第 2 轮实测消息表：#0 prompt；#8 三个后台 Bash（tool-calls）；#9 LAUNCHED
+  // (stop)；#10 通知 A；#11 工具调用（tool-calls，父 A）；#12 通知 B（并进正在跑
+  // 的轮）；#13 通知 C（同上）；#14/#15 文本+工具调用（父 A）；#16 最终回答
+  // (stop，父 A)。完成判据按位置（最后一条通知之后、父为任一锚点）——挂在通知 C
+  // 下判永不成立（第 1 轮实现的真实缺陷）。
+  const bashA = toolPart({ callId: "call_exec_a", tool: "Bash", status: "completed", input: { command: "sleep 5; echo a" }, output: "a started" });
+  const bashB = toolPart({ callId: "call_exec_b", tool: "Bash", status: "completed", input: { command: "sleep 5; echo b" }, output: "b started" });
+  const bashC = toolPart({ callId: "call_exec_c", tool: "Bash", status: "completed", input: { command: "sleep 6; echo c" }, output: "c started" });
+  const notifTool1 = toolPart({ callId: "call_notif_tool_1", tool: "Bash", status: "completed", input: { command: "echo collecting" }, output: "ok" });
+  const notifTool2 = toolPart({ callId: "call_notif_tool_2", tool: "Bash", status: "completed", input: { command: "echo tallying" }, output: "ok" });
+  // 回答挂在通知 A 下——手工指定 parentID（A 的 id 每次快照重新生成，取自同一份
+  // 基底快照，快照内一致即可）。
+  const underNotifA = (parentId, parts) => {
+    const id = fixtureId("msg");
+    return {
+      role: "assistant",
+      info: { id, role: "assistant", parentID: parentId },
+      parts: parts.map((p) => ({ id: fixtureId("part"), messageID: id, ...p })),
+    };
+  };
+  const stage9 = () => [
+    userMsg("do the task"),
+    assistantPartsMsg([bashA, bashB, bashC, { type: "step-finish", reason: "tool-calls" }]),
+    assistantMsg("LAUNCHED", "stop"),
+  ];
+  const stage11 = () => {
+    const base = [...stage9(), bgNotificationMsg("exec_bg_a", "call_exec_a")];
+    return [...base, underNotifA(base.at(-1).info.id, [notifTool1, { type: "step-finish", reason: "tool-calls" }])];
+  };
+  const stage13 = () => [...stage11(), bgNotificationMsg("exec_bg_b", "call_exec_b"), bgNotificationMsg("exec_bg_c", "call_exec_c")];
+  const stage15 = () => {
+    const base = stage13();
+    const notifAId = base[3].info.id;
+    return [
+      ...base,
+      underNotifA(notifAId, [{ type: "text", text: "A: done 1; B: done 2" }, { type: "step-finish", reason: "tool-calls" }]),
+      underNotifA(notifAId, [notifTool2]),
+    ];
+  };
+  const stage16 = () => {
+    const base = stage15();
+    const notifAId = base[3].info.id;
+    return [...base, underNotifA(notifAId, [{ type: "text", text: "final: 1, 2, 3" }, { type: "step-finish", reason: "stop" }])];
+  };
+  let fakeNow = 0;
+  const { handle, child, peer } = await runScenario({
+    peerOptions: {
+      messages: (n) => {
+        if (n <= 1) return [];
+        if (n === 2) return stage9();
+        if (n === 3) return stage11();
+        if (n === 4) return stage13();
+        if (n === 5) return stage15();
+        return stage16();
+      },
+      read: (n) => bgRead(
+        n <= 3
+          ? [
+            bgJob({ taskId: "exec_bg_a", toolCallId: "call_exec_a", toolName: "Bash", taskKind: "bash", childSessionId: undefined }),
+            bgJob({ taskId: "exec_bg_b", toolCallId: "call_exec_b", toolName: "Bash", taskKind: "bash", childSessionId: undefined }),
+            bgJob({ taskId: "exec_bg_c", toolCallId: "call_exec_c", toolName: "Bash", taskKind: "bash", childSessionId: undefined }),
+          ]
+          : [
+            bgJob({ taskId: "exec_bg_a", toolCallId: "call_exec_a", toolName: "Bash", taskKind: "bash", childSessionId: undefined, status: "completed" }),
+            bgJob({ taskId: "exec_bg_b", toolCallId: "call_exec_b", toolName: "Bash", taskKind: "bash", childSessionId: undefined, status: "completed" }),
+            bgJob({ taskId: "exec_bg_c", toolCallId: "call_exec_c", toolName: "Bash", taskKind: "bash", childSessionId: undefined, status: "completed" }),
+          ],
+      ),
+    },
+  });
+  const events = await collect(handle, {
+    pollInterval: 2,
+    stallClock: () => fakeNow,
+    onPollTick: () => { fakeNow += 30_000; },
+  });
+  const done = events.at(-1);
+  assert.equal(done.reason, "completed", "通知 B/C 并进 A 的轮：按位置判据在最终回答（#16）收口，不等通知 C 名下永远不出现的回答");
+  assert.equal(peer.polls(), 6, "恰在 stage16 那拍收口（#9/#11/#13/#15 都不构成完成）");
+  assert.equal(peer.framesOf("session/read").length, 2, "只在 #9（有任务在跑）与 #16（收口前）读过 session/read");
+  assert.deepEqual(
+    events.filter((e) => e.kind === "message" && e.role === "assistant").map((e) => e.parts[0].text),
+    ["LAUNCHED", "A: done 1; B: done 2", "final: 1, 2, 3"],
+    "最后一段发言是 #16 的；通知轮进行中的叙述也投影",
+  );
+  assert.deepEqual(
+    events.filter((e) => e.kind === "command").map((e) => e.toolCallId),
+    ["call_exec_a", "call_exec_b", "call_exec_c", "call_notif_tool_1", "call_notif_tool_2"],
+    "三枚启动 + 通知轮两个工具调用的证据齐全",
+  );
+  assert.equal(events.filter((e) => e.kind === "tool_result").length, 5);
+  child.kill();
+});
+
+test("zcode ⑬j: 通知 B 在通知轮已 stop 之后才到——不得在 B 的回答前收口，等 B 自己那一轮的回答", async () => {
+  const bashA = toolPart({ callId: "call_seq_a", tool: "Bash", status: "completed", input: { command: "sleep 5; echo a" }, output: "a started" });
+  const bashB = toolPart({ callId: "call_seq_b", tool: "Bash", status: "completed", input: { command: "sleep 30; echo b" }, output: "b started" });
+  const stage1 = () => [
+    userMsg("do the task"),
+    assistantPartsMsg([bashA, bashB, { type: "step-finish", reason: "tool-calls" }]),
+    assistantMsg("LAUNCHED", "stop"),
+  ];
+  const stage2 = () => [...stage1(), bgNotificationMsg("exec_seq_a", "call_seq_a"), assistantMsg("A result", "stop")];
+  const stage3 = () => [...stage2(), bgNotificationMsg("exec_seq_b", "call_seq_b")];
+  const stage4 = () => [...stage3(), assistantMsg("B result", "stop")];
+  let fakeNow = 0;
+  const { handle, child, peer } = await runScenario({
+    peerOptions: {
+      messages: (n) => {
+        if (n <= 1) return [];
+        if (n === 2) return stage1();
+        if (n === 3) return stage2();
+        if (n === 4) return stage3();
+        return stage4();
+      },
+      read: (n) => bgRead(
+        n <= 2
+          ? [
+            bgJob({ taskId: "exec_seq_a", toolCallId: "call_seq_a", toolName: "Bash", taskKind: "bash", childSessionId: undefined }),
+            bgJob({ taskId: "exec_seq_b", toolCallId: "call_seq_b", toolName: "Bash", taskKind: "bash", childSessionId: undefined }),
+          ]
+          : n <= 4
+            ? [
+              bgJob({ taskId: "exec_seq_a", toolCallId: "call_seq_a", toolName: "Bash", taskKind: "bash", childSessionId: undefined, status: "completed" }),
+              bgJob({ taskId: "exec_seq_b", toolCallId: "call_seq_b", toolName: "Bash", taskKind: "bash", childSessionId: undefined }),
+            ]
+            : [
+              bgJob({ taskId: "exec_seq_a", toolCallId: "call_seq_a", toolName: "Bash", taskKind: "bash", childSessionId: undefined, status: "completed" }),
+              bgJob({ taskId: "exec_seq_b", toolCallId: "call_seq_b", toolName: "Bash", taskKind: "bash", childSessionId: undefined, status: "completed" }),
+            ],
+      ),
+    },
+  });
+  const events = await collect(handle, {
+    pollInterval: 2,
+    stallClock: () => fakeNow,
+    onPollTick: () => { fakeNow += 30_000; },
+  });
+  const done = events.at(-1);
+  assert.equal(done.reason, "completed");
+  // p3（A 轮已 stop、B 还在跑）不收口；p4（B 的通知到了、B 还没回答）不收口；
+  // p5（B 的回答 stop）才收口。
+  assert.equal(peer.polls(), 5);
+  assert.equal(peer.framesOf("session/read").length, 3);
+  assert.deepEqual(
+    events.filter((e) => e.kind === "message" && e.role === "assistant").map((e) => e.parts[0].text),
+    ["LAUNCHED", "A result", "B result"],
+    "A 轮与 B 轮的发言都在，最后一段是 B 轮回答",
+  );
   child.kill();
 });
