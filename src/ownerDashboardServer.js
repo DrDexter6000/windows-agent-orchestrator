@@ -170,21 +170,10 @@
 //   - V2_CSP is still the ONE relaxation (img-src blob:) for /v2 files only; every other
 //     response keeps the base policy.
 //
-// The Lanes page's quota board: GET /api/quota[?refresh=1] answers immediately with the
-// subscription board on hand — one subscription per shared quota source (brand, lanes,
-// status in the quotaRead closed set, the main limit's windows ascending, balances) — and
-// starts a background read only when the data is stale (10 minutes since the last read
-// STARTED; 30 s for refresh=1), one read in flight. There is NO timer: the page open is
-// the only trigger, and only while the page is open does the dashboard read quotas from
-// the providers. The server holds an injected { read, close } service (CONFIG key
-// quotaBoard — the serve command builds it from the trusted registry path, already
-// resolved to the install root); without one the answer is all-empty and nothing is
-// ever read. close() tells the board to stop starting reads; an in-flight quota read is
-// NOT waited for (it carries its own 15 s cap). Selection, merging (equal quota cache
-// key = one subscription), brand closed set and the refresh gate live in
-// application/quotaBoard.js; this file only checks the query (refresh is the one key,
-// only the value "1") and hands the request over. Responses carry the closed shapes
-// only — never a raw error, path, address or key.
+// The Lanes page's quota: GET /api/quota[?refresh=1] (application/quotaBoard.js has the shape and the rules).
+// It answers with what is on hand and may start one read of the providers' quotas in the background —
+// at most once in 10 minutes (30 s for refresh=1), and only because a page asked. Without an injected
+// quotaBoard the answer is empty and nothing is read.
 //
 // Imports (the import-contract test in ownerDashboardServer.test.js pins it):
 // node:http / node:crypto / node:url / node:fs / node:path, the Owner read model
@@ -987,26 +976,14 @@ async function serveWorkerStream(ctx, res, sp) {
 
 // ===== The Lanes page's quota board =====
 
-/**
- * GET /api/quota[?refresh=1] — one subscription per shared quota source: brand,
- * lanes, status (the quotaRead closed set), the main limit's windows (ascending by
- * length) and balances. `refresh` is the only query key and only accepts "1"; the
- * same request guard / GET-only / safe-header rules as every /api route. The board
- * reads only while the page is open: each request answers immediately with the data
- * on hand and starts a background read at most once per 10 minutes (30 s for
- * refresh=1), one read in flight; after close() no new read is started. Without a
- * configured registry the answer is all-empty and nothing is read. Responses carry
- * the closed shapes only — never a raw error, path, address or key. The selection,
- * merge and refresh-gate rules live in application/quotaBoard.js; this file only
- * checks the query and hands the request over.
- */
+/** GET /api/quota[?refresh=1]: `refresh` is the only key and takes only "1". */
 function parseQuotaQuery(sp) {
   assertStrictKeys(sp, new Set(["refresh"]));
   if (sp.has("refresh") && sp.get("refresh") !== "1") throw new BadRequest();
   return { refresh: sp.has("refresh") };
 }
 
-async function serveQuota(ctx, res, sp) {
+function serveQuota(ctx, res, sp) {
   let query;
   try {
     query = parseQuotaQuery(sp);
@@ -1015,7 +992,7 @@ async function serveQuota(ctx, res, sp) {
   }
   if (ctx.quotaBoard === null) return sendJson(res, 200, EMPTY_QUOTA_BOARD);
   try {
-    return sendJson(res, 200, await ctx.quotaBoard.read(query));
+    return sendJson(res, 200, ctx.quotaBoard.read(query));
   } catch {
     return sendJson(res, 500, ERR.internal);
   }
@@ -1247,9 +1224,6 @@ export function createOwnerDashboardServer(config) {
   if (createWorkerStreamsFn !== undefined && typeof createWorkerStreamsFn !== "function") {
     throw new TypeError("invalid createWorkerStreamsFn: must be a function");
   }
-  // The quota board of the Lanes page: an injected { read, close } service (the serve
-  // command builds the real one from the trusted registry path; absent = no registry
-  // configured → /api/quota answers all-empty and nothing is ever read).
   if (quotaBoard !== undefined
     && (quotaBoard === null || typeof quotaBoard !== "object" || typeof quotaBoard.read !== "function")) {
     throw new TypeError("invalid quotaBoard: an object with a read() function is required");
@@ -1269,8 +1243,6 @@ export function createOwnerDashboardServer(config) {
     env,
     assets,
     now: ctxNow,
-    // The Lanes page's quota board (null = no registry configured; /api/quota answers
-    // all-empty and nothing is read). The server owns no quota state of its own.
     quotaBoard: quotaBoard ?? null,
     // 145b：实例身份 nonce（/health 回显；复用检查核对）。不承载凭据语义。
     nonce: issueHex(randomBytesFn, 16),
@@ -1517,13 +1489,7 @@ export function createOwnerDashboardServer(config) {
       } catch {
         // close() is final: a broken read model must never keep the dashboard open
       }
-      // 车道页的额度读取面：关停后不再起新读取。在途的那一轮不等（读取自带 15 秒
-      // 上限），它自己抛错也不能挡住关停。
-      try {
-        ctx.quotaBoard?.close?.();
-      } catch {
-        // close() is final: a broken board must never keep the dashboard open
-      }
+      ctx.quotaBoard?.close(); // 不再起新读取；在途的不等（自带 15 秒上限）
       closePromise = (async () => {
         if (inflight !== null) await inflight; // never rejects; publishes nothing after close
         // Let a pending listen() settle first: on failure there is no socket and

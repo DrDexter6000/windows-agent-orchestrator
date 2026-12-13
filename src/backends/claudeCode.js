@@ -500,7 +500,7 @@ export class ClaudeCodeBackend extends ProcessBackend {
   // 副本一续期原件就作废（TD-229），不做。
   quotaSource = "claude-rate-limit-event";
 
-  // 额度看板的订阅品牌（闭集在 application/quotaBoard.js；经 factory 的 quotaBrandFor 查询）。
+  // 看板的订阅品牌（闭集在 application/quotaBoard.js）。
   brandOf() {
     return "claude";
   }

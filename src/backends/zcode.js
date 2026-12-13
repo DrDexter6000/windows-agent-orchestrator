@@ -1163,7 +1163,7 @@ export class ZcodeBackend {
   // 假定与 zcode 登录是同一账号——zcode 自己的登录在它的私有配置里，不读。
   quotaSource = QUOTA_SOURCE;
 
-  // 额度看板的订阅品牌：跟额度来源同一个门——只有智谱的模型有品牌，其余 null。
+  // 看板的订阅品牌（闭集在 application/quotaBoard.js）。
   brandOf(agent) {
     return agent?.model?.id?.startsWith("bigmodel-api/") ? quotaBrandOfSource("bigmodel.cn") : null;
   }

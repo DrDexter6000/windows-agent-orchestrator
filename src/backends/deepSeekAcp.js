@@ -399,8 +399,7 @@ export class DeepSeekAcpBackend {
   // 额度读取（可选能力，非认证轴；契约见 factory 的 quotaReaderFor）。
   quotaSource = QUOTA_SOURCE;
 
-  // 额度看板的订阅品牌：来源名就是车道 model.providerID（httpQuota 的 SOURCES 键），
-  // 品牌跟它走——认不出的来源没有品牌，读数照旧给得出。
+  // 看板的订阅品牌（闭集在 application/quotaBoard.js）。
   brandOf(agent) {
     return quotaBrandOfSource(agent?.model?.providerID);
   }

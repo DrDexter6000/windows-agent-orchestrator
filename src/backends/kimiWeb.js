@@ -451,7 +451,7 @@ export class KimiWebBackend {
   // （空闲自己退出）。拉不起来时由下面的请求如实失败。
   quotaSource = QUOTA_SOURCE;
 
-  // 额度看板的订阅品牌（来源固定是本机 serve，品牌跟 SOURCES 表走）。
+  // 看板的订阅品牌（闭集在 application/quotaBoard.js）。
   brandOf() {
     return quotaBrandOfSource("kimi-serve");
   }

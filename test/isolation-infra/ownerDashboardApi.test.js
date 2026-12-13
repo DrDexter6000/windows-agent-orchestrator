@@ -2125,7 +2125,7 @@ function fakeBoard(payload) {
   const calls = { read: [], close: 0 };
   return {
     calls,
-    async read(query) { calls.read.push(query); return payload; },
+    read(query) { calls.read.push(query); return payload; },
     close() { calls.close += 1; },
   };
 }
@@ -2169,14 +2169,13 @@ test("QUOTA: 参数闭集——只认 refresh=1；注入的看板收到 {refresh
   assert.deepEqual(jsonOf(plain), payload);
 });
 
-test("QUOTA: 看板抛错 → 固定 500，原文不出接口；close 传导到看板（它自己抛错也不挡关停）", async () => {
+test("QUOTA: 看板抛错 → 固定 500，原文不出接口；close 传导到看板", async () => {
   let closed = 0;
-  const broken = { async read() { throw new Error("SECRET_BOARD_ERROR"); }, close() { closed += 1; throw new Error("CLOSE_BOARD_ERROR"); } };
+  const broken = { read() { throw new Error("SECRET_BOARD_ERROR"); }, close() { closed += 1; } };
   const s = makeServer({ quotaBoard: broken });
   const r = await drive(s.handler, { url: "/api/quota", headers: auth() });
   assert.deepEqual([r.status, jsonOf(r)], [500, { error: "internal" }]);
   assert.ok(!r.body.includes("SECRET_BOARD_ERROR"), "错误原文不出接口");
-  // close：看板的 close 被调；close() 本身照常落定。
   await s.close();
   assert.equal(closed, 1, "close 传导到看板");
 });

@@ -103,7 +103,7 @@ export class CodexBackend extends ProcessBackend {
   // 协议、环境与投影都在 ./codexQuota.js；读数形状在 ./quotaRead.js。
   quotaSource = QUOTA_SOURCE;
 
-  // 额度看板的订阅品牌（闭集在 application/quotaBoard.js；经 factory 的 quotaBrandFor 查询）。
+  // 看板的订阅品牌（闭集在 application/quotaBoard.js）。
   brandOf() {
     return "codex";
   }
