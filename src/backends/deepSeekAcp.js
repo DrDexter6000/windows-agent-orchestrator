@@ -71,8 +71,7 @@ import {
 import { inheritedEnvNames } from "../envPolicy.js";
 import { createSecretRedactor, isSecretEnvName } from "../secretRedaction.js";
 import { buildChildEnv, compileInvocation } from "./processBackend.js";
-import { noQuotaSource, QUOTA_READ_FAILED_REASONS, quotaReadingFailed } from "./quotaRead.js";
-import { QUOTA_SOURCE as DEEPSEEK_QUOTA_SOURCE, quotaContextFor, readDeepSeekQuota } from "./deepSeekQuota.js";
+import { QUOTA_SOURCE, quotaContextFor, readProviderQuota } from "./deepSeekQuota.js";
 
 const BACKEND_NAME = "deepseek-acp";
 
@@ -409,10 +408,8 @@ export class DeepSeekAcpBackend {
   // false）——无沙箱参数面，越界写拦截按 0084（上报侦测，非阻止）。
   enforcesWriteSandbox = false;
 
-  // 第 287 批：额度读取面（非认证能力轴，不进 BACKEND_CAPABILITY_AXES）——按
-  // providerID 选固定地址的只读 GET（deepSeekQuota.js）；factory.quotaReaderFor
-  // 按方法存在与否查询，共享层不按运行时名分支。
-  quotaSource = DEEPSEEK_QUOTA_SOURCE;
+  // 额度读取（可选能力，非认证轴；契约见 factory 的 quotaReaderFor）。
+  quotaSource = QUOTA_SOURCE;
 
   constructor({ spawnFn = spawn, containmentPatchPath, platform } = {}) {
     this._spawnFn = spawnFn;
@@ -471,41 +468,12 @@ export class DeepSeekAcpBackend {
     }
   }
 
-  /**
-   * 第 287 批：本车道额度读取的上下文——凭据、选定地址与作用域键
-   * （deepSeekQuota.js 的 quotaContextFor）。凭据经 inheritedEnvNames + 传入的
-   * resolver 解析，与派发同一道车道 env 检查；未知 providerID 返回 null（没有
-   * 数据源）。环境解析不了时返回 { ok:false, reasonCode }，不抛出。
-   *
-   * @param {object} agent 生效条目（normalize 后）
-   * @param {object} [opts] { resolver }：本次命令的环境解析器
-   */
   async quotaContext(agent, opts = {}) {
     return quotaContextFor(agent, opts);
   }
 
-  /**
-   * 第 287 批：读本车道的额度剩余——对选定的固定地址发一次只读 GET（不跑模型、
-   * 不花 token）。缓存层会把 quotaContext 算好的上下文传进来，这里不再第二次
-   * 解析凭据（缓存键与请求同源）。从不抛出：一切失败都是闭集原因码的 read_failed
-   * 读数，key 与响应原文一律不进读数。
-   *
-   * @param {object} agent 生效条目（normalize 后）
-   * @param {object} [opts] { resolver, timeoutMs, now, context, fetchImpl }
-   *   context：quotaContext 的结果（缓存层传回）；fetchImpl：测试注入缝
-   * @returns {Promise<object>} quotaRead.js 闭集形状的读数（ok / read_failed / no_source）
-   */
-  async readQuota(agent, opts = {}) {
-    const now = typeof opts.now === "function" ? opts.now : Date.now;
-    const context = opts.context !== undefined && opts.context !== null
-      ? opts.context
-      : await quotaContextFor(agent, opts);
-    if (context === null) return noQuotaSource(new Date(now()).toISOString());
-    if (context?.ok !== true) {
-      const reasonCode = QUOTA_READ_FAILED_REASONS.includes(context?.reasonCode) ? context.reasonCode : "unexpected_shape";
-      return quotaReadingFailed(reasonCode, new Date(now()).toISOString(), DEEPSEEK_QUOTA_SOURCE);
-    }
-    return readDeepSeekQuota({ context, timeoutMs: opts.timeoutMs, now, fetchImpl: opts.fetchImpl });
+  async readQuota(_agent, opts) {
+    return readProviderQuota(opts);
   }
 
   /**

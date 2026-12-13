@@ -107,10 +107,8 @@ export function buildLanesView({ handle = null, lanesDoc = null, traitsResult = 
   const invAgents = new Map((inventory?.agents ?? []).map((a) => [a.id, a]));
   const readyMap = new Map((readyRows ?? []).map((r) => [r.id, r]));
 
-  // 第 287 批：私有车道（注册表 agents 里的自包含条目，不在 lanes.json 车道表）。
-  // 来源与车道行相同（生效条目 + inventory 认证 + 就绪探测行）；接线恒为 wired
-  // （registryAgents 只收生效条目）。车道表不可用（结构非法/缺失）时车道的归属
-  // 判定不了——全部省略（[]），不把原车道冒充成私有车道。
+  // 私有车道：注册表 agents 里的自包含条目，不在车道表、没有画像。车道表不可用时分不清
+  // 谁是私有的，整组省略。
   const registryLanes = lanesUnavailable || lanesUnreadable ? [] : Object.keys(registryAgents ?? {})
     .filter((id) => !laneIds.has(id))
     .map((id) => {
@@ -197,9 +195,7 @@ export function buildLanesView({ handle = null, lanesDoc = null, traitsResult = 
   // 画像加载器的 issue（某车道形状错误及其字段、整文件不可读或顶层形状错误）
   // 原样上报——行面写"见尾部 issues"，原因就得在尾部。
   for (const i of (traits.issues ?? [])) pushIssue(i);
-  // 交叉报告（不静默丢弃）：孤儿画像键（traits 有、lanes 无）。registry 侧不在
-  // 车道表的自包含条目不再算 issue——第 287 批起它们进 registryLanes（本机私有
-  // 车道节），Lead 能看到接线/认证/就绪/额度。
+  // 交叉报告（不静默丢弃）：孤儿画像键（traits 有、lanes 无）。
   if (traits.state === "ok") {
     for (const key of Object.keys(traits.traits ?? {})) {
       if (!laneIds.has(key)) pushIssue(`画像孤儿键：${key}（不在 lanes.json 车道表）`);
@@ -220,7 +216,6 @@ export function buildLanesView({ handle = null, lanesDoc = null, traitsResult = 
     ...(laneList.length === 0 && !lanesUnavailable && !lanesUnreadable
       ? { lanesStateNote: "车道表为空（lanes.json 合法但零车道）" } : {}),
     lanes: rows,
-    // 第 287 批：本机私有车道（注册表 agents 自包含条目，不在车道表、没有画像）。
     registryLanes,
     issues,
     lanesSha256: resolvedLanesDoc?.sha256 ?? null,

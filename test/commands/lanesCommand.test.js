@@ -1172,7 +1172,7 @@ test("287 wao lanes：自包含条目列进『本机私有车道』节（接线/
     assert.deepEqual(lines.slice(sectionAt, sectionAt + 3), [
       "本机私有车道（注册表 agents，不在车道表，没有画像）:",
       "  solo — zcode · p1/m1 · provider null · effort max",
-      "    接线: 已接线；认证: 无匹配记录；就绪: unknown",
+      "    认证: 无匹配记录；就绪: unknown",
     ], "每条两行（不带 --quota）：身份 + 接线/认证/就绪（zcode 无 CLI 探测面，readyState 恒 unknown）");
     assert.ok(!plain.text.includes("registry 额外键"), "额外键不再报 issue");
     assert.equal(plain.exitCode, undefined, "私有车道不改退出码");
@@ -1212,13 +1212,13 @@ test("287 wao lanes --quota：私有车道额度行写 nextRegen 与 balances；
     resetCredits: null, ordinaryUsageAllowed: null,
     balances: [{ currency: "CNY", total: 0 }],
     observedAt: "2026-12-13T09:00:00.000Z",
-    source: "deepseek-acp-quota-api",
+    source: "provider-quota-api",
   };
   const laneQuota = {
     cache: createQuotaCache(),
     userEnvReader: async () => undefined,
     readerFor: (agent) => (agent.id === "solo" ? {
-      source: "deepseek-acp-quota-api",
+      source: "provider-quota-api",
       contextOf: async () => ({ ok: true, scopeKey: "home-solo", childEnv: {}, cwd: agent.cwd }),
       read: async () => privateReading,
     } : null),

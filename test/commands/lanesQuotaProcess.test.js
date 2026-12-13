@@ -287,7 +287,7 @@ test("端到端：注册表自包含条目（私有车道）也走真实工厂�
     assert.ok(sectionAt > 0, "私有车道节在场");
     const sectionLines = first.text.split("\n").slice(sectionAt);
     assert.equal(sectionLines[1], "  solo — codex · m-fake · provider null · effort null", "身份行（自包含条目无车道表四轴，model.id 如实）");
-    assert.match(sectionLines[2], /^    接线: 已接线；认证: 无匹配记录；就绪: /, "接线/认证/就绪行");
+    assert.match(sectionLines[2], /^    认证: 无匹配记录；就绪: /, "认证/就绪行");
     assert.match(sectionLines[3], /^    额度: 读于 \d{4}-\d{2}-\d{2} \d{2}:\d{2}；.+；与 sol、astra 共用$/,
       "额度行与车道同一份读数，并注明与谁共用");
 

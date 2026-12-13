@@ -17,8 +17,8 @@
 //     变量按子进程实际收到的值取，所以缓存键不可能和真正 spawn 的环境不同源。
 //     不按车道名、也不按额度池名——读的是同一份的车道自然只读一次。
 //   - 同键并发合并成一次读取（在途的 Promise 共用）。
-//   - ok 读数缓存 5 分钟，但到读数里最早的重置/恢复时刻（resetsAt 或
-//     nextRegen.at，earliestQuotaResetMs 统一算）提前失效；时刻已过的读数不缓存。
+//   - ok 读数缓存 5 分钟，但到读数里最早的重置或恢复时刻提前失效；时刻已过的读数
+//     不缓存。
 //   - 失败与无数据源不缓存。
 //   - 模块级单例 processQuotaCache 供命令层缺省使用；测试可注入独立的缓存。
 //
@@ -26,9 +26,7 @@
 // 形状的读数，命令层的其余输出与退出码不受影响。
 
 import { quotaReaderFor } from "../backends/factory.js";
-import {
-  earliestQuotaResetMs, isQuotaReading, noQuotaSource, QUOTA_READ_FAILED_REASONS, quotaReadingFailed,
-} from "../backends/quotaRead.js";
+import { earliestQuotaResetMs, isQuotaReading, noQuotaSource, quotaReadingFailed } from "../backends/quotaRead.js";
 import { createEnvResolver } from "./credentialReadiness.js";
 
 /** ok 读数的缓存上限；最早的 resetsAt 更早时以它为准。 */
@@ -102,15 +100,10 @@ async function readLane(agent, reader, { cache, resolver, now, timeoutMs }) {
   } catch {
     return { reading: quotaReadingFailed("unexpected_shape", isoNow(now), source), cacheKey: null };
   }
-  if (context === null) {
-    // 该车道没有可读的数据源（如凭据面之外的 providerID 没有固定地址）。
-    return { reading: noQuotaSource(isoNow(now)), cacheKey: null };
-  }
+  if (context === null) return { reading: noQuotaSource(isoNow(now)), cacheKey: null };
   if (!context || context.ok !== true || typeof context.scopeKey !== "string" || context.scopeKey.length === 0) {
-    // 环境构建不了 / 车道 env 带凭据形状的键 / 凭据解析不到值：读取不起，也就
-    // 不发请求。闭集外的 reasonCode 收口成 spawn_failed（闭集不漏）。
-    const reasonCode = QUOTA_READ_FAILED_REASONS.includes(context?.reasonCode) ? context.reasonCode : "spawn_failed";
-    return { reading: quotaReadingFailed(reasonCode, isoNow(now), source), cacheKey: null };
+    // 环境构建不了 / 车道 env 带凭据形状的键 / 没有凭据：不起进程、不发请求。
+    return { reading: quotaReadingFailed(context?.reasonCode ?? "spawn_failed", isoNow(now), source), cacheKey: null };
   }
   const cacheKey = quotaCacheKey({ source, scopeKey: context.scopeKey });
   try {

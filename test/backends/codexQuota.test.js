@@ -589,7 +589,7 @@ test("能力面：codex 与 deepseek-acp 有 readQuota/quotaContext；工厂按�
   const deepseek = backendFor({ backend: "deepseek-acp" });
   assert.equal(typeof deepseek.readQuota, "function");
   assert.equal(typeof deepseek.quotaContext, "function");
-  assert.equal(quotaReaderFor({ backend: "deepseek-acp" })?.source, "deepseek-acp-quota-api");
+  assert.equal(quotaReaderFor({ backend: "deepseek-acp" })?.source, "provider-quota-api");
 
   const others = [
     ["claude-code", { backend: "claude-code", cwd: "D:/x" }],
