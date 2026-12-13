@@ -221,7 +221,7 @@ test("antigravity-cli 事件流：沙箱外重跑被拒（denied_actions[command
   assert.equal(parser.sessionId(), "0e8a5aa6-4908-4dff-9aec-bee8102d9c8b");
 });
 
-test("antigravity-cli 事件流：读工作区外文件被拒 → 转录与失败原因都带被拒路径（agy 1.5.27 实测帧形状）", () => {
+test("antigravity-cli 事件流：读工作区外文件被拒 → 失败原因带被拒路径（agy 1.5.27 实测帧形状）", () => {
   const outside = "D:/woa-fixture/elsewhere/outside.txt";
   const denial = `permission check failed for read_file "${outside}": user denied permission for read_file(${outside})`;
   const step = (extra) => frame({ event: "step_update", step_update: { step_type: "tool", tool_name: "read_file", ...extra } });
@@ -233,10 +233,6 @@ test("antigravity-cli 事件流：读工作区外文件被拒 → 转录与失�
       + frame({ event: "result", result: { status: "SUCCESS", response: "", denied_actions: [{ action: "read_file", display_name: "ReadFile" }] } }),
     { expectedWorkspace: WORKSPACE, expectedModelId: "gemini-4-neon" },
   );
-  assert.deepEqual(events.filter((ev) => ev.kind === "tool_result").map((ev) => [ev.tool, ev.isError]), [
-    ["antigravity-step-2", true],
-    ["antigravity-step-4", true],
-  ]);
   const done = events.find((ev) => ev.kind === "done");
   assert.equal(done.reason, "failed");
   assert.ok(done.error.includes(`denied_actions: read_file (ReadFile); ${denial})`), done.error);

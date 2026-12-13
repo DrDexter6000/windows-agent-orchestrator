@@ -430,7 +430,7 @@ export class AntigravityCliParser extends LineStreamParser {
     if (state === "ERROR") {
       this._pendingWrites.delete(identity.toolCallId);
       // 失败：用既有形状的 tool_result 收口同 id 的写意图（绝不发 file_written）。
-      events.push(this._toolFailure(step, identity, identity.toolCallId, WRITE_FAILED_TEXT));
+      events.push(toolResultEvent(identity.toolCallId, toolErrorText(step.tool_info, WRITE_FAILED_TEXT), true));
       return events;
     }
     return this._sampleActivity();
@@ -455,13 +455,6 @@ export class AntigravityCliParser extends LineStreamParser {
     return events;
   }
 
-  /** 出错的工具步 → isError 的 tool_result；被拒的首行另记着，收口时写进失败原因。 */
-  _toolFailure(step, identity, unstableId, fallback) {
-    const text = toolErrorText(step.tool_info, fallback);
-    if (text.startsWith("permission check failed")) this._denialText = text.split("\n")[0];
-    return toolResultEvent(identity.stable ? identity.toolCallId : unstableId, text, true);
-  }
-
   /** run_command 工具步：DONE 一条 command（带 wire 文本里的退出码）；ERROR 失败收口。 */
   _handleCommandStep(step, state, identity) {
     if (state === "ACTIVE") return this._sampleActivity();
@@ -478,7 +471,11 @@ export class AntigravityCliParser extends LineStreamParser {
       )];
     }
     if (state === "ERROR") {
-      return [this._toolFailure(step, identity, COMMAND_TOOL, COMMAND_FAILED_TEXT)];
+      return [toolResultEvent(
+        identity.stable ? identity.toolCallId : COMMAND_TOOL,
+        toolErrorText(step.tool_info, COMMAND_FAILED_TEXT),
+        true,
+      )];
     }
     return this._sampleActivity();
   }
@@ -505,11 +502,12 @@ export class AntigravityCliParser extends LineStreamParser {
     }
     if (step.step_type === "tool") {
       const identity = stepIdentity(step);
+      // 被拒的原话带着目标路径（denied_actions 只有动作名），收口时写进失败原因。
+      const errorText = state === "ERROR" ? toolErrorText(step.tool_info, "") : "";
+      if (errorText.startsWith("permission check failed")) this._denialText = errorText.split("\n")[0];
       if (WRITE_TOOLS.has(step.tool_name)) return this._handleWriteStep(step, state, identity);
       if (step.tool_name === COMMAND_TOOL) return this._handleCommandStep(step, state, identity);
-      // 其它工具（read_file / list_dir / …）：只作体征，不产证据事件（不猜语义）；出错才记，
-      // 原话里带着被拒的目标（denied_actions 只有动作名）。
-      if (state === "ERROR") return [this._toolFailure(step, identity, step.tool_name, `${step.tool_name} failed`)];
+      // 其它工具（read_file / list_dir / …）：只作体征，不产证据事件（不猜语义）。
       return state === "ACTIVE" ? this._sampleActivity() : [];
     }
     // user_input / system_message / checkpoint / 未知 step_type：安全跳过（只作体征）。
