@@ -172,7 +172,7 @@ test("NEXT-05: 480 上限——正常输入全部在限内；超限抛错（超�
 });
 
 test("NEXT-06: 措辞纪律——无宿主名、不建议 accept/reject、不把体征说成推进/停止结论", () => {
-  const hosts = ["claude-code", "claude-desktop", "codex", "zcode", "kimi-web", "kimi-code", "opencode", "dsh"];
+  const hosts = ["claude-code", "claude-desktop", "antigravity", "codex", "zcode", "kimi-web", "kimi-code", "opencode", "dsh"];
   const samples = [
     // 119 续修 3：等待族五支只有 CLI 面（MCP 样本换成仍在 MCP 面渲染的情形）。
     runWaitNextStep({ surface: "cli", terminal: false, vitalSignAgeMs: 60_000, runId: RUN_ID }),
@@ -407,7 +407,7 @@ test("NEXT-10b (b197): delivery_continuable + completedEmpty——两面说空�
     // 不再建议续接同一会话（两面都不点名 run_continue / wao runs continue）。
     assert.ok(!/run_continue|wao runs continue/.test(text), `不建议续接同一会话：${text}`);
     // 措辞纪律（与 NEXT-06 同一组）：不带宿主名、不建议 accept/reject。
-    for (const host of ["claude-code", "claude-desktop", "codex", "zcode", "kimi-web", "kimi-code", "opencode", "dsh"]) {
+    for (const host of ["claude-code", "claude-desktop", "antigravity", "codex", "zcode", "kimi-web", "kimi-code", "opencode", "dsh"]) {
       assert.ok(!text.includes(host), `不得出现宿主名 ${host}: ${text}`);
     }
     assert.ok(!/run_delivery_decide|\b(accept|accepts|reject|rejects)\b/i.test(text), `不建议 accept/reject: ${text}`);

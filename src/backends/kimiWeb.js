@@ -1001,7 +1001,7 @@ export class KimiWebBackend {
     // 结算计时（steeredAt/heldAt/到界/按住上限）的 epoch ms 时钟；settleClock 为测试注入缝
     // （与 stallClock 同款），缺省 Date.now——原值与 sendCorrection 写下的 steeredAt 同一域。
     const settleNow = typeof settleClock === "function" ? settleClock : Date.now;
-    const observeNow = typeof stallClock === "function" ? stallClock : Date.now;
+    const observeNow = typeof stallClock === "function" ? stallClock : () => performance.now();
     // 直调防御形状（没有 spawn 建的集合）：派发记在永不匹配的键下，由有界出口收口。
     const run = runPrompts ?? createRunPrompts();
     // 响应体里的文字（error、end_reason、状态值）走的是 HTTP 200 成功路径，不经
@@ -1035,7 +1035,7 @@ export class KimiWebBackend {
     let lastProgressEmitAt = -Infinity;
     // 闭集外 status/outcome 的连续拍数（最终轮回到闭集内或不在场即清零；增长不清零）。
     let unsupportedStatePolls = 0;
-    // 正在等后台活的最终轮与起点（{turnId, since}）。
+    // 等后台活的记录，按最终轮（{turnId, since, recheck}；recheck = 不忙后还欠一拍）。
     let backgroundWait = null;
     // 决定 0071：工具调用证据的台账（item_id → 已落的部分），跨最终轮切换保留。
     const toolLedger = new Map();
@@ -1153,16 +1153,17 @@ export class KimiWebBackend {
         }
         // 主轮结束不等于活干完：后台命令还在跑时（busy），serve 会在它结束后自己开一轮
         // 报结果（kimi 2.9.1 实测）。有上界，因为后台可能是个没关的开发服务器。
-        let busy = false;
+        let busy = null;
         try {
           busy = (await this.sessionDetail(agent, sessionId))?.busy === true;
         } catch { /* 取不到详情：不等 */ }
         if (busy && backgroundWait?.turnId !== final.turn_id) {
-          backgroundWait = { turnId: final.turn_id, since: observeNow() };
+          backgroundWait = { turnId: final.turn_id, since: observeNow(), recheck: true };
         }
         // 刚不忙的那一拍也不收口：通知轮可能正好在读轮与读详情之间开出来。
-        if (backgroundWait && (!busy || observeNow() - backgroundWait.since < LIVENESS_ATTESTED_SILENT_CAP_MS)) {
-          if (!busy) backgroundWait = null;
+        if (backgroundWait?.turnId === final.turn_id
+          && (busy ? observeNow() - backgroundWait.since < LIVENESS_ATTESTED_SILENT_CAP_MS : busy === false && backgroundWait.recheck)) {
+          if (!busy) backgroundWait.recheck = false;
           stallTracker.resetSilent();
           for (const ev of projectKimiToolCalls(attributed, toolLedger)) yield ev;
           await sleep(interval);

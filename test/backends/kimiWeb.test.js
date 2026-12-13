@@ -4249,7 +4249,7 @@ function backgroundScriptServer(sessionId, { script, detailByTick, prompts = nul
     }
     return inner.handler(url, init);
   };
-  return { handler, markSpawned: inner.markSpawned, polls: inner.polls, ticks: () => tick, detailReads: () => detailCount };
+  return { handler, markSpawned: inner.markSpawned, polls: inner.polls, detailReads: () => detailCount };
 }
 
 test("kimi-web 285①: 主轮结束后后台还在跑 → 不收口（busy 真就等，停滞门沉默）；通知轮出现并结束 → 收口，答案与工具证据取通知轮、用量两轮求和", async () => {
@@ -4264,7 +4264,7 @@ test("kimi-web 285①: 主轮结束后后台还在跑 → 不收口（busy 真�
     [mainTurn, notificationTurn({
       answer: "background job finished, exit 0",
       usage: { input_other: 30, output: 4, input_cache_read: 20, input_cache_creation: 2 },
-    })], // 拍 4：通知轮结束，再看一拍收口
+    })], // 拍 4：通知轮结束 → 收口
   ];
   const { handler, markSpawned, polls, detailReads } = backgroundScriptServer("session_bg1", {
     script,
@@ -4290,8 +4290,8 @@ test("kimi-web 285①: 主轮结束后后台还在跑 → 不收口（busy 真�
   assert.equal(events.find((e) => e.kind === "message" && e.role === "assistant").parts[0].text, "background job finished, exit 0", "答案取通知轮");
   assert.deepEqual(events.find((e) => e.kind === "metrics").tokens, { input: 130, output: 11, cacheRead: 30, cacheWrite: 5 }, "用量 = 主轮 + 通知轮");
   assert.equal(events.at(-1).reason, "completed");
-  assert.equal(polls(), 5, "不忙之后再多看一拍");
-  assert.equal(detailReads(), 4);
+  assert.equal(polls(), 4);
+  assert.equal(detailReads(), 3, "拍 1、2 等待各读一次详情，拍 4 收口决策读一次");
   assert.equal(events.filter((e) => e.kind === "runtime_activity" && e.status === "serve_active").length, 0,
     "等待期间停滞门不参与（310s/拍若被误触发必有 serve_active 留痕）");
   assert.ok(!JSON.stringify(events).includes("turn stalled"));
@@ -4301,7 +4301,7 @@ test("kimi-web 285②: 后台活一直不停 → 同一最终轮等满 30 分钟
   const mainTurn = kimiTurn({ turn_id: "t_main", ordinal: 0, answer: "main answer only" });
   const { handler, markSpawned, polls, detailReads } = backgroundScriptServer("session_bg2", {
     script: [[mainTurn]],
-    detailByTick: () => true, // 后台永不结束（比如一个没关的开发服务器）
+    detailByTick: (tick) => tick !== 2, // 后台永不结束（比如一个没关的开发服务器）；拍 2 闪断一次，上限不重算
   });
   let fakeSettle = 0;
   const { fetchImpl } = kimiServer((url, init = {}) => {
@@ -4406,7 +4406,7 @@ test("kimi-web 285④: 等待不打进停滞门的计时——等待之后纠偏
   assert.equal(events.at(-1).reason, "completed", "等待期的静默不打进停滞门——运行在纠偏轮收口");
   assert.equal(events.find((e) => e.kind === "message" && e.role === "assistant").parts[0].text, "corrected answer");
   assert.ok(!JSON.stringify(events).includes("turn stalled"));
-  assert.equal(polls(), 9);
+  assert.equal(polls(), 8);
 });
 
 test("kimi-web 285⑤: 归属边界——带别人 prompt 的轮、第一个归属轮之前的通知轮、首个条目不是 notification 的无主轮、通知条目在前但带别人 user_message 的轮，都不归本运行", async () => {
