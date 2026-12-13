@@ -73,7 +73,7 @@ function periodCounts(rows, seatByRun, from) {
 function bucketOf(map, key) {
   let entry = map.get(key);
   if (entry === undefined) {
-    entry = { fresh: 0, cached: 0, name: undefined };
+    entry = { fresh: 0, cached: 0, name: null };
     map.set(key, entry);
   }
   return entry;
@@ -92,92 +92,63 @@ function ranked(entries) {
   });
 }
 
-/**
- * usage：结束时间落在时段内的运行。runs 是个数；unrecorded 是其中没有可用用量的
- * 个数（快照行的 usage 为 null，或 fresh/cached 皆 null）。lanes / projects 只列
- * fresh + cached > 0 的；说不清车道/项目的行各归一格键为 null 的（projects 的
- * slug 与 name 皆 null），两种格都按合计降序、同分按键升序、null 垫底。
- */
+/** 结束时间不早于 from 的运行，逐个带上它的用量；没有可用用量的 tokens 为 null。 */
+const endedSince = (rows, from) => rows
+  .filter((row) => (msOf(row.terminalAt) ?? -Infinity) >= from)
+  .map((row) => {
+    const { fresh = null, cached = null } = row.usage ?? {};
+    return { row, tokens: fresh === null && cached === null ? null : { fresh: fresh ?? 0, cached: cached ?? 0 } };
+  });
+
+/** 合计：个数、没有记录的个数、两种 token。 */
+function totals(ended) {
+  const sum = { runs: ended.length, unrecorded: 0, fresh: 0, cached: 0 };
+  for (const { tokens } of ended) {
+    if (tokens === null) sum.unrecorded += 1;
+    else {
+      sum.fresh += tokens.fresh;
+      sum.cached += tokens.cached;
+    }
+  }
+  return sum;
+}
+
+/** usage：lanes / projects 只列合计大于 0 的；说不清项目的归在 slug、name 都为 null 的一格。 */
 function periodUsage(rows, from) {
-  let runs = 0;
-  let unrecorded = 0;
-  let fresh = 0;
-  let cached = 0;
+  const ended = endedSince(rows, from);
   const lanes = new Map();
   const projects = new Map();
-  for (const row of rows) {
-    const ended = msOf(row.terminalAt);
-    if (ended === null || ended < from) continue;
-    runs += 1;
-    const usage = row.usage ?? null;
-    if (!usage || (usage.fresh === null && usage.cached === null)) {
-      unrecorded += 1;
-      continue;
-    }
-    const rowFresh = usage.fresh ?? 0;
-    const rowCached = usage.cached ?? 0;
-    fresh += rowFresh;
-    cached += rowCached;
-    if (rowFresh + rowCached <= 0) continue;
-    const lane = bucketOf(lanes, ownerLaneKey(row));
-    lane.fresh += rowFresh;
-    lane.cached += rowCached;
-    const slug = typeof row.project?.slug === "string" && row.project.slug.length > 0 ? row.project.slug : null;
+  for (const { row, tokens } of ended) {
+    if (tokens === null || tokens.fresh + tokens.cached <= 0) continue;
+    const slug = row.project?.slug ?? null;
     const project = bucketOf(projects, slug);
-    if (project.name === undefined) {
-      project.name = typeof row.project?.name === "string" && row.project.name.length > 0 ? row.project.name : null;
+    project.name ??= row.project?.name ?? null;
+    for (const entry of [bucketOf(lanes, ownerLaneKey(row)), project]) {
+      entry.fresh += tokens.fresh;
+      entry.cached += tokens.cached;
     }
-    project.fresh += rowFresh;
-    project.cached += rowCached;
   }
   return {
-    runs,
-    unrecorded,
-    fresh,
-    cached,
-    lanes: ranked(lanes).map(([lane, entry]) => ({ lane, fresh: entry.fresh, cached: entry.cached })),
-    projects: ranked(projects).map(([slug, entry]) => ({ slug, name: entry.name ?? null, fresh: entry.fresh, cached: entry.cached })),
+    ...totals(ended),
+    lanes: ranked(lanes).map(([lane, { fresh, cached }]) => ({ lane, fresh, cached })),
+    projects: ranked(projects).map(([slug, { name, fresh, cached }]) => ({ slug, name, fresh, cached })),
   };
 }
 
 /**
- * subscriptions：与输入的订阅一一对应、同序。since 取每周窗口（windowMins 10080、
- * 不是逐步回补、有 resetsAt）的起点，usedPercent = 100 − 剩余；没有这种窗口时两者
- * 为 null。用量与未记录数一律按**过去 7 天**算（不随 days 档变），按 ownerLaneKey
- * 的车道键归属到订阅的车道。
+ * subscriptions：与额度的订阅一一对应、同序，不随 days 变。有每周窗口（不是逐步回补、有重置时刻）
+ * 的从窗口起点算起，没有的按过去 7 天。
  */
 function periodSubscriptions(rows, subscriptions, now) {
-  const from = now - WEEK_MS;
-  return (Array.isArray(subscriptions) ? subscriptions : []).map((sub) => {
-    const lanes = Array.isArray(sub?.lanes) ? sub.lanes.filter((id) => typeof id === "string") : [];
-    const laneKeys = new Set(lanes);
-    const weekly = (Array.isArray(sub?.windows) ? sub.windows : [])
-      .find((w) => w?.windowMins === WEEKLY_WINDOW_MINS && w?.regen === false && msOf(w?.resetsAt) !== null);
-    let fresh = 0;
-    let cached = 0;
-    let unrecorded = 0;
-    for (const row of rows) {
-      if (laneKeys.size === 0) break;
-      const laneKey = ownerLaneKey(row);
-      if (laneKey === null || !laneKeys.has(laneKey)) continue;
-      const ended = msOf(row.terminalAt);
-      if (ended === null || ended < from) continue;
-      const usage = row.usage ?? null;
-      if (!usage || (usage.fresh === null && usage.cached === null)) {
-        unrecorded += 1;
-        continue;
-      }
-      fresh += usage.fresh ?? 0;
-      cached += usage.cached ?? 0;
-    }
+  return (subscriptions ?? []).map(({ brand, lanes, windows }) => {
+    const weekly = windows.find((w) => w.windowMins === WEEKLY_WINDOW_MINS && !w.regen && msOf(w.resetsAt) !== null);
+    const since = weekly === undefined ? null : msOf(weekly.resetsAt) - WEEK_MS;
+    const { unrecorded, fresh, cached } = totals(endedSince(rows.filter((row) => lanes.includes(ownerLaneKey(row))), since ?? now - WEEK_MS));
     return {
-      brand: typeof sub?.brand === "string" ? sub.brand : null,
-      lanes,
-      since: weekly === undefined ? null : new Date(msOf(weekly.resetsAt) - WEEKLY_WINDOW_MINS * 60_000).toJSON(),
-      usedPercent: typeof weekly?.leftPercent === "number" ? 100 - weekly.leftPercent : null,
-      fresh,
-      cached,
-      unrecorded,
+      brand, lanes,
+      since: since === null ? null : new Date(since).toJSON(),
+      usedPercent: weekly === undefined ? null : Math.round((100 - weekly.leftPercent) * 10) / 10,
+      fresh, cached, unrecorded,
     };
   });
 }

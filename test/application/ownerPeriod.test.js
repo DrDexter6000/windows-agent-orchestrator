@@ -16,8 +16,8 @@
 //   - lanes / projects 只列 fresh + cached > 0 的，按合计降序（同分按键）；说不清
 //     项目的行归进 slug/name 皆 null 的一格，说不清车道的归进 lane 为 null 的一格
 //   - subscriptions 与输入一一对应、同序：每周窗口（windowMins 10080、非逐步回补、
-//     有 resetsAt）给 since 与 usedPercent；没有这种窗口两者为 null；用量一律按
-//     过去 7 天、按车道键归属；没读到额度（空表）输出空数组
+//     有 resetsAt）给 since 与 usedPercent；没有这种窗口两者为 null；用量从
+//     since 起、没有就按过去 7 天，按车道键归属；没读到额度（空表）输出空数组
 //   - 纯函数不碰盘、不碰钟：now 由调用方给
 
 import { test } from "node:test";
@@ -273,17 +273,17 @@ test("SUBSCRIPTIONS: 逐步回补的每周窗口不算'整份重置'的那种—
   assert.deepEqual([out.since, out.usedPercent], [null, null]);
 });
 
-test("SUBSCRIPTIONS: 用量按过去 7 天、按车道键归属；unrecorded 同口径", () => {
+test("SUBSCRIPTIONS: 用量从每周窗口的起点算、按车道键归属；unrecorded 同口径", () => {
   const resetsAt = NOW + DAY;
   const subs = [
     { brand: "glm", lanes: ["glm-flash"], status: "ok", windows: [weeklyWindow(resetsAt)], balances: [] },
     { brand: "kimi", lanes: ["kimi"], status: "ok", windows: [weeklyWindow(resetsAt)], balances: [] },
   ];
   const runs = [
-    // 8 天前结束：7 天窗外，哪个订阅都不算。
-    runRow({ runId: "old", startedAt: NOW - 8 * DAY, terminalAt: NOW - 8 * DAY, laneId: "glm-flash", usage: { fresh: 100, cached: 0 } }),
-    // 7 天窗沿上结束：算 glm。
-    runRow({ runId: "edge", startedAt: NOW - 7 * DAY - HOUR, terminalAt: NOW - 7 * DAY, laneId: "glm-flash", usage: { fresh: 10, cached: 1 } }),
+    // 上个周期的最后一刻结束：过去 7 天之内，但不在本周额度里。
+    runRow({ runId: "old", startedAt: NOW - 8 * DAY, terminalAt: NOW - 6 * DAY - 1, laneId: "glm-flash", usage: { fresh: 100, cached: 0 } }),
+    // 正好在重置那一刻结束：算 glm。
+    runRow({ runId: "edge", startedAt: NOW - 7 * DAY, terminalAt: NOW - 6 * DAY, laneId: "glm-flash", usage: { fresh: 10, cached: 1 } }),
     // 窗内：glm 两行相加。
     runRow({ runId: "g1", startedAt: NOW - HOUR, terminalAt: NOW - HOUR, laneId: "glm-flash", usage: { fresh: 20, cached: 2 } }),
     runRow({ runId: "g2", startedAt: NOW - HOUR, terminalAt: NOW - HOUR, laneId: "glm-flash", usage: { fresh: 30, cached: 3 } }),
