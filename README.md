@@ -9,10 +9,11 @@ English · [简体中文](README.zh-CN.md)
 
 **Keep your agent. Hire the rest.**
 
-WAO lets the agent you already use (Claude Code, Codex, Claude Desktop, OpenCode, any MCP
-host) hand work to Claude Code, Codex, GLM, Kimi and DeepSeek workers on your own Windows
-machine. Each worker runs in its vendor's own harness and uses the subscriptions and quota you
-already have. Your agent stays in charge; WAO dispatches, keeps the records, and stops there.
+WAO lets the agent you already use (Claude Code, Codex, Antigravity, OpenCode, any MCP host)
+hand work to Claude Code, Codex, Antigravity CLI, GLM, Kimi and DeepSeek workers on your own
+Windows machine. Each worker runs in its vendor's own harness and uses the subscriptions and
+quota you already have. **The agent you know best keeps working for you. WAO works for that
+agent.**
 
 > **Start here:** point your agent at this repo and say *"install WAO by following
 > [`AGENT_ONBOARDING.md`](AGENT_ONBOARDING.md)"*. One worker is enough to begin.
@@ -27,9 +28,10 @@ SaaS is built for people. WAO is built for your Lead agent, so I made an agent i
 Experience Officer. It uses WAO to build WAO: when something gets in its way, it files a
 complaint, dispatches workers to fix it, and goes back to work with a better tool.
 
-Six months in, the toolset has shrunk from 23 to 17, and the rules it once had to memorize
-are now defaults, or error messages that say what to do next. Your agent starts where mine
-left off. A human still sets the direction and decides what ships.
+Six months of using it and improving it along the way have cut the toolset from 23 to 17. The
+rules the agent once had to memorize are now defaults, or error messages that say what to do
+next. Your agent starts where mine left off. A human still sets the direction and decides what
+ships.
 
 ### Every model in its own harness
 
@@ -50,7 +52,7 @@ mixing models helps: [OpenRouter
 Fusion](https://openrouter.ai/blog/announcements/fusion-beats-frontier),
 [Mixture-of-Agents](https://arxiv.org/abs/2406.04692).
 
-### Keep your host. Add what's missing.
+### Your host, extended. Not replaced.
 
 Your host is the app your Lead agent runs in. Most of the orchestrators I looked at wanted to
 be the new one: a big standalone program you move into. Moving in means giving up the app you
@@ -63,8 +65,8 @@ across projects. That gives you:
 - **Nothing to give up.** Chat, editing, remote control and computer use stay where they are.
 - **No new app to learn.** To hand off work, tell your Lead. To check progress, look at the
   [dashboard](#a-dashboard-that-lives-in-your-host) docked beside the chat.
-- **Host upgrades keep coming.** When the vendor ships something new, you don't wait for WAO to
-  rebuild it.
+- **Host upgrades keep coming.** When the vendor ships something new, you can use it right away,
+  without waiting for WAO to rebuild it.
 - **No lock-in.** Switch hosts, and your workers, run history and dashboard stay the same.
 
 WAO itself stays small: an MCP server with 17 MCP tools, plus a CLI.
@@ -94,14 +96,14 @@ flowchart LR
   L -- "run_delivery_decide" --> R["Decision recorded<br/>in the transcript"]
 ```
 
-<sub>\* This is the standard path, not a fixed one; your Lead adapts it to the task. Councils are not just for deliveries either: a plan or a task brief can go to other model families before any work starts.</sub>
+<sub>\* This is the standard path, not a fixed one; your Lead adapts it to the task. Councils are not just for deliveries either: before any work starts, you can **brainstorm** a plan or a task brief with other model families.</sub>
 
 Non-delivery runs, stopping, continuing and correcting a run: [`SKILL.md`](SKILL.md).
 
 ## A dashboard that lives in your host
 
-The dashboard is a local, read-only web page designed for a narrow pane. Open it in your
-host's built-in browser and it becomes a side panel: talk to your Lead on the left, see where
+The dashboard is a local, read-only web page, designed for a narrow pane first. Open it in your
+host's built-in browser and it's a natural side panel: talk to your Lead on the left, see where
 the work stands on the right. Switch hosts and the dashboard stays the same.
 
 ![Sample data: two host windows, each with the WAO dashboard docked on the right](docs/assets/dashboard-in-host-en.webp)
@@ -116,11 +118,12 @@ deliverable on the right. Open it with `wao dashboard`.
 
 ## Built by using it
 
-The orchestrator I used to rely on kept its state machine in prompts, and one upgrade broke
-the whole thing. In mid-June 2026 I went looking for a replacement. I mostly found
-heavyweight standalone apps meant to replace the host I was happy with. I wanted something
-that would work alongside it. Nothing fit, so I built my own, and the first public
-commit landed on 2026-06-29.
+The orchestrator I used to rely on was a heavyweight standalone app, with its own full UI,
+remote control and more. It also kept its state machine in prompts, and one upgrade broke the
+whole thing. In mid-June 2026 I went looking for a replacement. Most of what I found was the
+same kind of app, meant to replace the host I worked best in. I wanted a layer that would add
+to my host and get more out of it. Nothing fit, so I built my own, and the first public commit
+landed on 2026-06-29.
 
 As of 2026-12-13:
 
