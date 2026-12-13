@@ -139,9 +139,9 @@ As of 2026-12-13:
 ## What's new in v0.17.0 (2026-12-13)
 
 - **The dashboard starts with your quotas** — three pages, Lanes / Projects / History: what each subscription has left, where every task stands, and token usage over a day, a week or a month. It no longer needs a key to open.
-- **Your rules stay yours** — lane rules, cost tiers, pauses and your own ratings live in your private config, and your agent asks about them when it installs WAO.
+- **Your rules stay yours** — lane rules, cost tiers, pauses and your own ratings live in your private config, not in the repo.
 - **Follow-ups for read-only work** — `run_continue` can also pick up a finished research run, with the worker's context intact.
-- **Antigravity as a host**, and ZCode and Kimi runs that wait for their background work.
+- **Antigravity as a host**, and ZCode and Kimi runs that wait for background work.
 - Upgrade notes and full changelog: [`docs/changelog-2026-12-13-v0.17.0.md`](docs/changelog-2026-12-13-v0.17.0.md).
 
 ## Quick start

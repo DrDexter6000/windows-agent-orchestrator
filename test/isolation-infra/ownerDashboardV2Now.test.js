@@ -809,6 +809,11 @@ test("V9 (292) a running card is folded by default: its gold band and its title 
     head.click();
     assert.deepEqual(drawn.actions.calls.pop(), ["setFolds", keys, next]);
   }
+  // The last running card ends while the head has the focus: the focus goes to the head above, not to the page.
+  const { root: kept, actions: rec } = draw({});
+  find(kept, (n) => n.getAttribute("data-fk") === "fold:sec:run")[0].focus();
+  renderMain(kept, { ...vm, active: { ...vm.active, entries: [] }, starting: { ...vm.starting, cards: [], count: 0 } }, "en", { ...ui236(), folds: {} }, rec);
+  assert.equal(fakeDocument.activeElement?.getAttribute("data-fk"), "fold:sec:quota");
 });
 
 test("V10 (292) the stage track's line is gold up to the stage reached, the running one included", () => {

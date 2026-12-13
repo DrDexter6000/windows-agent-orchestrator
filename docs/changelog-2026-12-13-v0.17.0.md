@@ -53,7 +53,7 @@
   - `wao lanes --quota --json` 的窗口不再有 `kind`，按 `windowMins` 认；私有车道移到 `registryLanes`。
   - 派发与会审回执的 `laneRules.ruleCount`：`0` 是没有规则，`null` 是读不出。
   - Claude 续接轮的指标不再有 `costUsd`。
-  - `wao onboarding` 的文本输出不再带 MCP 片段，通用片段用 `wao onboarding --json`，各宿主的用 `mcp bind --host <宿主>`。
+  - `wao onboarding` 的文本输出不再带 MCP 片段，要机器读的片段用 `wao onboarding --json`。
   - `run_delivery_decide` 与 `lead_preflight` 可能多出 `open item:` 行；`runs prune` 会保留未收尾的失败。
 
 ## 本次发版自带的变化

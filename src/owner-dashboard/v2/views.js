@@ -151,7 +151,8 @@ function focusedKey(root) {
 /**
  * Put the focus back on the node that had it (by its data-fk key). A redraw may take that node away (a menu item whose
  * value is gone from the list): the focus then goes to the nearest thing that is still there — a menu item to its
- * menu's trigger button — instead of being dropped on the page.
+ * menu's trigger button, the running cards' head (gone with the last card) to the head above it — instead of being
+ * dropped on the page.
  */
 function restoreFocus(root, key) {
   if (key === null) return;
@@ -162,8 +163,8 @@ function restoreFocus(root, key) {
     return;
   }
   const item = /^ddi:([^:]+):/.exec(key);
-  const trigger = item === null ? undefined : nodes.find((node) => node.getAttribute("data-fk") === `dd:${item[1]}`);
-  if (trigger !== undefined) trigger.focus({ preventScroll: true });
+  const near = item !== null ? `dd:${item[1]}` : key === "fold:sec:run" ? "fold:sec:quota" : null;
+  nodes.find((node) => near !== null && node.getAttribute("data-fk") === near)?.focus({ preventScroll: true });
 }
 
 /**
@@ -621,11 +622,10 @@ function runCardNode(entry, lang, ui, actions) {
       type: "button",
       class: "card-fold",
       "aria-expanded": open ? "true" : "false",
-      "aria-label": open ? `${t(lang, "row.less")} · ${title}` : null,
       "data-fk": `acc:${foldKey}`,
       on: { click: () => actions.toggleCardFold(foldKey) },
     }, band, open ? null : row, chevron(open)),
-    !open ? null : h("button", { type: "button", class: "card-main", "data-fk": `card:${runId}`, on: { click: () => actions.openRun(runId) } }, row),
+    !open ? null : h("button", { type: "button", class: "card-main", "data-fk": foldKey, on: { click: () => actions.openRun(runId) } }, row),
     !open || entry.track === null || entry.track === undefined ? null : stageTrack(entry.track, lang),
     !open || seats.length === 0 ? null : seatsNode(seats.map((seat) => ({ runId: seat.runId, lane: seat.lane, q1: seat.q1, runState: seat.outcome, ended: seat.outcome !== null })), lang, actions, brands),
     !open ? null : runFootNode(card ?? entry.cards[0], lang), // the run the card opens

@@ -1715,7 +1715,7 @@ async function listLooks(bodies, runId, lang) {
   const nowVm = workers.nowPage({ page: "now", project: null, projectName: null, refMs: GEN_MS, bodies: { overview: bodies.overview, workers: bodies.workers, attention: bodies.attention } });
   renderMain(now, nowVm, lang, { ...UI0(), legacyOpen: { wait: true }, folds: cardsOpen({ "sec:wait": true, "sec:done": true }) }, recorder());
   const waiting = [...nowVm.wait.items, ...nowVm.wait.legacy].find((item) => item.entry?.runIds.includes(runId));
-  const node = { hist: atFk(hist, `row:${runId}`), now: atFk(now, `card:${runId}`, `row:${runId}`, ...(waiting === undefined ? [] : [`need:${waiting.id}`])) };
+  const node = { hist: atFk(hist, `row:${runId}`), now: atFk(now, `card:${nowVm.active.entries.find((entry) => entry.runIds.includes(runId))?.key}`, `row:${runId}`, ...(waiting === undefined ? [] : [`need:${waiting.id}`])) };
   const out = {};
   for (const [page, row] of Object.entries(node)) {
     assert.ok(row, `${runId}: drawn on the ${page} page`);

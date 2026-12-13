@@ -763,10 +763,13 @@ test("C1 Now, by task: the two rounds are one card with 'Round 2', a plan review
   assert.deepEqual(secs.map((s) => [byTag(s, "em")[0].textContent, byTag(s, "b")[0].textContent, byClass(s, "sec-n")[0]?.textContent ?? null]),
     [["01", "Local lanes", null], ["02", "Working", "4"], ["03", "Waiting for the Lead", "2"], ["04", "Just finished", String(vm.recent.entries.length)]], "tasks, not runs; the quota cells come first");
   // Two rounds, one card.
-  const login = byFk(root, "card:run_l2").parent;
+  const loginTitle = byFk(root, "card:run_l1"); // the task's own key: a new round keeps the focus on it
+  loginTitle.click();
+  assert.deepEqual(actions.calls.pop(), ["openRun", "run_l2"], "it opens the newest round");
+  const login = loginTitle.parent;
   assert.equal(byClass(login, "round-tag")[0].textContent, "Round 2");
   assert.equal(byClass(login, "card-title")[0].textContent, "Fix login timeout");
-  assert.equal(byFk(root, "card:run_l1"), undefined, "round 1 has no card");
+  assert.equal(byFk(root, "card:run_l2"), undefined, "one card for both rounds");
   // A plan review: its reviewers are the card's own buttons; the card says how many answered.
   const plan = byClass(root, "card").find((card) => byClass(card, "seat").length > 0);
   // A plan review with two or more reviewers: the band counts them ("3 reviewers"), the hat says which kind.
