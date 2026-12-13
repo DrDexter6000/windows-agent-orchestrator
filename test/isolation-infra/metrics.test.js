@@ -437,6 +437,17 @@ test("selfUsages: 一组已读出的事实 → 各自的自身用量，按输入
   assert.deepEqual(whole.map((row) => row.selfTokens), self.map((row) => row.selfTokens));
 });
 
+test("selfUsages: 同一批事实反复算——前一轮出现、消失之后，后一轮的自身用量跟着当次的集合走", () => {
+  const turn = (runId, startedAt, input, continuation) => ({
+    runId, startedAt, continuation, backend: "x", scopeState: "session", usageScope: "session", inputIncludesCacheRead: false,
+    providerSessionId: "s1", rootRunId: "a", tokens: { input, output: 0 }, firstRequest: null, durationMs: 0, state: "completed",
+  });
+  const first = turn("a", 1, 100, false);
+  const second = turn("b", 2, 250, true);
+  const ofSecond = (facts) => selfUsages(facts).at(-1).selfTokens?.input ?? null;
+  assert.deepEqual([ofSecond([first, second]), ofSecond([second]), ofSecond([first, second])], [150, null, 150]);
+});
+
 test("usageTotals: 两种缓存口径——input 已含缓存读取减 cacheRead；不含则加 cacheWrite；reasoning 不另加", () => {
   // inputIncludesCacheRead = true：fresh = input − cacheRead + output。
   assert.deepEqual(
@@ -454,12 +465,15 @@ test("usageTotals: 两种缓存口径——input 已含缓存读取减 cacheRead
     { fresh: 105, cached: 30 },
   );
   // flag true 而这份没有缓存读取：没有可减的，input 本来就是新读入。
-  assert.deepEqual(usageTotals({ input: 100, output: 5 }, true), { fresh: 105, cached: null });
+  assert.deepEqual(usageTotals({ input: 100, output: 5 }, true), { fresh: 105, cached: 0 });
+  // 坏记录：缓存比 input 大、或没有 input——输出照算，不出负数。
+  assert.deepEqual(usageTotals({ input: 100, cacheRead: 200, output: 50 }, true), { fresh: 50, cached: 200 });
+  assert.deepEqual(usageTotals({ cacheRead: 700, output: 50 }, true), { fresh: 50, cached: 700 });
 });
 
-test("usageTotals: 没有数字就是 null——selfTokens 为 null、凑不出 fresh、没有 cacheRead 各自如实", () => {
+test("usageTotals: 一个数都没有才是 null；缺哪个按 0", () => {
   assert.equal(usageTotals(null, true), null, "自身用量未知");
   assert.equal(usageTotals({}, false), null, "空 tokens");
-  assert.deepEqual(usageTotals({ cacheRead: 12 }, false), { fresh: null, cached: 12 }, "只有缓存读取，fresh 凑不出");
-  assert.deepEqual(usageTotals({ input: 1, output: 2 }, false), { fresh: 3, cached: null }, "没有缓存读取的字段");
+  assert.deepEqual(usageTotals({ cacheRead: 12 }, false), { fresh: 0, cached: 12 }, "只有缓存读取");
+  assert.deepEqual(usageTotals({ input: 1, output: 2 }, false), { fresh: 3, cached: 0 }, "没有缓存读取的字段");
 });

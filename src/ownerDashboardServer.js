@@ -27,7 +27,7 @@
 //     is NOT preflight-handled and never sets Access-Control-Allow-*.
 //   - No client-supplied runDir / host. Server-owned paths are bound at
 //     construction from the trusted process config, never from a query.
-//   - Strict query bounds + closed-set parameters (project / runId / filter /
+//   - Strict query bounds + closed-set parameters (project / days / runId / filter /
 //     afterSeq / beforeSeq / limit / page / part) — any unknown key, repeated
 //     key or out-of-range value → fixed 400, never a reflection of client input.
 //   - The factory accepts ONLY the known config keys (CONFIG_KEYS); an unknown
@@ -82,7 +82,7 @@
 //     the files on disk (readRunEvents: every copy is inside the real run directory
 //     — a junction/symlink out of it is refused — and all copies are identical);
 //     anything else answers the fixed 404 and echoes nothing. Before the first
-//     publication it answers the status (loading), like the three read-model routes.
+//     publication it answers the status (loading), like the read-model routes.
 //     The DTO is a whitelist
 //     assembled field by field — never a whole application object — and carries
 //     no repository path, worktree path or unredacted secret.
@@ -176,7 +176,7 @@
 // quotaBoard the answer is empty and nothing is read.
 //
 // The History page's period card: GET /api/period?days=1|7|30 (days is the only key, absent = 1) —
-// the same publication as the three read-model routes, aggregated server-side by
+// the same publication as the other read-model routes, aggregated server-side by
 // application/ownerPeriod.js (whole-station counts, token usage by lane/project, per subscription).
 // It only PEEKS at the quota board (never starts a quota read).
 //
@@ -592,7 +592,7 @@ function workerRowDto(row, round) {
   };
 }
 
-// The three read-model routes: the closed set of query keys each accepts
+// The read-model routes: the closed set of query keys each accepts
 // (empty = no parameters) and the DTO built from one publication. Every payload
 // receives { pub, project, status, runsById, nonce }: pub is the publication, project
 // the parsed slug filter (null = all projects), status the common { status,
@@ -1166,7 +1166,7 @@ function createHandler(ctx) {
     // The Lanes page's quota board (one subscription per shared quota source).
     if (u.pathname === "/api/quota") return serveQuota(ctx, res, sp);
 
-    // Batch 140c: Overview / Workers / Attention — all three read one publication.
+    // Overview / Workers / Attention / Period — all read one publication.
     const readModelRoute = READ_MODEL_ROUTES.get(u.pathname);
     if (readModelRoute !== undefined) {
       return serveReadModelRoute(ctx, res, sp, readModelRoute);

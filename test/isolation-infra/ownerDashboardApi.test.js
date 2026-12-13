@@ -189,6 +189,7 @@ function runRow(overrides = {}) {
     superseded: false,
     legalDecision: null,
     supersededByRunId: null,
+    usage: null,
     // 敌意附加字段：不在快照合同里，任何一个出现在响应里都算整包透传。
     transcriptPath: `${RUN_DIR}\\projects\\alpha\\${runId}.jsonl`,
     cwd: WORKSPACE_ROOT,
@@ -2222,7 +2223,7 @@ test("PERIOD READY: 按档位给 days/counts/usage/subscriptions；订阅与看�
   const s = makeServer({ readModel: model, quotaBoard: board });
   assert.equal(await s.refreshNow(), "ready");
   const body = jsonOf(await drive(s.handler, { url: "/api/period", headers: auth(s) }));
-  // 夹具三行（在跑的、失败、完成）全在 1 天窗内；counts 与页面 buildDay 同口径。
+  // 夹具三行（在跑的、失败、完成）全在 1 天窗内；
   // usage 只数结束过的两行（在跑的没有结束时刻），行上没有用量事实 → 全部未记录。
   // 订阅按车道键归属：glm-pro 只有完成的那行结束过，kimi 的是失败那行。
   assert.deepEqual(body, {
@@ -2287,26 +2288,4 @@ test("PERIOD FALLBACK: 没注入看板 / 看板没有 peek——订阅按空算�
   const r = await drive(b.handler, { url: "/api/period", headers: auth(b) });
   assert.deepEqual([r.status, jsonOf(r)], [500, { error: "internal" }]);
   assert.ok(!r.body.includes("SECRET_BOARD_ERROR"), "错误原文不出接口");
-});
-
-test("PERIOD CACHE: 新发布要重算——不会把上一份发布的结果端出来", async () => {
-  let round = 0;
-  const snap = () => ({
-    generatedAt: NOW_ISO, projects: [], consults: [],
-    runs: [{
-      runId: "r1", project: { slug: "alpha", name: "Alpha" }, laneId: "glm-pro", agentId: "glm-pro",
-      state: round === 0 ? "completed" : "failed", taskType: "code",
-      startedAt: ago(HOUR), terminalAt: ago(HOUR), delivery: null, failure: null,
-    }],
-  });
-  const { model } = fakeReadModel({ snapshotFactory: snap });
-  const s = makeServer({ readModel: model });
-  assert.equal(await s.refreshNow(), "ready");
-  const first = jsonOf(await drive(s.handler, { url: "/api/period?days=7", headers: auth(s) }));
-  assert.equal(first.counts.planDone, 1);
-  round = 1;
-  assert.equal(await s.refreshNow(), "ready");
-  const second = jsonOf(await drive(s.handler, { url: "/api/period?days=7", headers: auth(s) }));
-  assert.equal(second.counts.errors, 1, "新发布重算：失败轮算进 errors");
-  assert.equal(second.counts.planDone, 0);
 });

@@ -443,27 +443,20 @@ export function aggregateRunUsages(runs, runIds = null) {
 }
 
 /**
- * 一份自身用量（selfTokens）→ { fresh, cached }（token 数；读模型快照行用）。
+ * 一份自身用量（selfTokens）→ { fresh, cached }（token 数；读模型快照行用）；一个数都没有 → null。
  *
- * fresh = 新读入（含写缓存）+ 输出：input 已含缓存读取（true）时减去 cacheRead，
- * 否则照 input + cacheWrite + output 取（声明读不出时也按这条，缺哪个数按 0）；
- * reasoning 已含在 output 里，不另加。cached = 缓存读取。哪一边凑不出数字就是
- * null：一个数都没有的 fresh、没有 cacheRead 的 cached。selfTokens 为 null（自身
- * 用量未知）→ 整体 null。
+ * fresh = 新读入（含写缓存）+ 输出，cached = 缓存读取。input 已含缓存读写（true）时只减掉缓存读取，
+ * 否则写缓存另加；缺的数按 0，坏记录（缓存比 input 还大）不许算出负数。reasoning 已含在 output 里。
  *
  * @param {object|null} selfTokens
  * @param {boolean|"unknown"} inputIncludesCacheRead
- * @returns {{fresh: number|null, cached: number|null}|null}
+ * @returns {{fresh: number, cached: number}|null}
  */
 export function usageTotals(selfTokens, inputIncludesCacheRead) {
   if (!hasNumbers(selfTokens)) return null;
-  const num = (value) => (typeof value === "number" && Number.isFinite(value) ? value : null);
-  const read = num(selfTokens.cacheRead);
-  const freshParts = ["input", "cacheWrite", "output"].map((key) => num(selfTokens[key]));
-  const fresh = freshParts.every((value) => value === null)
-    ? null
-    : freshParts.reduce((sum, value) => sum + (value ?? 0), 0) - (inputIncludesCacheRead === true ? (read ?? 0) : 0);
-  return { fresh, cached: read };
+  const [input, output, cached, written] = ["input", "output", "cacheRead", "cacheWrite"]
+    .map((key) => (Number.isFinite(selfTokens[key]) ? Math.max(0, selfTokens[key]) : 0));
+  return { fresh: output + (inputIncludesCacheRead === true ? Math.max(0, input - cached) : input + written), cached };
 }
 
 /**

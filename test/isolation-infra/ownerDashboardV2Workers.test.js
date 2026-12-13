@@ -2454,7 +2454,10 @@ function installBrowser({ hash, details, artifacts = new Map(), lang = null, sho
       return provider === undefined ? reply(404, { error: "not_found" }) : provider();
     }
     // The usage window: null (the default) is a server without the route; a body answers every window.
-    if (bare === "/api/period") return period === null ? reply(404, { error: "not_found" }) : reply(200, period);
+    if (bare === "/api/period") {
+      const body = typeof period === "function" ? await period(Number(new URL(url, "http://x").searchParams.get("days") ?? 1)) : period;
+      return body === null ? reply(404, { error: "not_found" }) : reply(200, body);
+    }
     return reply(404, { error: "not_found" });
   };
   const restore = () => {
@@ -3958,7 +3961,35 @@ test("X25c the usage window: History (and only History) asks /api/period for the
   await b.tick();
   assert.equal(b.location.hash, "#hist?days=7", "clearing the filter left the window alone");
   assert.equal(byClass(b.elements.main, "pz-day").length, 1, "the card still draws");
-  assert.equal(byClass(b.elements.main, "message").length, 0, "the route's own failures stay out of the page's freshness");
+});
+
+test("X25d the usage window's numbers: a slow answer leaves dashes, never another window's numbers; a failed one leaves the last; the fold and the view survive the polls", async (t) => {
+  let release = null;
+  let failing = false;
+  const answer = (days) => (failing ? null : {
+    status: "ready", generatedAt: new Date(GEN_MS).toISOString(), days,
+    counts: { dispatched: days * 100, planReview: 0, planDone: 0, deliveryReview: 0, errors: 0 },
+    usage: { runs: 1, unrecorded: 0, fresh: 1, cached: 1, lanes: [], projects: [] }, subscriptions: [],
+  });
+  const period = (days) => (days === 7 && release === null ? new Promise((resolve) => { release = () => resolve(answer(7)); }) : answer(days));
+  const b = await bootApp(t, { hash: "#hist", details: new Map(), period });
+  const dispatched = () => byTag(byClass(b.elements.main, "pz-day")[0].children[1], "b")[0].textContent;
+  const at = (fk) => find(b.elements.main, (n) => n.getAttribute("data-fk") === fk)[0];
+  assert.equal(dispatched(), "100");
+  b.clickOn(at("tk:head"));
+  b.clickOn(at("tk:proj"));
+  await b.tick();
+  b.back("#hist?days=7");
+  await b.tick();
+  assert.equal(dispatched(), "—", "still on the wire");
+  release();
+  await b.tick(5000);
+  assert.equal(dispatched(), "700");
+  failing = true;
+  await b.tick(5000);
+  assert.equal(dispatched(), "700", "a failed answer keeps the last one");
+  assert.equal(byClass(b.elements.main, "message").length, 0, "and stays out of the page's freshness");
+  assert.deepEqual([at("tk:head").getAttribute("aria-expanded"), at("tk:proj").getAttribute("aria-pressed")], ["true", "true"]);
 });
 
 test("X26 (237b) the detail's Copy for the Lead copies exactly the sentence the waiting row stands for — one plain sentence, then the reference; 'Copied' goes back after 1.6 s", async (t) => {

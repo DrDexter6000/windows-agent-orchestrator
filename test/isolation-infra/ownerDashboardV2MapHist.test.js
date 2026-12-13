@@ -1446,6 +1446,15 @@ test("P14 more than eight rows: the first seven stand, then one row carries the 
   // No quota read yet: say so, not a note about numbers that are not there.
   const unread = await histDayOf("en", null, periodBody({ subscriptions: [] }), TK({ open: true, by: "sub" }));
   assert.equal(note(unread.root).textContent, "Not read yet");
+  // Read, but nothing ran since the resets: that is not "not read".
+  const quiet = await histDayOf("en", null, periodBody({ subscriptions: [{ brand: "claude", lanes: ["opus"], since: null, usedPercent: 18, fresh: 0, cached: 0, unrecorded: 0 }] }), TK({ open: true, by: "sub" }));
+  assert.equal(note(quiet.root).textContent, "no records");
+  // A run whose lane nobody can name keeps its row: the rows add up to the total.
+  const lost = await histDayOf("en", null, periodBody({ usage: { ...periodBody().usage, lanes: [{ lane: null, fresh: 5, cached: 5 }] } }), TK({ open: true }));
+  assert.equal(byClass(byClass(lost.root, "tk-r")[0], "n")[0].textContent, "Unassigned");
+  // The server's last publication, gone stale, is still drawn (the lists draw it too).
+  const stale = await histDayOf("en", null, { ...periodBody(), status: "stale" }, TK({}));
+  assert.equal(byClass(stale.root, "pz-day").length, 1);
   // The subscriptions' note always speaks (it says what the numbers do not count).
   const sub = await histDayOf("en", null, periodBody({ subscriptions: subUsage }), TK({ open: true, by: "sub" }));
   assert.match(note(sub.root).textContent, /^Counted from each subscription's last weekly reset/);

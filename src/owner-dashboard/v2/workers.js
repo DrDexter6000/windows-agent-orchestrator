@@ -801,11 +801,12 @@ const countOf = (value) => (Number.isInteger(value) && value >= 0 ? value : null
 
 /** A lane's usage row: the wire's own key, nothing made up. Lists only what was counted (fresh + cached > 0). */
 const laneUsageRows = (list) => (Array.isArray(list) ? list : []).flatMap((raw) => {
-  if (raw === null || typeof raw !== "object" || typeof raw.lane !== "string" || raw.lane === "") return [];
+  if (raw === null || typeof raw !== "object") return [];
+  const lane = typeof raw.lane === "string" && raw.lane !== "" ? raw.lane : null; // null: the unassigned row
   const fresh = countOf(raw.fresh);
   const cached = countOf(raw.cached);
   if (fresh === null || cached === null) return [];
-  const row = { key: raw.lane, lane: raw.lane, fresh, cached, total: fresh + cached };
+  const row = { key: lane ?? "", lane, fresh, cached, total: fresh + cached };
   return row.total > 0 ? [row] : [];
 });
 
@@ -865,15 +866,14 @@ const topUsageRows = (rows) => (rows.length <= USAGE_TOP_ROWS + 1 ? { rows, rest
 
 /**
  * The /api/period answer, normalized — the History usage card's whole view model (the words are the
- * views'). A body that is not a ready answer, or that does not carry the five counts and the four
+ * views'). A body without a publication (ready or stale, like the lists), or that does not carry the five counts and the four
  * usage numbers as plain non-negative integers, is not a card: null (the card is not drawn). The
- * lists drop their malformed entries, never repair them. `counts` has the /api/workers day card's
- * own semantics over the window; `usage` counts runs by their END time (fresh = new reads, writes
+ * lists drop their malformed entries, never repair them. `usage` counts runs by their END time (fresh = new reads, writes
  * and output; cached = cache reads; a continued round counts its own share only); `subscriptions`
  * answers in /api/quota's own order.
  */
 export function buildPeriod(body) {
-  if (body === null || typeof body !== "object" || body.status !== "ready") return null;
+  if (body === null || typeof body !== "object" || (body.status !== "ready" && body.status !== "stale")) return null;
   const days = body.days === 1 || body.days === 7 || body.days === 30 ? body.days : null;
   const counts = body.counts !== null && typeof body.counts === "object"
     ? PERIOD_CELLS.map((id) => countOf(body.counts[id]))
@@ -894,6 +894,7 @@ export function buildPeriod(body) {
       lanes: topUsageRows(laneUsageRows(usageIn.lanes).sort(byUsage)),
       projects: topUsageRows(projectUsageRows(usageIn.projects).sort(byUsage)),
       subscriptions: subscriptionUsageRows(body.subscriptions),
+      quotaRead: Array.isArray(body.subscriptions) && body.subscriptions.length > 0,
     },
   };
 }

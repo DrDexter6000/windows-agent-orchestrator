@@ -4,10 +4,10 @@
 // test/isolation-infra/ownerDashboardApi.test.js）。
 //
 // 覆盖面（每条声称对应一个能证伪它的用例）：
-//   - counts 与 /v2/workers.js 的 buildDay 口径逐项相同，只是窗口可变：三档时段的
+//   - counts 五格：三档时段的
 //     边界（恰在窗沿内/外）、会审整场算一件（dispatched / planReview /
 //     deliveryReview）、未结束的场不算、失败与超时都进 errors、续接轮各算各的
-//     dispatched/planDone（不按谱系并件——buildDay 的 planDone 本就按运行计）
+//     dispatched/planDone（不按谱系并件）
 //   - usage 只统计结束时间落在时段内的运行：未结束的不算、失败的算个数进
 //     unrecorded、续接轮只算自己那份（快照行的 usage 已是自身用量，这里按行加总）
 //   - 缓存口径两种：inputIncludesCacheRead 为 true 的行 fresh = input − cacheRead +
@@ -46,8 +46,6 @@ function runRow({ runId, startedAt, terminalAt = null, state = "completed", task
   };
 }
 
-const seatConsult = (groupId, { finished = true, taskType = "code" } = {}) => ({ consult: { groupId, seatsIn: 1, seatsTotal: 1, finished, q1: null } });
-
 /** 一份快照：runs + 会审组（consultBySeatRun 读 seats 的 runId/runState/replied）。 */
 function snapshotOf(runs, consults = []) {
   return { generatedAt: iso(NOW), projects: [], runs, consults };
@@ -62,10 +60,10 @@ function consultGroup({ consultId = "c1", seats, reviewedRunId = null, projectSl
 }
 
 // =====================================================================
-// counts：buildDay 口径，窗口可变
+// counts
 // =====================================================================
 
-test("COUNTS: 五格口径与 buildDay 相同——普通运行进 dispatched/planDone/errors", () => {
+test("COUNTS: 普通运行进 dispatched/planDone/errors", () => {
   const runs = [
     // 时段内开始、未结束：dispatched。
     runRow({ runId: "r1", startedAt: NOW - HOUR, state: "running" }),
@@ -127,7 +125,7 @@ test("COUNTS: 交付审查场进 deliveryReview——按席位行的 taskType �
 });
 
 test("COUNTS: 会审组没有席位运行在场（席位不在快照里）时不成场——不凭空数一件", () => {
-  // 组记录在，但席位 runId 都不在快照 runs 里：buildDay 只在行在场时成组。
+  // 组记录在，但席位 runId 都不在快照 runs 里：只在行在场时成组。
   const consults = [consultGroup({ consultId: "ghost", seats: [{ runId: "seat-x" }, { runId: "seat-y" }] })];
   const { counts } = ownerPeriod({ snapshot: snapshotOf([], consults), now: NOW, days: 1, subscriptions: [] });
   assert.deepEqual(counts, { dispatched: 0, planReview: 0, planDone: 0, deliveryReview: 0, errors: 0 });
@@ -227,19 +225,6 @@ test("USAGE: 车道键用 ownerLaneKey 的口径——没有 laneId 时回退 ag
   assert.deepEqual(usage.lanes, [{ lane: "fallback-lane", fresh: 3, cached: 0 }]);
 });
 
-test("USAGE: fresh/cached 单边为 null 的行加总按 0 进另一边，两全 null 视同未记录", () => {
-  const runs = [
-    runRow({ runId: "a", startedAt: NOW - HOUR, terminalAt: NOW - HOUR, usage: { fresh: null, cached: 4 } }),
-    runRow({ runId: "b", startedAt: NOW - HOUR, terminalAt: NOW - HOUR, usage: { fresh: 6, cached: null } }),
-    runRow({ runId: "c", startedAt: NOW - HOUR, terminalAt: NOW - HOUR, usage: { fresh: null, cached: null } }),
-  ];
-  const { usage } = ownerPeriod({ snapshot: snapshotOf(runs), now: NOW, days: 1, subscriptions: [] });
-  assert.equal(usage.runs, 3);
-  assert.equal(usage.unrecorded, 1, "fresh/cached 皆 null = 没有可用用量");
-  assert.deepEqual([usage.fresh, usage.cached], [6, 4]);
-  assert.deepEqual(usage.lanes, [{ lane: "lane-a", fresh: 6, cached: 4 }]);
-});
-
 // =====================================================================
 // subscriptions：一一对应、同序；每周窗口与 7 天用量
 // =====================================================================
@@ -300,6 +285,13 @@ test("SUBSCRIPTIONS: 用量从每周窗口的起点算、按车道键归属；un
   const out = ownerPeriod({ snapshot: snapshotOf(runs), now: NOW, days: 1, subscriptions: subs }).subscriptions;
   assert.deepEqual(out[0], { brand: "glm", lanes: ["glm-flash"], since: iso(resetsAt - 7 * DAY), usedPercent: 58, fresh: 60, cached: 6, unrecorded: 1 });
   assert.deepEqual(out[1], { brand: "kimi", lanes: ["kimi"], since: iso(resetsAt - 7 * DAY), usedPercent: 58, fresh: 0, cached: 0, unrecorded: 1 });
+});
+
+test("SUBSCRIPTIONS: 重置时刻刚过、额度还没重读——上一周的百分比不再报，按过去 7 天算", () => {
+  const subs = [{ brand: "glm", lanes: ["glm-flash"], status: "ok", windows: [weeklyWindow(NOW - 5 * 60_000)], balances: [] }];
+  const runs = [runRow({ runId: "before", startedAt: NOW - 7 * DAY - HOUR, terminalAt: NOW - 7 * DAY - 60_000, laneId: "glm-flash", usage: { fresh: 1, cached: 0 } })];
+  const [out] = ownerPeriod({ snapshot: snapshotOf(runs), now: NOW, days: 1, subscriptions: subs }).subscriptions;
+  assert.deepEqual([out.since, out.usedPercent, out.fresh], [null, null, 0]);
 });
 
 test("SUBSCRIPTIONS: 用量窗口不随 days 变——30 天档的订阅用量仍是过去 7 天", () => {

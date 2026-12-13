@@ -12,7 +12,7 @@
 // functions refuse any other path (and any query that is not the route's own closed,
 // shape-checked key set), and this module holds the only direct network call in the v2
 // code. Every request is a GET, never cached, no referrer.
-//   /api/overview /api/workers[?project=] /api/attention   the three list pages
+//   /api/overview /api/workers[?project=] /api/attention   the list pages
 //   /api/period[?days=1|7|30]                              the History usage card's window
 //   /api/worker?runId=                                     one worker's detail (JSON)
 //   /api/artifact?runId=&commit=&fileIndex=                one delivered image (a blob)

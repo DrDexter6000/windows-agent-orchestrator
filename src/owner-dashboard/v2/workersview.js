@@ -145,7 +145,7 @@ const filterSignature = (vm, lang, openKey, brands) => JSON.stringify([vm.view, 
 // ===== the usage card (the window the fragment names, /api/period) =====
 
 /**
- * The card's top (the window's counts), where the day card used to be: the window dropdown in the gold
+ * The card's top (the window's counts): the window dropdown in the gold
  * title's place — the filter menus' own interaction, keyed `dd:days` — the as-of clock beside it, the
  * errors tally at the title's right (the narrow drawing's copy; the wide one is the row's last cell),
  * then the four counts. `period` is THIS window's answer; while it is still on the wire the numbers
@@ -166,7 +166,7 @@ function periodHead(tk, period, lang, actions, menuOpen) {
   const walk = menuWalk(items);
   const dropdown = h(
     "div",
-    { class: "wk-dd pd" },
+    { class: "wk-dd pd", "data-open": menuOpen ? "true" : null },
     h(
       "button",
       {
@@ -258,13 +258,13 @@ function usageBody(tk, usage, lang, actions, brands) {
         : h("b", { text: t(lang, "tk.none") });
       rows.push(h("div", { class: "tk-r" }, h("span", { class: "n" }, name), h("strong", {}, total, subDetail(row, lang)), max > 0 && row.total > 0 ? usageBar(row, max) : null));
     }
-    note = t(lang, rows.length === 0 ? "q.read.never" : "tk.note.sub");
+    note = t(lang, !usage.quotaRead ? "q.read.never" : rows.length === 0 ? "tk.none" : "tk.note.sub");
   } else {
     const view = tk.by === "proj" ? usage.projects : usage.lanes;
     // The rest together can be more than the biggest single row.
     const max = Math.max(view.rows[0]?.total ?? 0, view.rest === null ? 0 : view.rest.fresh + view.rest.cached);
     for (const row of view.rows) {
-      const name = tk.by === "proj" ? row.name ?? row.slug ?? t(lang, "tk.unassigned") : laneNameNode(row.lane, brands);
+      const name = tk.by === "proj" ? row.name ?? row.slug ?? t(lang, "tk.unassigned") : row.lane === null ? t(lang, "tk.unassigned") : laneNameNode(row.lane, brands);
       rows.push(usageRowNode(name, row, max, lang, tk.by === "proj" ? "n pj" : "n"));
     }
     if (view.rest !== null) {
@@ -426,7 +426,7 @@ function ensureFrame(root, lang, actions) {
     on: { input: (event) => actions.setQuery(event.target.value) },
   });
   const list = h("div", { class: "wk-list" });
-  // The past-24-hours card's own slot: under the page title, above the search and the filters (242b round 4).
+  // The usage card's own slot: under the page title, above the search and the filters.
   const day = h("div", { class: "wk-day" });
   const fresh = h(
     "div",

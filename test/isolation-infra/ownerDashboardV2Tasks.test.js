@@ -225,10 +225,10 @@ test("D1 the card's five cells are the answer's own counts, in the fixed order (
   }
 });
 
-test("D2 a body that is not a ready answer, or that does not carry the numbers, is not a card: null, the card goes undrawn — never a made-up number", async () => {
+test("D2 a body without a publication, or that does not carry the numbers, is not a card: null, the card goes undrawn — never a made-up number", async () => {
   assert.equal(await periodOf(null), null, "the answer has not arrived");
   assert.equal(await periodOf({ status: "loading" }), null, "nothing published yet: only the status field");
-  assert.equal(await periodOf(periodBody({ status: "stale" })), null);
+  assert.equal(await periodOf(periodBody({ status: "unavailable" })), null);
   assert.equal(await periodOf(periodBody({ counts: { ...periodBody().counts, dispatched: -1 } })), null, "a negative count is not a count");
   assert.equal(await periodOf(periodBody({ counts: { ...periodBody().counts, errors: 1.5 } })), null);
   assert.equal(await periodOf(periodBody({ counts: null })), null);

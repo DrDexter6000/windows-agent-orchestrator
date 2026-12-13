@@ -2,13 +2,11 @@
 //
 // 看板"历史"页顶上那张时段卡的纯模块（GET /api/period 的数据面）：输入快照、now、
 // days 与订阅列表，一次算好 counts / usage / subscriptions，全站口径、不随项目筛选
-// 变。counts 与 /v2/workers.js 的 buildDay 逐项同口径（会审整场算一件、失败与超时
-// 都进 errors），只是窗口可变——页面那份列表只有 24 小时且可能被截断，所以服务端
-// 对整份快照一次算好。usage 按**结束时间**落在时段内的运行统计；fresh/cached 是
+// 变。counts 里会审整场算一件、失败与超时都进 errors；页面那份列表只有 24 小时且可能
+// 被截断，所以在服务端对整份快照一次算好。usage 按**结束时间**落在时段内的运行统计；fresh/cached 是
 // 读模型行上已算好的自身用量（metrics.usageTotals 的口径），这里只加总与分组。
 // 归档的运行不在读模型快照里，因此不在本统计内（runs/ 归档面是另一份读取器）。
 
-import { TERMINAL_STATES } from "../transcript.js";
 import { consultBySeatRun, ownerLaneKey } from "./ownerAttention.js";
 
 /** 时段档位闭集：days 只取这三档（不给 days 等于 1，由路由层定缺省）。 */
@@ -37,7 +35,7 @@ const latest = (values) => {
 };
 
 /**
- * counts：buildDay 的五格，窗口可变。行来源是整份快照（不是 /api/workers 的截断列表）。
+ * counts：行来源是整份快照（不是 /api/workers 的截断列表）。
  * 会审席位按 consultBySeatRun 的席位→会审映射成场：dispatched 按每场最早一席的开始、
  * 结论按整场结束（consult.finished，全部席位到终态）与每场最晚一席的结束。
  */
@@ -61,9 +59,7 @@ function periodCounts(rows, seatByRun, from) {
   }
   for (const { seats, finished } of sessions.values()) {
     if (within(earliest(seats.map((row) => msOf(row.startedAt))))) counts.dispatched += 1;
-    // 整场是否结束是映射给的整组事实；缺了才退回"看得见的席都到终态"（buildDay 同一回退）。
-    const over = typeof finished === "boolean" ? finished : seats.every((row) => TERMINAL_STATES.includes(row.state));
-    if (!over || !within(latest(seats.map((row) => msOf(row.terminalAt))))) continue;
+    if (!finished || !within(latest(seats.map((row) => msOf(row.terminalAt))))) continue;
     counts[seats.some((row) => row.taskType === "delivery_review") ? "deliveryReview" : "planReview"] += 1;
   }
   return counts;
@@ -92,22 +88,17 @@ function ranked(entries) {
   });
 }
 
-/** 结束时间不早于 from 的运行，逐个带上它的用量；没有可用用量的 tokens 为 null。 */
-const endedSince = (rows, from) => rows
-  .filter((row) => (msOf(row.terminalAt) ?? -Infinity) >= from)
-  .map((row) => {
-    const { fresh = null, cached = null } = row.usage ?? {};
-    return { row, tokens: fresh === null && cached === null ? null : { fresh: fresh ?? 0, cached: cached ?? 0 } };
-  });
+/** 结束时间不早于 from 的运行。 */
+const endedSince = (rows, from) => rows.filter((row) => (msOf(row.terminalAt) ?? -Infinity) >= from);
 
 /** 合计：个数、没有记录的个数、两种 token。 */
 function totals(ended) {
   const sum = { runs: ended.length, unrecorded: 0, fresh: 0, cached: 0 };
-  for (const { tokens } of ended) {
-    if (tokens === null) sum.unrecorded += 1;
+  for (const { usage } of ended) {
+    if (usage === null) sum.unrecorded += 1;
     else {
-      sum.fresh += tokens.fresh;
-      sum.cached += tokens.cached;
+      sum.fresh += usage.fresh;
+      sum.cached += usage.cached;
     }
   }
   return sum;
@@ -118,14 +109,15 @@ function periodUsage(rows, from) {
   const ended = endedSince(rows, from);
   const lanes = new Map();
   const projects = new Map();
-  for (const { row, tokens } of ended) {
-    if (tokens === null || tokens.fresh + tokens.cached <= 0) continue;
+  for (const row of ended) {
+    const { usage } = row;
+    if (usage === null || usage.fresh + usage.cached <= 0) continue;
     const slug = row.project?.slug ?? null;
     const project = bucketOf(projects, slug);
     project.name ??= row.project?.name ?? null;
     for (const entry of [bucketOf(lanes, ownerLaneKey(row)), project]) {
-      entry.fresh += tokens.fresh;
-      entry.cached += tokens.cached;
+      entry.fresh += usage.fresh;
+      entry.cached += usage.cached;
     }
   }
   return {
@@ -136,12 +128,12 @@ function periodUsage(rows, from) {
 }
 
 /**
- * subscriptions：与额度的订阅一一对应、同序，不随 days 变。有每周窗口（不是逐步回补、有重置时刻）
- * 的从窗口起点算起，没有的按过去 7 天。
+ * subscriptions：与额度的订阅一一对应、同序，不随 days 变。有每周窗口（不是逐步回补、重置时刻还没到）
+ * 的从窗口起点算起，没有的按过去 7 天。重置时刻已过 = 手上的额度是上一周的，等下一次读取。
  */
 function periodSubscriptions(rows, subscriptions, now) {
   return (subscriptions ?? []).map(({ brand, lanes, windows }) => {
-    const weekly = windows.find((w) => w.windowMins === WEEKLY_WINDOW_MINS && !w.regen && msOf(w.resetsAt) !== null);
+    const weekly = windows.find((w) => w.windowMins === WEEKLY_WINDOW_MINS && !w.regen && msOf(w.resetsAt) > now);
     const since = weekly === undefined ? null : msOf(weekly.resetsAt) - WEEK_MS;
     const { unrecorded, fresh, cached } = totals(endedSince(rows.filter((row) => lanes.includes(ownerLaneKey(row))), since ?? now - WEEK_MS));
     return {
