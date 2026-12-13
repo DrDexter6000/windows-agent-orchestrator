@@ -2,6 +2,7 @@ import { mkdtempSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { isAbsolute, join } from "node:path";
 import { ProcessBackend, isProcessPlaceholderSessionId, SAFE_INHERITED_ENV } from "./processBackend.js";
+import { QUOTA_SOURCE, minimaxQuotaContext, readHttpQuota } from "./httpQuota.js";
 import { MinimaxCodeParser } from "./parsers/minimaxCode.js";
 import { inheritedEnvNames } from "../envPolicy.js";
 
@@ -224,6 +225,19 @@ export class MinimaxCodeBackend extends ProcessBackend {
 
   // 提示词走标准输入（`exec --input -`），不占 Windows 命令行预算。
   promptViaStdin = true;
+
+  // 额度读取（可选能力，非认证轴；契约见 factory 的 quotaReaderFor）。token_plan
+  // 接口是带凭据的一次只读 GET，不跑模型、不花 token；读法在 ./httpQuota.js
+  // （key 取车道的 credentialEnv；区域取车道 env 的 MCODE_REGION）。
+  quotaSource = QUOTA_SOURCE;
+
+  async quotaContext(agent, opts = {}) {
+    return minimaxQuotaContext(agent, opts);
+  }
+
+  async readQuota(_agent, opts) {
+    return readHttpQuota(opts);
+  }
 
   /**
    * 表达力：`--model`（provider/model 语法）与 `--effort` 直接翻译；contextWindow 无

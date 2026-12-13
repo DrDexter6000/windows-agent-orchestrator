@@ -159,8 +159,8 @@ test("端到端：wao lanes --quota 读 codex 额度——sol、astra 只起一�
 
     const sol = quotaLineOf(first.text, "sol");
     const astra = quotaLineOf(first.text, "astra");
-    assert.match(sol, /^读于 \d{4}-\d{2}-\d{2} \d{2}:\d{2}；Codex: 主窗口 已用 37%（300 分钟，重置 \d{4}-\d{2}-\d{2} \d{2}:\d{2} UTC[+-]\d{2}:\d{2} \/ \d{4}-\d{2}-\d{2} \d{2}:\d{2} UTC）/);
-    assert.ok(sol.includes("次窗口 已用 81%（10080 分钟，"), "每个窗口都列出");
+    assert.match(sol, /^读于 \d{4}-\d{2}-\d{2} \d{2}:\d{2}；Codex: 5 小时 已用 37%（重置 \d{4}-\d{2}-\d{2} \d{2}:\d{2} UTC[+-]\d{2}:\d{2}），每周 已用 81%（重置 \d{4}-\d{2}-\d{2} \d{2}:\d{2} UTC[+-]\d{2}:\d{2}）/);
+    assert.ok(sol.includes("；Code Review: 窗口长度未知 已用 0%（重置时间未知）"), "每个额度项都列出");
     assert.ok(sol.includes("；重置券 2 张；可正常用量: 是"), "重置券与可正常用量");
     assert.ok(sol.endsWith("；与 astra 共用") && astra.endsWith("；与 sol 共用"), "两条都注明共用");
     assert.equal(sol.replace(/；与 astra 共用$/, ""), astra.replace(/；与 sol 共用$/, ""), "两条显示同样的额度内容");

@@ -112,6 +112,7 @@ import {
 } from "../runEvent.js";
 import { readFileSync } from "node:fs";
 import { isProcessPlaceholderSessionId } from "./processBackend.js";
+import { quotaReadingFailed } from "./quotaRead.js";
 import { kimiServerTokenFile, isValidKimiHome, isValidServeWorkspaceDir } from "../envPolicy.js";
 import { ensureServeRunning } from "./kimiServeStart.js";
 import { IDLE_WATCH_IDLE_THRESHOLD_MS, startServeIdleWatch } from "./kimiServeIdleWatch.js";
@@ -443,6 +444,86 @@ export class KimiWebBackend {
       // M12-16 handle 级纠偏钩子（runManager provider 中立消费，见 _pollCorrections）。
       sendCorrection: (text) => this.sendCorrection(agent, sessionId, text, runPrompts),
     };
+  }
+
+  /**
+   * 额度读取（可选能力，非认证轴；契约见 factory 的 quotaReaderFor）。读在跑的
+   * serve 的用量端点（一次只读 GET，不跑模型、不花 token）；serve 没在跑时**不拉起**
+   * （ensureServeRunning 不在读取面上），归 serve_not_running。
+   */
+  quotaSource = QUOTA_SOURCE;
+
+  /** 作用域键 = serveUrl（同一 serve 的车道共用一次读取）。token 取不到 =
+   *  credential_missing；serveUrl 缺 = 该车道没有数据源。 */
+  async quotaContext(agent) {
+    if (typeof agent?.serveUrl !== "string" || agent.serveUrl.trim().length === 0) return null;
+    try {
+      resolveBearerToken(agent);
+    } catch {
+      return { ok: false, reasonCode: "credential_missing" };
+    }
+    return { ok: true, scopeKey: trimSlash(agent.serveUrl) };
+  }
+
+  /**
+   * 读本车道的额度剩余与重置时间：GET <serveUrl>/api/v1/oauth/usage。鉴权走
+   * resolveBearerToken 同一条路；serve 没在跑（连接拒绝）归 serve_not_running，
+   * 不拉起。缓存层会把 quotaContext 算好的上下文传进来。从不抛出：一切失败
+   * 都是闭集原因码的 read_failed 读数，不带响应原文。
+   */
+  async readQuota(agent, opts = {}) {
+    const now = typeof opts.now === "function" ? opts.now : Date.now;
+    const context = opts.context?.ok === true ? opts.context : await this.quotaContext(agent);
+    if (!context || context.ok !== true) {
+      return quotaReadingFailed(context?.reasonCode ?? "credential_missing", new Date(now()).toISOString(), QUOTA_SOURCE);
+    }
+    let body;
+    try {
+      body = await this.usageRequest(agent);
+    } catch (error) {
+      const reasonCode = isConnRefused(error) ? "serve_not_running"
+        : (error !== null && error !== undefined && error.name === "AbortError") ? "timeout" : "http_error";
+      return quotaReadingFailed(reasonCode, new Date(now()).toISOString(), QUOTA_SOURCE);
+    }
+    try {
+      return projectServeUsage(body, new Date(now()).toISOString());
+    } catch {
+      return quotaReadingFailed("unexpected_shape", new Date(now()).toISOString(), QUOTA_SOURCE);
+    }
+  }
+
+  /**
+   * 用量端点的原始一枪 GET（不复用 request()，与 release 路径同款理由：request()
+   * 的错误清洗会把 cause 链拍平成字符串，连接拒绝就没法分类了；读取面也不重试
+   * ——serve 没在跑就该立刻归因，不等退避）。超时计时保持武装到正文读完；
+   * {code,msg,data} 信封 code!==0 抛固定形状错误，正文原文不进任何抛出值。
+   */
+  async usageRequest(agent) {
+    const token = resolveBearerToken(agent);
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), this.timeout);
+    try {
+      const response = await this.fetch(`${trimSlash(agent.serveUrl)}/api/v1/oauth/usage`, {
+        headers: { accept: "application/json", authorization: `Bearer ${token}` },
+        signal: controller.signal,
+      });
+      if (!response.ok) throw new Error(`kimi usage request failed ${response.status}`);
+      const raw = await response.text();
+      let body = null;
+      if (raw.length > 0) {
+        try {
+          body = JSON.parse(raw);
+        } catch {
+          throw new Error("kimi usage request returned a non-JSON body");
+        }
+      }
+      if (body && typeof body === "object" && body.code !== undefined && body.code !== 0) {
+        throw new Error(`kimi usage request failed (code ${body.code})`);
+      }
+      return body;
+    } finally {
+      clearTimeout(timer);
+    }
   }
 
   /**
@@ -1392,6 +1473,55 @@ export class KimiWebBackend {
     // #3：最终抛出点统一清洗（全出口）。
     throw sanitizeError(lastError, token);
   }
+}
+
+// ── 额度读取（`wao lanes --quota`；读在跑的 serve 的用量端点）────────────────
+
+export const QUOTA_SOURCE = "kimi-serve-usage";
+
+// usages 的窗口键 → 窗口长度（分钟）；其它键的长度不认识，如实为 null，并各单列
+// 一个额度项（limitName = 键名）。
+const USAGE_WINDOW_MINS = Object.freeze({ limit5h: 300, limit7d: 7 * 24 * 60 });
+
+function usageWindow(key, entry) {
+  if (!entry || typeof entry !== "object" || Array.isArray(entry)) throw new Error("unexpected usage shape");
+  if (typeof entry.usedRatio !== "number" || !Number.isFinite(entry.usedRatio)) {
+    throw new Error("unexpected usage shape");
+  }
+  let resetsAt = null;
+  if (entry.resetAt !== undefined && entry.resetAt !== null) {
+    const ms = Date.parse(entry.resetAt);
+    if (!Number.isFinite(ms)) throw new Error("unexpected usage shape");
+    resetsAt = Math.floor(ms / 1000);
+  }
+  return {
+    windowMins: USAGE_WINDOW_MINS[key] ?? null,
+    usedPercent: entry.usedRatio * 100,
+    resetsAt,
+    nextRegen: null,
+  };
+}
+
+/** usage 端点的应答 → ok 读数。data.kind 不为 ok 即形状不对（归 unexpected_shape）。 */
+export function projectServeUsage(body, observedAt) {
+  if (!body || typeof body !== "object" || Array.isArray(body) || body.data?.kind !== "ok") {
+    throw new Error("unexpected usage shape");
+  }
+  const usages = body.data?.quota?.usages;
+  if (!usages || typeof usages !== "object" || Array.isArray(usages)) throw new Error("unexpected usage shape");
+  if (!Object.hasOwn(usages, "limit5h") || !Object.hasOwn(usages, "limit7d")) {
+    throw new Error("unexpected usage shape");
+  }
+  const basic = [usageWindow("limit5h", usages.limit5h), usageWindow("limit7d", usages.limit7d)];
+  const extras = Object.entries(usages)
+    .filter(([key]) => key !== "limit5h" && key !== "limit7d")
+    .map(([key, entry]) => ({ limitId: null, limitName: key.slice(0, 120), windows: [usageWindow(key, entry)] }));
+  return {
+    status: "ok", reasonCode: null,
+    limits: [{ limitId: null, limitName: null, windows: basic }, ...extras],
+    resetCredits: null, ordinaryUsageAllowed: null, balances: [],
+    observedAt, source: QUOTA_SOURCE,
+  };
 }
 
 // Bearer token 每次请求时解析；优先级：spawn 捕获的桥接值（runManager 的

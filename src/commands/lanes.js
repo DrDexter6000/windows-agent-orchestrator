@@ -172,7 +172,15 @@ function sharedQuotaPoolsBlock(rows) {
 // 额度是给 Lead 选车道参考的事实，不改派发。读数形状的唯一定义在
 // src/backends/quotaRead.js（status: ok | no_source | read_failed）。
 
-const QUOTA_WINDOW_LABEL = { primary: "主窗口", secondary: "次窗口" };
+// 窗口长度说人话：300 分钟="5 小时"，10080="每周"，其它写分钟数，未知如实写未知。
+function windowLengthText(mins) {
+  if (mins === null) return "窗口长度未知";
+  if (mins === 300) return "5 小时";
+  if (mins === 10080) return "每周";
+  return `${mins} 分钟`;
+}
+
+const round1 = (n) => Math.round(n * 10) / 10;
 
 function pad2(n) {
   return String(n).padStart(2, "0");
@@ -189,11 +197,6 @@ function localDateTime(ms) {
   const offsetMin = -new Date(ms).getTimezoneOffset();
   const abs = Math.abs(offsetMin);
   return `${localClock(ms)} UTC${offsetMin >= 0 ? "+" : "-"}${pad2(Math.floor(abs / 60))}:${pad2(abs % 60)}`;
-}
-
-function utcClock(unixSec) {
-  const d = new Date(unixSec * 1000);
-  return `${d.getUTCFullYear()}-${pad2(d.getUTCMonth() + 1)}-${pad2(d.getUTCDate())} ${pad2(d.getUTCHours())}:${pad2(d.getUTCMinutes())} UTC`;
 }
 
 /** 与本车道读同一份额度的其它车道：读取时的缓存键相同（同一次读取/同一份缓存）
@@ -213,16 +216,15 @@ export function quotaReadingFor(quotaById, laneId, observedAtIso) {
   return reading ?? noQuotaSource(observedAtIso);
 }
 
-/** 一个窗口的重置时刻；一点点恢复的额度写下次恢复。 */
+/** 一个窗口的重置时刻（只留本地时间并明写偏移）；一点点恢复的额度写下次恢复。 */
 function windowResetText(w) {
-  if (w.nextRegen) return `下次恢复 ${w.nextRegen.percent}%：${localDateTime(w.nextRegen.at * 1000)} / ${utcClock(w.nextRegen.at)}`;
-  return w.resetsAt === null
-    ? "重置时间未知"
-    : `重置 ${localDateTime(w.resetsAt * 1000)} / ${utcClock(w.resetsAt)}`;
+  if (w.nextRegen) return `下次恢复 ${w.nextRegen.percent}%：${localDateTime(w.nextRegen.at * 1000)}`;
+  return w.resetsAt === null ? "重置时间未知" : `重置 ${localDateTime(w.resetsAt * 1000)}`;
 }
 
 /** "额度:" 冒号后的值：读数时间、每个额度项的每个窗口、余额、重置券、可正常
- *  用量、共用注记。来源没给的项不写。 */
+ *  用量、共用注记。来源没给的项不写。额度项的名字只在车道有多个额度项时写出
+ *  （单项时名字没有信息量）。 */
 function quotaValue(reading, peers, notWired) {
   const shared = peers.length > 0 ? `；与 ${peers.join("、")} 共用` : "";
   if (reading.status === "read_failed") return `读取失败（${reading.reasonCode}）${shared}`;
@@ -230,13 +232,13 @@ function quotaValue(reading, peers, notWired) {
     return `无数据源${notWired ? "（车道未启用或条目无效，不读）" : ""}${shared}`;
   }
   const parts = [`读于 ${localClock(Date.parse(reading.observedAt))}`];
+  const named = reading.limits.length > 1;
   for (const limit of reading.limits) {
     const windows = limit.windows.length === 0
       ? "无窗口数据"
-      : limit.windows.map((w) => `${QUOTA_WINDOW_LABEL[w.kind] ?? w.kind} 已用 ${w.usedPercent}%（`
-        + `${w.windowMins === null ? "窗口长度未知" : `${w.windowMins} 分钟`}，`
-        + `${windowResetText(w)}）`).join("，");
-    parts.push(`${limit.limitName ?? limit.limitId ?? "额度"}: ${windows}`);
+      : limit.windows.map((w) => `${windowLengthText(w.windowMins)} 已用 ${round1(w.usedPercent)}%`
+        + `（${windowResetText(w)}）`).join("，");
+    parts.push(named ? `${limit.limitName ?? limit.limitId ?? "额度"}: ${windows}` : windows);
   }
   if (reading.balances.length > 0) {
     parts.push(`余额 ${reading.balances.map((b) => `${b.currency} ${b.total.toFixed(2)}`).join("、")}`);

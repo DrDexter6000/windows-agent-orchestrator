@@ -469,7 +469,7 @@ advisory-only，`requireCertified=false` 与 CLI 门禁语义原样）。
 - `liveCheckStatus`（恒为 `"not_checked"`）——本次调用**没有做 live check**；
 - `credentialAvailability`——同"凭据可用性"语义，只证明必需凭据 env 名存在（或无需凭据）。
 
-这也意味着 `complete:true`、`certified`、`credentialAvailability:"available"/"not_required"` 与 WAO 控制面工具可用，都**不能**证明当前 provider 仍有 quota 或未触发 rate limit。它们是配置/历史/本地观察事实；实时容量只在实际 run 的终态错误中形成事实（codex 车道可用 `wao lanes --quota` 显式读一次额度余量，见 `docs/usage/lanes.md`）。
+这也意味着 `complete:true`、`certified`、`credentialAvailability:"available"/"not_required"` 与 WAO 控制面工具可用，都**不能**证明当前 provider 仍有 quota 或未触发 rate limit。它们是配置/历史/本地观察事实；实时容量只在实际 run 的终态错误中形成事实（有线车道可用 `wao lanes --quota` 显式读一次额度余量，见 `docs/usage/lanes.md`）。
 
 **语义铁律**：preflight/registry 查询"完成"只表示机械事实（registry 可读、必需凭据 env 名存在/不存在、配置条目存在）可读，**不是** authenticated/entitled/live-checked 的证明。本包不做 provider 网络请求、不读凭据值，所以结构上不可能投影出 `authenticated` / `entitled` / `checked`——MCP schema 的枚举直接派生自这些闭集常量（`src/application/registryInventory.js` 的 `CONFIGURATION_STATUSES` / `AUTHENTICATION_STATUSES` / `ENTITLEMENT_STATUSES` / `LIVE_CHECK_STATUSES`），不存在第二份手工维护列表。真实认证/授权状态只能来自实际运行/诊断（见 `run_diagnose` 的 `code`）。
 

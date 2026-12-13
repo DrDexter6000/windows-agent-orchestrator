@@ -856,8 +856,8 @@ const qOkReading = (over = {}) => ({
     limitId: "codex",
     limitName: "Codex",
     windows: [
-      { kind: "primary", windowMins: 300, usedPercent: 37, resetsAt: Q_RESETS[0], nextRegen: null },
-      { kind: "secondary", windowMins: 10080, usedPercent: 81, resetsAt: Q_RESETS[1], nextRegen: null },
+      { windowMins: 300, usedPercent: 37, resetsAt: Q_RESETS[0], nextRegen: null },
+      { windowMins: 10080, usedPercent: 81, resetsAt: Q_RESETS[1], nextRegen: null },
     ],
   }],
   resetCredits: 2,
@@ -1076,7 +1076,7 @@ test("第 220 批 wao lanes --quota：sol、astra 只读一次，两条显示同
   } finally { cleanupDir(dir); }
 });
 
-test("第 220 批 wao lanes --quota：额度行写法——读数时间、每个窗口（已用/窗口长度/本地+UTC 重置时间）、重置券、可正常用量", async () => {
+test("第 220 批 wao lanes --quota：额度行写法——读数时间、每个窗口（长度说人话、本地重置时间）、重置券、可正常用量", async () => {
   const { dir, traitsResult } = makeQuotaEnv({ wired: true });
   const prevTz = process.env.TZ;
   process.env.TZ = "Asia/Shanghai"; // 固定时区：本地时间的写法可以逐字断言（UTC+8，无夏令时）
@@ -1085,7 +1085,7 @@ test("第 220 批 wao lanes --quota：额度行写法——读数时间、每个
       resetCredits: null,
       ordinaryUsageAllowed: null,
       limits: [
-        { limitId: "review", limitName: "Code Review", windows: [{ kind: "primary", windowMins: null, usedPercent: 0, resetsAt: null, nextRegen: null }] },
+        { limitId: "review", limitName: "Code Review", windows: [{ windowMins: null, usedPercent: 0, resetsAt: null, nextRegen: null }] },
         { limitId: null, limitName: null, windows: [] },
         ...qOkReading().limits,
       ],
@@ -1094,10 +1094,11 @@ test("第 220 批 wao lanes --quota：额度行写法——读数时间、每个
     const { text } = await runQuotaLanes(dir, traitsResult, ["--quota"], { laneQuota: readers.laneQuota });
     assert.equal(
       quotaValueOf(laneBlocks(text).sol),
-      "读于 2026-12-04 20:00；Code Review: 主窗口 已用 0%（窗口长度未知，重置时间未知）；额度: 无窗口数据；"
-      + "Codex: 主窗口 已用 37%（300 分钟，重置 2027-01-15 16:00 UTC+08:00 / 2027-01-15 08:00 UTC），"
-      + "次窗口 已用 81%（10080 分钟，重置 2027-01-15 16:10 UTC+08:00 / 2027-01-15 08:10 UTC）；"
+      "读于 2026-12-04 20:00；Code Review: 窗口长度未知 已用 0%（重置时间未知）；额度: 无窗口数据；"
+      + "Codex: 5 小时 已用 37%（重置 2027-01-15 16:00 UTC+08:00），"
+      + "每周 已用 81%（重置 2027-01-15 16:10 UTC+08:00）；"
       + "与 astra 共用",
+      "多个额度项才写名字；300 分钟=5 小时、10080 分钟=每周；重置只留本地时间（287 批起重置券与可正常用量为 null 时整段不写）",
       "287 批起重置券与可正常用量为 null 时整段不写",
     );
   } finally {
@@ -1207,7 +1208,7 @@ test("287 wao lanes --quota：私有车道额度行写 nextRegen 与 balances；
   const privateReading = {
     status: "ok", reasonCode: null,
     limits: [{ limitId: "planWeeklyLimit", limitName: null, windows: [
-      { kind: "primary", windowMins: 10080, usedPercent: 25, resetsAt: null, nextRegen: { percent: 2, at: Date.parse("2026-12-13T11:26:33.000Z") / 1000 } },
+      { windowMins: 10080, usedPercent: 25, resetsAt: null, nextRegen: { percent: 2, at: Date.parse("2026-12-13T11:26:33.000Z") / 1000 } },
     ] }],
     resetCredits: null, ordinaryUsageAllowed: null,
     balances: [{ currency: "CNY", total: 0 }],
@@ -1230,9 +1231,8 @@ test("287 wao lanes --quota：私有车道额度行写 nextRegen 与 balances；
     const sectionAt = lines.findIndex((l) => l === "本机私有车道（注册表 agents，不在车道表，没有画像）:");
     assert.equal(
       lines[sectionAt + 3],
-      "    额度: 读于 2026-12-13 17:00；planWeeklyLimit: 主窗口 已用 25%（10080 分钟，"
-      + "下次恢复 2%：2026-12-13 19:26 UTC+08:00 / 2026-12-13 11:26 UTC）；余额 CNY 0.00",
-      "下次恢复 N% 替代重置时间未知；余额一行；null 的重置券/可正常用量不写",
+      "    额度: 读于 2026-12-13 17:00；每周 已用 25%（下次恢复 2%：2026-12-13 19:26 UTC+08:00）；余额 CNY 0.00",
+      "单项额度不写名字；下次恢复 N% 替代重置时间未知、只留本地时间；余额一行；null 的重置券/可正常用量不写",
     );
   } finally {
     if (prevTz === undefined) delete process.env.TZ; else process.env.TZ = prevTz;

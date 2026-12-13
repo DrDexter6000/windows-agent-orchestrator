@@ -84,7 +84,7 @@ Project state (.wao/) — wao-namespace subcommands; write them bare (wao doctor
   wao onboarding [--agent <id>] [--apply] [--endorse-worker <id>] [--host <id>] [--json] [--registry FILE]  # 在本机启用车道：--apply 写 config/agents.json 的 laneOverrides，只写核实过的本机值；--host 给该宿主的注册指引；不带 --agent = 预览出口
   wao accept --run <runId> (--show | --decision <accepted|rejected> --reason <text>) [--evidence-digest <sha256hex>] [--evidence-summary <text>] [--run-dir DIR]  # 验收落盘（只对终态 run）；--show 只读列出既有记录
   wao sweep-claude-config [--apply]  # 清扫 claude-code OAuth 临时配置目录（默认 dry-run，--apply 才删）
-  wao lanes [--json] [--evidence] [--quota] [--run-dir DIR] [--registry FILE]  # 车道一屏参考（只读）：四轴+默认接线+画像+认证简表+就绪探测；--evidence 附出处；--quota 附 codex、DeepSeek、Synthetic 车道的额度剩余与重置时间（其余车道与读不到的显示未知）（codex 经 app-server 只发 initialize / initialized / account/rateLimits/read，DeepSeek 与 Synthetic 是带凭据的只读 GET，都不发写请求；codex 需要刷新登录时可能自行刷新并写回它自己的凭据文件，这与 codex 平时的行为相同；不耗 token）
+  wao lanes [--json] [--evidence] [--quota] [--run-dir DIR] [--registry FILE]  # 车道一屏参考（只读）：四轴+默认接线+画像+认证简表+就绪探测；--evidence 附出处；--quota 读各车道的额度剩余与重置时间（读不到的显示未知；不跑模型——唯一例外是 claude-code 花一次极小的 haiku 调用，它的长期令牌查不了用量接口，rate_limit_event 是唯一来源；kimi-web 读在跑的 serve，没在跑不拉起；zcode 用 ZHIPU_API_KEY，假定与 zcode 登录同一账号；codex 经 app-server 只发三条只读请求，它需要刷新登录时可能自行刷新并写回它自己的凭据文件，这与 codex 平时的行为相同；其余来源是带凭据的只读 GET，都不发写请求）
 
 Notes:
   - 完整用法与场景说明见使用手册（wao manual 列各页；wao manual <页> <节> 按节读；没有全局 wao 时在安装根 npm run cli -- manual）。

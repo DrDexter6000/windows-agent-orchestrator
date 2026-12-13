@@ -19,7 +19,8 @@ import test, { before, after } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync, readdirSync } from "node:fs";
 
-import { KimiWebBackend, createRunPrompts } from "../../src/backends/kimiWeb.js";
+import { KimiWebBackend, QUOTA_SOURCE, createRunPrompts, projectServeUsage } from "../../src/backends/kimiWeb.js";
+import { isQuotaReading, quotaReadingFailed } from "../../src/backends/quotaRead.js";
 import { backendFor, backendCapabilitySnapshot } from "../../src/backends/factory.js";
 import { normalizeAgent } from "../../src/registry.js";
 import { verifyStopQuiet } from "../../src/backends/serveStopVerify.js";
@@ -4494,4 +4495,110 @@ test("kimi 2.6.3 实测：目录里每个文件都被本文件读到（README �
   kimi263Read.add("README.md");
   const files = readdirSync(KIMI_263_DIR).sort();
   assert.deepEqual(files.filter((name) => !kimi263Read.has(name)), [], "未被读到的实测文件");
+});
+
+// ── 额度读取（`wao lanes --quota`；读在跑的 serve 的用量端点）─────────────────
+// 钉住的声称：GET <serveUrl>/api/v1/oauth/usage、Bearer 走 resolveBearerToken 同一条
+// 路；投影成闭集形状（limit5h=300 分钟、limit7d=10080 分钟，usedRatio × 100，
+// resetAt 是 ISO 时刻）；data.kind 不为 ok / 缺基本窗口 → unexpected_shape；serve
+// 没在跑（连接拒绝）→ serve_not_running，且不拉起 serve（ensureServeRunning 不在
+// 读取面上）；令牌取不到 → credential_missing；作用域键 = serveUrl（同 serve 的
+// 车道共用一次读取）。fetch 一律注入，不联网。
+
+const QUOTA_NOW = () => Date.parse("2026-12-13T11:40:00.000Z");
+const USAGE_ENVELOPE = {
+  code: 0,
+  msg: "success",
+  request_id: "x",
+  data: {
+    kind: "ok",
+    quota: {
+      usages: {
+        limit5h: { usedRatio: 0.0304, resetAt: "2026-12-13T15:13:27Z" },
+        limit7d: { usedRatio: 0.5455, resetAt: "2026-12-17T20:13:27Z" },
+      },
+      extraUsage: null,
+    },
+  },
+};
+
+test("quota：读在跑的 serve 的用量端点——GET 形状、Bearer、投影与作用域键", async () => {
+  const calls = [];
+  const backend = new KimiWebBackend({ fetchImpl: async (url, init) => {
+    calls.push({ url, init });
+    return new Response(JSON.stringify(USAGE_ENVELOPE), { status: 200 });
+  } });
+  const agent = makeAgent();
+  const context = await backend.quotaContext(agent);
+  assert.deepEqual(context, { ok: true, scopeKey: "http://127.0.0.1:4310" }, "作用域键 = serveUrl");
+  const reading = await backend.readQuota(agent, { context, now: QUOTA_NOW });
+  assert.equal(isQuotaReading(reading), true);
+  assert.deepEqual(reading, {
+    status: "ok", reasonCode: null,
+    limits: [{
+      limitId: null, limitName: null,
+      windows: [
+        { windowMins: 300, usedPercent: 0.0304 * 100, resetsAt: Math.floor(Date.parse("2026-12-13T15:13:27Z") / 1000), nextRegen: null },
+        { windowMins: 10080, usedPercent: 0.5455 * 100, resetsAt: Math.floor(Date.parse("2026-12-17T20:13:27Z") / 1000), nextRegen: null },
+      ],
+    }],
+    resetCredits: null, ordinaryUsageAllowed: null, balances: [],
+    observedAt: "2026-12-13T11:40:00.000Z", source: QUOTA_SOURCE,
+  });
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].url, "http://127.0.0.1:4310/api/v1/oauth/usage");
+  assert.equal(calls[0].init.headers.authorization, `Bearer ${TOKEN_VALUE}`);
+  assert.equal(calls[0].init.method, undefined, "GET（无 method 字段）");
+
+  // 同一 serve（尾斜杠归一）同一作用域；别的 serve 分开。
+  const sameServe = await backend.quotaContext(makeAgent({ serveUrl: "http://127.0.0.1:4310/" }));
+  assert.equal(sameServe.scopeKey, context.scopeKey);
+  assert.notEqual((await backend.quotaContext(makeAgent({ serveUrl: "http://127.0.0.1:4311" }))).scopeKey, context.scopeKey);
+});
+
+test("quota：serve 没在跑 → serve_not_running（不拉起）；data.kind 不为 ok / 缺基本窗口 → unexpected_shape", async () => {
+  const refused = Object.assign(new TypeError("fetch failed"), { cause: { code: "ECONNREFUSED" } });
+  const backend = new KimiWebBackend({ fetchImpl: async () => { throw refused; } });
+  const reading = await backend.readQuota(makeAgent(), { now: QUOTA_NOW });
+  assert.deepEqual(reading, quotaReadingFailed("serve_not_running", "2026-12-13T11:40:00.000Z", QUOTA_SOURCE));
+
+  for (const [label, data] of [
+    ["kind 不是 ok", { kind: "degraded", quota: { usages: {} } }],
+    ["没有 quota.usages", { kind: "ok" }],
+    ["缺 limit5h", { kind: "ok", quota: { usages: { limit7d: { usedRatio: 0.5, resetAt: "2026-12-17T20:13:27Z" } } } }],
+    ["usedRatio 不是数字", { kind: "ok", quota: { usages: { limit5h: { usedRatio: "3%" }, limit7d: { usedRatio: 0.5 } } } }],
+    ["resetAt 读不出", { kind: "ok", quota: { usages: { limit5h: { usedRatio: 0.1, resetAt: "soon" }, limit7d: { usedRatio: 0.5 } } } }],
+  ]) {
+    const shapeBackend = new KimiWebBackend({ fetchImpl: async () =>
+      new Response(JSON.stringify({ code: 0, msg: "success", data }), { status: 200 }) });
+    const shaped = await shapeBackend.readQuota(makeAgent(), { now: QUOTA_NOW });
+    assert.equal(shaped.reasonCode, "unexpected_shape", label);
+  }
+
+  // 纯投影：别的键各单列一个额度项（limitName = 键名），长度如实未知。
+  const extra = projectServeUsage({ data: { kind: "ok", quota: { usages: {
+    limit5h: { usedRatio: 0.1, resetAt: "2026-12-13T15:13:27Z" },
+    limit7d: { usedRatio: 0.5, resetAt: "2026-12-17T20:13:27Z" },
+    bonus: { usedRatio: 0.9 },
+  } } } }, "2026-12-13T11:40:00.000Z");
+  assert.deepEqual(extra.limits[1], { limitId: null, limitName: "bonus", windows: [{ windowMins: null, usedPercent: 90, resetsAt: null, nextRegen: null }] });
+});
+
+test("quota：令牌取不到 → credential_missing（上下文与读取都是闭集原因码）；HTTP 失败 → http_error", async () => {
+  const saved = process.env[TOKEN_ENV];
+  delete process.env[TOKEN_ENV];
+  try {
+    const backend = new KimiWebBackend({ fetchImpl: async () => { throw new Error("should not be called"); } });
+    const agent = makeAgent();
+    assert.deepEqual(await backend.quotaContext(agent), { ok: false, reasonCode: "credential_missing" });
+    const reading = await backend.readQuota(agent, { now: QUOTA_NOW });
+    assert.deepEqual(reading, quotaReadingFailed("credential_missing", "2026-12-13T11:40:00.000Z", QUOTA_SOURCE));
+  } finally {
+    if (saved !== undefined) process.env[TOKEN_ENV] = saved;
+  }
+
+  const httpFail = new KimiWebBackend({ fetchImpl: async () => new Response("boom", { status: 500 }) });
+  const failed = await httpFail.readQuota(makeAgent(), { now: QUOTA_NOW });
+  assert.equal(failed.reasonCode, "http_error");
+  assert.ok(!JSON.stringify(failed).includes("boom"), "响应原文不进读数");
 });

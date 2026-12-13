@@ -71,7 +71,7 @@ import {
 import { inheritedEnvNames } from "../envPolicy.js";
 import { createSecretRedactor, isSecretEnvName } from "../secretRedaction.js";
 import { buildChildEnv, compileInvocation } from "./processBackend.js";
-import { QUOTA_SOURCE, quotaContextFor, readProviderQuota } from "./deepSeekQuota.js";
+import { QUOTA_SOURCE, deepSeekQuotaContext, readHttpQuota } from "./httpQuota.js";
 
 const BACKEND_NAME = "deepseek-acp";
 
@@ -469,11 +469,11 @@ export class DeepSeekAcpBackend {
   }
 
   async quotaContext(agent, opts = {}) {
-    return quotaContextFor(agent, opts);
+    return deepSeekQuotaContext(agent, opts);
   }
 
   async readQuota(_agent, opts) {
-    return readProviderQuota(opts);
+    return readHttpQuota(opts);
   }
 
   /**

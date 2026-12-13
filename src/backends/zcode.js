@@ -167,6 +167,7 @@ import {
 } from "../runEvent.js";
 import { createSecretRedactor, isSecretEnvName } from "../secretRedaction.js";
 import { buildChildEnv, compileInvocation, isProcessPlaceholderSessionId } from "./processBackend.js";
+import { QUOTA_SOURCE, glmQuotaContext, readHttpQuota } from "./httpQuota.js";
 import { performance } from "node:perf_hooks";
 import { createStallTracker } from "./stallBudget.js";
 import {
@@ -1204,6 +1205,20 @@ export class ZcodeBackend {
   // 决定 0086：显式声明无 OS 写沙箱（本类不继承 ProcessBackend 基类的默认
   // false）——无沙箱参数面，越界写拦截按 0084（上报侦测，非阻止）。
   enforcesWriteSandbox = false;
+
+  // 额度读取（可选能力，非认证轴；契约见 factory 的 quotaReaderFor）。GLM 的
+  // 用量监控接口是带凭据的一次只读 GET，不跑模型、不花 token；读法在
+  // ./httpQuota.js（model.id 以 bigmodel-api/ 开头才有数据源，key 固定
+  // ZHIPU_API_KEY；zcode 自己的登录在它的私有配置里，不读）。
+  quotaSource = QUOTA_SOURCE;
+
+  async quotaContext(agent, opts = {}) {
+    return glmQuotaContext(agent, opts);
+  }
+
+  async readQuota(_agent, opts) {
+    return readHttpQuota(opts);
+  }
 
   constructor({
     spawnFn = spawn, killFn = null, waoCliPath = null, platform, processProbe = null,

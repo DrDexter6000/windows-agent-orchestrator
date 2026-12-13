@@ -39,7 +39,7 @@ const okReading = (over = {}) => ({
 });
 const windowAt = (resetsAtSec) => ({
   limitId: "codex", limitName: "Codex",
-  windows: [{ kind: "primary", windowMins: 300, usedPercent: 37, resetsAt: resetsAtSec, nextRegen: null }],
+  windows: [{ windowMins: 300, usedPercent: 37, resetsAt: resetsAtSec, nextRegen: null }],
 });
 const lane = (id, wiring = "wired") => ({ id, wiring });
 const agent = (id, over = {}) => ({ id, backend: "fake", cwd: "D:/wao-lane-quota", ...over });
@@ -238,7 +238,7 @@ test("collectLaneQuota：多个窗口取最早的重置时刻；两个上限（5
   const clock = makeClock();
   const limits = [
     windowAt((T0 + 40 * 60_000) / 1000), // 晚于 5 分钟
-    { limitId: "review", limitName: "Code Review", windows: [{ kind: "secondary", windowMins: 10080, usedPercent: 81, resetsAt: (T0 + 90_000) / 1000, nextRegen: null }] },
+    { limitId: "review", limitName: "Code Review", windows: [{ windowMins: 10080, usedPercent: 81, resetsAt: (T0 + 90_000) / 1000, nextRegen: null }] },
   ];
   const { calls, readerFor } = recordingReaders(() => okContext("home-a"), () => okReading({ limits }));
   const cache = createQuotaCache({ now: clock.now });
@@ -257,7 +257,7 @@ test("collectLaneQuota：缓存提前失效也看 nextRegen.at（第 287 批的�
   const clock = makeClock();
   const regenWindow = () => ({
     limitId: "planWeeklyLimit", limitName: null,
-    windows: [{ kind: "primary", windowMins: 10080, usedPercent: 25, resetsAt: null, nextRegen: { percent: 2, at: (T0 + 60_000) / 1000 } }],
+    windows: [{ windowMins: 10080, usedPercent: 25, resetsAt: null, nextRegen: { percent: 2, at: (T0 + 60_000) / 1000 } }],
   });
   const { calls, readerFor } = recordingReaders(() => okContext("home-a"), () => okReading({ limits: [regenWindow()] }));
   const cache = createQuotaCache({ now: clock.now });
@@ -365,8 +365,8 @@ test("collectLaneQuota：读取器给出闭集外的读数 → read_failed（une
     { status: "weird-status", reasonCode: "RAW_REASON_TEXT" },
     { ...quotaReadingFailed("timeout", iso(T0), SOURCE), reasonCode: "RAW_NOT_A_CLOSED_CODE" },
     { ...okReading(), limits: "not-an-array" },
-    { ...okReading(), limits: [{ limitId: "codex", limitName: "Codex", windows: [{ kind: "tertiary", windowMins: 1, usedPercent: 1, resetsAt: 1 }] }] },
-    { ...okReading(), limits: [{ limitId: "codex", limitName: "Codex", windows: [{ kind: "primary", usedPercent: 1 }] }] }, // 缺键
+    { ...okReading(), limits: [{ limitId: "codex", limitName: "Codex", windows: [{ windowMins: "1", usedPercent: 1, resetsAt: 1 }] }] }, // windowMins 不是整数
+    { ...okReading(), limits: [{ limitId: "codex", limitName: "Codex", windows: [{ usedPercent: 1 }] }] }, // 缺键
     { ...okReading(), resetCredits: -1 },
     { ...okReading(), resetCredits: "two" },
     { ...okReading(), ordinaryUsageAllowed: "yes" },
@@ -374,12 +374,12 @@ test("collectLaneQuota：读取器给出闭集外的读数 → read_failed（une
     { ...okReading(), balances: [{ currency: "CNY" }] }, // 余额缺 total
     { ...okReading(), balances: [{ currency: "CNY", total: "many" }] }, // total 不是数字
     { ...okReading(), balances: [{ currency: "CNY", total: 0, granted: 1 }] }, // 余额多带一个键
-    { ...okReading(), limits: [{ limitId: "codex", limitName: null, windows: [{ kind: "primary", windowMins: 1, usedPercent: 1, resetsAt: null, nextRegen: { percent: 1 } }] }] }, // nextRegen 缺 at
-    { ...okReading(), limits: [{ limitId: "codex", limitName: null, windows: [{ kind: "primary", windowMins: 1, usedPercent: 1, resetsAt: null, nextRegen: { percent: "2", at: 1 } }] }] }, // nextRegen.percent 不是数字
-    { ...okReading(), limits: [{ limitId: "codex", limitName: null, windows: [{ kind: "primary", windowMins: 1, usedPercent: 1, resetsAt: null, nextRegen: 2 }] }] }, // nextRegen 不是对象也不是 null
+    { ...okReading(), limits: [{ limitId: "codex", limitName: null, windows: [{ windowMins: 1, usedPercent: 1, resetsAt: null, nextRegen: { percent: 1 } }] }] }, // nextRegen 缺 at
+    { ...okReading(), limits: [{ limitId: "codex", limitName: null, windows: [{ windowMins: 1, usedPercent: 1, resetsAt: null, nextRegen: { percent: "2", at: 1 } }] }] }, // nextRegen.percent 不是数字
+    { ...okReading(), limits: [{ limitId: "codex", limitName: null, windows: [{ windowMins: 1, usedPercent: 1, resetsAt: null, nextRegen: 2 }] }] }, // nextRegen 不是对象也不是 null
     { ...okReading(), accountId: "acct-SHOULD_NOT_PASS" }, // 读数层多带一个键
     { ...okReading(), limits: [{ ...windowAt(1), accountId: "acct-SHOULD_NOT_PASS" }] }, // 额度项层多带一个键
-    { ...okReading(), limits: [{ limitId: "codex", limitName: "Codex", windows: [{ kind: "primary", windowMins: 1, usedPercent: 1, resetsAt: 1, accountId: "acct-SHOULD_NOT_PASS" }] }] }, // 窗口层多带一个键
+    { ...okReading(), limits: [{ limitId: "codex", limitName: "Codex", windows: [{ windowMins: 1, usedPercent: 1, resetsAt: 1, accountId: "acct-SHOULD_NOT_PASS" }] }] }, // 窗口层多带一个键
     { ...okReading(), source: null },
     { ...noQuotaSource(iso(T0)), limits: [windowAt(1)] },
     null, undefined, "ok", 42,

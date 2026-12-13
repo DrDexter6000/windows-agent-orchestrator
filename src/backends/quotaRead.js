@@ -6,9 +6,8 @@
 //
 // 形状（闭集）：
 //   { status: "ok" | "no_source" | "read_failed", reasonCode: string|null,
-//     limits: [{ limitId, limitName, windows: [{ kind: "primary"|"secondary",
-//               windowMins, usedPercent, resetsAt,
-//               nextRegen: { percent, at }|null }] }],
+//     limits: [{ limitId, limitName, windows: [{ windowMins, usedPercent,
+//               resetsAt, nextRegen: { percent, at }|null }] }],
 //     resetCredits: number|null, ordinaryUsageAllowed: boolean|null,
 //     balances: [{ currency, total }],
 //     observedAt: ISO 字符串, source: string|null }
@@ -19,18 +18,17 @@
 //     source=null；
 //   - read_failed：reasonCode 取 QUOTA_READ_FAILED_REASONS 之一（credential_rejected =
 //     车道 env 里写了凭据形状的键，与派发同一道检查，不起读取；credential_missing =
-//     声明的凭据 env 解析不到值；http_error = HTTP 面失败：非 2xx、重定向或网络
-//     不通），limits/balances 空，其余 null。
+//     声明的凭据 env 解析不到值；serve_not_running = 要读的本地 serve 没在跑，读取面
+//     不拉起它；http_error = HTTP 面失败：非 2xx、重定向或网络不通），limits/balances
+//     空，其余 null。
 // 结果里没有任何自由文本字段：失败原因只有闭集码，子进程原文与响应原文无处可放。
 
 export const QUOTA_STATUSES = Object.freeze(["ok", "no_source", "read_failed"]);
 
 export const QUOTA_READ_FAILED_REASONS = Object.freeze([
   "timeout", "spawn_failed", "protocol_error", "rpc_error", "unexpected_shape",
-  "credential_rejected", "credential_missing", "http_error",
+  "credential_rejected", "credential_missing", "serve_not_running", "http_error",
 ]);
-
-export const QUOTA_WINDOW_KINDS = Object.freeze(["primary", "secondary"]);
 
 /** 一次额度读取的总预算（从起子进程到拿到响应）；超时即结束子进程。 */
 export const QUOTA_READ_TIMEOUT_MS = 15_000;
@@ -60,7 +58,7 @@ const isNullableString = (value) => value === null || typeof value === "string";
 // 读数的键集从构造函数派生（与产出侧不会漂）；额度项与窗口各是一个小闭集。
 const READING_KEYS = Object.freeze(Object.keys(quotaReadingFailed("timeout", "")));
 const LIMIT_KEYS = Object.freeze(["limitId", "limitName", "windows"]);
-const WINDOW_KEYS = Object.freeze(["kind", "windowMins", "usedPercent", "resetsAt", "nextRegen"]);
+const WINDOW_KEYS = Object.freeze(["windowMins", "usedPercent", "resetsAt", "nextRegen"]);
 const NEXT_REGEN_KEYS = Object.freeze(["percent", "at"]);
 const BALANCE_KEYS = Object.freeze(["currency", "total"]);
 const hasOnlyKeys = (object, keys) => Object.keys(object).every((key) => keys.includes(key));
@@ -71,7 +69,7 @@ const isNextRegen = (nextRegen) => nextRegen === null
     && typeof nextRegen.at === "number" && Number.isFinite(nextRegen.at));
 
 function isQuotaWindow(window) {
-  return isPlainObject(window) && hasOnlyKeys(window, WINDOW_KEYS) && QUOTA_WINDOW_KINDS.includes(window.kind)
+  return isPlainObject(window) && hasOnlyKeys(window, WINDOW_KEYS)
     && isNullableInteger(window.windowMins) && isNullableInteger(window.resetsAt)
     && isNextRegen(window.nextRegen)
     && typeof window.usedPercent === "number" && Number.isFinite(window.usedPercent);
