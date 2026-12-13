@@ -1882,6 +1882,8 @@ button.seat:hover { background: var(--accent-soft); }
 }
 
 .q:hover { border-color: var(--mute); }
+/* At work: the gold edge. Picked: the gold edge and a tint. */
+.q.q-busy { border-color: var(--accent); }
 .q[aria-pressed="true"] { border-color: var(--accent); background: linear-gradient(var(--accent-soft), var(--accent-soft)), var(--surf); }
 
 .q-h { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }

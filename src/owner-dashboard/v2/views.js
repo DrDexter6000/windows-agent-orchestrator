@@ -995,13 +995,13 @@ function quotaCellNode(cell, lang, refMs, picked, actions) {
   for (const mark of cell.marks) {
     body.push(h("p", { class: "q-none tone-warn", title: mark.lane, text: t(lang, mark.kind === "quota_exhausted" ? "lane.quota" : "lane.throttled", { time: formatWhen(mark.observedAtMs) }) }));
   }
-  // The lanes line: dropped when the one lane IS the title; running lanes carry the accent among several.
+  // The lanes line: dropped when the one lane IS the title; running lanes carry the accent.
   const lanesLine = cell.lanes.length === 1 && cell.lanes[0].toLowerCase() === cell.title.toLowerCase() ? null : h(
     "div",
     { class: "q-l" },
     cell.lanes.flatMap((lane, index) => [
       index > 0 ? " · " : "",
-      h("span", { class: (cell.runningByLane?.[lane] ?? 0) > 0 && cell.lanes.length > 1 ? "lane-name lane-run" : "lane-name", text: lane }),
+      h("span", { class: (cell.runningByLane?.[lane] ?? 0) > 0 ? "lane-name lane-run" : "lane-name", text: lane }),
     ]),
   );
   const runWord = cell.running > 0 ? h("span", { class: "q-run on", text: tn(lang, "q.run", cell.running) }) : h("span", { class: "q-run", text: t(lang, "ov.idle") });
@@ -1009,7 +1009,7 @@ function quotaCellNode(cell, lang, refMs, picked, actions) {
     "button",
     {
       type: "button",
-      class: "q",
+      class: cell.running > 0 ? "q q-busy" : "q",
       "aria-pressed": picked ? "true" : "false",
       "data-fk": `q:${cell.key}`,
       on: { click: () => actions.toggleQuotaPick(cell.key) },

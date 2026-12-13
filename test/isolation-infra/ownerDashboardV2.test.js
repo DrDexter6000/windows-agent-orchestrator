@@ -1977,6 +1977,14 @@ test("V12 section 01, the quota cells (real chain): a bare cell per running lane
   // The three subscriptions first (in the answer's order); any lane left uncovered by them trails as a bare cell.
   assert.deepEqual(quotaVm.quota.cells.slice(0, 3).map((cell) => [cell.key, cell.title, cell.bare]), [["sub:glm-pro", "Claude", false], ["sub:sol", "DeepSeek", false], ["sub:kimi", "Kimi", false]]);
   assert.deepEqual(cells.map(titleOf), quotaVm.quota.cells.map((cell) => cell.title), "one drawn cell per cell of the model");
+  // At work shows twice: the cell's gold edge, and the running lanes' names alone in gold.
+  for (const [index, cell] of quotaVm.quota.cells.entries()) {
+    assert.equal(cells[index].className.split(" ").includes("q-busy"), cell.running > 0, `${cell.key}: the edge`);
+    const lit = byClass(cells[index], "lane-run").map((node) => node.textContent);
+    const drawn = byClass(cells[index], "q-l").length > 0;
+    assert.deepEqual(lit, drawn ? cell.lanes.filter((lane) => cell.runningByLane[lane] > 0) : [], `${cell.key}: the names`);
+  }
+  assert.ok(byClass(root, "lane-run").length > 0, "fixture: a lane is at work");
   // The windows: icon rows with the reset words, the percent, the bar; the low one carries the warning class.
   const claude = cells[0];
   const windows = byClass(claude, "q-w");
