@@ -136,6 +136,11 @@ const ALLOWED = Object.freeze([
     counts: { handleRead: 4 },
     reason: "CLI doctor 入口：诊断面自己读一次注册表/合成一次句柄（第 264 批只读面）",
   },
+  {
+    path: "src/application/quotaBoard.js",
+    counts: { handleRead: 2 },
+    reason: "看板额度服务：看板进程常驻，每轮读取前取一次句柄（车道、暂停与品牌都从它来）",
+  },
   // ── 例外（非入口、非执行链）：第 264 批只读面/CLI onboarding 的既有读取缝，本批不改 ──
   {
     path: "src/application/registryInventory.js",

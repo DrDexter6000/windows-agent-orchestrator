@@ -581,7 +581,7 @@ button.row:hover { background: var(--accent-soft); }
   height: 1em;
   flex: none;
   display: inline-block;
-  vertical-align: -0.125em;
+  vertical-align: calc(0.5cap - 0.5em); /* its centre on the capitals' centre */
 }
 
 .lane-name .ico, .q-h b .ico { margin-right: 0.4em; }
