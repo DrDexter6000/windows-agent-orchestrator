@@ -5718,3 +5718,31 @@ test("zcode ⑬l: 只剩 bash 类后台活没动静（如开发服务器）—�
   assert.match(subagentDone.error, /turn stalled/);
   subagent.child.kill();
 });
+
+test("zcode ⑬m: 停滞门到点前后任务刚结束、通知晚一拍——不拿旧回答收口，也不判停滞失败", async () => {
+  // 停滞门在第 12 拍执行收口（⑬l）：任务在它之前、取证中、到点那一拍结束都要等到通知轮。
+  for (const taskKind of ["bash", "subagent"]) {
+    for (const endsAt of [10, 11, 12]) {
+      let fakeNow = 0;
+      const { handle, child } = await runScenario({
+        peerOptions: {
+          messages: (n) => (n <= 1 ? [] : n <= endsAt ? bgTurn1() : bgTurn2()),
+          read: (n) => bgRead([bgJob({ taskKind, status: n < endsAt ? "running" : "completed" })]),
+        },
+      });
+      const events = await collect(handle, {
+        pollInterval: 2,
+        stallClock: () => fakeNow,
+        onPollTick: () => { fakeNow += 30_000; },
+      });
+      const label = `${taskKind} 第 ${endsAt} 拍结束`;
+      assert.equal(events.at(-1).reason, "completed", label);
+      assert.equal(
+        events.filter((e) => e.kind === "message" && e.role === "assistant").at(-1).parts[0].text,
+        "found: limit1 = 7, limit2 = 14",
+        `${label}：回答是通知轮的`,
+      );
+      child.kill();
+    }
+  }
+});

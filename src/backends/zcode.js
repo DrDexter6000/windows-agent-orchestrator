@@ -2244,12 +2244,15 @@ export class ZcodeBackend {
           }
           // 进度 = 新 part 落地，或既有 tool part 原位落了新证据（工具调用的开始 /
           // 结束是状态原位变化，不一定改变 part 个数）。
-          if (partsGrew || toolEvents.length > 0) {
+          const noteProgress = () => {
             noProgressPolls = 0;
             stallTracker.noteProgress();
             lifeAttestations = 0;
             inGraceEpisode = false;
             resetObservation();
+          };
+          if (partsGrew || toolEvents.length > 0) {
+            noteProgress();
           } else {
             noProgressPolls += 1;
           }
@@ -2316,6 +2319,8 @@ export class ZcodeBackend {
               });
               return;
             }
+            // 任务刚结束也是进度：停滞计时从头算，通知与新一轮才来得及到。
+            if (backgroundVerdict.jobEnded) noteProgress();
           }
           if (finishReason === "error") {
             finish();
@@ -2421,7 +2426,7 @@ export class ZcodeBackend {
           // 内容正常收口，不判失败。还有 subagent 在跑就不适用，照旧停滞失败；
           // 有生命体征时照旧一直等，去留归 Lead。
           if (closeGate === "stalled" && finishReason === "stop"
-            && backgroundVerdict !== null && backgroundVerdict.quietBash) {
+            && backgroundVerdict !== null && backgroundVerdict.onlyCommands) {
             yield* this._completeTurn({
               wire, child, sessionId, newMsgs, anchors, sentContent, finish, toolLedger,
             });
@@ -2490,14 +2495,14 @@ export class ZcodeBackend {
    * result.projection.backgroundJobs（test/fixtures/zcode-4.2.0/ 实测形状），只认
    * 本运行启动的任务（toolCallId 对得上本轮新消息里的工具调用；历史确认过的
    * taskId 也算——续接运行的旧会话残留任务不得因它们等待）。
-   * 返回 { unresolved, quietBash }：
+   * 返回 { unresolved, onlyCommands, jobEnded }：
    *   - unresolved = 有未了的活：还在 running；或已结束但通知未到且宽限（自首见
    *     起 BACKGROUND_NOTIFICATION_GRACE_MS）未过 / 会话非 idle；或本运行有已认领
    *     未收通知的任务而这一拍读不到状态（第 3 轮：确认过有后台活后读不到不放
    *     行，一直读不到由停滞门兜底；从没认领过才照旧放行——旧版本兼容）。
-   *   - quietBash = 扣住收口的只剩非 subagent 任务在 running（worker 留下的开发
-   *     服务器）：停滞门到点且无生命体征时按已有内容正常收口，不判失败。读不到
-   *     状态时保守 false。
+   *   - onlyCommands = 扣住收口的全是还在 running 的后台命令（worker 留下的开发
+   *     服务器）：停滞门到点且无生命体征时按已有内容正常收口，不判失败。
+   *   - jobEnded = 这一拍首次见到有任务结束。
    */
   async _backgroundJobsUnresolved({
     wire, sessionId, runToolCallIds, runTaskIds, notifiedTaskIds, notifWaitStart,
@@ -2513,12 +2518,13 @@ export class ZcodeBackend {
     try {
       read = await wire.request("session/read", { sessionId });
     } catch {
-      return { unresolved: hasUnnotifiedClaim(), quietBash: false };
+      return { unresolved: hasUnnotifiedClaim(), onlyCommands: false, jobEnded: false };
     }
     const jobs = read?.projection?.backgroundJobs;
-    if (!Array.isArray(jobs)) return { unresolved: hasUnnotifiedClaim(), quietBash: false };
-    let unresolved = false;
-    let subagentRunning = false;
+    if (!Array.isArray(jobs)) return { unresolved: hasUnnotifiedClaim(), onlyCommands: false, jobEnded: false };
+    let waiting = false;
+    let commandRunning = false;
+    let jobEnded = false;
     for (const job of jobs) {
       if (!job || typeof job !== "object") continue;
       const taskId = typeof job.taskId === "string" && job.taskId.length > 0 ? job.taskId : null;
@@ -2531,18 +2537,20 @@ export class ZcodeBackend {
         backgroundChildSessions.add(job.childSessionId);
       }
       if (job.status === "running") {
-        unresolved = true;
-        if (job.taskKind === "subagent") subagentRunning = true;
+        if (job.taskKind === "subagent") waiting = true;
+        else commandRunning = true;
         continue;
       }
       if (taskId !== null && notifiedTaskIds.has(taskId)) continue;
       // 已结束、通知未到：自首见起有界等；超时且会话 idle 才按已有内容收口。
       const idle = read?.session?.status === "idle" || read?.projection?.status === "idle";
-      const seenAt = notifWaitStart.get(taskId) ?? now();
-      notifWaitStart.set(taskId, seenAt);
-      if (now() - seenAt < BACKGROUND_NOTIFICATION_GRACE_MS || !idle) unresolved = true;
+      if (!notifWaitStart.has(taskId)) {
+        notifWaitStart.set(taskId, now());
+        jobEnded = true;
+      }
+      if (now() - notifWaitStart.get(taskId) < BACKGROUND_NOTIFICATION_GRACE_MS || !idle) waiting = true;
     }
-    return { unresolved, quietBash: unresolved && !subagentRunning };
+    return { unresolved: waiting || commandRunning, onlyCommands: commandRunning && !waiting, jobEnded };
   }
 
   /**
