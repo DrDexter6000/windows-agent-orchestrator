@@ -25,20 +25,13 @@ export const THEME_STORAGE_KEY = "wao_v2_theme";
 export const isTheme = (value) => THEMES.includes(value);
 export const resolveTheme = (value) => (isTheme(value) ? value : DEFAULT_THEME);
 
-/**
- * A lane id as it is written on screen (Owner 240b): its first letter upper case, the rest exactly
- * as sent (`deepseek-flash` → `Deepseek-flash`). Data and wire ids never change; this is display only.
- * Language-independent, but every view already imports this module, so the one format lives here.
- */
-export function formatLaneName(value) {
-  const id = typeof value === "string" ? value : "";
-  return id.length === 0 ? id : id[0].toUpperCase() + id.slice(1);
-}
+// A lane id is drawn as its brand's logo plus the id itself, upper case by CSS only (views.laneNameNode):
+// the text on screen keeps the id's own characters, so copying, search and screen readers read the wire value.
 
 const EN = {
   "nav.label": "Main navigation",
-  "nav.now": "Now",
-  "nav.map": "Map",
+  "nav.now": "Lanes",
+  "nav.map": "Projects",
   "nav.hist": "History",
   "top.brandSub": "Dashboard",
   "top.menu": "More",
@@ -88,15 +81,8 @@ const EN = {
   "ov.seats": "{in}/{total} answered",
   "ov.runningNoDetail": "{n} running",
   "ov.idle": "idle",
-  "ov.idleLast": "idle · last run finished {ago}",
-  "ov.idleNone": "idle · no run finished in the last 24h",
   "health.silent": "No activity",
   "health.process_only": "Process running, no new activity",
-  "ov.lanes": "Worker lanes",
-  "ov.lanesInUse.one": "{n} in use",
-  "ov.lanesInUse.other": "{n} in use",
-  "ov.laneThrottled": "{lane} throttled, last seen {time}",
-  "ov.laneQuota": "{lane} quota exhausted, last seen {time}",
   "type.research": "Research",
   "type.code": "Coding",
   "type.test": "Testing",
@@ -157,10 +143,33 @@ const EN = {
   // 240: "Just finished" hands everything older to History instead of expanding in place.
   "row.moreHist.one": "{n} more · History ›",
   "row.moreHist.other": "{n} more · History ›",
-  "lane.none": "No worker is running",
-  "lane.busy": "{n} running",
   "lane.throttled": "throttled · last seen {time}",
   "lane.quota": "quota used up · last seen {time}",
+
+  // The lanes page: the subscription quota cells at the top of the page.
+  "now.lanes": "Quota left",
+  "now.none": "No task is running here right now",
+  "q.run.one": "{n} running",
+  "q.run.other": "{n} running",
+  "q.money": "Balance",
+  "q.read.failed": "Quota unreadable",
+  "q.read.never": "Not read yet",
+  "q.read.ago": "Read {ago}",
+  "q.refresh": "Refresh",
+  "q.refreshing": "Reading…",
+  "q.legend.hours5": "5-hour",
+  "q.legend.week": "Weekly",
+  "q.reset.in": "resets in {t}",
+  "q.reset.at": "resets {t}",
+  "q.regen": "refills every hour",
+  "q.notStarted": "timer not started",
+  "wd.0": "Sun",
+  "wd.1": "Mon",
+  "wd.2": "Tue",
+  "wd.3": "Wed",
+  "wd.4": "Thu",
+  "wd.5": "Fri",
+  "wd.6": "Sat",
 
   "wk.search": "Search title, lane, run or commit",
   "wk.filters": "Filters",
@@ -501,7 +510,6 @@ const EN = {
   // 240f (Owner): a review-only card names its reviewers beside the hat that says which kind of review it is.
   "card.reviewers.one": "{n} reviewer",
   "card.reviewers.other": "{n} reviewers",
-  "lane.idle": "idle",
   "stt.split": "Reviewers disagree",
   "stt.delivered": "Delivered",
   "stt.verifying": "Verifying",
@@ -595,8 +603,8 @@ export function formatDurationClock(lang, ms) {
 
 const ZH = {
   "nav.label": "主导航",
-  "nav.now": "现在",
-  "nav.map": "全景",
+  "nav.now": "车道",
+  "nav.map": "项目",
   "nav.hist": "历史",
   "top.brandSub": "看板",
   "top.menu": "更多",
@@ -646,15 +654,8 @@ const ZH = {
   "ov.seats": "{in}/{total} 人已答",
   "ov.runningNoDetail": "{n} 个运行中",
   "ov.idle": "空闲",
-  "ov.idleLast": "空闲 · 上次运行结束于 {ago}",
-  "ov.idleNone": "空闲 · 最近 24 小时没有运行结束",
   "health.silent": "没动静",
   "health.process_only": "程序在跑，没有新动态",
-  "ov.lanes": "Worker 车道",
-  "ov.lanesInUse.one": "{n} 个在用",
-  "ov.lanesInUse.other": "{n} 个在用",
-  "ov.laneThrottled": "{lane} 限流，最近观测于 {time}",
-  "ov.laneQuota": "{lane} 额度用尽，最近观测于 {time}",
   "type.research": "调研",
   "type.code": "写代码",
   "type.test": "测试",
@@ -712,10 +713,33 @@ const ZH = {
   "row.less": "收起",
   "row.moreHist.one": "还有 {n} 件 · 去历史 ›",
   "row.moreHist.other": "还有 {n} 件 · 去历史 ›",
-  "lane.none": "现在没有 Worker 在跑",
-  "lane.busy": "{n} 个在跑",
   "lane.throttled": "限流 · 最近观测于 {time}",
   "lane.quota": "额度用尽 · 最近观测于 {time}",
+
+  // 车道页：页面顶上的订阅余量格。
+  "now.lanes": "订阅余量",
+  "now.none": "这里现在没有任务在跑",
+  "q.run.one": "{n} 在跑",
+  "q.run.other": "{n} 在跑",
+  "q.money": "余额",
+  "q.read.failed": "读不到额度",
+  "q.read.never": "还没读过",
+  "q.read.ago": "{ago}读取",
+  "q.refresh": "刷新",
+  "q.refreshing": "读取中",
+  "q.legend.hours5": "5 小时",
+  "q.legend.week": "每周",
+  "q.reset.in": "{t} 后重置",
+  "q.reset.at": "{t} 重置",
+  "q.regen": "逐时回补",
+  "q.notStarted": "未开始计时",
+  "wd.0": "周日",
+  "wd.1": "周一",
+  "wd.2": "周二",
+  "wd.3": "周三",
+  "wd.4": "周四",
+  "wd.5": "周五",
+  "wd.6": "周六",
 
   "wk.search": "搜标题、车道、提交、引用",
   "wk.filters": "筛选",
@@ -1054,7 +1078,6 @@ const ZH = {
   // 240f（Owner）：只有会审的卡片，左边写审查人数，右边帽子说清是哪类会审。
   "card.reviewers.one": "{n} 位审查人",
   "card.reviewers.other": "{n} 位审查人",
-  "lane.idle": "空闲",
   "stt.split": "审查意见不一",
   "stt.delivered": "交付了",
   "stt.verifying": "验证中",

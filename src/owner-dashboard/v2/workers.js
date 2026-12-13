@@ -12,10 +12,11 @@
 // panel has it.
 
 import {
-  TASK_TYPES, STATUS_VALUES, HEALTH_VALUES, SEARCH_MAX, cleanQuery, handlingOf, lanesOf, msOf, shortCommit, trackFromRow,
+  TASK_TYPES, STATUS_VALUES, HEALTH_VALUES, SEARCH_MAX, cleanQuery, handlingOf, msOf, shortCommit, trackFromRow,
   buildAttention, isValidProject, projectNamesOf, parseHash, formatHash, emptyPageState,
   NO_ATTACHMENT, attachmentsOf, deliveryFactsOfRow, groupStatusOf, phaseOf, refOf, runStatusOf, DAY_MS, LEGACY_AFTER_MS, TRACK_STAGES,
 } from "./model.js";
+import { BRANDS } from "./brands.js";
 
 // The filter value sets are the page fragment's grammar (model.js); re-exported here for the list code.
 export { STATUS_VALUES, HEALTH_VALUES, SEARCH_MAX, cleanQuery };
@@ -1336,18 +1337,130 @@ export const RECENT_WINDOW_MS = 2 * 60 * 60 * 1000;
 /** The end of the round that stands for a finished task (its own; a review-only task: its latest seat). */
 const representativeEndMs = (entry) => (entry.kind === "card" ? entry.card.terminalMs : entry.terminalMs);
 
+// ===== the subscription quota cells (the lanes page's section 01) =====
+
+const knownBrand = (brand) => typeof brand === "string" && Object.hasOwn(BRANDS, brand);
+
+/** A window's left percent, clamped into 0..100; null when the answer carries no usable number. */
+const leftPercentOf = (value) => (Number.isFinite(value) ? Math.min(100, Math.max(0, Math.round(value))) : null);
+
 /**
- * The Now page's view model, from the three bodies of one publication. A TASK is one card or row everywhere
- * (batch 237): the rounds of a piece of work and its reviewers are one. Sections, each task in exactly one:
- * Running (any part of it is still going — a silent run too, in the attention colour), then Waiting for the
- * Lead (it has stopped and an item waits on it: the longest wait first, the ones older than 7 days folded at
- * the end and left out of "the longest wait"), then Being handled (batch 238: the Lead is already on it — a
- * newer round exists or the commit was taken into another branch; neutral, no wait time, no "longest wait"),
- * then Just finished (the newest-created task first, only what ended within RECENT_WINDOW_MS; a landed delivery is
- * in no section at all), then the lanes grid. Counts are tasks. A solo entry carries its stage track (inferred
- * by model.trackFromRow); a review entry carries its reviewers.
+ * The /api/quota answer, normalized. A malformed entry is dropped, never repaired: a subscription
+ * without lanes AND without a brand says nothing and is left out; windows and balances exist only
+ * for a status "ok" (any other status draws "unreadable"). null when the body itself is unusable
+ * (the route missing, a failed answer the page keeps showing its last good body for).
  */
-export function buildNow({ overview, workers, attention, projectNames = new Map() }, { refMs, project = null }) {
+export function parseQuota(body) {
+  if (body === null || typeof body !== "object") return null;
+  const subscriptions = [];
+  for (const raw of Array.isArray(body.subscriptions) ? body.subscriptions : []) {
+    if (raw === null || typeof raw !== "object") continue;
+    const lanes = (Array.isArray(raw.lanes) ? raw.lanes : []).filter((lane) => typeof lane === "string" && lane !== "");
+    const brand = knownBrand(raw.brand) ? raw.brand : null;
+    if (lanes.length === 0 && brand === null) continue;
+    const ok = raw.status === "ok";
+    const windows = ok
+      ? (Array.isArray(raw.windows) ? raw.windows : []).flatMap((win) => {
+        if (win === null || typeof win !== "object" || !Number.isFinite(win.windowMins) || win.windowMins <= 0) return [];
+        const left = leftPercentOf(win.leftPercent);
+        return left === null ? [] : [{ mins: win.windowMins, left, resetMs: msOf(win.resetsAt), regen: win.regen === true }];
+      })
+      : [];
+    const balances = ok
+      ? (Array.isArray(raw.balances) ? raw.balances : []).flatMap((balance) => {
+        if (balance === null || typeof balance !== "object" || !Number.isFinite(balance.total)) return [];
+        return typeof balance.currency === "string" && balance.currency !== "" ? [{ currency: balance.currency, total: balance.total }] : [];
+      })
+      : [];
+    subscriptions.push({ brand, lanes, ok, windows, balances, title: brand !== null ? BRANDS[brand].name : lanes[0] });
+  }
+  const laneBrands = {};
+  for (const [lane, brand] of Object.entries(body.laneBrands !== null && typeof body.laneBrands === "object" ? body.laneBrands : {})) {
+    if (typeof lane === "string" && lane !== "" && knownBrand(brand)) laneBrands[lane] = brand;
+  }
+  return { subscriptions, laneBrands, readAtMs: msOf(body.readAt), refreshing: body.refreshing === true };
+}
+
+/**
+ * The quota cells of the lanes page: one per subscription (the running count is the sum of the
+ * overview's lanes[].running over the subscription's lanes; a lane's throttle / quota mark travels
+ * with the cell that owns it), then — last — a bare cell per lane that is running or marked but in
+ * NO subscription (no quota source: only its name, its count and its mark).
+ */
+export function buildQuota({ quota, overview }) {
+  const parsed = parseQuota(quota?.body ?? null);
+  const runningByLane = new Map();
+  const markByLane = new Map();
+  for (const lane of Array.isArray(overview?.lanes) ? overview.lanes : []) {
+    if (lane === null || typeof lane !== "object" || typeof lane.laneKey !== "string") continue;
+    runningByLane.set(lane.laneKey, Number.isInteger(lane.running) && lane.running > 0 ? lane.running : 0);
+    if (lane.capacity !== null && typeof lane.capacity === "object"
+      && (lane.capacity.kind === "quota_exhausted" || lane.capacity.kind === "rate_limited")) {
+      markByLane.set(lane.laneKey, { kind: lane.capacity.kind, observedAtMs: msOf(lane.capacity.observedAt) });
+    }
+  }
+  const covered = new Set();
+  const cells = (parsed?.subscriptions ?? []).map((sub, index) => {
+    for (const lane of sub.lanes) covered.add(lane);
+    const runningBySub = Object.fromEntries(sub.lanes.map((lane) => [lane, runningByLane.get(lane) ?? 0]));
+    return {
+      key: `sub:${index}`,
+      brand: sub.brand,
+      title: sub.title,
+      bare: false,
+      lanes: sub.lanes,
+      runningByLane: runningBySub,
+      running: sub.lanes.reduce((sum, lane) => sum + runningBySub[lane], 0),
+      ok: sub.ok,
+      windows: sub.windows,
+      balances: sub.balances,
+      marks: sub.lanes.flatMap((lane) => (markByLane.has(lane) ? [{ lane, ...markByLane.get(lane) }] : [])),
+    };
+  });
+  for (const [lane, running] of runningByLane) {
+    if (covered.has(lane) || (running === 0 && !markByLane.has(lane))) continue;
+    cells.push({
+      key: `lane:${lane}`,
+      brand: parsed?.laneBrands?.[lane] ?? null,
+      title: lane,
+      bare: true,
+      lanes: [lane],
+      runningByLane: { [lane]: running },
+      running,
+      ok: true,
+      windows: [],
+      balances: [],
+      marks: markByLane.has(lane) ? [{ lane, ...markByLane.get(lane) }] : [],
+    });
+  }
+  return {
+    cells,
+    readAtMs: parsed?.readAtMs ?? null,
+    refreshing: quota?.refreshing === true || parsed?.refreshing === true,
+    present: parsed !== null,
+  };
+}
+
+/** The lanes a picked cell stands for (null: nothing is picked — the page shows every task). */
+export function pickedLanesOf(quota, pick) {
+  if (typeof pick !== "string") return null;
+  const cell = (quota?.cells ?? []).find((cell) => cell.key === pick);
+  return cell === undefined ? null : new Set(cell.lanes);
+}
+
+/**
+ * The Now page's view model, from the three bodies of one publication plus the quota body. A TASK is one
+ * card or row everywhere (batch 237): the rounds of a piece of work and its reviewers are one. Sections,
+ * each task in exactly one: the subscription quota cells (01), Running (any part of it is still going — a
+ * silent run too, in the attention colour), then Waiting for the Lead (it has stopped and an item waits on
+ * it: the longest wait first, the ones older than 7 days folded at the end and left out of "the longest
+ * wait"), then Being handled (batch 238: the Lead is already on it — a newer round exists or the commit was
+ * taken into another branch; neutral, no wait time, no "longest wait"), then Just finished (the
+ * newest-created task first, only what ended within RECENT_WINDOW_MS; a landed delivery is in no section at
+ * all). Counts are tasks. A solo entry carries its stage track (inferred by model.trackFromRow); a review
+ * entry carries its reviewers.
+ */
+export function buildNow({ overview, workers, attention, quota = null, projectNames = new Map() }, { refMs, project = null }) {
   const need = buildAttention({ attention, workers, projectNames }, { refMs, project });
   const rowsById = new Map((Array.isArray(workers?.workers) ? workers.workers : [])
     .filter((row) => isObject(row) && typeof row.runId === "string")
@@ -1401,20 +1514,25 @@ export function buildNow({ overview, workers, attention, projectNames = new Map(
         return endedMs !== null && refMs - endedMs <= RECENT_WINDOW_MS;
       }),
     },
-    lanes: lanesOf(overview),
+    quota: buildQuota({ quota, overview }),
   };
 }
 
 /**
  * The page vm of buildMain's Now result. `project` narrows the waiting list (the fragment's
- * filter); the runs and the lanes stay whole-directory, like the Attention page they replace.
+ * filter); the runs stay whole-directory, like the Attention page they replace. `quota` is the
+ * app's last /api/quota answer ({ body, refreshing }) — its absence leaves the cells to the
+ * overview's own lanes and the read words to "not read yet".
  */
-export function nowPage(main, project = null) {
+export function nowPage(main, project = null, quota = null) {
   const { bodies, refMs, ...rest } = main;
   return {
+    // The publication's own time travels with the page: the quota windows' reset countdowns count to it
+    // (one moment per screen, like every duration on the board).
+    refMs,
     ...rest,
     ...buildNow(
-      { overview: bodies.overview, workers: bodies.workers, attention: bodies.attention, projectNames: projectNamesOf(bodies.overview) },
+      { overview: bodies.overview, workers: bodies.workers, attention: bodies.attention, quota, projectNames: projectNamesOf(bodies.overview) },
       { refMs, project },
     ),
   };

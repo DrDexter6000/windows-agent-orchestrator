@@ -493,7 +493,6 @@ export function compareBlocks(a, b) {
 export function buildOverview({ overview, workers }, { refMs, visit }) {
   const counts = overview.counts ?? {};
   const projects = Array.isArray(overview.projects) ? overview.projects : [];
-  const lanes = Array.isArray(overview.lanes) ? overview.lanes : [];
   const rows = Array.isArray(workers?.workers) ? workers.workers : [];
   const truncated = workers?.truncated === true;
 
@@ -507,13 +506,6 @@ export function buildOverview({ overview, workers }, { refMs, visit }) {
 
   const starting = num(counts.starting);
   const windowStartMs = refMs - VISIT_WINDOW_MS;
-  const throttled = lanes
-    .filter((lane) => lane?.capacity !== null && lane?.capacity !== undefined && typeof lane.laneKey === "string")
-    .map((lane) => ({
-      laneKey: lane.laneKey,
-      quota: lane.capacity.kind === "quota_exhausted",
-      observedAtMs: msOf(lane.capacity.observedAt),
-    }));
 
   const blocks = projects
     .filter((project) => typeof project?.slug === "string")
@@ -535,9 +527,6 @@ export function buildOverview({ overview, workers }, { refMs, visit }) {
     },
     truncated,
     blocks,
-    lanes: throttled.length === 0
-      ? null
-      : { inUse: lanes.filter((lane) => num(lane?.running) > 0).length, throttled },
   };
 }
 
@@ -1069,27 +1058,6 @@ export function groupStatusOf({ finished, seatFailedCount, seatDecideCount, anom
   if (seatFailedCount > 0) return { tone: "bad", mark: "wk.seatFailed", n: seatFailedCount };
   if (anomalyKind !== null) return { tone: "warn", mark: `kind.${anomalyKind}` };
   return { tone: "ok", mark: "wk.out.completed" };
-}
-
-// ===== lanes =====
-
-/**
- * The lanes strip, straight from the Overview body: one chip per lane the server lists (a lane is
- * listed when it has runs or an unresolved capacity item), with its running count and, when stated,
- * why it is limited. Nothing about unlisted lanes is claimed.
- */
-export function lanesOf(overview) {
-  const lanes = Array.isArray(overview?.lanes) ? overview.lanes : [];
-  return lanes
-    .filter((lane) => lane !== null && typeof lane === "object" && typeof lane.laneKey === "string")
-    .map((lane) => ({
-      laneKey: lane.laneKey,
-      running: Number.isInteger(lane.running) && lane.running > 0 ? lane.running : 0,
-      limit: lane.capacity !== null && typeof lane.capacity === "object" && (lane.capacity.kind === "quota_exhausted" || lane.capacity.kind === "rate_limited")
-        ? lane.capacity.kind
-        : null,
-      observedAtMs: lane.capacity !== null && typeof lane.capacity === "object" ? msOf(lane.capacity.observedAt) : null,
-    }));
 }
 
 // ===== the two regions the app draws =====

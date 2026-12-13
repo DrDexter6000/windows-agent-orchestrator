@@ -85,7 +85,7 @@ class FakeNode {
     return out;
   }
 }
-const fakeDocument = { activeElement: null, createElement: (tag) => new FakeNode(tag), createTextNode: (text) => new FakeText(text), body: new FakeNode("body") };
+const fakeDocument = { activeElement: null, createElement: (tag) => new FakeNode(tag), createElementNS: (ns, tag) => new FakeNode(tag), createTextNode: (text) => new FakeText(text), body: new FakeNode("body") };
 before(() => {
   globalThis.document = fakeDocument;
   globalThis.window = { getSelection: () => ({ rangeCount: 0, isCollapsed: true, anchorNode: null }) };
@@ -101,7 +101,7 @@ const recorder = () => {
   const calls = [];
   return new Proxy({ calls }, { get: (target, name) => (name in target ? target[name] : (...args) => { calls.push([name, ...args]); }) });
 };
-const UI = (over = {}) => ({ folds: {}, legacyOpen: { wait: false }, copy: null, startingOpen: false, run: null, pzOpen: {}, ...over });
+const UI = (over = {}) => ({ folds: {}, legacyOpen: { wait: false }, copy: null, startingOpen: false, run: null, pzOpen: {}, pick: null, brands: {}, ...over });
 
 let worldOnce = null;
 const getWorld = () => (worldOnce ??= chain(taskSnapshot()));
@@ -758,10 +758,10 @@ test("W1 wide: the list column takes the middle AND the right column while the m
 
 test("C1 Now, by task: the two rounds are one card with 'Round 2', a plan review is one card with its reviewers as buttons, the delivered task whose reviewers disagree is one waiting card with its three reviewers; the counts are tasks", async () => {
   const vm = await nowVm();
-  const { root, actions } = await drawNow("en");
+  const { root, actions } = await drawNow("en", UI({ folds: { "sec:wait": true, "sec:done": true } }));
   const secs = byClass(root, "sec");
   assert.deepEqual(secs.map((s) => [byTag(s, "em")[0].textContent, byTag(s, "b")[0].textContent, byClass(s, "sec-n")[0]?.textContent ?? null]),
-    [["01", "Worker lanes", null], ["02", "Running", "4"], ["03", "Waiting for the Lead", "2"], ["04", "Just finished", null]], "tasks, not runs; the Worker lanes come first");
+    [["01", "Quota left", null], ["02", "Running", "4"], ["03", "Waiting for the Lead", "2"], ["04", "Just finished", String(vm.recent.entries.length)]], "tasks, not runs; the quota cells come first");
   // Two rounds, one card.
   const login = byFk(root, "card:run_l2").parent;
   assert.equal(byClass(login, "round-tag")[0].textContent, "Round 2");
@@ -781,10 +781,10 @@ test("C1 Now, by task: the two rounds are one card with 'Round 2', a plan review
   // the delivery wait is the same task.
   const wait = byClass(root, "row").find((row) => byClass(row, "row-title")[0].textContent === "Order export");
   assert.ok(wait);
-  assert.equal(byClass(wait, "stt")[0].textContent, "Reviewers disagree");
+  assert.equal(byClass(wait, "rl-st")[0].textContent, "Reviewers disagree");
   assert.equal(byClass(wait, "seat").length, 0, "no reviewer chips on the waiting row");
-  assert.match(byClass(wait, "row-sub")[0].textContent, /^Glm-pro · Reviewers disagree · waiting /);
-  assert.match(byClass(wait, "row-sub")[0].textContent, /3\/3 answered/);
+  assert.equal(byClass(wait, "rl2")[0].children[0].textContent, "glm-pro", "line 2 opens with the lane (the wire id; the case is CSS)");
+  assert.match(byClass(wait, "rl-dt")[0].textContent, /^3\/3 answered · waiting /);
   assert.equal(byClass(wait, "dur")[0].getAttribute("data-dial"), String(GEN_MS - 2 * HOUR), "the speaking item's own wait: the split review was raised 2 hours ago");
   assert.equal(vm.wait.total, 2);
   // The silent run is a going card in the attention colour, not a waiting one.
@@ -815,12 +815,12 @@ test("C3 the waiting row's square, status word and time come from the item that 
   assert.equal(item.entry.face.tone, "ok", "the representative itself is green: the Lead accepted round 3");
   assert.equal(item.face.tone, "warn", "the item that speaks is the attention colour");
   assert.equal(item.sinceMs, GEN_MS - 3 * HOUR, "the time is the speaking item's own wait");
-  const { root } = await drawNow("en", UI(), vm);
+  const { root } = await drawNow("en", UI({ folds: { "sec:wait": true } }), vm);
   const row = byClass(root, "row").find((node) => byClass(node, "row-title")[0].textContent === "Same job");
   assert.ok(row, "one waiting row for the task");
   assert.equal(byClass(row, "round-tag")[0].textContent, "Round 3");
   assert.match(byClass(row, "sym")[0].className, /sym-warn/, "the square is orange");
-  assert.match(byClass(row, "stt")[0].className, /tone-warn/, "and the status word with it");
+  assert.ok(byClass(row, "rl-st")[0].className.split(" ").includes("warn"), "and the status word with it");
   assert.equal(byClass(row, "dur")[0].getAttribute("data-dial"), String(GEN_MS - 3 * HOUR), "and the time");
 });
 
@@ -847,15 +847,15 @@ function failedSeatsSnapshot() {
 test("C4 a review that ended without answers: its waiting row counts the seats that did not finish in the failure colour's words; on a running review card the chips say 'did not finish' (not 'no answer yet'), in both languages", async () => {
   const bodies = await chain(failedSeatsSnapshot());
   const vm = await nowVm(bodies);
-  const { root } = await drawNow("en", UI(), vm);
+  const { root } = await drawNow("en", UI({ folds: { "sec:wait": true } }), vm);
   const row = byClass(root, "row").find((node) => byClass(node, "row-title")[0].textContent === "Order export");
   assert.ok(row, "the failed review is a waiting row");
-  assert.equal(byClass(row, "stt")[0].textContent, "Failed");
+  assert.equal(byClass(row, "rl-st")[0].textContent, "Failed");
   assert.equal(byClass(row, "seat").length, 0, "no chips on the row");
-  assert.match(byClass(row, "row-sub")[0].textContent, /1\/3 answered · 2 reviewers didn't finish/, "the ended seats with no verdict are counted, not drawn");
-  const zh = await drawNow("zh", UI(), vm);
+  assert.match(byClass(row, "rl-dt")[0].textContent, /1\/3 answered · 2 reviewers didn't finish/, "the ended seats with no verdict are counted, not drawn");
+  const zh = await drawNow("zh", UI({ folds: { "sec:wait": true } }), vm);
   const zhRow = byClass(zh.root, "row").find((node) => byClass(node, "row-title")[0].textContent === "Order export");
-  assert.match(byClass(zhRow, "row-sub")[0].textContent, /1\/3 人已答 · 2 位审查人没完成/);
+  assert.match(byClass(zhRow, "rl-dt")[0].textContent, /1\/3 人已答 · 2 位审查人没完成/);
   // The chips themselves (a review still going: two seats ended without an answer, one still out).
   const runningSeats = snapshotOf({
     runs: [
@@ -873,14 +873,14 @@ test("C4 a review that ended without answers: its waiting row counts the seats t
   const card = byClass(groupRoot, "card").find((node) => byClass(node, "seat").length > 0);
   assert.ok(card, "a running review's card carries its reviewer chips");
   const seats = byClass(card, "seat");
-  assert.deepEqual(seats.map((seat) => seat.textContent), ["FableDid not finish", "KimiDid not finish", "Solno answer yet"], "an ended seat without a verdict did not finish; a running one has not answered yet");
+  assert.deepEqual(seats.map((seat) => seat.textContent), ["fableDid not finish", "kimiDid not finish", "solno answer yet"], "an ended seat without a verdict did not finish; a running one has not answered yet; the lane keeps its wire id");
   assert.ok(seats[0].className.split(" ").includes("seat-unfinished") && seats[1].className.split(" ").includes("seat-unfinished"), "the failure colour, not the dashed 'waiting' look");
   assert.ok(seats[2].className.split(" ").includes("seat-wait"));
   assert.match(cssRule(".seat-unfinished"), /color:\s*var\(--bad\)/);
   assert.match(cssRule(".seat-unfinished"), /border-color:\s*var\(--bad\)/);
   const zhGroup = (await drawNow("zh", UI(), await nowVm(group))).root;
   const zhCard = byClass(zhGroup, "card").find((node) => byClass(node, "seat").length > 0);
-  assert.deepEqual(byClass(zhCard, "seat").map((seat) => seat.textContent), ["Fable没完成", "Kimi没完成", "Sol还没答"]);
+  assert.deepEqual(byClass(zhCard, "seat").map((seat) => seat.textContent), ["fable没完成", "kimi没完成", "sol还没答"]);
 });
 
 test("C2 the whole card opens its run: the main button's hit area is stretched over the card in CSS; the reviewers and the details fold are buttons of their own above it; no button inside a button, and only buttons are clickable", async () => {
@@ -889,7 +889,7 @@ test("C2 the whole card opens its run: the main button's hit area is stretched o
   assert.match(cssRule(".card-main::after"), /content:\s*""[^}]*position:\s*absolute[^}]*inset:\s*0/);
   assert.match(cssRule(".card .seat, .card .acc"), /position:\s*relative[^}]*z-index:\s*1/);
   // DOM: seats and the fold are SIBLINGS of the main button, never inside it.
-  const { root } = await drawNow("en", UI({ legacyOpen: { wait: true } }));
+  const { root } = await drawNow("en", UI({ legacyOpen: { wait: true }, folds: { "sec:wait": true, "sec:done": true } }));
   const cards = byClass(root, "card");
   assert.ok(cards.length >= 4);
   for (const card of cards) {
@@ -1170,10 +1170,10 @@ test("S1 (242b round 10) the newest round has no item of its own and an older ro
   const now = await nowVm(bodies);
   assert.deepEqual([now.wait.items, now.handling.items], [[], []], "nothing speaks for the task");
   assert.ok(now.recent.entries.some((entry) => entry.runIds.includes("run_s2")), "it stands in Just finished, with its own status");
-  const nowRoot = (await drawNow("zh", UI(), now)).root;
+  const nowRoot = (await drawNow("zh", UI({ folds: { "sec:done": true } }), now)).root;
   const row = byClass(nowRoot, "row").find((node) => byClass(node, "row-title")[0].textContent === "Same job");
   assert.ok(row, "the task has its Just-finished row");
-  assert.match(byClass(row, "row-sub")[0].textContent, /主控还没收下/, "and the row says the Lead has not taken the delivery");
+  assert.match(row.textContent, /主控还没收下/, "and the row says the Lead has not taken the delivery (line 2's details)");
 });
 
 test("S2 (242b round 10) the newest round still running: an older round's item naming it as 'a newer round' does not speak either — the row keeps the running state and its clock", async () => {
@@ -1211,14 +1211,14 @@ test("L1 a waiting task older than 7 days is in the fold at the END of the list,
   };
   const vm = await nowVm(withOld);
   assert.equal(vm.wait.legacy.length, 1);
-  const closed = await drawNow("en", UI(), vm);
-  assert.equal(byClass(closed.root, "legacy").length, 1);
+  const closed = await drawNow("en", UI({ folds: { "sec:wait": true } }), vm);
+  assert.equal(byClass(closed.root, "legacy").length, 1, "the leftover fold lives inside the opened section fold");
   assert.equal(byClass(byClass(closed.root, "legacy")[0], "row").length, 0, "folded");
-  // The fold is the LAST thing of the waiting section: right after the waiting rows, before "Just finished".
+  // The fold is the LAST thing of the waiting section: right after the waiting rows, before 04's fold.
   const kids = closed.root.children.map((child) => child.className.split(" ")[0]);
   assert.equal(kids[kids.indexOf("legacy") - 1], "rows");
-  assert.equal(kids[kids.indexOf("legacy") + 1], "sec");
-  const open = await drawNow("zh", UI({ legacyOpen: { wait: true } }), vm);
+  assert.equal(kids[kids.indexOf("legacy") + 1], "q-fold");
+  const open = await drawNow("zh", UI({ legacyOpen: { wait: true }, folds: { "sec:wait": true } }), vm);
   const folded = byClass(byClass(open.root, "legacy")[0], "row");
   assert.equal(folded.length, 1);
   assert.equal(byClass(folded[0], "row-title")[0].textContent, "Eight days ago");

@@ -140,6 +140,7 @@ function makeBrowser({ hash = "", fetchImpl, shell = false } = {}) {
     activeElement: null,
     documentElement: browser.documentElement,
     createElement: (tag) => new FakeNode(tag),
+    createElementNS: (ns, tag) => new FakeNode(tag),
     createTextNode: (text) => new FakeText(text),
     getElementById: (id) => browser.elements[id] ?? null,
     addEventListener() {},
@@ -412,35 +413,50 @@ async function until(predicate, what, ms = 4000) {
 
 const textOf = (node) => node.textContent;
 const sectionTitle = (sec) => textOf(elementsUnder(sec).find((n) => n.tag === "b"));
+/** Open one of the page's own section folds (03 / 04) through its button, the way the Owner does. */
+async function openFold(main, key) {
+  const fold = elementsUnder(main).find((n) => n.getAttribute("data-fk") === key);
+  assert.ok(fold, "the section fold is drawn");
+  fold.fire("click");
+  await new Promise((r) => setTimeout(r, 25));
+}
 
 test("boot (real): the Now page drawn from the real server's bodies — section titles and counts, the waiting rows (longest wait first), the running card, no Need-you bar anywhere, read back from the drawn regions", async (t) => {
   trackPageTimers(t);
   const { browser, server } = await openPage(t, { hash: "#now" });
   const { topbar, main } = browser.elements;
   const needRows = () => byClass(main, "row").filter((row) => String(row.getAttribute("data-fk") ?? "").startsWith("need:"));
-  await until(() => byClass(main, "sec").length >= 3 && needRows().length >= 2, "the Now page to be drawn");
+  await until(() => byClass(main, "sec").length >= 3, "the Now page to be drawn");
+  // 291b: the waiting rows live inside the folded 03; the page opens folded, the fold opens like any other.
+  assert.equal(needRows().length, 0, "03 is folded: no waiting rows yet");
+  const waitHead = elementsUnder(main).find((n) => n.getAttribute("data-fk") === "fold:sec:wait");
+  assert.ok(waitHead, "the folded 03 head is drawn");
+  const hint = elementsUnder(waitHead).find((n) => n.className.split(" ").includes("q-hint"));
+  assert.ok(hint, "the folded head carries the oldest-wait hint; head children: " + waitHead.children.map((c) => c.className + ":" + c.textContent).join(" | "));
+  assert.match(textOf(hint), /^最久已等 \d/, "the folded head names the oldest wait");
+  await openFold(main, "fold:sec:wait");
+  await until(() => needRows().length >= 2, "the opened fold to draw the waiting rows");
   // The page drew from the server's own bodies: the counts have the server's shape (open / unknown per kind).
   const overview = JSON.parse((await driveServer(server.handler, "/api/overview")).body);
   assert.deepEqual(Object.keys(overview.counts.decide).sort(), ["open", "unknown"], "counts.decide is { open, unknown }");
   assert.deepEqual(Object.keys(overview.counts.anomalies).sort(), ["open", "unknown"], "counts.anomalies is { open, unknown }");
   assert.deepEqual([overview.counts.decide.open, overview.counts.anomalies.open], [1, 1], "fixture: one delivery waits for the Lead, one run failed");
-  // Titles: the page's own, then the sections in order with their counts (one going, two waiting); the Worker lanes come first.
-  assert.equal(textOf(byClass(main, "sr-only")[0]), "现在", "the page name stays for screen readers");
+  // Titles: the page's own, then the sections in order with their counts (one going, two waiting); the quota cells come first.
+  assert.equal(textOf(byClass(main, "sr-only")[0]), "车道", "the page name stays for screen readers");
   const secs = byClass(main, "sec");
-  assert.deepEqual(secs.slice(0, 3).map(sectionTitle), ["Worker 车道", "正在干", "等主控处理"], "the section titles, in order");
+  assert.deepEqual(secs.slice(0, 3).map(sectionTitle), ["订阅余量", "正在干", "等主控处理"], "the section titles, in order");
   assert.deepEqual(secs.slice(1, 3).map((sec) => textOf(byClass(sec, "sec-n")[0])), ["1", "2"], "the counts beside the titles: one going, two waiting for the Lead");
-  assert.match(textOf(byClass(secs[2], "side")[0]), /^最久已等 \d/, "the oldest wait on the section line");
   // The waiting rows: the delivery that has waited longest first, then the failure — the compact component.
   assert.deepEqual(needRows().map((row) => textOf(byClass(row, "row-title")[0])), ["Waiting for the Lead", "Broken"], "longest wait first");
   const delivery = atFk(main, "need:awaiting_decision:run_boot_wait");
   assert.ok(delivery, "the waiting delivery is a row with its own focus key");
   assert.equal(delivery.tag, "button");
-  assert.equal(textOf(byClass(delivery, "stt")[0]), "交付了");
-  assert.match(textOf(byClass(delivery, "row-sub")[0]), /已等 \d/, "the waiting time in the row's words");
+  assert.equal(textOf(byClass(delivery, "rl-st")[0]), "交付了");
+  assert.match(textOf(byClass(delivery, "rl2")[0]), /已等 \d/, "the waiting time in the row's words");
   assert.equal(byClass(main, "copy-say").length + byClass(main, "copybox").length, 0, "the copy line lives in the detail's head now");
   const failed = atFk(main, "need:failed:run_boot_fail");
   assert.ok(failed, "the failure is a waiting row too");
-  assert.equal(textOf(byClass(failed, "stt")[0]), "失败");
+  assert.equal(textOf(byClass(failed, "rl-st")[0]), "失败");
   assert.match(textOf(failed), /Broken/);
   // The running card: two rows under a gold band.
   const going = atFk(main, "card:run_boot_go");
@@ -460,13 +476,17 @@ test("boot (real): the Now page drawn from the real server's bodies — section 
 // nobody took yet, with no item, is a just-finished row.)
 for (const [runId, want] of [
   ["run_boot_wait", { tone: "sym-warn", aria: "等主控处理", words: "等主控处理", node: "need:awaiting_decision:run_boot_wait", listWords: "交付了" }],
-  ["run_boot_nt", { tone: "sym-ok", aria: "主控还没收下", words: "完成 · 主控还没收下", node: "row:run_boot_nt", listWords: "完成 · 主控还没收下" }],
+  // 291b: the row's status word and its details are separate words now (line 1 right / line 2 right).
+  ["run_boot_nt", { tone: "sym-ok", aria: "主控还没收下", words: "完成 · 主控还没收下", node: "row:run_boot_nt", listWords: "主控还没收下" }],
 ]) {
   test(`boot (real): ${runId} opened from the Now page — its list row and the detail panel agree on colour, aria words and status words`, async (t) => {
     trackPageTimers(t);
     const { browser } = await openPage(t, { hash: `#now?run=${runId}` });
     const { main, sidebar } = browser.elements;
-    await until(() => atFk(main, want.node) !== undefined && byClass(sidebar, "stat").length > 0, "the list row and the opened panel to be drawn");
+    await until(() => byClass(main, "sec").length >= 3 && byClass(sidebar, "stat").length > 0, "the page and the opened panel to be drawn");
+    await openFold(main, "fold:sec:wait");
+    await openFold(main, "fold:sec:done");
+    await until(() => atFk(main, want.node) !== undefined, "the opened folds to draw the list row");
     const looks = (square, words) => ({ tone: square.className.split(" ").find((c) => c.startsWith("sym-")), aria: square.getAttribute("aria-label"), words });
     const row = atFk(main, want.node);
     const stat = byClass(sidebar, "stat")[0];
@@ -488,7 +508,7 @@ test("boot (real): opened with no page in the fragment (the launcher's URL) it l
   await until(() => byClass(main, "sec").length >= 3, "the Now page to be drawn");
   assert.equal(browser.hash, "#now", "no fragment is the Now page, written canonically");
   assert.ok(!browser.replaceStates.some((url) => /#(?:hist|workers|map)/.test(String(url))), "no page and no project filter in any written fragment");
-  assert.deepEqual(byClass(main, "sec").slice(0, 3).map(sectionTitle), ["Worker 车道", "正在干", "等主控处理"]);
+  assert.deepEqual(byClass(main, "sec").slice(0, 3).map(sectionTitle), ["订阅余量", "正在干", "等主控处理"]);
   // One thin thumb per scroll column, on the body; nothing shows until a column scrolls.
   const thumbs = byClass(browser.document.body, "sthumb");
   assert.equal(thumbs.length, 2, "one for the list column, one for the detail column");
