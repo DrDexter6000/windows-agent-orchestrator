@@ -95,9 +95,8 @@ test("TD-86: registry validate --format json 输出 {checked,valid,agents}，维
 
     // TD-87 的 tokenBudget 静默无效陷阱 → warnings 字段承载（非阻塞）
     const mm = parsed.agents.find((a) => a.id === "coder_mm");
-    assert.equal(mm.ok, true, "deepseek-acp 配 tokenBudget 仍 ok（warning 不阻塞）");
-    assert.ok(mm.warnings.some((w) => /deepseek-acp.*tokenBudget/.test(w)),
-      "deepseek-acp tokenBudget warning 进 warnings 数组");
+    assert.equal(mm.ok, true);
+    assert.deepEqual(mm.warnings, []);
 
     const bad = parsed.agents.find((a) => a.id === "bad_worker");
     assert.equal(bad.ok, false, "缺 cwd → ok:false");

@@ -231,7 +231,7 @@ export class MinimaxCodeBackend extends ProcessBackend {
   quotaSource = QUOTA_SOURCE;
 
   async quotaContext(agent, opts = {}) {
-    const region = agent.env?.[MINIMAX_REGION_ENV]
+    const region = lookupEnv(agent.env, MINIMAX_REGION_ENV)
       ?? (await (opts.resolver ?? createEnvResolver()).resolve(MINIMAX_REGION_ENV)).value ?? "cn";
     return httpQuotaContext(agent, region === "cn" ? "minimaxi.com" : "minimax.io", agent.credentialEnv, opts);
   }

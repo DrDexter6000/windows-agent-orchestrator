@@ -114,6 +114,7 @@ import { readFileSync } from "node:fs";
 import { isProcessPlaceholderSessionId } from "./processBackend.js";
 import { QUOTA_SOURCE, httpQuotaContext, readHttpQuota } from "./httpQuota.js";
 import { kimiServerTokenFile, isValidKimiHome, isValidServeWorkspaceDir } from "../envPolicy.js";
+import { createEnvResolver } from "../application/credentialReadiness.js";
 import { ensureServeRunning } from "./kimiServeStart.js";
 import { IDLE_WATCH_IDLE_THRESHOLD_MS, startServeIdleWatch } from "./kimiServeIdleWatch.js";
 import { createSecretRedactor } from "../secretRedaction.js";
@@ -451,11 +452,14 @@ export class KimiWebBackend {
   quotaSource = QUOTA_SOURCE;
 
   async quotaContext(agent, opts = {}) {
-    let key;
-    if (kimiServerTokenFile(agent) !== null) {
-      try { key = resolveBearerToken(agent); } catch { /* 令牌文件还没有：下面归 credential_missing */ }
+    // 令牌与派发同一条路取：主目录的令牌文件，或 tokenEnv（含用户环境桥）；拉起 serve 也用它。
+    if (kimiServerTokenFile(agent) === null && agent.tokenEnv) {
+      const { value } = await (opts.resolver ?? createEnvResolver()).resolve(agent.tokenEnv);
+      bridgeBearer(agent, { [agent.tokenEnv]: value });
     }
-    return httpQuotaContext(agent, "kimi-serve", agent.tokenEnv, opts,
+    let key;
+    try { key = resolveBearerToken(agent); } catch { /* 归 credential_missing */ }
+    return httpQuotaContext(agent, "kimi-serve", undefined, opts,
       { key, url: `${trimSlash(agent.serveUrl)}/api/v1/oauth/usage` });
   }
 

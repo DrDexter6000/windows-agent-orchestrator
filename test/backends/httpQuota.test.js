@@ -1,6 +1,9 @@
 // 走 HTTP 的额度来源（src/backends/httpQuota.js）。fetch 一律注入；响应取自 2026-12-13 的真实应答。
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 
 import { quotaReaderFor } from "../../src/backends/factory.js";
 import { QUOTA_SOURCE } from "../../src/backends/httpQuota.js";
@@ -142,20 +145,30 @@ test("上下文：没有来源为 null；没有 key、车道 env 带凭据各有
   assert.ok(keys.every((key) => !key.includes(KEY)));
 
   setKeys(undefined);
-  for (const lane of [deepseek, glm, minimax, kimi]) {
+  for (const lane of [deepseek, glm, minimax, { ...kimi }]) {
     const context = await quotaReaderFor(lane).contextOf(lane, { resolver: createEnvResolver(async () => undefined) });
     assert.deepEqual(context, { ok: false, reasonCode: "credential_missing" }, lane.backend);
   }
 });
 
+test("kimi：声明了主目录的车道只认主目录里的令牌文件，不回落到 tokenEnv", async (t) => {
+  const kimiHome = mkdtempSync(join(tmpdir(), "wao-kimi-quota-"));
+  t.after(() => rmSync(kimiHome, { recursive: true, force: true }));
+  assert.deepEqual(await contextOf({ ...kimi, kimiHome }), { ok: false, reasonCode: "credential_missing" });
+  writeFileSync(join(kimiHome, "server.token"), `${KEY}-home`);
+  assert.equal((await contextOf({ ...kimi, kimiHome })).key, `${KEY}-home`);
+});
+
 test("kimi：读之前先按派发的办法保证 serve 在场，拉不起来就如实失败", async () => {
   const ensured = [];
-  const backend = new KimiWebBackend({ ensureServeFn: async (input) => { ensured.push(input.workspaceDir); throw new Error("RAW"); } });
+  const backend = new KimiWebBackend({ ensureServeFn: async (input) => { ensured.push([input.workspaceDir, input.token]); throw new Error("RAW"); } });
   const lane = { ...kimi, serveWorkspaceDir: "D:/serve" };
+  setKeys(undefined); // 令牌只在用户环境里，当前进程没有
+  const resolver = createEnvResolver(async () => KEY);
   const reading = await backend.readQuota(lane, {
-    context: await backend.quotaContext(lane), now: () => Date.parse(OBSERVED_AT),
+    context: await backend.quotaContext(lane, { resolver }), now: () => Date.parse(OBSERVED_AT),
     fetchImpl: async () => { throw new TypeError("fetch failed"); },
   });
-  assert.deepEqual(ensured, ["D:/serve"]);
+  assert.deepEqual(ensured, [["D:/serve", KEY]]);
   assert.deepEqual(reading, quotaReadingFailed("http_error", OBSERVED_AT, QUOTA_SOURCE));
 });

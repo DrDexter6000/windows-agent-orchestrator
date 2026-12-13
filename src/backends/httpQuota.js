@@ -72,7 +72,7 @@ const digest = (text) => createHash("sha256").update(text).digest("hex");
 
 /**
  * 读取上下文：未知来源为 null；凭据面与派发同一道检查；作用域键不含 key 与地址原文。
- * key 取 keyEnv 这个环境变量；已经有值（kimi 的令牌文件）或地址因车道而异时由 extra 给。
+ * key 取 keyEnv 这个环境变量；kimi 的令牌与地址各车道不同，由 extra 给。
  */
 export async function httpQuotaContext(agent, source, keyEnv, { resolver = createEnvResolver() } = {}, extra = {}) {
   if (!Object.hasOwn(SOURCES, source ?? "")) return null;
