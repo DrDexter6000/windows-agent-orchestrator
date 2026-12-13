@@ -94,8 +94,8 @@ function svgPathNode(def) {
 
 /** A brand's logo: an svg 1em high, one currentColor, silent to the screen reader (the name is read as text). */
 export function brandMarkNode(brand) {
-  const def = typeof brand === "string" ? BRANDS[brand] : null;
-  if (def === null) return null;
+  const def = BRANDS[brand];
+  if (def === undefined) return null;
   const svg = document.createElementNS(SVG_NS, "svg");
   svg.setAttribute("class", "ico");
   svg.setAttribute("viewBox", def.viewBox);
@@ -776,11 +776,9 @@ function labelWordsOf(label, lang) {
 }
 
 /**
- * The status and the details of a TASK's row, from the data alone (never split out of a sentence):
- *   a review-only task   the review group's own word, the seats' count as the detail;
- *   an ended task        the run's status mark, the delivery facts and (a plain outcome) how long ago as details;
- *   a going task         the run's ONE status word (the same mark the square and the panel say), what it did
- *                        lately — and, with a review still out, the seats' words — as the details.
+ * The status and the details of a TASK's row. A review-only task: the group's own word, then its seats. Any other:
+ * the first of the run's status words (the square and the panel say the same one), then the rest of them, what it
+ * did lately while it goes, its review, and how long ago it plainly ended.
  */
 function rowWordsOf(entry, lang) {
   if (entry.kind === "group") {
@@ -789,23 +787,13 @@ function rowWordsOf(entry, lang) {
     if (entry.seatDecideCount > 0) details.push(tn(lang, "wk.seatNeeds", entry.seatDecideCount));
     return { word: faceWord(entry.face, lang), tone: sttToneOf(entry.face.tone), details };
   }
-  const card = entry.card;
-  const face = faceOf(entry);
-  if (card.outcome !== null) {
-    const [mark, ...facts] = card.voice;
-    const details = facts.map((key) => t(lang, key));
-    if (entry.review !== null && entry.review !== undefined) details.push(reviewWords(entry.review, lang));
-    if (card.ago && card.endedAgoMs !== null) details.push(formatAgo(lang, card.endedAgoMs));
-    return { word: t(lang, mark), tone: sttToneOf(card.tone), details };
-  }
-  // Going: the run's one status word first (the card's square and the panel say the same one), then what it
-  // did lately — a quiet run's own "no activity" clock is that lately.
-  const [mark] = card.voice;
-  const details = [];
-  const lately = latelyOf(card, lang);
-  if (lately !== null) details.push(lately);
-  if (entry.review !== null && entry.review !== undefined && !entry.review.finished) details.push(reviewWords(entry.review, lang));
-  return { word: t(lang, mark), tone: sttToneOf(card.tone), details };
+  const { card, review } = entry;
+  const going = card.outcome === null;
+  const [mark, ...facts] = card.voice.map((key) => t(lang, key));
+  const details = [...facts, going ? latelyOf(card, lang) : null];
+  if (review !== null && review !== undefined && !(going && review.finished)) details.push(reviewWords(review, lang));
+  if (!going && card.ago && card.endedAgoMs !== null) details.push(formatAgo(lang, card.endedAgoMs));
+  return { word: mark, tone: sttToneOf(card.tone), details };
 }
 
 /**
@@ -957,7 +945,7 @@ function historyMoreNode(hidden, lang, actions) {
 const HOUR_MS = 3_600_000;
 
 /** The money word: ¥ / $ for the two named currencies, the code itself for every other. */
-const moneyWord = ({ currency, total }) => (currency === "CNY" ? "¥" : currency === "USD" ? "$" : `${currency} `) + String(total);
+const moneyWord = ({ currency, total }) => (currency === "CNY" ? "¥" : currency === "USD" ? "$" : `${currency} `) + total.toFixed(2);
 
 /** A DeepSeek yuan balance under ¥5 is the warning colour (the Owner's own rule for the page). */
 const lowBalance = (cell, balance) => cell.brand === "deepseek" && balance.currency === "CNY" && balance.total < 5;
@@ -1008,7 +996,7 @@ function quotaCellNode(cell, lang, refMs, picked, actions) {
     body.push(h("p", { class: "q-none tone-warn", title: mark.lane, text: t(lang, mark.kind === "quota_exhausted" ? "lane.quota" : "lane.throttled", { time: formatWhen(mark.observedAtMs) }) }));
   }
   // The lanes line: dropped when the one lane IS the title; running lanes carry the accent among several.
-  const lanesLine = cell.lanes.length === 1 && cell.lanes[0] === cell.title ? null : h(
+  const lanesLine = cell.lanes.length === 1 && cell.lanes[0].toLowerCase() === cell.title.toLowerCase() ? null : h(
     "div",
     { class: "q-l" },
     cell.lanes.flatMap((lane, index) => [
@@ -1091,8 +1079,8 @@ function legacyFold(items, lang, ui, actions, brands) {
 /** How many tasks each of the Now page's task sections draws before its fold (Owner 237b). */
 const SECTION_MAX = 5;
 
-/** Every lane a task touches (its rounds and its reviewers): what a picked subscription filters 02 by. */
-const entryLaneSet = (entry) => new Set([...(entry.members ?? entry.cards ?? []).map((member) => member.lane), ...(entry.cards ?? []).map((member) => member.lane)].filter((lane) => typeof lane === "string" && lane !== ""));
+/** Whether one of these lanes is still at work on the task — a reviewer who has answered is not, so the filter agrees with the cells' counts. */
+const worksOn = (entry, lanes) => [...(entry.members ?? []), ...(entry.cards ?? []), entry.card].some((member) => member && member.outcome === null && lanes.has(member.lane));
 
 function nowNodes(vm, lang, ui, actions) {
   const brands = ui.brands !== null && typeof ui.brands === "object" ? ui.brands : {};
@@ -1104,7 +1092,7 @@ function nowNodes(vm, lang, ui, actions) {
   // 02 正在干: the unfinished runs (a review's reviewers one card); a picked subscription narrows the cards
   // to its own lanes and turns the count into "shown / whole".
   const picked = pickedLanesOf(vm.quota, ui.pick);
-  const shownEntries = picked === null ? vm.active.entries : vm.active.entries.filter((entry) => [...entryLaneSet(entry)].some((lane) => picked.has(lane)));
+  const shownEntries = picked === null ? vm.active.entries : vm.active.entries.filter((entry) => worksOn(entry, picked));
   const shownStarting = picked === null ? vm.starting.cards : vm.starting.cards.filter((card) => picked.has(card.lane));
   const runningCount = shownEntries.length + shownStarting.length;
   const totalCount = vm.active.entries.length + vm.starting.count;
@@ -1128,7 +1116,7 @@ function nowNodes(vm, lang, ui, actions) {
     if (open) {
       const waitOpen = ui.moreOpen?.wait === true;
       const shown = waitOpen ? vm.wait.items : vm.wait.items.slice(0, SECTION_MAX);
-      parts.push(h("div", { class: "rows" }, shown.map((item) => waitingRowNode(item, lang, actions, brands))));
+      if (shown.length > 0) parts.push(h("div", { class: "rows" }, shown.map((item) => waitingRowNode(item, lang, actions, brands))));
       parts.push(moreNode("wait", vm.wait.items.length - SECTION_MAX, waitOpen, lang, actions));
       parts.push(legacyFold(vm.wait.legacy, lang, ui, actions, brands));
       if (vm.handling.total > 0) {
@@ -1167,40 +1155,11 @@ export const faceWord = (face, lang) => (face.n === undefined ? t(lang, face.mar
 /** The square (tone + word) of a list entry (a task): its worst part's — the newest round's, a review's failed reviewer's. */
 export const faceOf = (entry) => entry.face;
 
-/** The one status voice for an ended run everywhere (map / history / now): the status' own words, plus how long ago when it ended plainly. */
-export function endedWordsOf(card, lang) {
-  const words = voiceWords(card.voice, lang);
-  return card.ago && card.endedAgoMs !== null ? `${words} · ${formatAgo(lang, card.endedAgoMs)}` : words;
-}
-
-/**
- * The one row voice for ANY run (going or ended), read by the Now card, the map and the history rows alike:
- * the words of the run's status first — always, the same ones the open panel's top says — then, as a supplement,
- * what the run did lately (a running one: when it was last active; a quiet one: for how long). The panel keeps
- * the same rule: the status words on top, "last active" in its sub line.
- */
-export function rowVoiceOf(card, lang) {
-  if (card.outcome !== null) return endedWordsOf(card, lang);
-  const words = voiceWords(card.voice, lang);
-  const lately = latelyOf(card, lang);
-  return lately === null ? words : `${words} · ${lately}`;
-}
-
+/** What a going run did lately: when it was last active, or — a quiet one — for how long it has not been. */
 function latelyOf(card, lang) {
   if (card.tone === "run") return card.progressAgoMs === null ? t(lang, "say.none") : t(lang, "say.active", { ago: formatAgo(lang, card.progressAgoMs) });
   if ((card.mark === "health.silent" || card.mark === "kind.silent") && card.quietMs !== null) return t(lang, "say.quiet", { d: formatDurationClock(lang, card.quietMs) });
   return null;
-}
-
-/** The review group's words: the seats' count, then — only when every seat is in — the group's outcome. */
-export function groupVoiceOf(entry, lang) {
-  const seats = t(lang, "ov.seats", { in: entry.seatsIn, total: entry.seatsTotal });
-  const parts = [seats];
-  // 席位级别的事实一行说完：失败的审查人数、等主控处理的审查人数，各自成词——整组从不替审查人说"等主控处理"。
-  if (entry.seatFailedCount > 0) parts.push(tn(lang, "wk.seatFailed", entry.seatFailedCount));
-  if (entry.seatDecideCount > 0) parts.push(tn(lang, "wk.seatNeeds", entry.seatDecideCount));
-  if (entry.finished === true && entry.seatFailedCount === 0 && entry.seatDecideCount === 0) parts.push(t(lang, "wk.out.completed"));
-  return parts.join(" · ");
 }
 
 // ----- the platform map (batch 237, after the Owner's prototype) -----

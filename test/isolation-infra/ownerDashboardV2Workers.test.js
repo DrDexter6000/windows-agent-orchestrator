@@ -298,6 +298,13 @@ test("W2 the row DTO: the current delivery commit (canonical id, no path) and th
   assert.ok(!/\\|worktree|\.wao-worktrees|repoRoot/i.test(JSON.stringify(body)), "no path of any kind in the rows");
 });
 
+/** What a run's list row says at its right: the status, then the details. */
+function rowVoice(card, lang) {
+  const row = views.taskRowNode({ kind: "card", card, rounds: 1, face: { tone: card.tone, mark: card.mark }, review: null }, lang, {});
+  const textOf = (name) => row.children.flatMap((line) => line.children ?? []).filter((node) => node.className?.split(" ")[0] === name).map((node) => node.textContent);
+  return [...textOf("rl-st"), ...textOf("rl-dt")].join(" · ");
+}
+
 // 第 255 批：交付关系的两句话（被后续轮取代 / 判不出）与"验证排队中"——列表的行与详情
 // 侧栏说的是同一句，且正是页面给的那句中文/英文。
 test("W2b (255) the delivery relation and the queued verification read the same in the list and the panel", async () => {
@@ -324,8 +331,8 @@ test("W2b (255) the delivery relation and the queued verification read the same 
   ]);
   for (const [runId, want] of expected) {
     assert.deepEqual(cardOf(vm, runId).voice, want.voice, `${runId}: the list's status words`);
-    assert.equal(views.rowVoiceOf(cardOf(vm, runId), "zh"), want.zh, `${runId}: the list's sentence`);
-    assert.equal(views.rowVoiceOf(cardOf(vm, runId), "en"), want.en, `${runId}: the English sentence`);
+    assert.equal(rowVoice(cardOf(vm, runId), "zh"), want.zh, `${runId}: the list's sentence`);
+    assert.equal(rowVoice(cardOf(vm, runId), "en"), want.en, `${runId}: the English sentence`);
   }
   // The panel: the real projectWorkerDetail DTO of the same run, through the same status function.
   const panelOfRun = async (run, events) => {
@@ -382,7 +389,7 @@ test("W2c (255) a pending Lead item keeps the delivery's own fact in the same se
     assert.equal(card.tone, "warn", `${runId}: the attention colour stays`);
     assert.equal(card.mark, "wk.decision.awaiting", `${runId}: the Lead's-turn word stays the square's word`);
     assert.deepEqual(card.voice, want.voice, `${runId}: the list keeps the delivery fact in the same sentence`);
-    assert.equal(views.rowVoiceOf(card, "zh"), want.zh, `${runId}: the list's sentence`);
+    assert.equal(rowVoice(card, "zh"), want.zh, `${runId}: the list's sentence`);
   }
   const panelOfRun = async (run, events) => {
     const body = await bodyOf({ run, events, runs });
@@ -415,14 +422,14 @@ test("W2d (255r2) a pending verification without queue evidence says awaiting a 
   const bodies = await chain(snapshotOf({ runs }));
   const vm = workers.buildWorkers({ overview: bodies.overview, workers: bodies.workers, attention: bodies.attention }, { refMs: GEN_MS, view: workers.emptyView() });
   assert.deepEqual(cardOf(vm, "run_pending").voice, ["wk.out.completed", "wk.delivery.verifyPending"], "no evidence: the list says awaiting a result");
-  assert.equal(views.rowVoiceOf(cardOf(vm, "run_pending"), "zh"), "完成 · 验证待结果");
-  assert.equal(views.rowVoiceOf(cardOf(vm, "run_pending"), "en"), "Done · awaiting verification");
+  assert.equal(rowVoice(cardOf(vm, "run_pending"), "zh"), "完成 · 验证待结果");
+  assert.equal(rowVoice(cardOf(vm, "run_pending"), "en"), "Done · awaiting verification");
   // 终态超过 2 小时：挂上"验证长期没结果"的待处理事项后，句子保留这句（颜色仍是待处理）。
   const oldCard = cardOf(vm, "run_pending_old");
   assert.equal(oldCard.decideAttached, true, "fixture: the verification-pending reminder is attached");
   assert.equal(oldCard.tone, "warn");
   assert.deepEqual(oldCard.voice, ["wk.decision.awaiting", "wk.delivery.verifyPending"]);
-  assert.equal(views.rowVoiceOf(oldCard, "zh"), "等主控处理 · 验证待结果");
+  assert.equal(rowVoice(oldCard, "zh"), "等主控处理 · 验证待结果");
   // The panel reads the same status function.
   const panelOfRun = async (run) => {
     const body = await bodyOf({ run, events: deliveredEvents(run.runId, { verified: false }), runs });

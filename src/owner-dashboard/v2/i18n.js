@@ -149,8 +149,8 @@ const EN = {
   // The lanes page: the subscription quota cells at the top of the page.
   "now.lanes": "Quota left",
   "now.none": "No task is running here right now",
-  "q.run.one": "{n} running",
-  "q.run.other": "{n} running",
+  "q.run.one": "{n} busy",
+  "q.run.other": "{n} busy",
   "q.money": "Balance",
   "q.read.failed": "Quota unreadable",
   "q.read.never": "Not read yet",

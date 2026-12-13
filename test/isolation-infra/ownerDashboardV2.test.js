@@ -1016,15 +1016,18 @@ test("P20 buildQuota (real chain): a lane's throttle mark rides the cell that ow
     snapRun("run_q", { laneId: "kimi", agentId: "kimi", state: "failed", failure: { category: "provider_capacity", code: "quota_exhausted" }, capacity: { code: "quota_exhausted", observedAt: ago(HOUR) }, terminalAt: ago(HOUR) }),
     snapLive("run_s", { laneId: "sol", agentId: "sol", startedAt: ago(MIN), lastEffectAt: ago(10_000) }),
   ] }));
-  const quotaBody = { refreshing: false, readAt: GEN, subscriptions: [
+  const quotaBody = { refreshing: false, readAt: ago(2 * HOUR), subscriptions: [
     { brand: "kimi", lanes: ["kimi"], status: "ok", windows: [{ windowMins: 300, leftPercent: 50, resetsAt: null, regen: false }], balances: [] },
   ], laneBrands: { kimi: "kimi" } };
   const vm = workers.buildQuota({ quota: { body: quotaBody, refreshing: false }, overview: bodies.overview });
   assert.deepEqual(vm.cells.map((cell) => [cell.key, cell.title, cell.running, cell.marks.length]), [
-    ["sub:0", "Kimi", 0, 1], // the kimi mark rides its own subscription's cell
+    ["sub:kimi", "Kimi", 0, 1], // the kimi mark rides its own subscription's cell
     ["lane:sol", "sol", 1, 0], // running, no subscription: a bare cell, last
   ]);
   assert.deepEqual(vm.cells[0].marks, [{ lane: "kimi", kind: "quota_exhausted", observedAtMs: GEN_MS - HOUR }]);
+  // A good read after that: the old "used up" is gone; a failed read leaves it standing.
+  const marksAfter = (status) => workers.buildQuota({ quota: { body: { ...quotaBody, readAt: GEN, subscriptions: [{ ...quotaBody.subscriptions[0], status }] } }, overview: bodies.overview }).cells[0].marks.length;
+  assert.deepEqual([marksAfter("ok"), marksAfter("read_failed")], [0, 1]);
   // No quota answer at all: the cells come from the overview alone — the marked lane keeps its own bare
   // cell (the mark must stay visible), the running lane theirs.
   const bare = workers.buildQuota({ quota: null, overview: bodies.overview }, { refMs: GEN_MS });
@@ -1463,11 +1466,11 @@ test("P40 quota exhausted counts in BOTH places, the same everywhere (real chain
   // the exhausted lane; opus has no subscription and rides a bare cell).
   const marksBodies = await chain(snapshotOf({ runs: [quota("run_q", "kimi", HOUR), limited] }));
   const markedCells = workers.buildQuota({
-    quota: { body: { refreshing: false, readAt: GEN, subscriptions: [{ brand: "kimi", lanes: ["kimi"], status: "ok", windows: [], balances: [] }], laneBrands: {} }, refreshing: false },
+    quota: { body: { refreshing: false, readAt: ago(2 * HOUR), subscriptions: [{ brand: "kimi", lanes: ["kimi"], status: "ok", windows: [], balances: [] }], laneBrands: {} }, refreshing: false },
     overview: marksBodies.overview,
   });
   assert.deepEqual(markedCells.cells.map((cell) => [cell.key, cell.marks.map((mark) => [mark.lane, mark.kind])]), [
-    ["sub:0", [["kimi", "quota_exhausted"]]],
+    ["sub:kimi", [["kimi", "quota_exhausted"]]],
     ["lane:opus", [["opus", "rate_limited"]]],
   ]);
   // The two rows have different ids: selecting one does not select the other.
@@ -1972,7 +1975,7 @@ test("V12 section 01, the quota cells (real chain): a bare cell per running lane
   const cells = byClass(root, "q");
   const titleOf = (cell) => byTag(byClass(cell, "q-h")[0], "b")[0].textContent;
   // The three subscriptions first (in the answer's order); any lane left uncovered by them trails as a bare cell.
-  assert.deepEqual(quotaVm.quota.cells.slice(0, 3).map((cell) => [cell.key, cell.title, cell.bare]), [["sub:0", "Claude", false], ["sub:1", "DeepSeek", false], ["sub:2", "Kimi", false]]);
+  assert.deepEqual(quotaVm.quota.cells.slice(0, 3).map((cell) => [cell.key, cell.title, cell.bare]), [["sub:glm-pro", "Claude", false], ["sub:sol", "DeepSeek", false], ["sub:kimi", "Kimi", false]]);
   assert.deepEqual(cells.map(titleOf), quotaVm.quota.cells.map((cell) => cell.title), "one drawn cell per cell of the model");
   // The windows: icon rows with the reset words, the percent, the bar; the low one carries the warning class.
   const claude = cells[0];
@@ -1985,7 +1988,7 @@ test("V12 section 01, the quota cells (real chain): a bare cell per running lane
   // The money row: the word, the amount, the warning colour under ¥5 for DeepSeek.
   const money = byClass(cells[1], "q-money")[0];
   assert.match(money.textContent, /Balance/);
-  assert.equal(byTag(money, "strong")[0].textContent, "¥4.2");
+  assert.equal(byTag(money, "strong")[0].textContent, "¥4.20");
   assert.ok(money.className.split(" ").includes("low"), "a DeepSeek yuan balance under ¥5 is the warning colour");
   // Read failed: the cell still draws, and says so.
   assert.equal(byClass(cells[2], "q-none")[0].textContent, "Quota unreadable");
@@ -1996,8 +1999,8 @@ test("V12 section 01, the quota cells (real chain): a bare cell per running lane
   assert.deepEqual(actions.calls.pop(), ["refreshQuota"], "the button refreshes through the app");
   // A pick: the cell is pressed, a second click unpicks.
   claude.click();
-  assert.deepEqual(actions.calls.pop(), ["toggleQuotaPick", "sub:0"]);
-  renderMain(root, quotaVm, "en", UI0({ pick: "sub:0" }), actions);
+  assert.deepEqual(actions.calls.pop(), ["toggleQuotaPick", "sub:glm-pro"]);
+  renderMain(root, quotaVm, "en", UI0({ pick: "sub:glm-pro" }), actions);
   assert.equal(byClass(root, "q")[0].getAttribute("aria-pressed"), "true", "the picked cell is pressed");
   // 中文: the words switch (the cell titles are data).
   const zh = region();

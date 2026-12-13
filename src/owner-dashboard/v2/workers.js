@@ -1400,11 +1400,11 @@ export function buildQuota({ quota, overview }) {
     }
   }
   const covered = new Set();
-  const cells = (parsed?.subscriptions ?? []).map((sub, index) => {
+  const cells = (parsed?.subscriptions ?? []).map((sub) => {
     for (const lane of sub.lanes) covered.add(lane);
     const runningBySub = Object.fromEntries(sub.lanes.map((lane) => [lane, runningByLane.get(lane) ?? 0]));
     return {
-      key: `sub:${index}`,
+      key: `sub:${sub.lanes[0] ?? sub.brand}`,
       brand: sub.brand,
       title: sub.title,
       bare: false,
@@ -1414,7 +1414,12 @@ export function buildQuota({ quota, overview }) {
       ok: sub.ok,
       windows: sub.windows,
       balances: sub.balances,
-      marks: sub.lanes.flatMap((lane) => (markByLane.has(lane) ? [{ lane, ...markByLane.get(lane) }] : [])),
+      // "Quota used up" seen before the last good read is history: what the read says now stands.
+      marks: sub.lanes.flatMap((lane) => {
+        const mark = markByLane.get(lane);
+        const outdated = mark?.kind === "quota_exhausted" && sub.ok && parsed.readAtMs !== null && mark.observedAtMs !== null && mark.observedAtMs < parsed.readAtMs;
+        return mark === undefined || outdated ? [] : [{ lane, ...mark }];
+      }),
     };
   });
   for (const [lane, running] of runningByLane) {

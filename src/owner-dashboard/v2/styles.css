@@ -557,6 +557,7 @@ button.row:hover { background: var(--accent-soft); }
   white-space: nowrap;
   font-variant-numeric: tabular-nums;
 }
+.rl-dt .dur, .q-hint .dur { font: inherit; }
 .rl-st.on { color: var(--accent); }
 .rl-st.warn { color: var(--warn); }
 .rl-st.bad { color: var(--bad); }
@@ -1888,7 +1889,6 @@ button.seat:hover { background: var(--accent-soft); }
   min-width: 0;
   font-size: 14.5px;
   font-weight: 700;
-  letter-spacing: 0.02em;
   text-transform: uppercase;
   white-space: nowrap;
   overflow: hidden;
@@ -1902,14 +1902,18 @@ button.seat:hover { background: var(--accent-soft); }
 /* The cell's lanes line: dropped when the one lane IS the title; a running lane carries the accent. */
 .q-l {
   margin-top: -4px;
-  font-size: 12px;
+  font-size: 11.5px;
   line-height: 16px;
   color: var(--mute);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
 }
+.q-l .lane-name { color: inherit; letter-spacing: 0; }
 .q-l .lane-run { color: var(--accent); }
+
+/* The windows or the balance sit at the cell's foot, so the bars of a row of cells line up. */
+.q-b { margin-top: auto; display: flex; flex-direction: column; gap: 8px; }
 
 /* One quota window: icon (or the duration in words), the reset words, the percent, the bar under them. */
 .q-w { display: grid; grid-template-columns: 1fr auto; font-size: 12px; line-height: 16px; row-gap: 4px; color: var(--mute); }
@@ -1928,6 +1932,7 @@ button.seat:hover { background: var(--accent-soft); }
 
 /* Unreadable quota / a lane's throttle mark: one small line inside its cell. */
 .q-none { margin: 0; font-size: 12px; line-height: 16px; color: var(--mute); }
+.q-none.tone-warn { color: var(--warn); }
 
 /* The line under the cells: the two window icons' legend, the read age, the refresh button. */
 .q-foot { display: flex; justify-content: space-between; align-items: center; gap: 10px; font-size: 12px; color: var(--mute); margin-top: 8px; }
@@ -1963,7 +1968,7 @@ button.seat:hover { background: var(--accent-soft); }
   min-height: 40px;
 }
 .q-fold .sec { margin: 0; }
-.q-fold .chev { order: 5; flex: none; transition: transform 350ms var(--ease); }
+.q-fold .chev { order: 5; flex: none; margin-right: 3px; transition: transform 350ms var(--ease); }
 .q-hint { order: 3; flex: none; font-size: 12px; font-weight: 400; letter-spacing: 0; color: var(--warn); font-variant-numeric: tabular-nums; }
 
 /* The "Being handled" small head inside 03's fold. */

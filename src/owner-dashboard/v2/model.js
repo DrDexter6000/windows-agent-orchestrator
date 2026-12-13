@@ -965,8 +965,8 @@ export function deliveryFactsOfAxis(axis) {
  * @returns {{phase: string, tone: string, mark: string, voice: string[], ago: boolean, waiting: boolean}}
  *   tone    the square's colour (run | warn | bad | ok | idle | unknown)
  *   mark    the i18n key of the square's word (its aria label)
- *   voice   i18n keys of the state's words, joined with " · " where a surface names the state (the panel, an
- *           ended run's row); a going run's row says what it did lately instead (views.rowVoiceOf)
+ *   voice   i18n keys of the state's words, joined with " · " where a surface names the state (the panel, a
+ *           list row: views.rowWordsOf)
  *   ago     an ended row may add how long ago it ended (a plain outcome only)
  *   waiting a decide item hangs on the run — THE meaning of "waiting for the Lead"
  */

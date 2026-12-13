@@ -700,6 +700,15 @@ test("V5 the Now page: the fixed numbered sections (01 Quota left, 02 Running al
   }
   for (const node of find(root, (n) => n.listeners.has("click"))) assert.equal(node.tag, "button");
   for (const b of byTag(root, "button")) assert.equal(b.getAttribute("type"), "button");
+  // A picked cell keeps the tasks its lanes are still at work on: a reviewer who has answered no longer counts.
+  const review = vm.active.entries.find((entry) => entry.members?.some((seat) => seat.outcome === null) && entry.members.some((seat) => seat.outcome !== null));
+  for (const done of [false, true]) {
+    const lane = review.members.find((seat) => (seat.outcome !== null) === done).lane;
+    const pickedRoot = region();
+    const quota = { ...vm.quota, cells: [{ key: "sub:x", brand: null, title: lane, lanes: [lane], runningByLane: {}, running: 0, ok: true, windows: [], balances: [], marks: [] }] };
+    renderMain(pickedRoot, { ...vm, quota }, "en", ui236({ pick: "sub:x" }), actions);
+    assert.equal(byClass(pickedRoot, "card-title").some((node) => node.textContent === (review.title ?? review.card.title)), !done, done ? "answered" : "still out");
+  }
   // An empty page: 01 and 02 always draw; 02 says in one line that nothing runs; a section with nothing in it folds nothing.
   const empty = region();
   renderMain(empty, { ...vm, active: { entries: [] }, starting: { count: 0, cards: [] }, wait: { items: [], legacy: [], total: 0, sinceMs: null }, handling: { items: [], total: 0 }, recent: { entries: [] }, quota: { cells: [], readAtMs: null, refreshing: false, present: false } }, "en", ui236(), actions);
