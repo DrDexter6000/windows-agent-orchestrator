@@ -5,8 +5,8 @@
 // 不再以 pass:true + capability:"metrics" 伪装能力绿。
 //
 // 背景：reliability 认证的 metricsNonZero 检查（observability 类目）断言 run
-// metrics 的 input token 非空。不声明 reportsTokenUsage 的 backend（如
-// deepseek-acp）没有 token 计量通道（TD-87），这类 lane 若硬断言会每一轮都落
+// metrics 的 input token 非空。不声明 reportsTokenUsage 的 backend
+// 没有 token 计量通道（TD-87），这类 lane 若硬断言会每一轮都落
 // conditional、lastHealthyRunAt 永远 null、严格门永久拒绝——测的是一个已知的
 // backend 静态属性，不是组合质量。
 //

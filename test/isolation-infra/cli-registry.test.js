@@ -415,25 +415,6 @@ test("F17: registry list --format json 输出可解析 JSON（dogfood round 4 �
   }
 });
 
-test("TD-87: registry validate 对 deepseek-acp 配 tokenBudget 给 ⚠ warning（静默无效陷阱）", () => {
-  const dir = mkdtempSync(join(tmpdir(), "wao-regval-acp-budget-"));
-  try {
-    const registryPath = join(dir, "agents.json");
-    writeFileSync(registryPath, JSON.stringify({
-      agents: {
-        coder_mm: { backend: "deepseek-acp", cwd: dir, credentialEnv: "DSH_TEST_TOKEN", tokenBudget: 100000 },
-      },
-    }), "utf8");
-
-    const out = runCliOnPathNode(`registry validate --registry ${registryPath} --run-dir ${join(dir, "runs-none")}`);
-    // validate 通过（✔），但有 ⚠ warning 提示 tokenBudget 对该 backend 无效
-    assert.match(out, /✔\s*coder_mm/, "worker validate 通过");
-    assert.match(out, /⚠.*deepseek-acp.*tokenBudget.*不生效/, "配了 tokenBudget 的 worker 应有 ⚠ warning");
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
-  }
-});
-
 test("TD-89 (M11-5 resolved): registry validate accepts systemPrompt for all backends, fail-closed on bad role file", () => {
   const dir = mkdtempSync(join(tmpdir(), "wao-regval-sysprompt-"));
   try {

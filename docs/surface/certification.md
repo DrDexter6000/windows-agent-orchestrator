@@ -17,7 +17,7 @@ Audience: repository-level agents and humans; 认证台账 live 值不在本文�
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | claude-code | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | — |
 | codex | ✅ | ✅ | — | ✅ | ✅ | ✅ | ✅ |
-| deepseek-acp | ✅ | ✅ | — | — | — | — | — |
+| deepseek-acp | ✅ | ✅ | — | — | ✅ | — | — |
 | kimi-web | ✅ | ✅ | ✅ | ✅ | ✅ | — | — |
 | zcode | ✅ | ✅ | — | ✅ | ✅ | — | — |
 | minimax-code | ✅ | ✅ | — | ✅ | ✅ | ✅ | — |
@@ -65,7 +65,7 @@ Audience: repository-level agents and humans; 认证台账 live 值不在本文�
   - 生命体征与收口：可读体征：协议帧（握手落 `initialized`）。没有轮内"等不到进展"的收口门——握手等非 prompt 请求有 60s 超时，prompt 请求本身不设时限；轮内不落体征事实
   - supportsRoleContract（角色合同）：per-dispatch `--patch` personaPrefix（结构化序列化）
   - supportsSessionReuse（会话复用）：关联面：resume 信封只携带前任 WAO runId，sessionId 由 spawn 权威按 runId 从转录取回、in-process 送达（不进 argv）；关联缺失/损坏/上游拒绝一律 fail-closed 拒绝，绝不静默新会话；仅 stable-workspace lane 的非 delivery 派发，delivery 一律 fresh
-  - reportsTokenUsage（token usage）：`PromptResponse` 只带 `stopReason`，`session/update` 的 `usage_update {used, size}` 是上下文占用、不是计量（0.2.1-rc.4 实测，2026-10-29）——声明 false；翻转条件 = 有可验证 token 计量通道
+  - reportsTokenUsage（token usage）：ACP 面没有用量（`PromptResponse` 只带 `stopReason`，`usage_update` 是上下文占用）；轮次结束时读 dsh 自己的会话文件里每次请求的 usage，按本轮求和（0.2.2-rc.5 实测，2026-12-13）。文件找不到或格式变了，本轮就没有用量事实，不影响运行结果
   - enforcesWriteSandbox（OS 写沙箱）：无 OS 写沙箱（进程级）——containment 走操作员安装的 ACP 补丁面，WAO 不在调用层强制 OS 沙箱，WAO 不做 OS 级写入拦截；交付运行中 WAO 检查后端上报的写入与写入意图，判定越界时运行以 `workdir_escape` 失败
 - **kimi-web**
   - model override：空白/纯空白 `model.id` 同样被拒；id 原样直传 prompts body——上游缺 model 时接口返 success 但轮次静默秒败，所以派发前硬拒；`model.providerID` / `model.variant` 配了即拒（prompts body 只认裸 model id，防迁移配置的路由字段被静默丢弃）；serveUrl/tokenEnv 亦必填
@@ -83,7 +83,7 @@ Audience: repository-level agents and humans; 认证台账 live 值不在本文�
   - supportsRoleContract（角色合同）：拼进 `session/send` content 前缀，role/task 以 `\n\n---\n\n` 分隔（对齐 kimi-web 的 ROLE_TASK_SEPARATOR 先例；协议未证实系统级通道——prompt 级引导，非 system 级隔离）
   - supportsSessionReuse（会话复用）：resume 轮不 `session/create`，次序固定 `session/resume {sessionId}` → `session/setModel` → `session/setMode {sessionId, mode:"yolo"}` → `session/send`（setMode 每次派发都发、失败 fail-closed 拒绝——app-server create 默认 build，scorecard 实测写被权限层拦）——resume 是上游持久化恢复 + 注册进**本进程**会话表的唯一途径（bundle 核证：sessions 表每进程一张、setModel 走 requireSession、查表 miss 抛 `Session is not active`、resume 装载注册；跳过 resume 直接 setModel 必失败；依据链与各版本复核见 certification-runbook 原语表 zcode 行）；resume 帧失败/未知形状 fail-closed 拒绝派发；id 取 `session.created.backendSessionId`（zcode 的该值即上游自产 sess_ id——spawn 时刻已知，无 proc_<pid> 占位中间态）；resume 轮 id 缺失/占位即派发前拒绝（live 未逐测——bundle 源码核证形状，见 zcode.js 文件头依据链）；完成判据为【身份切片】（锚点=本轮新 user 消息，完成=parent 指向它的新 assistant 末位 step-finish；历史变异=基线 id 序列不再前缀→具名失败；resume 历史缺消息身份→发送前拒绝零 token）——上游消息 info.id/role/parentID 与 part id/messageID 已 live 探针实证在场且跨快照稳定（ZCode 3.18 起拼写为 info.messageId/parentMessageId 与 partId，两种都认，不一致按缺身份处理）（glm-flash 三轮 fresh/同进程/跨进程 resume；验收反例组在旧位置判据上实证红）
   - supportsInFlightCorrection（在途纠偏）：app-server 协议不开放在途注入：活动轮里再发 `session/send` 返回 -32010 "A prompt is already running for this session"（live 实测；bundle 运行时虽有 steer 队列，协议方法表里没有注入活动轮的方法）——如实声明 false；翻转条件 = 协议出现注入活动轮的方法并有 live 证据
-  - reportsTokenUsage（token usage）：`session/usage` 全量计量 live 非零实测（2026-10-01，inputTokens/outputTokens/reasoningTokens/cacheReadTokens/cacheCreationTokens 分量 + totalTokens/modelRequestCount——字段名按上游实现形状，cache 系带 `Tokens` 后缀；0.17.0 实跑仍非零，2026-10-29）——completed 轮取一次 → metrics 事件（分量 1:1 映射，totalTokens 合计不重复计）；会话级累计（非增量），tokenBudget 闸门按累计值比对；abort 双层：RunManager signal 先杀进程树，handle.abort() 在进程仍活时先试 `session/stop`（形状未经 live 验证，失败/未知如实上抛固定错误）再启动 taskkill 树杀（启动 ≠ 树杀成功，结果不核实）；abort 幂等（共享 Promise，二次调用复用首次结果）
+  - reportsTokenUsage（token usage）：本轮各 step-finish 的 tokens 求和（一步 = 一次模型请求），input 减去其中的缓存命中；4.2.0 实测与 ZCode 自己的逐请求账相等（2026-12-13）。不用 `session/usage`：它的 inputTokens 只是最近一次请求的上下文长度，cacheReadTokens 长期为 0
   - enforcesWriteSandbox（OS 写沙箱）：无 OS 写沙箱——app-server 协议无沙箱参数面，WAO 不做 OS 级写入拦截；交付运行中 WAO 检查后端上报的写入与写入意图，判定越界时运行以 `workdir_escape` 失败
 - **minimax-code**
   - model override：裸 model id 按上游 `<provider>/<model>` 语法下发 `--model`（`minimax/<model.id>`；已带 `/` 的原样用，允许显式 provider 前缀，如网关模型）；`model.providerID`/`model.variant` 配了即拒（路由在 model 语法里，静默丢弃会让认证台账记下不存在的 provider 区分）；`model.contextWindow` 无 CLI 参数可表达，配了即拒；不配 model 时用运行时自带模型。已知缺口：运行时把显式 model 换掉时 stream-json 发 `model.replaced`，WAO 未投影（现有事件类型没有模型身份事实——不发明形状），转录里的模型身份因此可能与实际执行的模型不一致

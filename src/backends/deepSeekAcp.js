@@ -17,8 +17,7 @@
 //   - toolCallId 缺失/空 → 关联不可靠（docs/02-architecture.md §2.2 不可靠关联态）：
 //     绝不发 write_intent / file_written，anomalies 留痕；重复 toolCallId 的
 //     tool_call → 拒绝覆盖待确认路径（pendingWrites/pendingCommands 保持首个），留痕。
-//   - `usage_update` 是上下文占用观察，绝不折算成 metrics 的 input；终局用量唯一
-//     来源是 `session/prompt` 响应的 usage。
+//   - `usage_update` 是上下文占用观察，绝不折算成 metrics 的 input；用量读自 dsh 的会话文件。
 //   - 二次校验 = 越界 tripwire（检测，非阻止）：wire 上 `tool_call.title` 即工具真名
 //     （ADR-0031 F8），出现 subagent / subagent_fork / spawn_teammate 即终态 failed。
 //   - `session/request_permission`（服务端→客户端请求）必须应答且受会话与终态约束：
@@ -40,8 +39,7 @@
 //                                      scripts/reliability/dsh-acp/evidence/phase6-*.json
 //   supportsInFlightCorrection= false  ACP 无在途消息改写（F7）——如实声明，不静默
 //   replayByRespawn           = false  跨 run 上下文续接走 session/resume，本层不承担重放
-//   reportsTokenUsage         = false  PromptResponse 实测只带 stopReason（0.2.1-rc.4；更早版本
-//                                      的 usage 实测可为 null），usage_update 是上下文占用
+//   reportsTokenUsage         = true   ACP 面没有用量，读 dsh 会话文件（dshSessionUsage.js）
 //   reportsCommandExitCode    = false  tool_call_update 不填 rawOutput、退出码只在自由文本
 //                                      非零标记里（evidence/phase7-exit-code-wire.json）
 //
@@ -71,6 +69,7 @@ import {
 import { inheritedEnvNames } from "../envPolicy.js";
 import { createSecretRedactor, isSecretEnvName } from "../secretRedaction.js";
 import { buildChildEnv, compileInvocation } from "./processBackend.js";
+import { dshSessionSize, readDshTurnUsage } from "./dshSessionUsage.js";
 import { QUOTA_SOURCE, quotaContextFor, readProviderQuota } from "./deepSeekQuota.js";
 
 const BACKEND_NAME = "deepseek-acp";
@@ -348,10 +347,6 @@ function parseRawInput(value) {
   return {};
 }
 
-function numberFrom(...values) {
-  return values.find((value) => typeof value === "number");
-}
-
 function bounded(value) {
   return String(value ?? "missing").slice(0, BOUNDED_TEXT_LIMIT);
 }
@@ -378,18 +373,11 @@ export class DeepSeekAcpBackend {
   supportsSessionReuse = true;
   supportsInFlightCorrection = false;
   replayByRespawn = false;
-  // ADR-0031 §3.3：usage_update + PromptResponse.usage → tokenBudget 闸门有效。
-  // 注意终局 usage 缺失（evidence 里为 null）时本轮无 metrics 事实——如实缺省。
-  // Lead 裁定（2026-09-20）：ACP 面的 usage 实测为 null（组件验证 reportsTokenUsageConsistency:
-  // declared=true, input=null）→ 声明改为 false。与 supportsSessionReuse=false 同源纪律：
-  // 能力声明表示 WAO 今天能完成什么，不是上游协议具备什么。翻转条件 = 有可验证的 token 计量通道。
-  reportsTokenUsage = false;
-
-  // 用量计量范围（TD-333，决定 0114 §3）：没有任何 live 用量通道
-  // （reportsTokenUsage=false，PromptResponse.usage 实测一直缺席）——按决定
-  // “没有通道就记未知”标 unknown。input 是否含缓存同样无证据。
-  usageScope = "unknown";
-  inputIncludesCacheRead = "unknown";
+  // ACP 面没有用量（PromptResponse 不带、usage_update 只是上下文占用）；本轮用量读自 dsh
+  // 自己的会话文件（dshSessionUsage.js），读不到就没有 metrics 事实。
+  reportsTokenUsage = true;
+  usageScope = "run";
+  inputIncludesCacheRead = false;
   // ADR-0032 §8 批次（2026-09-21）：WAO 今天无法经本 backend 产出命令退出码证据——
   // 语义 = "WAO 能否产出证据"，非"上游协议有无该信息"。静态核查（零 token，
   // evidence/phase7-exit-code-wire.json）：dsh-acp 0.1.5-rc.2 的 tool_call_update
@@ -1147,28 +1135,22 @@ export class DeepSeekAcpBackend {
             + " via session/set_config_option (session config option id reasoning_effort)",
         }]));
       }
+      const dshHome = childEnv.DSH_HOME || path.join(childEnv.USERPROFILE || os.homedir(), ".dsh");
+      const usageOffset = dshSessionSize(dshHome, acpSessionId);
       // prompt 响应只在整轮结束到达：不等待响应即返回 handle（timeoutMs=0——
       // 生命周期由 WAO waitTimeout/abort 治理，不在传输层伪造死线）。
       const promptPromise = request("session/prompt", {
         sessionId: acpSessionId,
         prompt: [{ type: "text", text: task.prompt }],
       }, 0);
-      promptPromise.then((result) => {
+      promptPromise.then(async (result) => {
         if (terminalQueued) return;
         // 回合正常结束：尾段发言（最后一条非空 assistant message 即回答）先于终局
         // usage 与 done 发出。
         flushSegment();
-        // 终局用量唯一来源：PromptResponse.usage（usage_update 绝不计入）。
-        const usage = result?.usage;
-        if (usage && typeof usage === "object") {
-          queue.push(metricsEvent({
-            input: numberFrom(usage.inputTokens, usage.input_tokens, usage.input),
-            output: numberFrom(usage.outputTokens, usage.output_tokens, usage.output),
-            reasoning: numberFrom(usage.reasoningTokens, usage.reasoning_tokens),
-            cacheRead: numberFrom(usage.cacheReadTokens, usage.cache_read_input_tokens, usage.cacheRead),
-            cacheWrite: numberFrom(usage.cacheWriteTokens, usage.cache_creation_input_tokens, usage.cacheWrite),
-          }));
-        }
+        const usage = await readDshTurnUsage({ home: dshHome, sessionId: acpSessionId, offset: usageOffset });
+        if (terminalQueued) return;
+        if (usage !== null) queue.push({ ...metricsEvent(usage.tokens), firstRequest: usage.firstRequest });
         queueTerminal(doneFromStopReason(result?.stopReason));
       }).catch((error) => {
         if (terminalQueued) return;

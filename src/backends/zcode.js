@@ -54,11 +54,6 @@
 //     reason:"stop" 与 tokens——**轮次完成信号**；type:"tool" 带 callId/tool/state
 //     {status, input, output|error}——工具调用帧，completed 轮投影为证据事件，
 //     形状见 zcodeToolIdentityEvents / zcodeToolResultEvents / projectTurnToolEvents 注释——TD-199 起台账驱动增量投影）。
-//   - `session/usage {sessionId}` → 全量计量（totalTokens/inputTokens/outputTokens/
-//     reasoningTokens/cacheReadTokens/cacheCreationTokens/modelRequestCount——字段名
-//     以 bundle CRn 实现为准，zcode.cjs:15259；早期按 kimi 系惯例记的
-//     cacheRead/cacheCreation 无 `/Tokens` 后缀，**不是上游形状**）——
-//     reportsTokenUsage=true 的 live 证据（2026-10-01 非零实测）。
 //   - `session/resume {sessionId}`（bundle 核证，live 未逐测——第三轮 auditor #1）：
 //     **resume 轮 spawn 后必须先发它**，这是上游把持久化会话装载回内存并注册进
 //     本进程会话表的唯一途径。依据链（zcode.cjs 行号在案）：15262 协议服务器
@@ -578,62 +573,27 @@ function resolveTurnAnchors(newMsgs, sentContent, notificationIds) {
   return anchors;
 }
 
-// session/usage 分量 → metrics 轴的 1:1 映射。字段名 = 上游 CRn 实现的实际形状
-// （bundle 核证 zcode.cjs:15259：cacheReadTokens/cacheCreationTokens 带 Tokens
-// 后缀；kimi 系的无后缀形状不是 zcode 形状——第三轮 auditor #2）。totalTokens 是
-// 合计量（= 分量之和），绝不重复计入；modelRequestCount/modelErrorCount 无
-// metrics 轴。任一分量在场才发事件（全缺席 ⇒ null——绝不虚构零值通道）。
-const USAGE_FIELDS = Object.freeze([
-  ["inputTokens", "input"],
-  ["outputTokens", "output"],
-  ["reasoningTokens", "reasoning"],
-  ["cacheReadTokens", "cacheRead"],
-  ["cacheCreationTokens", "cacheWrite"],
-]);
-
-function metricsEventFromUsage(usage) {
-  if (!usage || typeof usage !== "object") return null;
-  const sums = {};
-  let seen = false;
-  for (const [source, axis] of USAGE_FIELDS) {
-    const value = usage[source];
-    if (typeof value === "number" && Number.isFinite(value)) {
-      sums[axis] = value;
-      seen = true;
-    }
-  }
-  return seen ? metricsEvent(sums) : null;
-}
-
-function usageNumber(...values) {
-  return values.find((value) => typeof value === "number" && Number.isFinite(value));
-}
-
-// 本轮第一个请求的用量：本轮 assistant 消息里首个 step-finish part 的 tokens。
-// step-finish 的 tokens 是**该步**的计量（AI-SDK/opencode 形状：
-// `{input, output, reasoning, cache:{read, write}}`；这里按上游实际形状读
-// `input` 与 `cache.read`，并容忍扁平别名），不是会话累计——只取第一份，
-// 后面的 step 不属于第一个请求。input 轴同样按「未命中缓存的输入」解释。
-function firstRequestFromStepParts(newMsgs, anchorId) {
+// 本轮用量 = 本轮各 assistant 消息里 step-finish 的 tokens 之和，首个 step-finish 另记为
+// firstRequest。一步就是一次模型请求；上游的 input 含缓存命中，这里减掉，与其它后端同口径。
+// 不用 `session/usage`：它的 inputTokens 是最近一次请求的上下文长度，cacheReadTokens 长期为 0
+// （4.2.0 实测，逐步求和才与 ZCode 自己的逐请求账相等）。
+function metricsEventFromSteps(newMsgs, anchorIds) {
+  let tokens = null;
+  let firstRequest = null;
   for (const { ident, message } of newMsgs) {
-    if (ident.role !== "assistant" || ident.parentID !== anchorId) continue;
+    if (ident.role !== "assistant" || !anchorIds.has(ident.parentID)) continue;
     for (const part of Array.isArray(message?.parts) ? message.parts : []) {
-      if (part?.type !== "step-finish" || !part.tokens || typeof part.tokens !== "object") continue;
-      const tokens = part.tokens;
-      const input = usageNumber(tokens.input, tokens.inputTokens);
-      const cacheRead = usageNumber(
-        tokens.cache?.read,
-        tokens.cacheRead,
-        tokens.cacheReadTokens,
-        tokens.cachedInputTokens,
-      );
-      const firstRequest = {};
-      if (input !== undefined) firstRequest.input = input;
-      if (cacheRead !== undefined) firstRequest.cacheRead = cacheRead;
-      return Object.keys(firstRequest).length > 0 ? firstRequest : null;
+      if (part?.type !== "step-finish" || !Number.isFinite(part.tokens?.input)) continue;
+      const { input, output, reasoning, cache } = part.tokens;
+      const step = { output, reasoning, cacheRead: cache?.read, cacheWrite: cache?.write };
+      for (const key of Object.keys(step)) if (!Number.isFinite(step[key])) step[key] = 0;
+      step.input = Math.max(0, input - step.cacheRead);
+      firstRequest ??= { input: step.input, cacheRead: step.cacheRead };
+      tokens ??= { input: 0, output: 0, reasoning: 0, cacheRead: 0, cacheWrite: 0 };
+      for (const key of Object.keys(tokens)) tokens[key] += step[key];
     }
   }
-  return null;
+  return tokens === null ? null : { ...metricsEvent(tokens), firstRequest };
 }
 
 // ===== 本轮主轮请求链（第四种生命体征的读数面，2026-10-15） =====
@@ -1182,18 +1142,9 @@ export class ZcodeBackend {
   // fresh 派发 = 新会话 + 原 prompt 重放；跨 run 上下文续接走会话复用 lane。
   replayByRespawn = true;
 
-  // token 计量：session/usage 全量计量 live 非零实测（2026-10-01）——完成后取
-  // 一次 → metrics 事件。会话级累计（非增量）：RunManager 预算闸门按累计值比对
-  // （会话级累计语义）；resume 轮的 usage 含前任轮用量，如实。
+  // token 计量：本轮 step-finish 逐步求和（metricsEventFromSteps）。
   reportsTokenUsage = true;
-
-  // 用量计量范围（TD-333，决定 0114 §3）：session/usage 是**会话累计**（非增量，
-  // resume 轮含前任轮用量）；读侧要减同一会话上一轮才是本轮自身。usage 的
-  // totalTokens 是各分量之和（inputTokens/outputTokens/reasoningTokens/
-  // cacheReadTokens/cacheCreationTokens），input 不含缓存，缓存占比按
-  // cacheRead ÷ (input + cacheRead) 计算。
-  usageScope = "session";
-  // totalTokens 是各分量之和，inputTokens 不含 cacheReadTokens/cacheCreationTokens。
+  usageScope = "run";
   inputIncludesCacheRead = false;
 
   // 命令退出码：live 闭集（text|step-finish）无退出码；bundle 核证的 tool part
@@ -2317,7 +2268,7 @@ export class ZcodeBackend {
             });
             if (!backgroundVerdict.unresolved) {
               yield* this._completeTurn({
-                wire, child, sessionId, newMsgs, anchors, sentContent, finish, toolLedger,
+                child, newMsgs, anchors, sentContent, finish, toolLedger,
               });
               return;
             }
@@ -2430,7 +2381,7 @@ export class ZcodeBackend {
           if (closeGate === "stalled" && finishReason === "stop"
             && backgroundVerdict !== null && backgroundVerdict.onlyCommands) {
             yield* this._completeTurn({
-              wire, child, sessionId, newMsgs, anchors, sentContent, finish, toolLedger,
+              child, newMsgs, anchors, sentContent, finish, toolLedger,
             });
             return;
           }
@@ -2556,8 +2507,7 @@ export class ZcodeBackend {
   }
 
   /**
-   * completed 轮发射序列：usage（session/usage——reportsTokenUsage=true 的通道；
-   * 失败按通信失败收口）→ 进程回收 → tool part 证据（本轮消息的 type:"tool"
+   * completed 轮发射序列：进程回收 → tool part 证据（本轮消息的 type:"tool"
    * 帧逐帧投影——身份键台账，证据先行）→ 台账补漏
    * （TD-199：终态先补未发证据）→ user echo → assistant 发言分段（身份切片：只取
    * parentID===锚点的新 assistant 消息的 text parts——锚点 = 原始 prompt + 各条
@@ -2565,9 +2515,9 @@ export class ZcodeBackend {
    * 自己的 part，parent 过滤天然排除；一条消息的全部 text parts 首尾相接一段
    * （决定 0128：分段单位 = 整条消息），换了消息才是新的一段，每段一个 assistant
    * message 事件，最后一条即回答——约定见 docs/02-architecture.md §2.2；全部为
-   * 空的复检保留，N1 教训）→ metrics（分量在场才发）→ done(completed)。
+   * 空的复检保留，N1 教训）→ metrics（有逐步 tokens 才发）→ done(completed)。
    */
-  async *_completeTurn({ wire, child, sessionId, newMsgs, anchors, sentContent, finish, toolLedger }) {
+  async *_completeTurn({ child, newMsgs, anchors, sentContent, finish, toolLedger }) {
     // 身份切片 + 发言分段：本轮 assistant 发言 = 宿主为任一锚点的新 assistant 消息
     // 的 text parts——**一条 assistant 消息的全部 text parts 按顺序首尾相接是一段**
     // （决定 0128：分段单位是整条消息/一步，与基线在同一消息内的拼法相同；消息内
@@ -2586,8 +2536,7 @@ export class ZcodeBackend {
         .join(""));
     }
     const speeches = segments.filter((segment) => segment.trim().length > 0);
-    // TD-199（双席会审修正）：终态先跑台账补漏扫描再判失败——空文本/usage 失败
-    // 路径下，已发生的工具事实必须保留（原实现空文本会压掉全部证据，已记录的
+    // TD-199（双席会审修正）：终态先跑台账补漏扫描再判失败——空文本路径下，已发生的工具事实必须保留（原实现空文本会压掉全部证据，已记录的
     // 真实工具活动随失败丢失）；轮询期已增量发过的事件由台账天然去重。
     for (const event of projectTurnToolEvents(newMsgs, toolLedger)) {
       yield event;
@@ -2604,18 +2553,7 @@ export class ZcodeBackend {
       );
       return;
     }
-    let usageResult = null;
-    try {
-      usageResult = await wire.request("session/usage", { sessionId });
-    } catch (error) {
-      finish();
-      yield doneEvent(
-        "failed",
-        `zcode session/usage failed after turn completion: ${bounded(error?.message ?? error)}`,
-      );
-      return;
-    }
-    // 进程回收先行（事件序列已定，usage 已取完）。
+    // 进程回收先行（事件序列已定）。
     finish();
     if (typeof sentContent === "string" && sentContent.length > 0) {
       yield messageEvent("user", [{ type: "text", text: sentContent }]);
@@ -2625,14 +2563,8 @@ export class ZcodeBackend {
     for (const segment of speeches) {
       yield messageEvent("assistant", [{ type: "text", text: segment }]);
     }
-    const metrics = metricsEventFromUsage(usageResult);
-    if (metrics !== null) {
-      // 首个请求的用量（本运行的第一个请求 = 原始 prompt 轮；有逐步 tokens 才写，
-      // 缺就不写字段）。
-      const firstRequest = firstRequestFromStepParts(newMsgs, anchors[0]);
-      if (firstRequest !== null) metrics.firstRequest = firstRequest;
-      yield metrics;
-    }
+    const metrics = metricsEventFromSteps(newMsgs, anchorIds);
+    if (metrics !== null) yield metrics;
     yield doneEvent("completed");
   }
 
