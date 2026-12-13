@@ -13,6 +13,7 @@
 
 import test from "node:test";
 import assert from "node:assert/strict";
+import zlib from "node:zlib";
 import { existsSync, mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -435,7 +436,7 @@ test("ACP registry/env 集成：闭集成员、credentialEnv 必填、凭据继�
     supportsSessionReuse: true,
     supportsInFlightCorrection: false,
     replayByRespawn: false,
-    reportsTokenUsage: false,
+    reportsTokenUsage: true,
     reportsCommandExitCode: false,
     enforcesWriteSandbox: false,
   });
@@ -483,7 +484,7 @@ test("ACP 投影表：message/thinking/write_intent/file_written/tool_result/com
       peer.notify({ sessionUpdate: "tool_call_update", toolCallId: "call_s2", status: "completed", content: [{ type: "text", text: "hi" }] });
       peer.notify({ sessionUpdate: "usage_update", used: 4210, size: 1000000 });
       peer.notify({ sessionUpdate: "usage_update", used: 4608, size: 1000000 });
-      peer.respond(promptRequest().id, { stopReason: "end_turn", usage: { input_tokens: 12, output_tokens: 5 } });
+      peer.respond(promptRequest().id, { stopReason: "end_turn", usage: null });
     },
   });
 
@@ -509,14 +510,33 @@ test("ACP 投影表：message/thinking/write_intent/file_written/tool_result/com
   const noCode = events.find((e) => e.kind === "command" && e.command === "Write-Output hi");
   assert.ok(noCode, "shell 命令证据必须在场");
   assert.equal(noCode.exitCode, undefined, "命令事件一律不带退出码");
-  // usage 去重：usage_update（上下文占用）绝不进 metrics；终局 usage 唯一来源
-  const metrics = events.filter((e) => e.kind === "metrics");
-  assert.equal(metrics.length, 1);
-  assert.equal(metrics[0].tokens.input, 12);
-  assert.equal(metrics[0].tokens.output, 5);
-  assert.ok(!JSON.stringify(metrics).includes("4210"));
-  assert.ok(!JSON.stringify(metrics).includes("4608"));
+  // usage_update 是上下文占用；没有会话文件就没有 metrics 事实。
+  assert.equal(events.filter((e) => e.kind === "metrics").length, 0);
   assert.deepEqual(events.at(-1), { kind: "done", reason: "completed" });
+});
+
+test("ACP 用量：prompt 之后写进 dsh 会话文件的用量成为本轮 metrics，先于 done", async (t) => {
+  const home = mkdtempSync(join(tmpdir(), "wao-acp-home-"));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  const { events } = await runAcpScenario({
+    agentOverrides: { env: { DSH_HOME: home } },
+    drive: ({ peer, promptRequest }) => {
+      const dir = join(home, "sessions", "--D-repo--", peer.sessionId);
+      mkdirSync(dir, { recursive: true });
+      const records = [
+        { type: "assistant/message", data: { usage: { inputTokens: 7, outputTokens: 3, cacheReadTokens: 90 } } },
+        { type: "turn/end", data: {} },
+      ];
+      writeFileSync(join(dir, "session.v4.jsonl.zstd"), zlib.zstdCompressSync(records.map((r) => JSON.stringify(r)).join("\n")));
+      peer.respond(promptRequest().id, { stopReason: "end_turn", usage: null });
+    },
+  });
+  assert.deepEqual(events.at(-2), {
+    kind: "metrics",
+    tokens: { input: 7, output: 3, cacheRead: 90, cacheWrite: 0 },
+    firstRequest: { input: 7, cacheRead: 90 },
+  });
+  assert.equal(events.at(-1).kind, "done");
 });
 
 // ===== §2.2 分段（第 130 批）：agent_message_chunk 合并成段 =====

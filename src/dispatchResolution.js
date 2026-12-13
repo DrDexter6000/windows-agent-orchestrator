@@ -586,7 +586,9 @@ export function resolveDispatchTarget({ handle, lanesDoc: lanesDocOverride, agen
         kind: "error", code: "unknown_lane",
         received: { lane: safe(lane), role: safe(role) },
         choices: { lanes: laneIds, roles },
-        message: `unknown_lane: 收到 lane="${safe(laneName)}"；该车道未注册。`,
+        message: registryAgents?.[laneName]
+          ? `unknown_lane: 收到 lane="${safe(laneName)}"；它是私有注册表的车道，角色已写在条目里——只按 agentId 派，不带 lane/role。`
+          : `unknown_lane: 收到 lane="${safe(laneName)}"；该车道未注册。`,
       };
     }
     if (!roles.includes(roleName)) {

@@ -36,6 +36,7 @@
       "backends/minimaxCode.test.js",
       "backends/antigravityCli.test.js",
       "backends/httpQuota.test.js",
+      "backends/dshSessionUsage.test.js",
       "backends/serveStopVerify.test.js",
       "backends/m12-14-claudeContextIsolation.test.js",
       "backends/claudeSessionConfigDir.test.js",

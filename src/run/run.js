@@ -614,7 +614,6 @@ export class Run {
             ...(firstRequest ? { firstRequest } : {}),
           });
           // 预算闸门检查：累计 effective tokens，超限即标记并打断循环。
-          // tokens 是 session 级累计值（非增量），直接比对即可。
           if (typeof tokenBudget === "number" && ev.tokens) {
             const t = ev.tokens;
             budgetUsed = (t.input ?? 0) + (t.output ?? 0) + (t.reasoning ?? 0);

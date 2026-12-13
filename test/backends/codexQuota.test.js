@@ -582,7 +582,7 @@ test("能力面：七个后端都有 readQuota/quotaContext（来源标签各归
     "minimax-code": "provider-quota-api",
     "antigravity-cli": "antigravity-usage",
     "claude-code": "claude-rate-limit-event",
-    "kimi-web": "kimi-serve-usage",
+    "kimi-web": "provider-quota-api",
   };
   for (const [name, source] of Object.entries(expectedSources)) {
     const spec = name === "kimi-web"

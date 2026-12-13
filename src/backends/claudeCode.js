@@ -10,10 +10,10 @@ import {
   writeFileSync,
 } from "node:fs";
 import { homedir, tmpdir } from "node:os";
-import { ProcessBackend, compileInvocation } from "./processBackend.js";
+import { ProcessBackend } from "./processBackend.js";
 import { quotaProcessEnv } from "./codexQuota.js";
-import { CLAUDE_QUOTA_SOURCE, envValueIgnoreCase, readCliQuota } from "./cliQuota.js";
-import { quotaReadingFailed } from "./quotaRead.js";
+import { readCliQuota } from "./cliQuota.js";
+import { quotaWindow } from "./quotaRead.js";
 import { ClaudeStreamParser } from "./parsers/claudeCode.js";
 import { inheritedEnvNames, CLAUDE_OAUTH_TOKEN_ENV } from "../envPolicy.js";
 
@@ -160,82 +160,25 @@ function activeOauthTokenValue(task) {
   return null;
 }
 
-// ── 额度读取（`wao lanes --quota`；命令行来源，读法在 ./cliQuota.js）──────────
-
-// 一次性额度读取的配置目录：建在 os.tmpdir()，读完立即删（spawn 的纯净配置目录
-// 同款语义，但不拷贝凭据——见 TD-229，拷贝路径与令牌轮换互斥；这里的登录只走
-// 长期令牌，没有令牌就没有数据源，绝不回退拷贝路径）。
-const QUOTA_CONFIG_DIR_PREFIX = "wao-claude-quota-";
-
-// 额度读取的最小调用：长期令牌查不了用量接口，一次调用的 rate_limit_event 是唯一
-// 来源——所以发一次极小的 haiku 回答（会花一次极小的调用）。工具全关、固定系统
-// 提示、无会话持久化。
-export const QUOTA_PROMPT_ARGS = Object.freeze([
-  "-p", "--model", "haiku", "--tools", "", "--system-prompt", "Reply ok.",
+// 额度随每次模型调用的响应头回来，CLI 转成 rate_limit_event，所以读额度 = 发一条最小的
+// haiku 调用。`--setting-sources=` 不让它把用户的 CLAUDE.md 读进来：实测从五万 token 降到约九百。
+const QUOTA_ARGS = [
+  "-p", "--model", "haiku", "--tools", "", "--system-prompt", "Reply ok.", "--setting-sources=",
   "--output-format", "stream-json", "--verbose",
-]);
+];
 
-// 来自网络的键名（unifiedWindows 里基本两个窗口之外的键）有长度上界。
-const LABEL_MAX_CHARS = 120;
-
-// unifiedWindows 的基本窗口键 → 窗口长度（分钟）；seven_day 开头的都是每周窗。
-const QUOTA_WINDOW_MINS = (key) => {
-  if (key === "five_hour") return 300;
-  if (key.startsWith("seven_day")) return 10080;
-  return null;
-};
-
-/** 窗口键 → 投影；utilization（0–1）→ 已用百分比，resetsAt 已是 Unix 秒。 */
-function quotaWindow(key, raw) {
-  if (!raw || typeof raw !== "object" || Array.isArray(raw)) throw new Error("unexpected rate limit shape");
-  if (typeof raw.utilization !== "number" || !Number.isFinite(raw.utilization)) {
-    throw new Error("unexpected rate limit shape");
+/** stream-json 输出 → 读数事实。按模型另计的周额度（键名 seven_day_*）单列一项。 */
+export function projectClaudeRateLimit(text) {
+  const { status, unifiedWindows } = text.split("\n").filter((line) => line.startsWith("{"))
+    .map((line) => JSON.parse(line)).find((frame) => frame.type === "rate_limit_event").rate_limit_info;
+  const limits = [{ limitId: null, limitName: null, windows: [] }];
+  for (const [key, used] of Object.entries(unifiedWindows)) {
+    const mins = key === "five_hour" ? 300 : key.startsWith("seven_day") ? 10080 : null;
+    const window = quotaWindow(mins, used.utilization * 100, used.resetsAt ? used.resetsAt * 1000 : null);
+    if (key === "five_hour" || key === "seven_day") limits[0].windows.push(window);
+    else limits.push({ limitId: null, limitName: key.slice(0, 120), windows: [window] });
   }
-  let resetsAt = null;
-  if (raw.resetsAt !== undefined && raw.resetsAt !== null) {
-    if (!Number.isInteger(raw.resetsAt)) throw new Error("unexpected rate limit shape");
-    resetsAt = raw.resetsAt;
-  }
-  return { windowMins: QUOTA_WINDOW_MINS(key), usedPercent: raw.utilization * 100, resetsAt, nextRegen: null };
-}
-
-/** stream-json 的 stdout → ok 读数：取第一条 rate_limit_event。五小时窗与每周窗
- *  合成一个额度项；unifiedWindows 里其余的键各单列一个额度项（limitName = 键名）。
- *  status 为 rejected 时可正常用量 = false，allowed = true，其它如实为 null。 */
-export function projectClaudeRateLimitEvent(text, observedAt) {
-  let info = null;
-  for (const line of text.split("\n")) {
-    const trimmed = line.trim();
-    if (trimmed.length === 0) continue;
-    let frame;
-    try { frame = JSON.parse(trimmed); } catch { continue; } // 事件流里的其它行不是给我们的
-    if (frame && typeof frame === "object" && frame.type === "rate_limit_event"
-      && frame.rate_limit_info && typeof frame.rate_limit_info === "object" && !Array.isArray(frame.rate_limit_info)) {
-      info = frame.rate_limit_info;
-      break;
-    }
-  }
-  if (!info) throw new Error("unexpected rate limit shape");
-  const unified = info.unifiedWindows;
-  if (!unified || typeof unified !== "object" || Array.isArray(unified)) {
-    throw new Error("unexpected rate limit shape");
-  }
-  const basic = [];
-  const extras = [];
-  for (const [key, raw] of Object.entries(unified)) {
-    const window = quotaWindow(key, raw);
-    if (key === "five_hour" || key.startsWith("seven_day")) basic.push(window);
-    else extras.push({ limitId: null, limitName: key.slice(0, LABEL_MAX_CHARS), windows: [window] });
-  }
-  if (basic.length === 0) throw new Error("unexpected rate limit shape");
-  const status = info.status;
-  const ordinaryUsageAllowed = status === "rejected" ? false : status === "allowed" ? true : null;
-  return {
-    status: "ok", reasonCode: null,
-    limits: [{ limitId: null, limitName: null, windows: basic }, ...extras],
-    resetCredits: null, ordinaryUsageAllowed, balances: [],
-    observedAt, source: CLAUDE_QUOTA_SOURCE,
-  };
+  return { limits, ordinaryUsageAllowed: status !== "rejected" };
 }
 
 /**
@@ -552,80 +495,25 @@ export class ClaudeCodeBackend extends ProcessBackend {
     return "claude";
   }
 
-  // 额度读取（可选能力，非认证轴；契约见 factory 的 quotaReaderFor）。长期令牌查
-  // 不了用量接口：唯一来源是一次调用返回的 rate_limit_event——这一家会花一次极小的
-  // haiku 调用（QUOTA_PROMPT_ARGS；工具全关、无会话持久化）。只在车道用
-  // CLAUDE_CODE_OAUTH_TOKEN 时有数据源；没有这个令牌归 credential_missing，绝不
-  // 复制登录凭据（拷贝路径与令牌轮换互斥，见 TD-229）。读法在 ./cliQuota.js。
-  quotaSource = CLAUDE_QUOTA_SOURCE;
+  // 额度读取（契约见 factory 的 quotaReaderFor）。只用长期令牌：没有它就得复制登录凭据，
+  // 副本一续期原件就作废（TD-229），不做。
+  quotaSource = "claude-rate-limit-event";
 
   async quotaContext(agent, opts = {}) {
-    // CLAUDE_CONFIG_DIR / auto-memory 是 backend 自持名：与 spawn 同款剥离，
-    // runtimeEnv（这里是我们自己的临时目录）是唯一权威。
-    const env = agent?.env;
-    const stripped = {};
-    if (env !== null && typeof env === "object") {
-      for (const [name, value] of Object.entries(env)) {
-        if (name.toUpperCase() === CLAUDE_CONFIG_DIR_ENV || name.toUpperCase() === DISABLE_AUTO_MEMORY_ENV) continue;
-        stripped[name] = value;
-      }
-    }
-    const base = await quotaProcessEnv(this, { ...agent, env: stripped }, opts);
+    const base = await quotaProcessEnv(this, agent, opts);
     if (!base.ok) return base;
-    // 作用域 = 登录（长期令牌）：同一份令牌的车道共用一次读取；令牌摘要进键，原文不进。
-    // 没有令牌 = 没有数据源（credential_missing）。
-    const token = envValueIgnoreCase(base.childEnv, CLAUDE_OAUTH_TOKEN_ENV);
-    if (typeof token !== "string" || token.length === 0) return { ok: false, reasonCode: "credential_missing" };
-    return { ...base, scopeKey: `claude-oauth:${createHash("sha256").update(token).digest("hex")}` };
+    const token = base.childEnv[CLAUDE_OAUTH_TOKEN_ENV];
+    return token
+      ? { ...base, scopeKey: `claude:${createHash("sha256").update(token).digest("hex")}` }
+      : { ok: false, reasonCode: "credential_missing" };
   }
 
-  /**
-   * 读本车道的额度剩余与重置时间：起一次最小 haiku 调用（真实派发的同一套入口与
-   * 环境），有界收 stdout 后交给 projectClaudeRateLimitEvent。一次性的
-   * CLAUDE_CONFIG_DIR 建在 os.tmpdir()、读完立即删（finally，失败路径也删）。
-   * 从不抛出：一切失败都是闭集原因码的 read_failed 读数，不带子进程原文。
-   */
-  async readQuota(agent, opts = {}) {
-    const now = typeof opts.now === "function" ? opts.now : Date.now;
-    const provided = opts.context;
-    const context = provided?.ok === true && provided.childEnv && typeof provided.cwd === "string"
-      ? provided
-      : await this.quotaContext(agent, opts);
-    if (!context || context.ok !== true) {
-      const reasonCode = context?.reasonCode === "credential_rejected" || context?.reasonCode === "credential_missing"
-        ? context.reasonCode : "spawn_failed";
-      return quotaReadingFailed(reasonCode, new Date(now()).toISOString(), CLAUDE_QUOTA_SOURCE);
-    }
-    let compiled;
+  async readQuota(agent, opts) {
+    const configDir = mkdtempSync(join(tmpdir(), "wao-claude-quota-"));
     try {
-      const prefix = await this.resolveInvocationPrefix(agent ?? {});
-      compiled = compileInvocation({
-        binary: prefix.binary,
-        builtArgs: [...prefix.args, ...QUOTA_PROMPT_ARGS],
-        platform: process.platform,
-      });
-    } catch {
-      return quotaReadingFailed("spawn_failed", new Date(now()).toISOString(), CLAUDE_QUOTA_SOURCE);
-    }
-    let configDir;
-    try {
-      configDir = mkdtempSync(join(tmpdir(), QUOTA_CONFIG_DIR_PREFIX));
-    } catch {
-      // 临时目录建不出来：读取进程起不来（与 spawn 失败同类，如实归因）。
-      return quotaReadingFailed("spawn_failed", new Date(now()).toISOString(), CLAUDE_QUOTA_SOURCE);
-    }
-    try {
-      return await readCliQuota({
-        compiled,
-        childEnv: { ...context.childEnv, [CLAUDE_CONFIG_DIR_ENV]: configDir },
-        cwd: context.cwd,
-        source: CLAUDE_QUOTA_SOURCE,
-        project: projectClaudeRateLimitEvent,
-        stdinText: "ok",
-        timeoutMs: opts.timeoutMs,
-        spawnFn: this._spawnFn,
-        killFn: (child) => this._kill(child),
-        now,
+      return await readCliQuota(this, agent, opts, {
+        source: this.quotaSource, args: QUOTA_ARGS, input: "ok",
+        env: { [CLAUDE_CONFIG_DIR_ENV]: configDir }, project: projectClaudeRateLimit,
       });
     } finally {
       try { rmSync(configDir, { recursive: true, force: true }); } catch { /* 读完即删，尽力而为 */ }

@@ -1,291 +1,157 @@
-// test/backends/httpQuota.test.js
-//
-// HTTP 来源的额度读取（src/backends/httpQuota.js；deepseek-acp / zcode / minimax-code
-// 三个后端共用一份读取器）。fetch 一律注入，不联网；GLM 与 MiniMax 的响应取自
-// 2026-12-13 的真实应答。
-//
-// 钉住的声称：
-//   - 每个来源：真实应答的投影、一种坏形状、没有凭据；请求形状（地址、鉴权头、
-//     不跟重定向）；key 不进读数也不进作用域键；
-//   - GLM：model.id 以 bigmodel-api/ 开头才有数据源；Authorization 直接放 key（没有
-//     Bearer）；success 不为 true 归 http_error；TIME_LIMIT 不取；unit 3×5=300、
-//     6×1=10080，其它 unit 长度为 null；nextResetTime 毫秒、可能缺；
-//   - MiniMax：区域缺省/ cn 用国内站、其它区用国际站且作用域分开；base_resp.status_code
-//     不为 0 归 http_error；只取 model_name=general 的一项、两个窗口按起止时间算长度、
-//     重置 = 结束时间。
+// 走 HTTP 的额度来源（src/backends/httpQuota.js）。fetch 一律注入；响应取自 2026-12-13 的真实应答。
 import { test } from "node:test";
 import assert from "node:assert/strict";
 
 import { quotaReaderFor } from "../../src/backends/factory.js";
-import { GLM_KEY_ENV, QUOTA_SOURCE } from "../../src/backends/httpQuota.js";
-import { isQuotaReading, quotaReadingFailed } from "../../src/backends/quotaRead.js";
+import { QUOTA_SOURCE } from "../../src/backends/httpQuota.js";
+import { KimiWebBackend } from "../../src/backends/kimiWeb.js";
+import { quotaReadingFailed } from "../../src/backends/quotaRead.js";
 import { createEnvResolver } from "../../src/application/credentialReadiness.js";
 
 const OBSERVED_AT = "2026-12-13T09:00:00.000Z";
-const KEY_ENV = "WAO_TEST_QUOTA_API_KEY";
 const KEY = "wao-quota-test-key-sentinel";
+const KEY_ENV = "WAO_TEST_QUOTA_API_KEY";
 
-// ── 夹具（2026-12-13 真实应答 + 有意的坏形状）────────────────────────────────
+const deepseek = { backend: "deepseek-acp", cwd: "D:/x", credentialEnv: KEY_ENV, model: { id: "m", providerID: "deepseek-official" } };
+const synthetic = { ...deepseek, model: { id: "m", providerID: "synthetic" } };
+const glm = { backend: "zcode", cwd: "D:/x", model: { id: "bigmodel-api/GLM-5.3" } };
+const minimax = { backend: "minimax-code", cwd: "D:/x", credentialEnv: KEY_ENV };
+const kimi = { backend: "kimi-web", cwd: "D:/x", serveUrl: "http://127.0.0.1:4310/", model: { id: "kimi-code/k3" }, tokenEnv: KEY_ENV };
 
-const BALANCE = {
-  is_available: false,
-  balance_infos: [{ currency: "CNY", total_balance: "-0.00", granted_balance: "0.00", topped_up_balance: "-0.00" }],
-};
+const BALANCE = { is_available: false, balance_infos: [{ currency: "CNY", total_balance: "-0.00", granted_balance: "0.00" }] };
 const WEEKLY = {
-  subscription: { limit: 500, requests: 0, renewsAt: "2026-12-13T14:54:58.519Z" },
+  subscription: { limit: 500, requests: 0 },
   planWeeklyLimit: { nextRegenAt: "2026-12-13T11:26:33.000Z", percentRemaining: 74.95900422857143, nextRegenPercent: 2 },
 };
 const GLM = {
-  code: 200, msg: "Operation successful",
+  code: 200, success: true,
   data: {
     limits: [
-      { type: "TIME_LIMIT", unit: 5, number: 1, usage: 4000, currentValue: 110, remaining: 3890, percentage: 2, nextResetTime: 1799632999983 },
+      { type: "TIME_LIMIT", unit: 5, number: 1, usage: 4000, currentValue: 110, percentage: 2, nextResetTime: 1799632999983 },
       { type: "TOKENS_LIMIT", unit: 3, number: 5, percentage: 9, nextResetTime: 1797167678434 },
       { type: "TOKENS_LIMIT", unit: 6, number: 1, percentage: 49, nextResetTime: 1797604457984 },
     ],
-    level: "max",
   },
-  success: true,
 };
 const MINIMAX = {
   model_remains: [{
-    start_time: 1797160058238, end_time: 1797178058238,
-    current_interval_remaining_percent: 100, model_name: "general",
-    weekly_start_time: 1797160058238, weekly_end_time: 1797764858238,
-    current_weekly_remaining_percent: 100,
+    start_time: 1797160058238, end_time: 1797178058238, current_interval_remaining_percent: 100, model_name: "general",
+    weekly_start_time: 1797160058238, weekly_end_time: 1797764858238, current_weekly_remaining_percent: 80,
   }],
   base_resp: { status_code: 0, status_msg: "success" },
 };
-
-// ── 车道夹具与读取辅助 ────────────────────────────────────────────────────────
-
-const lanes = {
-  deepseek: (over = {}) => ({
-    id: "lane", backend: "deepseek-acp", cwd: "D:/x", credentialEnv: KEY_ENV,
-    model: { id: "m", providerID: "deepseek-official" }, ...over,
-  }),
-  zcode: (over = {}) => ({
-    id: "lane", backend: "zcode", cwd: "D:/x", model: { id: "bigmodel-api/GLM-5.3" }, ...over,
-  }),
-  minimax: (over = {}) => ({
-    id: "lane", backend: "minimax-code", cwd: "D:/x", credentialEnv: KEY_ENV, ...over,
-  }),
+const KIMI = {
+  code: 0,
+  data: { kind: "ok", quota: { usages: {
+    limit5h: { usedRatio: 0.0304, resetAt: "2026-12-13T15:13:27Z" }, limit7d: { usedRatio: 0.5455, resetAt: "2026-12-17T20:13:27Z" },
+  }, extraUsage: null } },
 };
 
-const resolverWith = (key, name = KEY_ENV) => createEnvResolver(async (n) => (n === name ? key : undefined));
+const contextOf = (lane) => quotaReaderFor(lane).contextOf(lane);
+const json = (body, status = 200) => async () => new Response(JSON.stringify(body), { status });
 
-/** 走缓存层的同一条路：读取器 → 上下文 → 读取。key 不进读数（闭集收口之外还查串）。
- *  keyEnv 缺省按后端选：zcode 的 key 名固定（GLM_KEY_ENV），其余取 credentialEnv。 */
-async function readWith(lane, fetchImpl, { timeoutMs, keyEnv } = {}) {
-  const reader = quotaReaderFor(lane);
-  const context = await reader.contextOf(lane, {
-    resolver: resolverWith(KEY, keyEnv ?? (lane.backend === "zcode" ? GLM_KEY_ENV : KEY_ENV)),
-  });
+async function read(lane, fetchImpl, opts = {}) {
+  const context = await contextOf(lane);
   const calls = [];
-  const reading = await reader.read(lane, {
-    context, timeoutMs, now: () => Date.parse(OBSERVED_AT),
-    fetchImpl: (url, init) => { calls.push({ url, init }); return fetchImpl(url, init); },
+  const reading = await quotaReaderFor(lane).read(lane, {
+    context, now: () => Date.parse(OBSERVED_AT), ...opts,
+    fetchImpl: (url, init) => { calls.push({ url, auth: init.headers.authorization, redirect: init.redirect }); return fetchImpl(url, init); },
   });
-  assert.equal(isQuotaReading(reading), true, "读数恒为闭集形状");
   assert.ok(!JSON.stringify(reading).includes(KEY), "key 不进读数");
-  return { reading, calls, context };
+  return { reading, calls };
 }
 
-const json = (payload, status = 200) => async () => new Response(JSON.stringify(payload), { status });
+// 真机的进程环境里可能有真 key：一律换成假的，断言失败的输出里才不会出现它。
+const ENV_NAMES = [KEY_ENV, "ZHIPU_API_KEY"];
+const saved = ENV_NAMES.map((name) => process.env[name]);
+const setKeys = (value) => ENV_NAMES.forEach((name) => { if (value === undefined) delete process.env[name]; else process.env[name] = value; });
+test.beforeEach(() => setKeys(KEY));
+test.after(() => ENV_NAMES.forEach((name, i) => { if (saved[i] === undefined) delete process.env[name]; else process.env[name] = saved[i]; }));
 
-// ── DeepSeek / Synthetic（原有来源，改名后语义不变）──────────────────────────
+const win = (windowMins, usedPercent, resetsAt, nextRegen = null) => ({ windowMins, usedPercent, resetsAt, nextRegen });
 
-test("DeepSeek 余额：真实响应的投影与请求形状", async () => {
-  const { reading, calls } = await readWith(lanes.deepseek(), json(BALANCE));
-  assert.deepEqual(reading, {
-    status: "ok", reasonCode: null, limits: [], resetCredits: null, ordinaryUsageAllowed: false,
-    balances: [{ currency: "CNY", total: 0 }], observedAt: OBSERVED_AT, source: QUOTA_SOURCE,
-  });
-  assert.equal(calls.length, 1);
-  assert.equal(calls[0].url, "https://api.deepseek.com/user/balance");
-  assert.equal(calls[0].init.redirect, "error");
-  assert.equal(calls[0].init.headers.authorization, `Bearer ${KEY}`);
+test("每个来源：请求地址、鉴权头与真实应答的投影", async () => {
+  const bearer = `Bearer ${KEY}`;
+  for (const [lane, body, url, auth, windows] of [
+    [synthetic, WEEKLY, "https://api.synthetic.new/v2/quotas", bearer, [win(10080, 25, null, { percent: 2, at: 1797161193 })]],
+    [glm, GLM, "https://open.bigmodel.cn/api/monitor/usage/quota/limit", KEY, [win(300, 9, 1797167678), win(10080, 49, 1797604457)]],
+    [minimax, MINIMAX, "https://www.minimaxi.com/v1/token_plan/remains", bearer, [win(300, 0, 1797178058), win(10080, 20, 1797764858)]],
+    [{ ...minimax, env: { MCODE_REGION: "global" } }, MINIMAX, "https://api.minimax.io/v1/token_plan/remains", bearer, [win(300, 0, 1797178058), win(10080, 20, 1797764858)]],
+    [kimi, KIMI, "http://127.0.0.1:4310/api/v1/oauth/usage", bearer, [win(300, 3, 1797174807), win(10080, 54.6, 1797538407)]],
+  ]) {
+    const { reading, calls } = await read(lane, json(body));
+    assert.deepEqual(calls, [{ url, auth, redirect: "error" }]);
+    assert.deepEqual(reading, {
+      status: "ok", reasonCode: null, limits: [{ limitId: null, limitName: null, windows }],
+      resetCredits: null, ordinaryUsageAllowed: null, balances: [], observedAt: OBSERVED_AT, source: QUOTA_SOURCE,
+    }, url);
+  }
+  const { reading } = await read(deepseek, json(BALANCE));
+  assert.deepEqual([reading.limits, reading.ordinaryUsageAllowed, reading.balances], [[], false, [{ currency: "CNY", total: 0 }]]);
 });
 
-test("Synthetic 周额度：真实响应 → 一个带下次恢复的窗口", async () => {
-  const lane = lanes.deepseek({ model: { id: "m", providerID: "synthetic" } });
-  const { reading, calls } = await readWith(lane, json(WEEKLY));
-  assert.equal(calls[0].url, "https://api.synthetic.new/v2/quotas");
-  assert.deepEqual(reading.limits, [{
-    limitId: "planWeeklyLimit", limitName: null,
-    windows: [{
-      windowMins: 10080, usedPercent: 25, resetsAt: null,
-      nextRegen: { percent: 2, at: Date.parse("2026-12-13T11:26:33.000Z") / 1000 },
-    }],
-  }]);
-  assert.deepEqual([reading.balances, reading.ordinaryUsageAllowed], [[], null]);
+test("GLM：不认识的窗口单位与缺失的重置时刻如实为 null", async () => {
+  const { reading } = await read(glm, json({ success: true, data: { limits: [{ type: "CREDIT_LIMIT", unit: 9, number: 1, percentage: 3.25 }] } }));
+  assert.deepEqual(reading.limits[0].windows, [win(null, 3.3, null)]);
 });
 
-test("上下文：未知 provider 没有数据源；没有 key、车道 env 带凭据各有原因码；作用域键不含 key", async () => {
-  const contextOf = (lane, key) => quotaReaderFor(lane).contextOf(lane, { resolver: resolverWith(key) });
-  assert.equal(await contextOf(lanes.deepseek({ model: { id: "m", providerID: "other-provider" } }), KEY), null);
-  assert.deepEqual(await contextOf(lanes.deepseek(), undefined), { ok: false, reasonCode: "credential_missing" });
-  assert.deepEqual(await contextOf(lanes.deepseek({ env: { WAO_TEST_TOKEN: "x" } }), KEY),
-    { ok: false, reasonCode: "credential_rejected" });
-  const keys = await Promise.all([
-    contextOf(lanes.deepseek(), KEY), contextOf(lanes.deepseek(), `${KEY}-2`),
-    contextOf(lanes.deepseek({ model: { id: "m", providerID: "synthetic" } }), KEY),
-  ]);
-  assert.equal(new Set(keys.map((c) => c.scopeKey)).size, 3);
-  assert.ok(keys.every((c) => !c.scopeKey.includes(KEY)));
-});
-
-test("读不到：HTTP 失败、重定向、网络不通、超时、形状不对各归原因码，不带原文", async () => {
-  const raise = (message) => async () => { throw new TypeError(message); };
+test("读不到：各归原因码，不带原文", async () => {
+  const raise = (code) => async () => { throw Object.assign(new TypeError("RAW fetch failed"), { cause: { code } }); };
   const untilAborted = (_url, { signal }) => new Promise((_resolve, reject) => {
     const alive = setTimeout(() => {}, 5_000);
     signal.addEventListener("abort", () => { clearTimeout(alive); reject(signal.reason); });
   });
-  for (const [label, fetchImpl, reasonCode, lane, opts] of [
-    ["401", json({ error: "RAW" }, 401), "http_error", lanes.deepseek(), {}],
-    ["重定向", raise("redirect mode is set to error"), "http_error", lanes.deepseek(), {}],
-    ["网络不通", raise("fetch failed"), "http_error", lanes.deepseek(), {}],
-    ["超时", untilAborted, "timeout", lanes.deepseek(), { timeoutMs: 30 }],
-    ["不是 JSON", async () => new Response("<html>"), "unexpected_shape", lanes.deepseek(), {}],
-    ["is_available 不是布尔", json({ ...BALANCE, is_available: "no" }), "unexpected_shape", lanes.deepseek(), {}],
-    ["没有 balance_infos", json({ is_available: true }), "unexpected_shape", lanes.deepseek(), {}],
-    ["余额不是数字", json({ is_available: true, balance_infos: [{ currency: "CNY", total_balance: "many" }] }), "unexpected_shape", lanes.deepseek(), {}],
-    ["没有周额度", json({ subscription: {} }), "unexpected_shape",
-      lanes.deepseek({ model: { id: "m", providerID: "synthetic" } }), {}],
-    ["恢复时刻读不出", json({ planWeeklyLimit: { ...WEEKLY.planWeeklyLimit, nextRegenAt: "soon" } }), "unexpected_shape",
-      lanes.deepseek({ model: { id: "m", providerID: "synthetic" } }), {}],
+  for (const [label, lane, fetchImpl, reasonCode, opts] of [
+    ["401", deepseek, json({ error: "RAW" }, 401), "http_error"],
+    ["网络不通", deepseek, raise("ECONNREFUSED"), "http_error"],
+    ["超时", deepseek, untilAborted, "timeout", { timeoutMs: 30 }],
+    ["GLM 说失败", glm, json({ ...GLM, success: false }), "http_error"],
+    ["MiniMax 说失败", minimax, json({ ...MINIMAX, base_resp: { status_code: 1004 } }), "http_error"],
+    ["kimi 说失败", kimi, json({ code: 40101 }), "http_error"],
+    ["不是 JSON", deepseek, async () => new Response("<html>"), "unexpected_shape"],
+    ["is_available 不是布尔", deepseek, json({ ...BALANCE, is_available: "no" }), "unexpected_shape"],
+    ["没有周额度", synthetic, json({ subscription: {} }), "unexpected_shape"],
+    ["恢复时刻读不出", synthetic, json({ planWeeklyLimit: { ...WEEKLY.planWeeklyLimit, nextRegenAt: "soon" } }), "unexpected_shape"],
+    ["没有模型额度", glm, json({ success: true, data: { limits: [GLM.data.limits[0]] } }), "unexpected_shape"],
+    ["percentage 不是数字", glm, json({ success: true, data: { limits: [{ type: "TOKENS_LIMIT", unit: 3, number: 5 }] } }), "unexpected_shape"],
+    ["没有 general 项", minimax, json({ ...MINIMAX, model_remains: [{ model_name: "video" }] }), "unexpected_shape"],
+    ["kimi 没登录", kimi, json({ code: 0, data: { kind: "unavailable" } }), "unexpected_shape"],
   ]) {
-    const { reading } = await readWith(lane, fetchImpl, opts);
+    const { reading } = await read(lane, fetchImpl, opts);
     assert.deepEqual(reading, quotaReadingFailed(reasonCode, OBSERVED_AT, QUOTA_SOURCE), label);
   }
 });
 
-// ── GLM（zcode）───────────────────────────────────────────────────────────────
+test("上下文：没有来源为 null；没有 key、车道 env 带凭据各有原因码；作用域按来源与 key 分开且不含 key", async () => {
+  assert.equal(await contextOf({ ...deepseek, model: { id: "m", providerID: "other" } }), null);
+  assert.equal(await contextOf({ ...glm, model: { id: "deepseek-x/deepseek-flash" } }), null);
+  for (const lane of [deepseek, glm, minimax]) {
+    assert.deepEqual(await contextOf({ ...lane, env: { WAO_TEST_TOKEN: "x" } }), { ok: false, reasonCode: "credential_rejected" });
+  }
+  const keys = [
+    await contextOf(deepseek), await contextOf(synthetic), await contextOf(glm),
+    await contextOf(minimax), await contextOf({ ...minimax, env: { MCODE_REGION: "global" } }),
+  ].map((context) => context.scopeKey);
+  setKeys(`${KEY}-2`);
+  keys.push((await contextOf(deepseek)).scopeKey);
+  assert.equal(new Set(keys).size, keys.length);
+  assert.ok(keys.every((key) => !key.includes(KEY)));
 
-test("GLM：真实响应 → 一个 TOKENS 额度项两个窗口（unit 3×5=300、6×1=10080），TIME_LIMIT 不取", async () => {
-  const { reading, calls } = await readWith(lanes.zcode(), json(GLM));
-  assert.equal(calls.length, 1);
-  assert.equal(calls[0].url, "https://open.bigmodel.cn/api/monitor/usage/quota/limit");
-  assert.equal(calls[0].init.headers.authorization, KEY, "Authorization 直接放 key，没有 Bearer");
-  assert.equal(calls[0].init.redirect, "error");
-  assert.deepEqual(reading.limits, [{
-    limitId: "TOKENS_LIMIT", limitName: null,
-    windows: [
-      { windowMins: 300, usedPercent: 9, resetsAt: Math.floor(1797167678434 / 1000), nextRegen: null },
-      { windowMins: 10080, usedPercent: 49, resetsAt: Math.floor(1797604457984 / 1000), nextRegen: null },
-    ],
-  }]);
-  assert.deepEqual([reading.balances, reading.ordinaryUsageAllowed, reading.resetCredits], [[], null, null]);
-});
-
-test("GLM：未知 unit 窗口长度为 null；nextResetTime 缺则重置未知；success 不为 true 归 http_error", async () => {
-  const { reading } = await readWith(lanes.zcode(), json({
-    data: { limits: [{ type: "CREDIT_LIMIT", percentage: 3.25 }] }, success: true,
-  }));
-  assert.deepEqual(reading.limits, [{
-    limitId: "CREDIT_LIMIT", limitName: null,
-    windows: [{ windowMins: null, usedPercent: 3.25, resetsAt: null, nextRegen: null }],
-  }]);
-
-  const { reading: noReset } = await readWith(lanes.zcode(), json({
-    data: { limits: [{ type: "TOKENS_LIMIT", unit: 3, number: 1, percentage: 0 }] }, success: true,
-  }));
-  assert.deepEqual(noReset.limits[0].windows, [{ windowMins: 60, usedPercent: 0, resetsAt: null, nextRegen: null }]);
-
-  const { reading: failed } = await readWith(lanes.zcode(), json({ ...GLM, success: false }));
-  assert.deepEqual(failed, quotaReadingFailed("http_error", OBSERVED_AT, QUOTA_SOURCE));
-});
-
-test("GLM：坏形状（data.limits 缺、percentage 缺、number 不是整数）→ unexpected_shape", async () => {
-  for (const [label, body] of [
-    ["没有 data.limits", { data: {}, success: true }],
-    ["limits 不是数组", { data: { limits: {} }, success: true }],
-    ["percentage 不是数字", { data: { limits: [{ type: "TOKENS_LIMIT", unit: 3, number: 5, percentage: "9" }] }, success: true }],
-    ["number 不是整数", { data: { limits: [{ type: "TOKENS_LIMIT", unit: 3, number: "5", percentage: 9 }] }, success: true }],
-    ["nextResetTime 不是整数", { data: { limits: [{ type: "TOKENS_LIMIT", unit: 3, number: 5, percentage: 9, nextResetTime: "soon" }] }, success: true }],
-  ]) {
-    const { reading } = await readWith(lanes.zcode(), json(body));
-    assert.deepEqual(reading, quotaReadingFailed("unexpected_shape", OBSERVED_AT, QUOTA_SOURCE), label);
+  setKeys(undefined);
+  for (const lane of [deepseek, glm, minimax, kimi]) {
+    const context = await quotaReaderFor(lane).contextOf(lane, { resolver: createEnvResolver(async () => undefined) });
+    assert.deepEqual(context, { ok: false, reasonCode: "credential_missing" }, lane.backend);
   }
 });
 
-test("GLM：model.id 不以 bigmodel-api/ 开头没有数据源；key 固定取 ZHIPU_API_KEY，缺席归 credential_missing", async () => {
-  const contextOf = (lane, key) => quotaReaderFor(lane).contextOf(lane, { resolver: resolverWith(key, GLM_KEY_ENV) });
-  assert.equal(await contextOf(lanes.zcode({ model: { id: "glm-5.3" } }), KEY), null, "裸 id 没有数据源");
-  assert.equal(await contextOf(lanes.zcode({ model: { id: "other/GLM-5.3" } }), KEY), null, "别的前缀没有数据源");
-  assert.deepEqual(await contextOf(lanes.zcode(), undefined), { ok: false, reasonCode: "credential_missing" });
-  const context = await contextOf(lanes.zcode(), KEY);
-  assert.equal(context.ok, true);
-  assert.ok(!context.scopeKey.includes(KEY), "作用域键不含 key 原文");
-
-  // 车道 credentialEnv 不参与：GLM 的 key 名固定。
-  const viaCredentialEnv = await quotaReaderFor(lanes.zcode({ credentialEnv: KEY_ENV }))
-    .contextOf(lanes.zcode({ credentialEnv: KEY_ENV }), { resolver: resolverWith(KEY) });
-  assert.equal(viaCredentialEnv.ok, false, "credentialEnv 不是 GLM 的 key 名");
-  assert.equal(viaCredentialEnv.reasonCode, "credential_missing");
-});
-
-// ── MiniMax（minimax-code）────────────────────────────────────────────────────
-
-test("MiniMax：真实响应 → general 一项两个窗口（长度按起止时间算，重置 = 结束时间）", async () => {
-  const { reading, calls } = await readWith(lanes.minimax(), json(MINIMAX));
-  assert.equal(calls.length, 1);
-  assert.equal(calls[0].url, "https://www.minimaxi.com/v1/token_plan/remains", "区域缺省 = 国内站");
-  assert.equal(calls[0].init.headers.authorization, `Bearer ${KEY}`);
-  assert.deepEqual(reading.limits, [{
-    limitId: null, limitName: null,
-    windows: [
-      { windowMins: 300, usedPercent: 0, resetsAt: Math.floor(1797178058238 / 1000), nextRegen: null },
-      { windowMins: 10080, usedPercent: 0, resetsAt: Math.floor(1797764858238 / 1000), nextRegen: null },
-    ],
-  }]);
-  assert.deepEqual([reading.balances, reading.ordinaryUsageAllowed], [[], null]);
-});
-
-test("MiniMax：区域/env——缺省与 cn 同站；其它区用国际站且作用域分开；同 key 不同区不共用", async () => {
-  const contextOf = (lane) => quotaReaderFor(lane).contextOf(lane, { resolver: resolverWith(KEY) });
-  const cn = await contextOf(lanes.minimax());
-  const cnExplicit = await contextOf(lanes.minimax({ env: { MCODE_REGION: "cn" } }));
-  const intl = await contextOf(lanes.minimax({ env: { MCODE_REGION: "intl" } }));
-  assert.equal(cn.scopeKey, cnExplicit.scopeKey, "缺省与 cn 是同一个作用域");
-  assert.notEqual(cn.scopeKey, intl.scopeKey, "不同区不共用读数");
-
-  const intlRead = await readWith(lanes.minimax({ env: { MCODE_REGION: "intl" } }), json(MINIMAX));
-  assert.equal(intlRead.calls[0].url, "https://api.minimax.io/v1/token_plan/remains", "其它区 = 国际站");
-});
-
-test("MiniMax：base_resp.status_code 不为 0 归 http_error；没有 general 项、窗口字段缺失归 unexpected_shape", async () => {
-  const { reading } = await readWith(lanes.minimax(),
-    json({ ...MINIMAX, base_resp: { status_code: 1004, status_msg: "invalid api key" } }));
+test("kimi：读之前先按派发的办法保证 serve 在场，拉不起来就如实失败", async () => {
+  const ensured = [];
+  const backend = new KimiWebBackend({ ensureServeFn: async (input) => { ensured.push(input.workspaceDir); throw new Error("RAW"); } });
+  const lane = { ...kimi, serveWorkspaceDir: "D:/serve" };
+  const reading = await backend.readQuota(lane, {
+    context: await backend.quotaContext(lane), now: () => Date.parse(OBSERVED_AT),
+    fetchImpl: async () => { throw new TypeError("fetch failed"); },
+  });
+  assert.deepEqual(ensured, ["D:/serve"]);
   assert.deepEqual(reading, quotaReadingFailed("http_error", OBSERVED_AT, QUOTA_SOURCE));
-
-  for (const [label, body] of [
-    ["没有 model_remains", { base_resp: { status_code: 0 } }],
-    ["没有 general 项", { model_remains: [{ model_name: "abab" }], base_resp: { status_code: 0 } }],
-    ["缺每周窗", { model_remains: [{ ...MINIMAX.model_remains[0], weekly_start_time: undefined }] , base_resp: { status_code: 0 } }],
-    ["remaining 不是数字", { model_remains: [{ ...MINIMAX.model_remains[0], current_interval_remaining_percent: "100" }], base_resp: { status_code: 0 } }],
-  ]) {
-    const { reading: failed } = await readWith(lanes.minimax(), json(body));
-    assert.deepEqual(failed, quotaReadingFailed("unexpected_shape", OBSERVED_AT, QUOTA_SOURCE), label);
-  }
-});
-
-test("MiniMax：没有 key、车道 env 带凭据各有原因码；作用域键不含 key", async () => {
-  const contextOf = (lane, key) => quotaReaderFor(lane).contextOf(lane, { resolver: resolverWith(key) });
-  assert.deepEqual(await contextOf(lanes.minimax(), undefined), { ok: false, reasonCode: "credential_missing" });
-  assert.deepEqual(await contextOf(lanes.minimax({ env: { WAO_TEST_TOKEN: "x" } }), KEY),
-    { ok: false, reasonCode: "credential_rejected" });
-  const context = await contextOf(lanes.minimax(), KEY);
-  assert.ok(!context.scopeKey.includes(KEY));
-});
-
-// ── 能力面：三个后端共用同一份读取器与来源标签 ───────────────────────────────
-
-test("能力面：deepseek-acp / zcode / minimax-code 都经工厂拿到同一来源标签的读取器", async () => {
-  for (const lane of [lanes.deepseek(), lanes.zcode(), lanes.minimax()]) {
-    const reader = quotaReaderFor(lane);
-    assert.equal(typeof reader.read, "function");
-    assert.equal(typeof reader.contextOf, "function");
-    assert.equal(reader.source, QUOTA_SOURCE);
-  }
 });

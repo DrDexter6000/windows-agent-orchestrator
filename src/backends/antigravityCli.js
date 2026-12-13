@@ -6,10 +6,10 @@ import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, resolve, sep } from "node:path";
 
 import { messageEvent, doneEvent } from "../runEvent.js";
-import { compileInvocation, isProcessPlaceholderSessionId, ProcessBackend, RESUMED_INSTRUCTIONS_HEADER } from "./processBackend.js";
+import { isProcessPlaceholderSessionId, ProcessBackend, RESUMED_INSTRUCTIONS_HEADER } from "./processBackend.js";
 import { quotaProcessEnv } from "./codexQuota.js";
-import { ANTIGRAVITY_QUOTA_SOURCE, envValueIgnoreCase, readCliQuota } from "./cliQuota.js";
-import { quotaReadingFailed } from "./quotaRead.js";
+import { readCliQuota } from "./cliQuota.js";
+import { quotaWindow } from "./quotaRead.js";
 import { AntigravityCliParser, ANTIGRAVITY_PERMISSION_MODE, normalizeWorkspacePath } from "./parsers/antigravityCli.js";
 
 // Google Antigravity 官方命令行（`agy` 1.5.27，单个 exe）的 backend。接线事实全部来自
@@ -437,69 +437,14 @@ function withoutBackendOwnedEnv(agent) {
   return stripped ? { ...agent, env: kept } : agent;
 }
 
-// ── 额度读取（`wao lanes --quota`；命令行来源，读法在 ./cliQuota.js）──────────
-
-// usage 子命令：`<agy> usage --json`——只读本机用量，不跑模型、不花 token。
-export const USAGE_SUBCOMMAND_ARGS = Object.freeze(["usage", "--json"]);
-
-// bucket.window → 窗口长度（分钟）；其它取值不认识，长度如实为 null。
-const USAGE_WINDOW_MINS = Object.freeze({ "5h": 300, weekly: 10080 });
-
-/** 登录作用域：agy 的认证在系统凭据库、与主目录无关，但三条车道共用同一个 WAO
- *  运行时主目录——runtimeEnv 注入的 USERPROFILE/HOME 就是子进程实际使用的登录面。
- *  作用域键取它；Windows 下大小写与尾斜杠归一。 */
-export function antigravityQuotaScopeKey(childEnv, { platform = process.platform } = {}) {
-  let value;
-  for (const name of ANTIGRAVITY_HOME_ENV_NAMES) {
-    const candidate = envValueIgnoreCase(childEnv, name);
-    if (typeof candidate === "string" && candidate.length > 0) { value = candidate; break; }
-  }
-  const normalized = typeof value === "string" && value.length > 0
-    ? value.replace(/[\\/]+$/, "")
-    : "antigravity-runtime-home";
-  return platform === "win32" ? normalized.toLowerCase() : normalized;
-}
-
-/** usage --json 的 stdout → ok 读数。只取 id 以 `gemini-` 开头的桶（Gemini 限额；
- *  同组还有 Claude/GPT 的桶，不属于这条车道）；已用 = 1 − remaining_fraction；
- *  reset_time 是 ISO 时刻、可能缺。形状不对整次失败（归 unexpected_shape）。 */
-export function projectAntigravityUsage(text, observedAt) {
-  let payload;
-  try { payload = JSON.parse(text); } catch { throw new Error("unexpected usage shape"); }
-  const groups = payload?.command?.data?.groups;
-  if (!Array.isArray(groups)) throw new Error("unexpected usage shape");
-  const windows = [];
-  for (const group of groups) {
-    if (!group || typeof group !== "object" || Array.isArray(group) || !Array.isArray(group.buckets)) {
-      throw new Error("unexpected usage shape");
-    }
-    for (const bucket of group.buckets) {
-      if (!bucket || typeof bucket !== "object" || Array.isArray(bucket)
-        || typeof bucket.id !== "string" || !bucket.id.startsWith("gemini-")) continue;
-      if (typeof bucket.remaining_fraction !== "number" || !Number.isFinite(bucket.remaining_fraction)) {
-        throw new Error("unexpected usage shape");
-      }
-      let resetsAt = null;
-      if (bucket.reset_time !== undefined && bucket.reset_time !== null) {
-        const ms = Date.parse(bucket.reset_time);
-        if (!Number.isFinite(ms)) throw new Error("unexpected usage shape");
-        resetsAt = Math.floor(ms / 1000);
-      }
-      windows.push({
-        windowMins: USAGE_WINDOW_MINS[bucket.window] ?? null,
-        usedPercent: (1 - bucket.remaining_fraction) * 100,
-        resetsAt,
-        nextRegen: null,
-      });
-    }
-  }
-  if (windows.length === 0) throw new Error("unexpected usage shape");
-  return {
-    status: "ok", reasonCode: null,
-    limits: [{ limitId: null, limitName: null, windows }],
-    resetCredits: null, ordinaryUsageAllowed: null, balances: [],
-    observedAt, source: ANTIGRAVITY_QUOTA_SOURCE,
-  };
+/** `agy usage --json` → 读数事实。同一份输出里还有 Claude / GPT 的额度，不属于这几条车道。 */
+export function projectAntigravityUsage(text) {
+  const windows = JSON.parse(text).command.data.groups
+    .flatMap((group) => group.buckets)
+    .filter((bucket) => bucket.id.startsWith("gemini-"))
+    .map((bucket) => quotaWindow({ "5h": 300, weekly: 10080 }[bucket.window] ?? null,
+      (1 - bucket.remaining_fraction) * 100, bucket.reset_time ? Date.parse(bucket.reset_time) : null));
+  return { limits: [{ limitId: null, limitName: null, windows }] };
 }
 
 /**
@@ -781,54 +726,18 @@ export class AntigravityCliBackend extends ProcessBackend {
     // model.id 与 reasoning.effort 可以直接表达。
   }
 
-  // 额度读取（可选能力，非认证轴；契约见 factory 的 quotaReaderFor）。
-  // usage 子命令只读本机用量，不跑模型、不花 token；读法在 ./cliQuota.js。
-  quotaSource = ANTIGRAVITY_QUOTA_SOURCE;
+  // 额度读取（契约见 factory 的 quotaReaderFor）：不跑模型。登录在系统凭据库、整机一份，
+  // 所以全部 antigravity 车道共用一次读取。
+  quotaSource = "antigravity-usage";
 
   async quotaContext(agent, opts = {}) {
-    // USERPROFILE/HOME 是 backend 自持名：与 spawn 同款剥离，runtimeEnv 是唯一权威。
     const base = await quotaProcessEnv(this, withoutBackendOwnedEnv(agent), opts);
-    if (!base.ok) return base;
-    return { ...base, scopeKey: antigravityQuotaScopeKey(base.childEnv) };
+    return base.ok ? { ...base, scopeKey: "antigravity" } : base;
   }
 
-  /**
-   * 读本车道的额度剩余与重置时间：起一次 `usage --json`（真实派发的同一套入口与
-   * 环境），有界收 stdout 后交给 projectAntigravityUsage。缓存层会把 quotaContext
-   * 算好的上下文传进来，这里不再第二次构建环境。从不抛出：一切失败都是闭集原因码
-   * 的 read_failed 读数，不带子进程原文。
-   */
-  async readQuota(agent, opts = {}) {
-    const now = typeof opts.now === "function" ? opts.now : Date.now;
-    const provided = opts.context;
-    const context = provided?.ok === true && provided.childEnv && typeof provided.cwd === "string"
-      ? provided
-      : await this.quotaContext(agent, opts);
-    if (!context || context.ok !== true) {
-      const reasonCode = context?.reasonCode === "credential_rejected" ? "credential_rejected" : "spawn_failed";
-      return quotaReadingFailed(reasonCode, new Date(now()).toISOString(), ANTIGRAVITY_QUOTA_SOURCE);
-    }
-    let compiled;
-    try {
-      const prefix = await this.resolveInvocationPrefix(agent ?? {});
-      compiled = compileInvocation({
-        binary: prefix.binary,
-        builtArgs: [...prefix.args, ...USAGE_SUBCOMMAND_ARGS],
-        platform: process.platform,
-      });
-    } catch {
-      return quotaReadingFailed("spawn_failed", new Date(now()).toISOString(), ANTIGRAVITY_QUOTA_SOURCE);
-    }
-    return readCliQuota({
-      compiled,
-      childEnv: context.childEnv,
-      cwd: context.cwd,
-      source: ANTIGRAVITY_QUOTA_SOURCE,
-      project: projectAntigravityUsage,
-      timeoutMs: opts.timeoutMs,
-      spawnFn: this._spawnFn,
-      killFn: (child) => this._kill(child),
-      now,
+  async readQuota(agent, opts) {
+    return readCliQuota(this, agent, opts, {
+      source: this.quotaSource, args: ["usage", "--json"], project: projectAntigravityUsage,
     });
   }
 

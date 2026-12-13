@@ -389,9 +389,9 @@ test("runUsageFacts: 旧转录按后端声明解释范围，不按名字在共�
 test("usageScopeForBackend: 在用后端的计量范围声明（读类声明，不在共享代码按名字分支）；已退役后端名照常可读", () => {
   assert.equal(usageScopeForBackend("claude-code"), "run");
   assert.equal(usageScopeForBackend("codex"), "session");
-  assert.equal(usageScopeForBackend("deepseek-acp"), "unknown");
+  assert.equal(usageScopeForBackend("deepseek-acp"), "run");
   assert.equal(usageScopeForBackend("kimi-web"), "run");
-  assert.equal(usageScopeForBackend("zcode"), "session");
+  assert.equal(usageScopeForBackend("zcode"), "session", "没写范围的旧转录按当时的口径读");
   assert.equal(usageScopeForBackend("no-such-backend"), "unknown");
   // 旧转录可读性钉（决定 0123）：已退役的 backend 名解析不出类 → 如实 unknown，
   // 读侧不抛、不猜——旧 run 的 metrics 读路径照常工作。

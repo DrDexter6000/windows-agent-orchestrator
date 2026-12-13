@@ -18,7 +18,7 @@
 // tool part 证据投影（④c-④g：write→file_written / bash→command / 未知→tool_use /
 // 终态→tool_result，证据先于 assistant 文本、空文本门零证据、非终态不猜——
 // bundle zod schema qZe/nor 形状，F2 同族补齐 run_202610012228351231l4qsr）、
-// 发射前非空复检（N1）、usage→metrics（cacheReadTokens/
+// 发射前非空复检（N1）、逐步 tokens→metrics（cacheReadTokens/
 // cacheCreationTokens 上游字段名——auditor #2）、abort（幂等/诚实措辞/传输已关
 // 不抛——auditor #4）、resume 轮（先 session/resume 装载再 setModel——auditor #1，
 // fake 对端有状态）、真杀隔离守卫（全部构造注入 killFn——auditor #3）、policy
@@ -114,9 +114,6 @@ function fakeZcodePeer(child, {
   messages = () => [],       // (pollCount) => messages[] | null——null = 不应答这一
                              // 帧（决定 0117 在途轮询测试；挂在 fake 对端，由
                              // answerHungMessages 补答）
-  // 上游 CRn 实际字段名（zcode.cjs:15259）：cache 系带 Tokens 后缀（auditor #2）。
-  usage = { totalTokens: 101, inputTokens: 60, outputTokens: 30, reasoningTokens: 5, cacheReadTokens: 4, cacheCreationTokens: 2, modelRequestCount: 2 },
-  usageError = null,         // {code, message} → session/usage 返回错误帧（⑫g：终态后 usage 失败路径）
   stopError = null,          // session/stop 的错误（abort 失败腿）
   hangCreate = false,        // 不应答 session/create（spawn 期进程死测试用）
   resumeError = null,        // session/resume 的错误帧（fail-closed 测试）
@@ -231,15 +228,6 @@ function fakeZcodePeer(child, {
       send({ id: frame.id, result: { messages: reply } });
       return;
     }
-    if (frame.method === "session/usage") {
-      if (!requireActive(frame)) return;
-      if (usageError) {
-        send({ id: frame.id, error: usageError });
-        return;
-      }
-      send({ id: frame.id, result: usage });
-      return;
-    }
     if (frame.method === "session/read") {
       if (typeof read === "function") {
         const value = read(polls);
@@ -335,6 +323,9 @@ const userMsg = (text) => {
   __lastUserId = id;
   return { role: "user", info: { id, role: "user" }, parts: [{ type: "text", text, id: fixtureId("part"), messageID: id }] };
 };
+// 一步（= 一次模型请求）的用量。
+const STEP_TOKENS = { input: 60, output: 30 };
+
 const assistantMsg = (text, reason = "stop") => {
   const id = fixtureId("msg");
   return {
@@ -342,7 +333,7 @@ const assistantMsg = (text, reason = "stop") => {
     info: { id, role: "assistant", ...(__lastUserId !== null ? { parentID: __lastUserId } : {}) },
     parts: [
       { type: "text", text, id: fixtureId("part"), messageID: id },
-      { type: "step-finish", reason, tokens: { input: 60, output: 30 }, id: fixtureId("part"), messageID: id },
+      { type: "step-finish", reason, tokens: STEP_TOKENS, id: fixtureId("part"), messageID: id },
     ],
   };
 };
@@ -657,7 +648,7 @@ test("zcode ④: step-finish(stop) → user echo + assistant text + metrics + do
     peerOptions: {
       messages: (n) => (n <= 1
         ? []
-        : [userMsg("do the task"), assistantMsg("chunk one "), assistantPartsMsg([{ type: "text", text: "chunk two" }, { type: "step-finish", reason: "stop", tokens: {} }])]),
+        : [userMsg("do the task"), assistantMsg("chunk one "), assistantPartsMsg([{ type: "text", text: "chunk two" }, { type: "step-finish", reason: "stop", tokens: { total: 250, input: 240, output: 10, reasoning: 3, cache: { read: 200, write: 0 } } }])]),
     },
   });
   const events = await collect(handle);
@@ -673,18 +664,13 @@ test("zcode ④: step-finish(stop) → user echo + assistant text + metrics + do
   assert.equal(metrics.length, 1);
   assert.deepEqual(
     metrics[0].tokens,
-    { input: 60, output: 30, reasoning: 5, cacheRead: 4, cacheWrite: 2 },
-    "分量 1:1 映射（上游字段 cacheReadTokens/cacheCreationTokens——zcode.cjs:15259；totalTokens 合计不重复计；modelRequestCount 无轴）",
+    { input: 100, output: 40, reasoning: 3, cacheRead: 200, cacheWrite: 0 },
+    "各步求和；上游 input 含缓存命中，记录时减掉",
   );
-  assert.deepEqual(
-    metrics[0].firstRequest,
-    { input: 60 },
-    "首个请求用量取本轮第一个 step-finish 的 tokens（没有 cache 分量就不写）",
-  );
+  assert.deepEqual(metrics[0].firstRequest, { input: 60, cacheRead: 0 }, "首个请求 = 本轮第一个 step-finish");
   const done = events.at(-1);
   assert.equal(done.kind, "done");
   assert.equal(done.reason, "completed");
-  assert.equal(peer.framesOf("session/usage").length, 1, "usage 恰取一次");
   child.kill();
 });
 
@@ -692,10 +678,10 @@ test("zcode ④b: 中间 step-finish(非 stop|error) 不算完成；step-finish(
   // 轮内多 step：中间 step-finish（如 tool 轮）reason 不在闭集 → 继续等。
   const progressing = (n) => {
     if (n <= 1) return [];
-    if (n === 2) return [userMsg("do the task"), assistantPartsMsg([{ type: "text", text: "partial" }, { type: "step-finish", reason: "tool-use", tokens: {} }])];
+    if (n === 2) return [userMsg("do the task"), assistantPartsMsg([{ type: "text", text: "partial" }, { type: "step-finish", reason: "tool-use", tokens: STEP_TOKENS }])];
     return [
       userMsg("do the task"),
-      assistantPartsMsg([{ type: "text", text: "partial" }, { type: "step-finish", reason: "tool-use", tokens: {} }]),
+      assistantPartsMsg([{ type: "text", text: "partial" }, { type: "step-finish", reason: "tool-use", tokens: STEP_TOKENS }]),
       assistantMsg("final", "stop"),
     ];
   };
@@ -760,7 +746,7 @@ test("zcode ④c: completed 轮 tool(write) part → file_written + tool_result�
         userMsg("do the task"),
         // live 形状：tool part 与 text part 同轮混排（tool → text → step-finish，
         // 完成判据要求 step-finish 收尾）——证据先行与 part 排布位置无关。
-        assistantPartsMsg([writePart, { type: "text", text: "wrote the probe file" }, { type: "step-finish", reason: "stop", tokens: {} }]),
+        assistantPartsMsg([writePart, { type: "text", text: "wrote the probe file" }, { type: "step-finish", reason: "stop", tokens: STEP_TOKENS }]),
       ]),
     },
   });
@@ -813,18 +799,18 @@ test("zcode ④d: 工具调用之间的叙述与最终回答分段各发一条 a
           { type: "step-start" },
           { type: "text", text: "narration before the first tool" },
           bashOne,
-          { type: "step-finish", reason: "tool-calls", tokens: {} },
+          { type: "step-finish", reason: "tool-calls", tokens: STEP_TOKENS },
         ]),
         assistantPartsMsg([
           { type: "step-start" },
           { type: "text", text: "narration between the tools" },
           bashTwo,
-          { type: "step-finish", reason: "tool-calls", tokens: {} },
+          { type: "step-finish", reason: "tool-calls", tokens: STEP_TOKENS },
         ]),
         assistantPartsMsg([
           { type: "step-start" },
           { type: "text", text: "VERDICT: OK" },
-          { type: "step-finish", reason: "stop", tokens: {} },
+          { type: "step-finish", reason: "stop", tokens: STEP_TOKENS },
         ]),
       ]),
     },
@@ -865,7 +851,7 @@ test("zcode ④f: 同一条 assistant 消息的多个 text part（含被 reasoni
           { type: "text", text: "Q2: OK" },
           bash,
           { type: "text", text: "Q3: OK" },
-          { type: "step-finish", reason: "stop", tokens: {} },
+          { type: "step-finish", reason: "stop", tokens: STEP_TOKENS },
         ]),
       ]),
     },
@@ -952,7 +938,7 @@ test("zcode 3.18 拼写：messageId/parentMessageId 与 partId 下完成判据�
     peerOptions: {
       messages: (n) => (n <= 1 ? [] : to318([
         userMsg("do the task"),
-        assistantPartsMsg([writePart, { type: "text", text: "wrote the file" }, { type: "step-finish", reason: "stop", tokens: {} }]),
+        assistantPartsMsg([writePart, { type: "text", text: "wrote the file" }, { type: "step-finish", reason: "stop", tokens: STEP_TOKENS }]),
       ])),
     },
   });
@@ -1056,7 +1042,7 @@ test("zcode 两种拼写不一致：tool part 的 id 与 partId 不同 → 不�
     peerOptions: {
       messages: (n) => (n <= 1 ? [] : [
         userMsg("do the task"),
-        assistantPartsMsg([writePart, { type: "text", text: "wrote it" }, { type: "step-finish", reason: "stop", tokens: {} }]),
+        assistantPartsMsg([writePart, { type: "text", text: "wrote it" }, { type: "step-finish", reason: "stop", tokens: STEP_TOKENS }]),
       ]),
     },
   });
@@ -1093,7 +1079,7 @@ test("zcode ④d: bash part → commandEvent（exitCode 恒省略）；未知工
     peerOptions: {
       messages: (n) => (n <= 1 ? [] : [
         userMsg("do the task"),
-        assistantPartsMsg([bashDone, readDone, bashError, { type: "text", text: "done" }, { type: "step-finish", reason: "stop", tokens: {} }]),
+        assistantPartsMsg([bashDone, readDone, bashError, { type: "text", text: "done" }, { type: "step-finish", reason: "stop", tokens: STEP_TOKENS }]),
       ]),
     },
   });
@@ -1127,7 +1113,7 @@ test("zcode ④e: 非终态 status（pending|running）只投影主事件不追�
     peerOptions: {
       messages: (n) => (n <= 1 ? [] : [
         userMsg("do the task"),
-        assistantPartsMsg([pending, running, { type: "text", text: "ok" }, { type: "step-finish", reason: "stop", tokens: {} }]),
+        assistantPartsMsg([pending, running, { type: "text", text: "ok" }, { type: "step-finish", reason: "stop", tokens: STEP_TOKENS }]),
       ]),
     },
   });
@@ -1155,7 +1141,7 @@ test("zcode ④e: 非终态 status（pending|running）只投影主事件不追�
     peerOptions: {
       messages: (n) => (n <= 1 ? [] : [
         userMsg("do the task"),
-        assistantPartsMsg([noPath, { type: "text", text: "ok" }, { type: "step-finish", reason: "stop", tokens: {} }]),
+        assistantPartsMsg([noPath, { type: "text", text: "ok" }, { type: "step-finish", reason: "stop", tokens: STEP_TOKENS }]),
       ]),
     },
   });
@@ -1201,7 +1187,7 @@ test("zcode ④g: completed 轮只有 tool part 无 assistant 文本 → done(fa
     peerOptions: {
       messages: (n) => (n <= 1 ? [] : [
         userMsg("do the task"),
-        assistantPartsMsg([writePart, { type: "step-finish", reason: "stop", tokens: {} }]),
+        assistantPartsMsg([writePart, { type: "step-finish", reason: "stop", tokens: STEP_TOKENS }]),
       ]),
     },
   });
@@ -1226,7 +1212,7 @@ test("zcode ⑤: completed 轮无 assistant 文本 → done(failed)，绝不伪�
   // 只有 user 回显 + step-finish(stop)：回显剔除后为空 → N1 收口。
   const { handle, child } = await runScenario({
     peerOptions: {
-      messages: (n) => (n <= 1 ? [] : [userMsg("do the task"), assistantPartsMsg([{ type: "step-finish", reason: "stop", tokens: {} }])]),
+      messages: (n) => (n <= 1 ? [] : [userMsg("do the task"), assistantPartsMsg([{ type: "step-finish", reason: "stop", tokens: STEP_TOKENS }])]),
     },
   });
   const events = await collect(handle);
@@ -1237,11 +1223,10 @@ test("zcode ⑤: completed 轮无 assistant 文本 → done(failed)，绝不伪�
   child.kill();
 });
 
-test("zcode ⑤b: usage 全分量缺席 → 无 metrics 事件（绝不虚构零值通道）", async () => {
+test("zcode ⑤b: 逐步 tokens 缺席 → 无 metrics 事件（绝不虚构零值通道）", async () => {
   const { handle, child } = await runScenario({
     peerOptions: {
-      usage: { totalTokens: 0, modelRequestCount: 1 },
-      messages: (n) => (n <= 1 ? [] : [userMsg("do the task"), assistantMsg("answer")]),
+      messages: (n) => (n <= 1 ? [] : [userMsg("do the task"), assistantPartsMsg([{ type: "text", text: "answer" }, { type: "step-finish", reason: "stop", tokens: {} }])]),
     },
   });
   const events = await collect(handle);
@@ -1845,7 +1830,7 @@ test("zcode ⑥h: 既有 tool part 原位落了新证据（个数不变）也算
         if (n <= 2) return [];
         if (n < 10) return [userMsg("do the task"), assistantPartsMsg([running])];
         if (n < 19) return [userMsg("do the task"), assistantPartsMsg([completed])];
-        return [userMsg("do the task"), assistantPartsMsg([completed, { type: "text", text: "ok" }, { type: "step-finish", reason: "stop", tokens: {} }])];
+        return [userMsg("do the task"), assistantPartsMsg([completed, { type: "text", text: "ok" }, { type: "step-finish", reason: "stop", tokens: STEP_TOKENS }])];
       },
     },
   });
@@ -3509,7 +3494,7 @@ test("zcode ⑥i: zcode 以失败结束本轮（step-finish reason error）→ �
       messages: (n) => {
         if (n <= 2) return [];
         if (n < 12) return [userMsg("do the task"), stepStartMsg()];
-        return [userMsg("do the task"), assistantPartsMsg([{ type: "step-finish", reason: "error", tokens: {} }])];
+        return [userMsg("do the task"), assistantPartsMsg([{ type: "step-finish", reason: "error", tokens: STEP_TOKENS }])];
       },
     },
   });
@@ -4358,7 +4343,7 @@ test("⑨l B′: resume 历史缺消息身份 → 派发前拒绝（session/send
 
 test("⑫f B′: 头部插入下旧轮 tool part 不重发（变异即拒，零 command/tool_result）", async () => {
   const oldTool = toolPart({ callId: "call_old", tool: "Bash", status: "completed", input: { command: "node old.mjs" }, output: "old ok" });
-  const history = [userMsg("old question"), assistantPartsMsg([oldTool, { type: "text", text: "old answer" }, { type: "step-finish", reason: "stop", tokens: {} }])];
+  const history = [userMsg("old question"), assistantPartsMsg([oldTool, { type: "text", text: "old answer" }, { type: "step-finish", reason: "stop", tokens: STEP_TOKENS }])];
   const inserted = [
     { role: "user", info: { id: fixtureId("msg"), role: "user" }, parts: [{ type: "text", text: "head inserted", id: fixtureId("part") }] },
     ...history,
@@ -4607,7 +4592,7 @@ test("zcode ⑫a: 轮询期增量落盘——running bash 的 command 事件在�
   // B′ 根修：阶段数组一次性构造（跨拍同消息/同 part id——回调内每拍重建会被
   // 身份台账当成新 part 重复发射）。
   const phaseRunning = [userMsg("do the task"), assistantPartsMsg([running])];
-  const phaseFinal = [userMsg("do the task"), assistantPartsMsg([doneTool, { type: "text", text: "ok" }, { type: "step-finish", reason: "stop", tokens: {} }])];
+  const phaseFinal = [userMsg("do the task"), assistantPartsMsg([doneTool, { type: "text", text: "ok" }, { type: "step-finish", reason: "stop", tokens: STEP_TOKENS }])];
   let maxPoll = 0;
   const { handle, child } = await runScenario({
     peerOptions: {
@@ -4648,7 +4633,7 @@ test("zcode ⑫b: 同 part 原位终态（parts.length 不变）→ tool_result 
   // part id（身份台账跨拍识别为同一逻辑 part 的状态翻转，恰一次主事件+恰一次补发）。
   const phaseRunning = [userMsg("do the task"), assistantPartsMsg([running])];
   const phaseFlipped = [userMsg("do the task"), assistantPartsMsg([flipped])];
-  const phaseFinal = [userMsg("do the task"), assistantPartsMsg([flipped, { type: "text", text: "ok" }, { type: "step-finish", reason: "stop", tokens: {} }])];
+  const phaseFinal = [userMsg("do the task"), assistantPartsMsg([flipped, { type: "text", text: "ok" }, { type: "step-finish", reason: "stop", tokens: STEP_TOKENS }])];
   let sawSameLengthFlip = false;
   const { handle, child } = await runScenario({
     peerOptions: {
@@ -4681,7 +4666,7 @@ test("zcode ⑫c: live 形状（callId 缺席，toolCallId 回落工具名）—
     peerOptions: {
       messages: (n) => (n <= 1 ? [] : [
         userMsg("do the task"),
-        assistantPartsMsg([b1, b2, { type: "text", text: "ok" }, { type: "step-finish", reason: "stop", tokens: {} }]),
+        assistantPartsMsg([b1, b2, { type: "text", text: "ok" }, { type: "step-finish", reason: "stop", tokens: STEP_TOKENS }]),
       ]),
     },
   });
@@ -4722,7 +4707,7 @@ test("zcode ⑫e: running write（path 在场）只发 write_intent、零 file_w
   // （300s floor，真钟），20 拍轮询远触不到，无需填充 part 撑进度。
   const echo = userMsg("do the task");
   const phasePending = [echo, assistantPartsMsg([writePending])];
-  const phaseFinal = [echo, assistantPartsMsg([writeDone, { type: "text", text: "ok" }, { type: "step-finish", reason: "stop", tokens: {} }])];
+  const phaseFinal = [echo, assistantPartsMsg([writeDone, { type: "text", text: "ok" }, { type: "step-finish", reason: "stop", tokens: STEP_TOKENS }])];
   const FLIP_POLL = 21;
   let maxPoll = 0;
   const { handle, child } = await runScenario({
@@ -4774,7 +4759,7 @@ function td361Phases(partsByPhase) {
   const echo = userMsg("do the task");
   return partsByPhase.map((parts) => [echo, assistantPartsMsg(parts)]);
 }
-const FINISH = [{ type: "text", text: "ok" }, { type: "step-finish", reason: "stop", tokens: {} }];
+const FINISH = [{ type: "text", text: "ok" }, { type: "step-finish", reason: "stop", tokens: STEP_TOKENS }];
 async function runTd361(phases, { holdPolls = 3 } = {}) {
   // n=1 基线；之后每个阶段保持 holdPolls 拍（多拍重复帧 = 去重面），最后一个阶段保持到收口。
   const { handle, child } = await runScenario({
@@ -5021,28 +5006,6 @@ test("zcode ⑫f: 证据已落后进程死（通信失败）→ done(failed) 且
   child.kill();
 });
 
-test("zcode ⑫g: 终态后 session/usage 失败 → done(failed) 且已发证据保留（零 echo/assistant——不伪造完成）", async () => {
-  const bashDone = toolPart({ callId: "call_usage", tool: "Bash", status: "completed", input: { command: "node u.mjs" }, output: "u ok" });
-  const { handle, child } = await runScenario({
-    peerOptions: {
-      usageError: { code: -32000, message: "usage backend exploded" },
-      messages: (n) => (n <= 1 ? [] : [
-        userMsg("do the task"),
-        assistantPartsMsg([bashDone, { type: "text", text: "ok" }, { type: "step-finish", reason: "stop", tokens: {} }]),
-      ]),
-    },
-  });
-  const events = await collect(handle);
-  assert.deepEqual(
-    events.map((e) => e.kind),
-    ["command", "tool_result", "done"],
-    "证据保留 → done(failed, usage)；零 echo/assistant/metrics（usage 失败不伪造完成）",
-  );
-  assert.equal(events.at(-1).reason, "failed");
-  assert.match(events.at(-1).error, /session\/usage failed/);
-  child.kill();
-});
-
 test("zcode ⑫h: 输入晚来——Bash 首拍 input 空壳不投占位/不锁台账，command 补齐后补发 commandEvent（验证会审发现）", async () => {
   const shellEmpty = { type: "tool", callId: "call_late", tool: "Bash", state: { status: "running", input: {} } };
   const shellFilled = toolPart({ callId: "call_late", tool: "Bash", status: "completed", input: { command: "node late.mjs" }, output: "late ok" });
@@ -5051,7 +5014,7 @@ test("zcode ⑫h: 输入晚来——Bash 首拍 input 空壳不投占位/不锁�
       messages: (n) => {
         if (n <= 1) return [];
         if (n === 2) return [userMsg("do the task"), assistantPartsMsg([shellEmpty])];
-        return [userMsg("do the task"), assistantPartsMsg([shellFilled, { type: "text", text: "ok" }, { type: "step-finish", reason: "stop", tokens: {} }])];
+        return [userMsg("do the task"), assistantPartsMsg([shellFilled, { type: "text", text: "ok" }, { type: "step-finish", reason: "stop", tokens: STEP_TOKENS }])];
       },
     },
   });
@@ -5169,7 +5132,7 @@ test("zcode ⑬b: 后台命令（Bash run_in_background）同规则——running
   });
   const launch = () => [
     userMsg("do the task"),
-    assistantPartsMsg([shellPart, { type: "step-finish", reason: "tool-calls", tokens: {} }]),
+    assistantPartsMsg([shellPart, { type: "step-finish", reason: "tool-calls", tokens: STEP_TOKENS }]),
     assistantMsg("LAUNCHED", "stop"),
   ];
   const settled = () => [
@@ -5320,7 +5283,7 @@ test("zcode ⑬e: 新一轮再起新后台活——照同一规则循环；收�
   const turn2 = () => [
     ...bgTurn1(),
     bgNotificationMsg(),
-    assistantPartsMsg([secondPart, { type: "step-finish", reason: "tool-calls", tokens: {} }]),
+    assistantPartsMsg([secondPart, { type: "step-finish", reason: "tool-calls", tokens: STEP_TOKENS }]),
     assistantMsg("second agent launched", "stop"),
   ];
   const turn3 = () => [
@@ -5364,7 +5327,7 @@ test("zcode ⑬e: 新一轮再起新后台活——照同一规则循环；收�
   assert.equal(metrics.length, 1);
   assert.deepEqual(
     metrics[0].firstRequest,
-    { input: 60 },
+    { input: 60, cacheRead: 0 },
     "首请求用量仍取本运行第一个请求（原始 prompt 轮），不漂移到最后一轮",
   );
   child.kill();

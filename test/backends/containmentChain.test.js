@@ -1061,14 +1061,6 @@ function fakeZcodePeer(child, { messages = () => [] } = {}) {
       send({ id: frame.id, result: { messages: messages(polls) } });
       return;
     }
-    if (frame.method === "session/usage") {
-      if (!requireActive(frame)) return;
-      send({
-        id: frame.id,
-        result: { totalTokens: 101, inputTokens: 60, outputTokens: 30, reasoningTokens: 5, cacheReadTokens: 4, cacheCreationTokens: 2, modelRequestCount: 2 },
-      });
-      return;
-    }
     if (frame.method === "session/stop") {
       if (!requireActive(frame)) return;
       send({ id: frame.id, result: { stopped: true } });

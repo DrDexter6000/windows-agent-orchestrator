@@ -180,8 +180,6 @@ function windowLengthText(mins) {
   return `${mins} 分钟`;
 }
 
-const round1 = (n) => Math.round(n * 10) / 10;
-
 function pad2(n) {
   return String(n).padStart(2, "0");
 }
@@ -236,7 +234,7 @@ function quotaValue(reading, peers, notWired) {
   for (const limit of reading.limits) {
     const windows = limit.windows.length === 0
       ? "无窗口数据"
-      : limit.windows.map((w) => `${windowLengthText(w.windowMins)} 已用 ${round1(w.usedPercent)}%`
+      : limit.windows.map((w) => `${windowLengthText(w.windowMins)} 已用 ${w.usedPercent}%`
         + `（${windowResetText(w)}）`).join("，");
     parts.push(named ? `${limit.limitName ?? limit.limitId ?? "额度"}: ${windows}` : windows);
   }

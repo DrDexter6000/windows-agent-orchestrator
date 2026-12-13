@@ -36,9 +36,8 @@ phase6-session-reuse.json`（正负向）。**不支持在途纠偏**（`run_cor
 被 -32602 拒绝）。WAO 六值闭集 ∩ ACP 广告四档（off/low/high/max）= **low/high/max**——只放行
 交集，其余（minimal/medium/xhigh/off）固定文案拒绝，不发明映射。派发时在 session/new 后经
 `session/set_config_option` 下发，**响应未确认请求值即 fail-closed 拒绝派发**（不静默回退），
-会话内留 system 转录事实。终局
-token 用量来自 `session/prompt` 响应的 usage（可为 null——缺失即无 metrics 事实，
-`usage_update` 上下文占用绝不计入 input）。认证走独立 lane（新 agentId + delta 档起），
+会话内留 system 转录事实。本轮 token
+用量读自 dsh 的会话文件（读不到即无 metrics 事实）。认证走独立 lane（新 agentId + delta 档起），
 经 `npm run reliability -- --agent <lane>` 认证前 registry 诚实显示
 `certification:null`。
 
@@ -47,8 +46,7 @@ validate 加载 backend **代码类**的闭集能力声明做纯静态交叉校�
 进程或网络请求）。配置 × 声明不符时三条提示：
 
 - `tokenBudget` 配置 × 该 backend 类未声明 usage/token 上报（`reportsTokenUsage` 非 true，
-  未声明按 false 读）→ `⚠` "配了 tokenBudget 但不生效"（deepseek-acp 无可验证 token 计量
-  通道即此形状——WAO 预算闸门收不到 token 事实，成本兜底只剩 backend 自带控制；
+  未声明按 false 读）→ `⚠` "配了 tokenBudget 但不生效"（WAO 预算闸门收不到 token 事实，成本兜底只剩 backend 自带控制；
   `waitTimeout` 到期只通知不终止，不构成成本兜底）。
 - `sessionReuse` 配置 × backend 类未声明 `supportsSessionReuse`（未声明同样按 false 读，
   fail-closed）→ `⚠` 提示该派发会在 spawn 前被运行时硬门拒绝；换声明支持的
@@ -61,7 +59,7 @@ validate 加载 backend **代码类**的闭集能力声明做纯静态交叉校�
 三条都是提示层：tokenBudget 的运行时闸门、sessionReuse 的 spawn 前 fail-closed 门与 scorecard
 在运行结束时的评分（`src/runManager.js`、`src/run/run.js`）语义不变——validate 只把不符提前到静态阶段并让它可见，不替代运行时判定。
 
-reliability 认证的 `metricsNonZero` 检查按 backend 能力声明条件适用：判定源与上述 `⚠` 交叉校验同源（`backendCapabilitySnapshot`；纯内核 `scripts/reliability/metricsCheck.mjs` 消费）。backend 类声明不上报 usage（`reportsTokenUsage` 非 true——deepseek-acp 即此形状）的 lane，此检查记 **N/A + 原因**（不置绿、不算失败，满足必需类目的覆盖语义），该形状 lane 不因此落 `conditional`。声明上报 usage 的 backend 断言不变——`input` token 非空照常断言（它对这类 lane 是 parser 回归金丝雀：流格式变化致 metrics 投影断裂时第一时间红）。`CERTIFICATION_STATUSES` / required-categories 机制不变，无 "skipped" 状态值；能力缺口事实由能力声明 + validate `⚠` 独立承载。检查结果五态的判定纪律见下文「认证检查结果五态与能力轴分层」节。
+reliability 认证的 `metricsNonZero` 检查按 backend 能力声明条件适用：判定源与上述 `⚠` 交叉校验同源（`backendCapabilitySnapshot`；纯内核 `scripts/reliability/metricsCheck.mjs` 消费）。backend 类声明不上报 usage（`reportsTokenUsage` 非 true）的 lane，此检查记 **N/A + 原因**（不置绿、不算失败，满足必需类目的覆盖语义），该形状 lane 不因此落 `conditional`。声明上报 usage 的 backend 断言不变——`input` token 非空照常断言（它对这类 lane 是 parser 回归金丝雀：流格式变化致 metrics 投影断裂时第一时间红）。`CERTIFICATION_STATUSES` / required-categories 机制不变，无 "skipped" 状态值；能力缺口事实由能力声明 + validate `⚠` 独立承载。检查结果五态的判定纪律见下文「认证检查结果五态与能力轴分层」节。
 
 ## 接入新模型 / 新运行时（lane 内操作 vs Owner 决策）
 
@@ -469,7 +467,7 @@ advisory-only，`requireCertified=false` 与 CLI 门禁语义原样）。
 - `liveCheckStatus`（恒为 `"not_checked"`）——本次调用**没有做 live check**；
 - `credentialAvailability`——同"凭据可用性"语义，只证明必需凭据 env 名存在（或无需凭据）。
 
-这也意味着 `complete:true`、`certified`、`credentialAvailability:"available"/"not_required"` 与 WAO 控制面工具可用，都**不能**证明当前 provider 仍有 quota 或未触发 rate limit。它们是配置/历史/本地观察事实；实时容量只在实际 run 的终态错误中形成事实（有线车道可用 `wao lanes --quota` 显式读一次额度余量，见 `docs/usage/lanes.md`）。
+这也意味着 `complete:true`、`certified`、`credentialAvailability:"available"/"not_required"` 与 WAO 控制面工具可用，都**不能**证明当前 provider 仍有 quota 或未触发 rate limit。它们是配置/历史/本地观察事实；实时容量只在实际 run 的终态错误中形成事实（`wao lanes --quota` 可以显式读一次额度余量，见 `docs/usage/lanes.md`）。
 
 **语义铁律**：preflight/registry 查询"完成"只表示机械事实（registry 可读、必需凭据 env 名存在/不存在、配置条目存在）可读，**不是** authenticated/entitled/live-checked 的证明。本包不做 provider 网络请求、不读凭据值，所以结构上不可能投影出 `authenticated` / `entitled` / `checked`——MCP schema 的枚举直接派生自这些闭集常量（`src/application/registryInventory.js` 的 `CONFIGURATION_STATUSES` / `AUTHENTICATION_STATUSES` / `ENTITLEMENT_STATUSES` / `LIVE_CHECK_STATUSES`），不存在第二份手工维护列表。真实认证/授权状态只能来自实际运行/诊断（见 `run_diagnose` 的 `code`）。
 

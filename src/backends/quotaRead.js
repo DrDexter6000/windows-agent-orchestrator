@@ -18,16 +18,15 @@
 //     source=null；
 //   - read_failed：reasonCode 取 QUOTA_READ_FAILED_REASONS 之一（credential_rejected =
 //     车道 env 里写了凭据形状的键，与派发同一道检查，不起读取；credential_missing =
-//     声明的凭据 env 解析不到值；serve_not_running = 要读的本地 serve 没在跑，读取面
-//     不拉起它；http_error = HTTP 面失败：非 2xx、重定向或网络不通），limits/balances
-//     空，其余 null。
+//     声明的凭据 env 解析不到值；http_error = HTTP 面失败：非 2xx、重定向或网络
+//     不通），limits/balances 空，其余 null。
 // 结果里没有任何自由文本字段：失败原因只有闭集码，子进程原文与响应原文无处可放。
 
 export const QUOTA_STATUSES = Object.freeze(["ok", "no_source", "read_failed"]);
 
 export const QUOTA_READ_FAILED_REASONS = Object.freeze([
   "timeout", "spawn_failed", "protocol_error", "rpc_error", "unexpected_shape",
-  "credential_rejected", "credential_missing", "serve_not_running", "http_error",
+  "credential_rejected", "credential_missing", "http_error",
 ]);
 
 /** 一次额度读取的总预算（从起子进程到拿到响应）；超时即结束子进程。 */
@@ -43,6 +42,24 @@ export function quotaReadingFailed(reasonCode, observedAt, source = null) {
     ...EMPTY_FACTS,
     observedAt,
     source,
+  };
+}
+
+/**
+ * ok 读数。拼出来不是闭集形状、或什么数都没有，就归 unexpected_shape——各来源的投影因此
+ * 不用逐字段检查。
+ */
+export function quotaReadingOk(facts, observedAt, source) {
+  const reading = { status: "ok", reasonCode: null, ...EMPTY_FACTS, ...facts, observedAt, source };
+  const empty = reading.balances.length === 0 && reading.limits.every((limit) => limit.windows.length === 0);
+  return !empty && isQuotaReading(reading) ? reading : quotaReadingFailed("unexpected_shape", observedAt, source);
+}
+
+/** 一个窗口：已用百分比留一位小数；重置时刻收毫秒、存 Unix 秒，来源没给就是 null。 */
+export function quotaWindow(windowMins, usedPercent, resetMs = null, nextRegen = null) {
+  return {
+    windowMins, usedPercent: Math.round(usedPercent * 10) / 10,
+    resetsAt: resetMs === null ? null : Math.floor(resetMs / 1000), nextRegen,
   };
 }
 

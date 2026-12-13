@@ -62,7 +62,7 @@ read_when: 配置一条车道、kimi / deepseek / minimax / antigravity 车道�
 
 会审席位怎么判定见[会审](consult.md)。
 
-车道画像、认证简表与就绪探测一屏见 `npm run cli -- wao lanes`；开工时 `lead_preflight` 带一份紧凑表，证据与样本出处看 `wao lanes --evidence`，各车道的额度余量与重置时间看 `wao lanes --quota`（显式才读；不跑模型——例外：claude-code 花一次极小的 haiku 调用，kimi-web 要求 serve 在跑，zcode 读 `ZHIPU_API_KEY`，假定与 zcode 登录同一账号）。
+车道画像、认证简表与就绪探测一屏见 `npm run cli -- wao lanes`；开工时 `lead_preflight` 带一份紧凑表，证据与样本出处看 `wao lanes --evidence`，各车道的额度余量与重置时间看 `wao lanes --quota`（显式才读；会有什么动作见 `wao help`）。
 
 ### Owner 的个人设定
 
