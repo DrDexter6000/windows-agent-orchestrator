@@ -28,7 +28,7 @@ import * as workers from "../../src/owner-dashboard/v2/workers.js";
 import * as views from "../../src/owner-dashboard/v2/views.js";
 import * as i18n from "../../src/owner-dashboard/v2/i18n.js";
 import { DIAGNOSIS_CATEGORIES } from "../../src/diagnosis.js";
-import { GEN_MS, DAY, HOUR, MIN, COMMIT, NONE, ago, chain, closedLineageSnapshot, snapConsult, snapDelivery, snapLive, snapProject, snapRun, snapSeat, snapshotOf, taskSnapshot } from "./ownerDashboardV2PanoWorld.js";
+import { GEN_MS, DAY, HOUR, MIN, COMMIT, NONE, ago, cardsOpen, chain, closedLineageSnapshot, snapConsult, snapDelivery, snapLive, snapProject, snapRun, snapSeat, snapshotOf, taskSnapshot } from "./ownerDashboardV2PanoWorld.js";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const CSS = readFileSync(join(HERE, "..", "..", "src", "owner-dashboard", "v2", "styles.css"), "utf8");
@@ -101,8 +101,6 @@ const recorder = () => {
   const calls = [];
   return new Proxy({ calls }, { get: (target, name) => (name in target ? target[name] : (...args) => { calls.push([name, ...args]); }) });
 };
-/** The running cards are folded by default (batch 292); a drawing that reads what is inside them opens them all. */
-const cardsOpen = (folds = {}) => new Proxy(folds, { get: (own, key) => own[key] ?? (typeof key === "string" && key.startsWith("card:") ? true : undefined) });
 const UI = (over = {}) => ({ legacyOpen: { wait: false }, copy: null, startingOpen: false, run: null, pzOpen: {}, pick: null, brands: {}, ...over, folds: cardsOpen(over.folds) });
 
 let worldOnce = null;
@@ -899,6 +897,7 @@ test("C2 the whole card opens its run: the main button's hit area is stretched o
     assert.ok(mains.length <= 1);
     for (const main of mains) assert.equal(byTag(main, "button").length, 0, "no button inside the main button");
     for (const seat of byClass(card, "seat")) assert.ok(!mains.some((main) => main.contains(seat)), "a reviewer is not inside the main button");
+    for (const track of byClass(card, "stages")) assert.ok(mains.some((main) => main.contains(track)), "a click on the track opens the run too");
     for (const fold of byClass(card, "card-fold")) assert.ok(!mains.some((main) => main.contains(fold)));
   }
   // The waiting rows are one button each, with nothing nested inside them.

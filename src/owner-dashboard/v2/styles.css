@@ -1444,7 +1444,7 @@ button.row:hover { background: var(--accent-soft); }
 }
 
 /* Row 1: the square, the task name, the status word at the far right. */
-.r1 { display: flex; align-items: center; gap: 9px; min-width: 0; padding-right: 22px; }
+.r1 { display: flex; align-items: center; gap: 9px; min-width: 0; padding-right: 28px; }
 .stt { flex: none; color: var(--mute); font-size: 12.5px; line-height: 18px; }
 .stt.tone-accent { color: var(--accent); }
 .stt.tone-warn { color: var(--warn); }

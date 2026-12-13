@@ -31,7 +31,7 @@ import * as i18n from "../../src/owner-dashboard/v2/i18n.js";
 import * as views236 from "../../src/owner-dashboard/v2/views.js";
 import { renderSidebar } from "../../src/owner-dashboard/v2/sidebarview.js";
 // 第 244 批：关线之后的现场快照（全景测试共用同一份夹具）。
-import { closedLineageSnapshot } from "./ownerDashboardV2PanoWorld.js";
+import { cardsOpen, closedLineageSnapshot } from "./ownerDashboardV2PanoWorld.js";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const V2 = join(HERE, "..", "..", "src", "owner-dashboard", "v2");
@@ -733,9 +733,9 @@ test("V6 opening a run from any page goes through the fragment (openRun); a wait
   const recentBtn = find(root, (n) => typeof n.getAttribute("data-fk") === "string" && n.getAttribute("data-fk").startsWith("row:"))[0];
   const recentCall = openRun(recentBtn);
   assert.deepEqual([recentCall[0], recentCall[1]], ["openRun", recentBtn.getAttribute("data-fk").slice("row:".length)]);
-  // The details fold toggles without leaving the page.
+  // The card's arrow toggles without leaving the page.
   const foldBtn = find(root, (n) => typeof n.getAttribute("data-fk") === "string" && n.getAttribute("data-fk").startsWith("acc:"))[0];
-  assert.ok(foldBtn, "the details fold");
+  assert.ok(foldBtn, "the card's arrow");
   foldBtn.click();
   assert.deepEqual(actions.calls.pop()[0], "toggleCardFold");
   const secFold = find(root, (n) => n.getAttribute("data-fk") === "fold:sec:wait")[0];
@@ -807,6 +807,10 @@ test("V10 (292) the stage track's line is gold up to the stage reached, the runn
   assert.deepEqual(linksOf("done", "current", "future", "future", "future"), [true, false, false, false]);
   assert.deepEqual(linksOf("done", "done", "done", "current", "future"), [true, true, true, false]);
   assert.deepEqual(linksOf("done", "bad", "unknown", "unknown", "unknown"), [true, false, false, false]);
+  assert.deepEqual(linksOf("done", "ended", "unknown", "unknown", "unknown"), [true, false, false, false]);
+  // A stage nobody observed on the way does not break the line.
+  assert.deepEqual(linksOf("done", "done", "unknown", "current", "future"), [true, true, true, false]);
+  assert.deepEqual(linksOf("done", "done", "unknown", "unknown", "done"), [true, true, true, true]);
 });
 
 test("W5 the card's stage track names its five stages (the last is the Lead's turn); the state word stands on the title row, not on the track", async () => {
@@ -883,8 +887,6 @@ test("V7 the guard's own words: no Animated word, the reduced-motion rule exists
 // the Now page is Running / Waiting for the Lead / Just finished / Lanes; every run card is the same two rows
 // (AI name · time / title · status); every reviewer of a review is a button; no native scrollbar anywhere.
 
-/** The running cards are folded by default (batch 292); a drawing that reads what is inside them opens them all. */
-const cardsOpen = (folds = {}) => new Proxy(folds, { get: (own, key) => own[key] ?? (typeof key === "string" && key.startsWith("card:") ? true : undefined) });
 const ui236 = (over = {}) => ({ legacyOpen: { wait: false }, copy: null, startingOpen: false, run: null, pick: null, brands: {}, ...over, folds: cardsOpen(over.folds) });
 const drawNow = async (lang = "en", over = {}, vmOver = undefined) => {
   const root = region();
@@ -2103,7 +2105,7 @@ test("X15 (236b) clock times carry their date once they are not today (12-01 11:
     const prefix = lang === "zh" ? /^(已运行|已等|最久已等) / : /^(running|waiting|longest wait) /;
     for (const node of dials) assert.match(node.textContent, prefix, "a timer never looks like a clock time");
   }
-  // The details fold's start time reads the date too.
+  // The opened card's start time reads the date too.
   const { root } = await drawNow("zh");
   const started = byClass(root, "card").flatMap((card) => byTag(card, "dd")).map((dd) => dd.textContent).filter((t) => /^\d\d:\d\d$|^\d+-\d\d \d\d:\d\d$/.test(t));
   assert.ok(started.length > 0, "the cards' details name a start time");

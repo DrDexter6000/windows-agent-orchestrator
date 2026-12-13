@@ -193,3 +193,5 @@ export function closedLineageSnapshot() {
   return snapshotOf({ runs });
 }
 
+/** The running cards are folded by default (batch 292); a drawing that reads what is inside them opens them all. */
+export const cardsOpen = (folds = {}) => new Proxy(folds, { get: (own, key) => own[key] ?? (typeof key === "string" && key.startsWith("card:") ? true : undefined) });

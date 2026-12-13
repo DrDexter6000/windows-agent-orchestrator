@@ -429,9 +429,10 @@ const TRACK_MARK_WORD = { done: "sb.mark.done", current: "sb.mark.current", futu
  */
 export function stageTrack(track, lang, big = false) {
   const stateWord = trackLabel(track, lang).word;
+  const reached = track.cells.findLastIndex((cell) => ["done", "current", "bad", "ended"].includes(cell.mark));
   const cells = [];
   track.cells.forEach((cell, index) => {
-    if (index > 0) cells.push(h("span", { class: `link${["done", "current", "bad", "ended"].includes(cell.mark) ? " link-done" : ""}`, "aria-hidden": "true" }));
+    if (index > 0) cells.push(h("span", { class: `link${index <= reached ? " link-done" : ""}`, "aria-hidden": "true" }));
     const word = t(lang, `st.${cell.id}`);
     cells.push(h(
       "span",
@@ -580,10 +581,11 @@ const seatCardsOf = (entry) => (entry.kind === "group" ? entry.cards : entry.rev
 
 /**
  * A run card of the Now page, two rows: row 0 the gold band (the lane name, the timer), row 1 the square,
- * the task name and the status word; then the track and the reviewers (each a button) and the details fold.
+ * the task name and the status word; folded by default.
+ * The arrow opens the rest at once: the track, the reviewers (each a button), the project and the start time.
  * The card is ONE thing, a task: the newest round stands for it ("round N" when there are several) and the
  * reviewers of its delivery review sit under it. The main button's hit area is stretched over the whole card in
- * CSS (a pseudo-element, never a handler on a non-button), with the reviewers and the fold above it.
+ * CSS (a pseudo-element, never a handler on a non-button), with the reviewers and the arrow above it.
  */
 function runCardNode(entry, lang, ui, actions) {
   const brands = ui.brands ?? {};
@@ -592,7 +594,7 @@ function runCardNode(entry, lang, ui, actions) {
   // A bare entry (no facts): the card itself is the representative, so the hat still says what it is.
   const representative = facts === null ? card : facts.representative;
   const runId = card !== null ? card.runId : entry.cards[0].runId;
-  const foldKey = `card:${runId}`;
+  const foldKey = `card:${entry.key ?? runId}`; // the task's: a new round keeps the card open
   const open = ui.folds?.[foldKey] === true;
   const title = card !== null ? card.title : entry.title;
   const face = faceOf(entry);
@@ -619,6 +621,7 @@ function runCardNode(entry, lang, ui, actions) {
       "button",
       { type: "button", class: "card-main", "data-fk": `card:${runId}`, on: { click: () => actions.openRun(runId) } },
       top,
+      !open || entry.track === null || entry.track === undefined ? null : stageTrack(entry.track, lang), // in the button: its squares sit above the hit area
     ),
     h("button", {
       type: "button",
@@ -628,7 +631,6 @@ function runCardNode(entry, lang, ui, actions) {
       "data-fk": `acc:${foldKey}`,
       on: { click: () => actions.toggleCardFold(foldKey) },
     }, chevron(open)),
-    !open || entry.track === null || entry.track === undefined ? null : stageTrack(entry.track, lang),
     !open || seats.length === 0 ? null : seatsNode(seats.map((seat) => ({ runId: seat.runId, lane: seat.lane, q1: seat.q1, runState: seat.outcome, ended: seat.outcome !== null })), lang, actions, brands),
     !open ? null : runFootNode(card ?? entry.cards[0], lang), // the run the card opens
   );
@@ -658,6 +660,7 @@ function laneCellOf(entry, facts, lang, brands) {
 function startingCardNode(card, lang, ui, actions, facts = null) {
   const entry = {
     kind: "card",
+    key: card.taskKey,
     card,
     rounds: 1,
     review: null,
