@@ -11,8 +11,8 @@ English · [简体中文](README.zh-CN.md)
 
 WAO lets the agent you already use (Claude Code, Codex, Claude Desktop, OpenCode, any MCP
 host) hand work to Claude Code, Codex, GLM, Kimi and DeepSeek workers on your own Windows
-machine. Each worker runs in its vendor's own harness, on the subscriptions and quota you
-already pay for. Your agent stays in charge; WAO dispatches, keeps the records, and stops there.
+machine. Each worker runs in its vendor's own harness and uses the subscriptions and quota you
+already have. Your agent stays in charge; WAO dispatches, keeps the records, and stops there.
 
 > **Start here:** point your agent at this repo and say *"install WAO by following
 > [`AGENT_ONBOARDING.md`](AGENT_ONBOARDING.md)"*. One worker is enough to begin.
@@ -36,8 +36,8 @@ left off. A human still sets the direction and decides what ships.
 Every vendor tunes its harness for its own models: prompts, tools, caching, permissions. WAO
 drives those harnesses directly instead of imitating them: Claude Code, Codex CLI, ZCode for
 GLM, the Kimi desktop web channel, DeepSeek over ACP, MiniMax Code, the Google Antigravity
-CLI. Tokens come out of the worker's own subscription or API quota, not your Lead's context.
-7 backend adapters are supported, and 14 lanes ship preconfigured.
+CLI. Workers use their own subscriptions or API quota, and their own context instead of your
+Lead's. 7 backend adapters are supported, and 14 lanes come preconfigured.
 
 ### Cheap hands, sharp eyes, a council on call
 
@@ -50,21 +50,21 @@ mixing models helps: [OpenRouter
 Fusion](https://openrouter.ai/blog/announcements/fusion-beats-frontier),
 [Mixture-of-Agents](https://arxiv.org/abs/2406.04692).
 
-### It works with your host, not instead of it
+### Keep your host. Add what's missing.
 
-Your host is the app your Lead agent runs in. Most of the orchestrators I looked at wanted to be
-the new one: a big standalone program you move into. Moving in means giving up the app you
+Your host is the app your Lead agent runs in. Most of the orchestrators I looked at wanted to
+be the new one: a big standalone program you move into. Moving in means giving up the app you
 know, then waiting for the new one to catch up every time your old host ships a feature.
 
 WAO leaves alone what your host already does well and adds only what it lacks: workers from
 other vendors, a separate worktree for each delivery, a record you can check, and progress
-across projects. For you, that means:
+across projects. That gives you:
 
 - **Nothing to give up.** Chat, editing, remote control and computer use stay where they are.
-- **Nothing new to learn.** To hand off work, tell your Lead. To check progress, look at the
+- **No new app to learn.** To hand off work, tell your Lead. To check progress, look at the
   [dashboard](#a-dashboard-that-lives-in-your-host) docked beside the chat.
-- **Host upgrades are yours right away.** When the vendor ships something new, you don't wait
-  for WAO to rebuild it.
+- **Host upgrades keep coming.** When the vendor ships something new, you don't wait for WAO to
+  rebuild it.
 - **No lock-in.** Switch hosts, and your workers, run history and dashboard stay the same.
 
 WAO itself stays small: an MCP server with 17 MCP tools, plus a CLI.
@@ -117,14 +117,14 @@ deliverable on the right. Open it with `wao dashboard`.
 ## Built by using it
 
 The orchestrator I used to rely on kept its state machine in prompts, and one upgrade broke
-the whole thing. In mid-June 2026 I went looking for a replacement. Most of what I found was
-heavyweight and standalone, and wanted to replace the host I was already happy with. I wanted
-something that would work alongside it. Nothing fit, so I built my own, and the first public
+the whole thing. In mid-June 2026 I went looking for a replacement. I mostly found
+heavyweight standalone apps meant to replace the host I was happy with. I wanted something
+that would work alongside it. Nothing fit, so I built my own, and the first public
 commit landed on 2026-06-29.
 
 As of 2026-12-13:
 
-- about 280 batches of work, each one through the same steps: task brief, delivery, cross-family
+- about 280 batches of work, each following the same steps: task brief, delivery, cross-family
   review, full test run on Windows, Lead decision
 - 1,850+ commits, 430 test files
 - about 460 technical-debt items logged along the way; just over 40 are still open, 13 of them
