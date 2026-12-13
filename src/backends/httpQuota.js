@@ -16,6 +16,8 @@ const WEEK = 7 * 24 * HOUR;
 const oneLimit = (windows) => ({ limits: [{ limitId: null, limitName: null, windows }] });
 
 const minimaxSource = (host) => ({
+  // 品牌（额度看板的订阅归属）：两个站点同一个 MiniMax 品牌。
+  brand: "minimax",
   url: `https://${host}/v1/token_plan/remains`,
   accepted: (body) => body.base_resp.status_code === 0,
   project: ({ model_remains: rows }) => {
@@ -32,6 +34,8 @@ const minimaxSource = (host) => ({
 
 const SOURCES = Object.freeze({
   "deepseek-official": {
+    // 品牌：额度看板的订阅归属（闭集在 application/quotaBoard.js）。
+    brand: "deepseek",
     url: "https://api.deepseek.com/user/balance",
     project: (body) => ({
       ordinaryUsageAllowed: body.is_available,
@@ -43,6 +47,7 @@ const SOURCES = Object.freeze({
   // 周额度按固定间隔一点点恢复，没有整周重置时刻。响应里的 subscription / search
   // 实测不随用量变化，不取。
   synthetic: {
+    brand: "synthetic",
     url: "https://api.synthetic.new/v2/quotas",
     project: ({ planWeeklyLimit: week }) => oneLimit([quotaWindow(WEEK, 100 - strictNumber(week.percentRemaining), null, {
       percent: week.nextRegenPercent, at: Math.floor(Date.parse(week.nextRegenAt) / 1000),
@@ -50,6 +55,7 @@ const SOURCES = Object.freeze({
   },
   // 智谱没有公开文档的用量接口：key 直接放进 Authorization，没有 Bearer。
   "bigmodel.cn": {
+    brand: "glm",
     url: "https://open.bigmodel.cn/api/monitor/usage/quota/limit",
     authorization: (key) => key,
     accepted: (body) => body.success === true,
@@ -62,6 +68,7 @@ const SOURCES = Object.freeze({
   "minimax.io": minimaxSource("api.minimax.io"),
   // 本机的 kimi serve，地址由上下文给。
   "kimi-serve": {
+    brand: "kimi",
     accepted: (body) => body.code === 0,
     project: ({ data: { quota: { usages } } }) => oneLimit([[5 * HOUR, usages.limit5h], [WEEK, usages.limit7d]]
       .map(([mins, used]) => quotaWindow(mins, strictNumber(used.usedRatio) * 100, Date.parse(used.resetAt)))),
@@ -69,6 +76,14 @@ const SOURCES = Object.freeze({
 });
 
 const digest = (text) => createHash("sha256").update(text).digest("hex");
+
+/**
+ * HTTP 来源的品牌（额度看板的订阅归属，见各来源的 brand）：闭集外的来源没有品牌，
+ * 给 null——读数本身与品牌无关，这里只是看板的归属表。
+ */
+export function quotaBrandOfSource(source) {
+  return SOURCES[source ?? ""]?.brand ?? null;
+}
 
 /**
  * 读取上下文：未知来源为 null；凭据面与派发同一道检查；作用域键不含 key 与地址原文。

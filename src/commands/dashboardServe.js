@@ -36,6 +36,7 @@ import { resolve } from "node:path";
 
 import { parseOptions } from "./shared.js";
 import { createOwnerDashboardServer } from "../ownerDashboardServer.js";
+import { createQuotaBoard } from "../application/quotaBoard.js";
 import {
   normalizeRunDir,
   stateDirFor,
@@ -191,9 +192,15 @@ export async function dashboardServeCommand(args, config, injections = {}) {
   // 修正一 #8：实例日志写不进去也是启动失败——同一条收尾，不抛错、不挂住。
   if (!await logOrFail(`serve start generation ${generation} port ${port}`)) return;
 
-  // 3. 服务（构造即校验固定静态资源，缺了起不来）。
+  // 3. 服务（构造即校验固定静态资源，缺了起不来）。车道页的额度面由进程配置里的
+  //    注册表路径（已按安装根解析）建出来；没有配置就不建，/api/quota 应答全空、不读。
   try {
-    server = createServerFn({ runDir, port });
+    server = createServerFn({
+      runDir, port,
+      ...(typeof config?.registry === "string" && config.registry.length > 0
+        ? { quotaBoard: createQuotaBoard({ registryPath: config.registry }) }
+        : {}),
+    });
   } catch {
     say("server construction failed");
     await fail("assets_missing");

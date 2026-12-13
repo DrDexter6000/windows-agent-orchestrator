@@ -112,7 +112,7 @@ import {
 } from "../runEvent.js";
 import { readFileSync } from "node:fs";
 import { isProcessPlaceholderSessionId } from "./processBackend.js";
-import { QUOTA_SOURCE, httpQuotaContext, readHttpQuota } from "./httpQuota.js";
+import { QUOTA_SOURCE, httpQuotaContext, quotaBrandOfSource, readHttpQuota } from "./httpQuota.js";
 import { kimiServerTokenFile, isValidKimiHome, isValidServeWorkspaceDir } from "../envPolicy.js";
 import { createEnvResolver } from "../application/credentialReadiness.js";
 import { ensureServeRunning } from "./kimiServeStart.js";
@@ -450,6 +450,11 @@ export class KimiWebBackend {
   // 额度读取（契约见 factory 的 quotaReaderFor）：问本机的 serve，没在跑就按派发的办法拉起
   // （空闲自己退出）。拉不起来时由下面的请求如实失败。
   quotaSource = QUOTA_SOURCE;
+
+  // 额度看板的订阅品牌（来源固定是本机 serve，品牌跟 SOURCES 表走）。
+  brandOf() {
+    return quotaBrandOfSource("kimi-serve");
+  }
 
   async quotaContext(agent, opts = {}) {
     // 令牌与派发同一条路取：主目录的令牌文件，或 tokenEnv（含用户环境桥）；拉起 serve 也用它。

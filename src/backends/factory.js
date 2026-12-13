@@ -134,6 +134,32 @@ export function quotaReaderFor(agent, opts = {}) {
   };
 }
 
+/**
+ * 额度看板的品牌能力查询（quotaReaderFor 同类的可选能力）：按 agent.backend 构造
+ * 后端，它实现了 brandOf 就交出品牌字符串，否则 null——没有额度读取能力、读失败
+ * （没有 key 等）的车道同样给得出品牌。品牌闭集与订阅排序在 application/quotaBoard.js；
+ * 共享层不出现后端身份串，也不自己按运行时名分支（仓库不变量 3）。
+ *
+ * @param {object} agent - 规范化后的 agent（读 backend 与车道 model/env）
+ * @param {object} [opts] - 透传 backendFor
+ * @returns {string|null}
+ */
+export function quotaBrandFor(agent, opts = {}) {
+  let backend;
+  try {
+    backend = backendFor(agent, opts);
+  } catch {
+    return null; // 未知后端：品牌不猜
+  }
+  let brand = null;
+  try {
+    brand = typeof backend.brandOf === "function" ? backend.brandOf(agent) : null;
+  } catch {
+    brand = null;
+  }
+  return typeof brand === "string" && brand.length > 0 ? brand : null;
+}
+
 // ── 服务端中止实现的选择（wao stop / run_stop 的服务端路由，唯一选择处） ─────────
 //
 // 会话记录（session.created）带 serveUrl 的运行，停止时由这里按会话记录的 backend

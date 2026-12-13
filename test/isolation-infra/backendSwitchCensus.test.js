@@ -131,6 +131,13 @@ const REGISTERED_CENSUS = {
   // TD-190 R7（2026-10-09）：外国 harness 沙箱闭表条目的 harness 标签——轴向=
   // 沙箱身份标注（桶归属 fact），不选 backend、不分叉运行时行为。
   "projectIdentity.js": { codex: 1 },
+  // 额度看板的品牌闭集（QUOTA_BRANDS，订阅归属与排序轴）里 "codex" 是**品牌名**：
+  // 本文件只拿它排序与校验，不选 backend、不分叉运行时行为；其余品牌名不在
+  // KNOWN_BACKENDS 普查集内。
+  "application/quotaBoard.js": { codex: 1 },
+  // codex 后端的 brandOf 交出自己的订阅品牌（额度看板的能力面，经 factory 的
+  // quotaBrandFor 查询）——自述身份，非运行时分叉。
+  "backends/codex.js": { codex: 1 },
   "backends/deepSeekAcp.js": { "deepseek-acp": 1 },
   "backends/kimiWeb.js": { "kimi-web": 1 },
   "backends/zcode.js": { zcode: 1 },

@@ -70,7 +70,7 @@ import { inheritedEnvNames } from "../envPolicy.js";
 import { createSecretRedactor, isSecretEnvName } from "../secretRedaction.js";
 import { buildChildEnv, compileInvocation } from "./processBackend.js";
 import { dshSessionSize, readDshTurnUsage } from "./dshSessionUsage.js";
-import { QUOTA_SOURCE, httpQuotaContext, readHttpQuota } from "./httpQuota.js";
+import { QUOTA_SOURCE, httpQuotaContext, quotaBrandOfSource, readHttpQuota } from "./httpQuota.js";
 
 const BACKEND_NAME = "deepseek-acp";
 
@@ -398,6 +398,12 @@ export class DeepSeekAcpBackend {
 
   // 额度读取（可选能力，非认证轴；契约见 factory 的 quotaReaderFor）。
   quotaSource = QUOTA_SOURCE;
+
+  // 额度看板的订阅品牌：来源名就是车道 model.providerID（httpQuota 的 SOURCES 键），
+  // 品牌跟它走——认不出的来源没有品牌，读数照旧给得出。
+  brandOf(agent) {
+    return quotaBrandOfSource(agent?.model?.providerID);
+  }
 
   constructor({ spawnFn = spawn, containmentPatchPath, platform } = {}) {
     this._spawnFn = spawnFn;

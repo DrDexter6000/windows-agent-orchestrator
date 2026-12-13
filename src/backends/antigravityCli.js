@@ -729,6 +729,11 @@ export class AntigravityCliBackend extends ProcessBackend {
   // 所以全部 antigravity 车道共用一次读取。
   quotaSource = "antigravity-usage";
 
+  // 额度看板的订阅品牌（闭集在 application/quotaBoard.js；经 factory 的 quotaBrandFor 查询）。
+  brandOf() {
+    return "antigravity";
+  }
+
   async quotaContext(agent, opts = {}) {
     const base = await quotaProcessEnv(this, withoutBackendOwnedEnv(agent), opts);
     return base.ok ? { ...base, scopeKey: "antigravity" } : base;

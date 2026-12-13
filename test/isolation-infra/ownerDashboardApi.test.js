@@ -369,7 +369,7 @@ function fakeReadModel({ snapshotFactory = () => fixtureSnapshot(), onRefresh = 
 }
 
 /** 建服务：缺省注入假读模型（不注入时走缺省工厂，见 DEFAULT WIRING）。 */
-function makeServer({ readModel, refreshIntervalMs, nowFn, port } = {}) {
+function makeServer({ readModel, refreshIntervalMs, nowFn, port, quotaBoard } = {}) {
   const clock = typeof nowFn === "function" ? nowFn : () => NOW;
   return createOwnerDashboardServer({
     runDir: RUN_DIR, env: {},
@@ -377,6 +377,7 @@ function makeServer({ readModel, refreshIntervalMs, nowFn, port } = {}) {
     port: port === undefined ? PORT : port,
     ...(readModel !== undefined ? { createReadModelFn: () => readModel } : {}),
     ...(refreshIntervalMs !== undefined ? { refreshIntervalMs } : {}),
+    ...(quotaBoard !== undefined ? { quotaBoard } : {}),
   });
 }
 const auth = () => ({});
@@ -2112,4 +2113,70 @@ test("E2E (272, real socket): no credential → pages and data load; the Host / 
   } finally {
     await s.close();
   }
+});
+
+// =====================================================================
+// 车道页的额度面 /api/quota —— 路由这一层：请求检查、参数闭集、注入的看板立即
+// 应答、关停传导；选道/合并/投影/刷新门的数据面在 test/application/quotaBoard.test.js
+// =====================================================================
+
+/** 假看板：记录 read 的实参与 close，返回固定应答（不碰注册表、不起读取）。 */
+function fakeBoard(payload) {
+  const calls = { read: [], close: 0 };
+  return {
+    calls,
+    async read(query) { calls.read.push(query); return payload; },
+    close() { calls.close += 1; },
+  };
+}
+
+test("QUOTA: 没配注册表的服务器——三者都空、没有任何读取面；请求层检查与其它数据接口相同", async () => {
+  const { s } = await readyServer();
+  const r = await drive(s.handler, { url: "/api/quota", headers: auth() });
+  assert.equal(r.status, 200);
+  assertSafeHeaders(r);
+  assert.deepEqual(jsonOf(r), { refreshing: false, readAt: null, subscriptions: [], laneBrands: {} });
+  assert.equal(jsonOf(await drive(s.handler, { url: "/api/quota?refresh=1", headers: auth() })).refreshing, false);
+  // 与其它数据接口同一道门：坏 Host、跨站 Fetch Metadata、非 GET。
+  const badHost = await drive(s.handler, { url: "/api/quota", headers: { host: "attacker.example" } });
+  assert.deepEqual([badHost.status, jsonOf(badHost)], [401, { error: "unauthorized" }]);
+  const crossSite = await drive(s.handler, { url: "/api/quota", headers: { "sec-fetch-site": "cross-site" } });
+  assert.deepEqual([crossSite.status, jsonOf(crossSite)], [401, { error: "unauthorized" }]);
+  const post = await drive(s.handler, { method: "POST", url: "/api/quota", headers: auth() });
+  assert.deepEqual([post.status, post.headers.allow, jsonOf(post)], [405, "GET", { error: "method_not_allowed" }]);
+});
+
+test("QUOTA: 参数闭集——只认 refresh=1；注入的看板收到 {refresh} 并立即透传应答", async () => {
+  const payload = {
+    refreshing: true, readAt: null,
+    subscriptions: [{ brand: "claude", lanes: ["sonnet"], status: "ok", windows: [], balances: [] }],
+    laneBrands: { sonnet: "claude" },
+  };
+  const board = fakeBoard(payload);
+  const s = makeServer({ quotaBoard: board });
+  // 未知键、坏值、重复键 → 固定 400，且不进看板。
+  for (const url of ["/api/quota?x=1", "/api/quota?refresh=0", "/api/quota?refresh=2", "/api/quota?refresh=1&refresh=1"]) {
+    const r = await drive(s.handler, { url, headers: auth() });
+    assert.equal(r.status, 400, url);
+    assert.deepEqual(jsonOf(r), { error: "bad_request" });
+  }
+  assert.deepEqual(board.calls.read, [], "参数被拒的请求不进看板");
+  const withRefresh = await drive(s.handler, { url: "/api/quota?refresh=1", headers: auth() });
+  assert.deepEqual(board.calls.read, [{ refresh: true }]);
+  assert.deepEqual(jsonOf(withRefresh), payload, "看板的应答原样过（不整包加工）");
+  const plain = await drive(s.handler, { url: "/api/quota", headers: auth() });
+  assert.deepEqual(board.calls.read[1], { refresh: false });
+  assert.deepEqual(jsonOf(plain), payload);
+});
+
+test("QUOTA: 看板抛错 → 固定 500，原文不出接口；close 传导到看板（它自己抛错也不挡关停）", async () => {
+  let closed = 0;
+  const broken = { async read() { throw new Error("SECRET_BOARD_ERROR"); }, close() { closed += 1; throw new Error("CLOSE_BOARD_ERROR"); } };
+  const s = makeServer({ quotaBoard: broken });
+  const r = await drive(s.handler, { url: "/api/quota", headers: auth() });
+  assert.deepEqual([r.status, jsonOf(r)], [500, { error: "internal" }]);
+  assert.ok(!r.body.includes("SECRET_BOARD_ERROR"), "错误原文不出接口");
+  // close：看板的 close 被调；close() 本身照常落定。
+  await s.close();
+  assert.equal(closed, 1, "close 传导到看板");
 });

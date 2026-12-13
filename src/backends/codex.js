@@ -103,6 +103,11 @@ export class CodexBackend extends ProcessBackend {
   // 协议、环境与投影都在 ./codexQuota.js；读数形状在 ./quotaRead.js。
   quotaSource = QUOTA_SOURCE;
 
+  // 额度看板的订阅品牌（闭集在 application/quotaBoard.js；经 factory 的 quotaBrandFor 查询）。
+  brandOf() {
+    return "codex";
+  }
+
   /**
    * M11-9 capability: Codex can express model (--model) and reasoning
    * (-c model_reasoning_effort). It cannot express contextWindow (no CLI flag).

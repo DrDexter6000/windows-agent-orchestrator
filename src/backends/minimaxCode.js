@@ -230,6 +230,11 @@ export class MinimaxCodeBackend extends ProcessBackend {
   // 额度读取（契约见 factory 的 quotaReaderFor）：国内区与国际区是两个站点，缺省是国内区。
   quotaSource = QUOTA_SOURCE;
 
+  // 额度看板的订阅品牌：两个站点同一个品牌，品牌不随区域变。
+  brandOf() {
+    return "minimax";
+  }
+
   async quotaContext(agent, opts = {}) {
     const region = lookupEnv(agent.env, MINIMAX_REGION_ENV)
       ?? (await (opts.resolver ?? createEnvResolver()).resolve(MINIMAX_REGION_ENV)).value ?? "cn";

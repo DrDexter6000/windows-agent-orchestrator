@@ -206,6 +206,26 @@ test("serve (272): a leftover link.key is deleted before listen, and the server 
   assert.equal(created[0].runDir, setup.runDir);
 });
 
+test("serve: 进程配置带注册表路径时，服务的配置里带上建好的车道额度面（quotaBoard.read/close）", async (t) => {
+  const setup = world({});
+  t.after(setup.cleanup);
+  setup.injections.pollMs = 25;
+  const created = [];
+  const original = setup.injections.createServerFn;
+  setup.injections.createServerFn = (input) => { created.push(input); return original(input); };
+  const hold = holdLoop();
+  await dashboardServeCommand(
+    [...setup.args, "--deadline", String(Date.now() + 600)],
+    { registry: "D:/wao-dashboard-fixture/agents.json" },
+    setup.injections,
+  );
+  clearInterval(hold);
+  const board = created[0].quotaBoard;
+  assert.ok(board && typeof board.read === "function" && typeof board.close === "function",
+    "额度面是 { read, close } 形状的服务（注册表路径在它自己肚子里，不进服务配置）");
+  assert.deepEqual(Object.keys(created[0]).filter((k) => k !== "quotaBoard").sort(), ["port", "runDir"]);
+});
+
 test("serve (272): an undeletable link.key (a directory) does not stop the start", async (t) => {
   const setup = world({});
   t.after(setup.cleanup);

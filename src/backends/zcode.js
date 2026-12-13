@@ -162,7 +162,7 @@ import {
 } from "../runEvent.js";
 import { createSecretRedactor, isSecretEnvName } from "../secretRedaction.js";
 import { buildChildEnv, compileInvocation, isProcessPlaceholderSessionId } from "./processBackend.js";
-import { QUOTA_SOURCE, httpQuotaContext, readHttpQuota } from "./httpQuota.js";
+import { QUOTA_SOURCE, httpQuotaContext, quotaBrandOfSource, readHttpQuota } from "./httpQuota.js";
 import { performance } from "node:perf_hooks";
 import { createStallTracker } from "./stallBudget.js";
 import {
@@ -1162,6 +1162,11 @@ export class ZcodeBackend {
   // 额度读取（契约见 factory 的 quotaReaderFor）：只有智谱的模型有来源。key 取 ZHIPU_API_KEY，
   // 假定与 zcode 登录是同一账号——zcode 自己的登录在它的私有配置里，不读。
   quotaSource = QUOTA_SOURCE;
+
+  // 额度看板的订阅品牌：跟额度来源同一个门——只有智谱的模型有品牌，其余 null。
+  brandOf(agent) {
+    return agent?.model?.id?.startsWith("bigmodel-api/") ? quotaBrandOfSource("bigmodel.cn") : null;
+  }
 
   async quotaContext(agent, opts = {}) {
     return agent.model?.id?.startsWith("bigmodel-api/")

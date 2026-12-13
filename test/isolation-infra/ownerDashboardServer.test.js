@@ -361,7 +361,17 @@ test("CONFIG (272): unknown config keys are rejected before any side effect — 
     createReadModelFn: () => ({ refresh: async () => {}, snapshot: () => ({ generatedAt: "", projects: [], runs: [], consults: [] }) }),
     createWorkerStreamsFn: () => ({ full: () => false, open: async () => ({ ok: true }), closeAll: () => {} }),
     refreshIntervalMs: 5000,
+    quotaBoard: { read: async () => ({ refreshing: false, readAt: null, subscriptions: [], laneBrands: {} }), close: () => {} },
   }), "all supported keys accepted");
+  // The quota board must be a real { read } service: anything else fails closed
+  // before any side effect (the serve command builds the real one from config.registry).
+  for (const bad of ["x", null, 42, {}, { read: "nope" }, { close: () => {} }]) {
+    assert.throws(
+      () => createOwnerDashboardServer({ runDir: "/x", quotaBoard: bad }),
+      /invalid quotaBoard/i,
+      `invalid quotaBoard rejected: ${JSON.stringify(bad) ?? String(bad)}`,
+    );
+  }
 });
 
 // =====================================================================
@@ -383,6 +393,7 @@ test("ownerDashboardServer.js imports exactly the pinned set (node builtins + ap
     "./application/ownerWorkerActivity.js", // 141c: the Owner activity projection (/api/worker/activity + /api/worker/event)
     "./application/ownerWorkerDetail.js", // 141a: the single-worker detail DTO
     "./application/ownerWorkerStream.js", // 144: the Activity event stream (/api/worker/stream)
+    "./application/quotaBoard.js", // the Lanes page: /api/quota's all-empty answer when no registry is configured
     "./application/verificationGateView.js", // 255: read-only gate fact for the "verification queued" row state
     "./delivery.js", // isValidRunId (145a: the retired composition service used to re-export it)
     "./projectBuckets.js", // 140c: the project slug shape
