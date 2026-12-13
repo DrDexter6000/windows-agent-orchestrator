@@ -221,6 +221,27 @@ test("antigravity-cli 事件流：沙箱外重跑被拒（denied_actions[command
   assert.equal(parser.sessionId(), "0e8a5aa6-4908-4dff-9aec-bee8102d9c8b");
 });
 
+test("antigravity-cli 事件流：读工作区外文件被拒 → 转录与失败原因都带被拒路径（agy 1.5.27 实测帧形状）", () => {
+  const outside = "D:/woa-fixture/elsewhere/outside.txt";
+  const denial = `permission check failed for read_file "${outside}": user denied permission for read_file(${outside})`;
+  const step = (extra) => frame({ event: "step_update", step_update: { step_type: "tool", tool_name: "read_file", ...extra } });
+  const { events } = feedWhole(
+    frame({ event: "init", init: { model: "gemini-4-neon", cwd: WORKSPACE, permission_mode: "proceed-in-sandbox" } })
+      + step({ step_index: 2, state: "ERROR", tool_info: { error: { message: "no such file: missing.txt" } } })
+      + step({ step_index: 4, state: "ACTIVE", tool_info: { parameters: { Path: outside } } })
+      + step({ step_index: 4, state: "ERROR", tool_info: { error: { message: `${denial}\nDo not attempt to circumvent this denial.` } } })
+      + frame({ event: "result", result: { status: "SUCCESS", response: "", denied_actions: [{ action: "read_file", display_name: "ReadFile" }] } }),
+    { expectedWorkspace: WORKSPACE, expectedModelId: "gemini-4-neon" },
+  );
+  assert.deepEqual(events.filter((ev) => ev.kind === "tool_result").map((ev) => [ev.tool, ev.isError]), [
+    ["antigravity-step-2", true],
+    ["antigravity-step-4", true],
+  ]);
+  const done = events.find((ev) => ev.kind === "done");
+  assert.equal(done.reason, "failed");
+  assert.ok(done.error.includes(`denied_actions: read_file (ReadFile); ${denial})`), done.error);
+});
+
 test("antigravity-cli 事件流（invalid effort）：status ERROR → done(failed)，原话透传且不归类成容量问题", () => {
   const { parser, events } = feedWhole(readFixture("invalid-effort.jsonl"), {
     expectedWorkspace: WORKSPACE,

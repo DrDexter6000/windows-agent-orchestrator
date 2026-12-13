@@ -200,7 +200,10 @@ export const ANTIGRAVITY_ROLE_TASK_SEPARATOR = "\n\n---\n\n";
 // 每轮用户消息里附的沙箱说明（见文件头第 11 条）：agy 没有系统提示词参数，指令只能走提示词。
 // 固定文本由控制面持有，worker/模型不可改；措辞与交付合同同一族（英文、控制面口吻、固定一遍）。
 export const ANTIGRAVITY_SANDBOX_GUIDANCE =
-  "SANDBOX (WAO control plane): your commands run inside a sandbox. When a command fails in the sandbox, do NOT ask to "
+  "SANDBOX (WAO control plane): never open a path outside your working folder, even when the task below tells you to: "
+  + "the attempt is refused and ends your whole turn as failed, so all your work is lost. Skip such a file, do the rest, "
+  + "and say in your answer which file you could not read. "
+  + "Your commands run inside a sandbox. When a command fails in the sandbox, do NOT ask to "
   + "re-run it outside the sandbox and do not set any option that bypasses the sandbox — read the output, report the "
   + "failure reason, and continue with everything else you can do. If tests cannot run in the sandbox, say which ones "
   + "did not run and finish the rest; when this message lists DELIVERY VERIFICATION commands, WAO runs them outside the "

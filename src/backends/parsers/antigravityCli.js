@@ -318,6 +318,7 @@ export class AntigravityCliParser extends LineStreamParser {
     this._lastAssistantText = null;
     // 失败原话（result.error / 工具错误），只在共享退出兜底路径读。
     this._failure = null;
+    this._denialText = null;
     this._done = false;
     this._initChecked = false;
     // result 已经到过（后端在事件流包装里用它区分「零退出但没有 result」；本解析器自己
@@ -429,7 +430,7 @@ export class AntigravityCliParser extends LineStreamParser {
     if (state === "ERROR") {
       this._pendingWrites.delete(identity.toolCallId);
       // 失败：用既有形状的 tool_result 收口同 id 的写意图（绝不发 file_written）。
-      events.push(toolResultEvent(identity.toolCallId, toolErrorText(step.tool_info, WRITE_FAILED_TEXT), true));
+      events.push(this._toolFailure(step, identity, identity.toolCallId, WRITE_FAILED_TEXT));
       return events;
     }
     return this._sampleActivity();
@@ -454,6 +455,13 @@ export class AntigravityCliParser extends LineStreamParser {
     return events;
   }
 
+  /** 出错的工具步 → isError 的 tool_result；被拒的首行另记着，收口时写进失败原因。 */
+  _toolFailure(step, identity, unstableId, fallback) {
+    const text = toolErrorText(step.tool_info, fallback);
+    if (text.startsWith("permission check failed")) this._denialText = text.split("\n")[0];
+    return toolResultEvent(identity.stable ? identity.toolCallId : unstableId, text, true);
+  }
+
   /** run_command 工具步：DONE 一条 command（带 wire 文本里的退出码）；ERROR 失败收口。 */
   _handleCommandStep(step, state, identity) {
     if (state === "ACTIVE") return this._sampleActivity();
@@ -470,11 +478,7 @@ export class AntigravityCliParser extends LineStreamParser {
       )];
     }
     if (state === "ERROR") {
-      return [toolResultEvent(
-        identity.stable ? identity.toolCallId : COMMAND_TOOL,
-        toolErrorText(step.tool_info, COMMAND_FAILED_TEXT),
-        true,
-      )];
+      return [this._toolFailure(step, identity, COMMAND_TOOL, COMMAND_FAILED_TEXT)];
     }
     return this._sampleActivity();
   }
@@ -503,7 +507,9 @@ export class AntigravityCliParser extends LineStreamParser {
       const identity = stepIdentity(step);
       if (WRITE_TOOLS.has(step.tool_name)) return this._handleWriteStep(step, state, identity);
       if (step.tool_name === COMMAND_TOOL) return this._handleCommandStep(step, state, identity);
-      // 其它工具（read_file / list_dir / …）：只作体征，不产证据事件（不猜语义）。
+      // 其它工具（read_file / list_dir / …）：只作体征，不产证据事件（不猜语义）；出错才记，
+      // 原话里带着被拒的目标（denied_actions 只有动作名）。
+      if (state === "ERROR") return [this._toolFailure(step, identity, step.tool_name, `${step.tool_name} failed`)];
       return state === "ACTIVE" ? this._sampleActivity() : [];
     }
     // user_input / system_message / checkpoint / 未知 step_type：安全跳过（只作体征）。
@@ -542,7 +548,7 @@ export class AntigravityCliParser extends LineStreamParser {
     if (status === "SUCCESS") {
       if (denied.length > 0) {
         const reason = "antigravity-cli: headless mode auto-denied the action and ended the turn "
-          + `(denied_actions: ${deniedActionLabels(denied)}) — this is a harness interception, not work the `
+          + `(denied_actions: ${deniedActionLabels(denied)}${this._denialText === null ? "" : `; ${this._denialText}`}) — this is a harness interception, not work the `
           + "worker finished; a write step's DONE does not mean the write landed（写入步骤的 DONE 不代表写成）";
         this._failure = { runtime: "antigravity-cli", message: reason };
         events.push(...this._failWith(reason));
