@@ -688,7 +688,6 @@ export function isTd372RelaxableConfirmation({
   if (typeof intentPath !== "string" || typeof fileWrittenPath !== "string") return false;
   if (intentPath !== fileWrittenPath) return false;
   if (_hasParentTraversalSegment(fileWrittenPath)) return false;
-  if (fileWrittenPath.includes("[REDACTED")) return false;
   if (_hasUnsupportedPrefix(fileWrittenPath)) return false;
   if (process.platform === "win32" && hasNonCanonicalWindowsSegment(fileWrittenPath)) return false;
   return true;

@@ -590,8 +590,9 @@ export class DeepSeekAcpBackend {
     };
 
     // 发言分段缓冲（docs/02-architecture.md §2.2）：agent_message_chunk 是传输层的
-    // 流式分片，连续分片累积成一段逻辑发言，整段过 redactor 后发一个 assistant
-    // message 事件——密钥被切在两片之间也能整段命中替换（按片脱敏漏掉的形状）。
+    // 流式分片，连续分片累积成一段逻辑发言，整段发一个 assistant message 事件——
+    // 落盘前的脱敏（Run 调 handle.redact）因此能整段命中切在两片之间的密钥。事件本身
+    // 不在这里脱敏：隔离判定要用原始路径与 toolCallId。
     // 分段边界 = 工具调用（tool_call / tool_call_update）或回合结束（flushSegment
     // 在 metrics / done 之前调用）；agent_thought_chunk 与 usage_update 不切断发言
     // （思考与计量不是发言边界）。纯空白段丢弃（trim 后非空才发——与 kimi/zcode
@@ -607,7 +608,7 @@ export class DeepSeekAcpBackend {
       }
       const text = segmentText;
       segmentText = "";
-      queue.push(redactor.redact(messageEvent("assistant", [{ type: "text", text }])));
+      queue.push(messageEvent("assistant", [{ type: "text", text }]));
     };
 
     const request = (method, params, timeoutMs = HANDSHAKE_TIMEOUT_MS) => new Promise((resolve, reject) => {
@@ -710,7 +711,7 @@ export class DeepSeekAcpBackend {
       // anomalies 留痕。不注册任何 pending 关联表。
       if (toolCallId === null) {
         recordAnomaly("tool_call without toolCallId; write correlation unreliable — no write_intent/file_written, tool_use evidence only (tool=" + bounded(tool) + ")");
-        queue.push(redactor.redact(toolUseEvent(tool, input)));
+        queue.push(toolUseEvent(tool, input));
         return;
       }
       // 重复 toolCallId → 拒绝覆盖待确认路径（toolCalls/pendingCommands/pendingWrites
@@ -718,7 +719,7 @@ export class DeepSeekAcpBackend {
       // file_written）；留痕；证据仍投影 tool_use（wire 事实）。
       if (toolCalls.has(toolCallId)) {
         recordAnomaly("duplicate tool_call toolCallId refused overwrite; first correlation kept (toolCallId=" + toolCallId + ", tool=" + bounded(tool) + ")");
-        queue.push(redactor.redact(toolUseEvent(tool, input)));
+        queue.push(toolUseEvent(tool, input));
         return;
       }
       toolCalls.set(toolCallId, { tool });
@@ -729,7 +730,7 @@ export class DeepSeekAcpBackend {
         // 决定 0072：调用到达即落一条 tool_use——命令还在跑时 Lead 就看得到它跑的是
         // 什么（此前要等终态更新才落 command，长命令期间转录里没有它）。command
         // 证据仍在终态落，命令条数不变。
-        queue.push(redactor.redact(toolUseEvent(tool, input)));
+        queue.push(toolUseEvent(tool, input));
         return;
       }
       const events = [toolUseEvent(tool, input)];
@@ -742,7 +743,7 @@ export class DeepSeekAcpBackend {
           events.unshift(writeIntentEvent(filePath, toolCallId, WRITE_INTENT_CORRELATION_STATUS.TRACKED));
         }
       }
-      queue.push(...events.map((event) => redactor.redact(event)));
+      queue.push(...events);
     };
 
     const handleToolCallUpdate = (update) => {
@@ -797,7 +798,7 @@ export class DeepSeekAcpBackend {
         recordAnomaly("harness command sandbox could not be set up in the workspace (directory permissions; grantWrite denied)");
         events.push(messageEvent("system", [{ type: "text", text: SANDBOX_GRANT_DENIED_NOTE }]));
       }
-      queue.push(...events.map((event) => redactor.redact(event)));
+      queue.push(...events);
     };
 
     // session/request_permission 应答（ADR-0031 §3.5 + 审计阻塞项 3）：
@@ -831,7 +832,7 @@ export class DeepSeekAcpBackend {
       const text = ("deepseek-acp permission answered: " + JSON.stringify(summary)).slice(0, 500);
       // system 消息进 transcript 供审计，但不是 usable effect（runEventIsUsableEffect
       // 只认 assistant 文本），不污染证据链。
-      queue.push(redactor.redact(messageEvent("system", [{ type: "text", text }])));
+      queue.push(messageEvent("system", [{ type: "text", text }]));
     };
 
     const handleServerRequest = (frame) => {
@@ -942,10 +943,10 @@ export class DeepSeekAcpBackend {
       // run_activity 里看得到这次运行有没有 harness 沙箱；full-access 下不再有
       // "permission answered"记录可循）。
       if (typeof agentEnv[DSH_PERMISSION_MODE_ENV] === "string") {
-        queue.push(redactor.redact(messageEvent("system", [{
+        queue.push(messageEvent("system", [{
           type: "text",
           text: `deepseek-acp harness permission mode: ${agentEnv[DSH_PERMISSION_MODE_ENV]} (declared by the lane: env ${DSH_PERMISSION_MODE_ENV})`,
-        }])));
+        }]));
       }
       // §3.6 会话建立（两分支，绝不互为回退）：
       //   - resume 轮：session/resume {sessionId, cwd, mcpServers: []}（wire 形状取自
@@ -981,10 +982,10 @@ export class DeepSeekAcpBackend {
         resumedConfigOptions = Array.isArray(resumed?.configOptions) ? resumed.configOptions : null;
         // 会话内转录事实（system message 不是 usable effect，不污染证据链）：
         // 证明本轮走的是 resume 而非新会话。
-        queue.push(redactor.redact(messageEvent("system", [{
+        queue.push(messageEvent("system", [{
           type: "text",
           text: "deepseek-acp provider session resumed via session/resume (prior provider session recovered from the transcript SSOT through the resume routing; a resume turn never starts a fresh session)",
-        }])));
+        }]));
       } else {
         const created = await request("session/new", {
           cwd: agent.cwd,
@@ -1034,12 +1035,12 @@ export class DeepSeekAcpBackend {
             + ") — refusing to dispatch instead of silently proceeding with a different model",
           );
         }
-        queue.push(redactor.redact(messageEvent("system", [{
+        queue.push(messageEvent("system", [{
           type: "text",
           text: "deepseek-acp model verified on the resumed session: currentValue="
             + confirmedModel.currentValue
             + " from session/resume configOptions (read-only check; matches the configured model)",
-        }])));
+        }]));
       } else if (modelWire !== null) {
         const advertised = advertisedSelectValues(findConfigOption(newSessionConfigOptions, "model"));
         if (!advertised.has(modelWire)) {
@@ -1060,12 +1061,12 @@ export class DeepSeekAcpBackend {
             + ") — refusing to dispatch instead of silently proceeding with a different model",
           );
         }
-        queue.push(redactor.redact(messageEvent("system", [{
+        queue.push(messageEvent("system", [{
           type: "text",
           text: "deepseek-acp model set: requested=" + modelWire
             + ", confirmed=" + confirmedModel.currentValue
             + " via session/set_config_option (session config option id model; the value is the JSON-stringified provider/model pair)",
-        }])));
+        }]));
       }
       // reasoning.effort 下发（Phase 5 实证通道）：生效策略带非空 effort（registry
       // 配置或 per-dispatch --reasoning 覆盖；validateAgentPolicy 已把它收窄到
@@ -1089,12 +1090,12 @@ export class DeepSeekAcpBackend {
             + ") — refusing to dispatch instead of silently proceeding with a different effort",
           );
         }
-        queue.push(redactor.redact(messageEvent("system", [{
+        queue.push(messageEvent("system", [{
           type: "text",
           text: "deepseek-acp reasoning effort verified on the resumed session: currentValue="
             + confirmed.currentValue
             + " from session/resume configOptions (read-only check; matches the configured effort)",
-        }])));
+        }]));
       } else if (typeof effort === "string" && effort.length > 0) {
         const setResult = await request("session/set_config_option", {
           sessionId: acpSessionId,
@@ -1127,12 +1128,12 @@ export class DeepSeekAcpBackend {
         }
         // 会话内转录事实（既有事件类型：system message，同权限应答审计先例——
         // system 消息不是 usable effect，不污染证据链）。
-        queue.push(redactor.redact(messageEvent("system", [{
+        queue.push(messageEvent("system", [{
           type: "text",
           text: "deepseek-acp reasoning effort set: requested=" + effort
             + ", confirmed=" + confirmed.currentValue
             + " via session/set_config_option (session config option id reasoning_effort)",
-        }])));
+        }]));
       }
       // prompt 响应只在整轮结束到达：不等待响应即返回 handle（timeoutMs=0——
       // 生命周期由 WAO waitTimeout/abort 治理，不在传输层伪造死线）。
@@ -1148,13 +1149,13 @@ export class DeepSeekAcpBackend {
         // 终局用量唯一来源：PromptResponse.usage（usage_update 绝不计入）。
         const usage = result?.usage;
         if (usage && typeof usage === "object") {
-          queue.push(redactor.redact(metricsEvent({
+          queue.push(metricsEvent({
             input: numberFrom(usage.inputTokens, usage.input_tokens, usage.input),
             output: numberFrom(usage.outputTokens, usage.output_tokens, usage.output),
             reasoning: numberFrom(usage.reasoningTokens, usage.reasoning_tokens),
             cacheRead: numberFrom(usage.cacheReadTokens, usage.cache_read_input_tokens, usage.cacheRead),
             cacheWrite: numberFrom(usage.cacheWriteTokens, usage.cache_creation_input_tokens, usage.cacheWrite),
-          })));
+          }));
         }
         queueTerminal(doneFromStopReason(result?.stopReason));
       }).catch((error) => {

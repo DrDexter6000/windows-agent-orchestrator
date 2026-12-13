@@ -1388,28 +1388,6 @@ test("TD-372-R5: an ENOENT from the worktree root's realpath is never relaxed", 
     await rm(fixture.root, { recursive: true, force: true });
   }
 });
-test("TD-372-R6: a redaction marker in the reported path is never relaxed", async () => {
-  const fixture = await makeFixture({ runId: "run_td372_r6" });
-  const reportedPath = join("src", "[REDACTED]-td372.js");
-  fixture.setEvents(async function* events() {
-    yield { kind: "write_intent", path: reportedPath, toolCallId: "td372_r6", correlationStatus: "tracked" };
-    yield { kind: "file_written", path: reportedPath, toolCallId: "td372_r6" };
-    yield { kind: "done", reason: "completed" };
-  });
-  try {
-    const output = await finishFixture(fixture);
-    assert.equal(fixture.getPackageCount(), 0);
-    assertViolationFact(output.events, {
-      eventKind: "file_written",
-      reason: "file_written_physical_unresolved",
-      errorCode: "ENOENT",
-      path: "src/[REDACTED]-td372.js",
-    });
-  } finally {
-    await rm(fixture.root, { recursive: true, force: true });
-  }
-});
-
 test("TD-372-R7: prefixes and a non-target ENOENT fail the pure predicate", () => {
   const base = {
     verdict: "physical_unresolved",

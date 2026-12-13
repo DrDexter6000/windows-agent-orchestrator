@@ -525,10 +525,9 @@ export class Run {
         // TD-372 (review fix): the qualification is bound to the intent's EXACT
         // raw path and is one-shot. It only covers one provable ordinary file
         // write: ENOENT from the target itself (not a failed worktree-root
-        // realpath), identical raw paths, no `\\?\`/`\\.\`/UNC prefix, a
-        // canonical Win32 segment shape (no trailing dot/space, ADS colon, or
-        // reserved device name such as NUL), and no redaction marker (DeepSeek
-        // redacts the event before enqueueing it). Everything else keeps the
+        // realpath), identical raw paths, no `\\?\`/`\\.\`/UNC prefix,
+        // and a canonical Win32 segment shape (no trailing dot/space, ADS colon, or
+        // reserved device name such as NUL). Everything else keeps the
         // pre-batch fail-closed behavior: no toolCallId (a write first seen at
         // completion carries none, TD-361), no matching inside intent, a
         // non-ENOENT error, physical_outside, or a failed root realpath.

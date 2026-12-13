@@ -2272,63 +2272,7 @@ test("C 第 244 批对照：谱系没关、有一轮已被收下 → 旧轮次�
   ], "被后代取代的旧轮次：解除方式仍是 superseded，不是 lineage_closed");
 });
 
-test("C 第 244 批续修：关线之后才开始的一轮不了结——awaiting_decision 照常等主控；关线前就有的轮次照旧按 lineage_closed 了结", () => {
-  // 关线 13 小时前。快照把根上的关线时间原样贴给这一谱系的每一轮（读模型不区分开线先后）。
-  const closedAt = ago(13 * HOUR);
-  const out = derive(snapshot([
-    // 关线前就开的一轮：交付在关线前 3 小时就收口（等过关线前的那 3 小时）。
-    run({
-      runId: "run_old", lineageRootRunId: "run_root", lineageClosedAt: closedAt,
-      startedAt: ago(17 * HOUR), terminalAt: ago(16.5 * HOUR),
-      delivery: delivered({ settledAt: ago(16 * HOUR) }),
-    }),
-    // 关线 10 小时后才开的一轮：它不是关线要结束的那件事，事项不能被当成已了结。
-    run({
-      runId: "run_after", lineageRootRunId: "run_root", lineageClosedAt: closedAt,
-      startedAt: ago(3 * HOUR), terminalAt: ago(2.9 * HOUR),
-      delivery: delivered({ settledAt: ago(2.5 * HOUR) }),
-    }),
-  ]));
-  assert.deepEqual(out.decide.map((item) => [item.id, item.state]), [["awaiting_decision:run_after", "open"]], "关线之后才开的一轮照常在待处理栏");
-  assert.deepEqual(out.resolved.map((item) => [item.id, item.resolution, item.resolvedAt]), [
-    ["awaiting_decision:run_old", "lineage_closed", closedAt],
-  ], "关线前就有的轮次照旧了结");
-});
-
-test("C 第 244 批续修：验证类 / failed / consult_split 走同一道防护；开始时间读不到时用事项开始的时间，都读不到就不了结", () => {
-  const closedAt = ago(13 * HOUR);
-  // 关线 10 小时之后才开始的一轮：快照仍带着根上的关线时间。
-  const afterClose = { lineageRootRunId: "run_root", lineageClosedAt: closedAt, startedAt: ago(3 * HOUR), terminalAt: ago(2 * HOUR) };
-  // 验证失败：关线之后才开始 → 事项照常等主控（不能了结在它开始之前）。
-  const vf = derive(snapshot([run({ runId: "run_vf", ...afterClose, delivery: delivered({ settledAt: ago(HOUR), verification: FAILED_VERIFICATION }) })]));
-  assert.deepEqual(outcome(vf).decide, [["verification_failed:run_vf", "open"]]);
-  assert.deepEqual(vf.resolved, []);
-  // failed：同一道防护。
-  const failed = derive(snapshot([failedRun({ runId: "run_bad", ...afterClose })]));
-  assert.deepEqual(outcome(failed).anomalies, [["failed:run_bad", "open"]]);
-  assert.deepEqual(failed.resolved, []);
-  // consult_split：被审运行在关线之后才开始 → 照常等主控。
-  const split = derive(snapshot(
-    [run({ runId: "run_rev", ...afterClose, delivery: fresh() })],
-    [consult({ seats: [seat("run_s1", "PASS"), seat("run_s2", "FIX_FIRST")] })],
-  ));
-  assert.deepEqual(outcome(split).decide, [["consult_split:alpha:consult_1", "open"]]);
-  assert.deepEqual(split.resolved, []);
-  // 这一轮开始的时间读不到：退回事项自己的开始时间（awaiting_decision 是 settledAt），晚于关线 → 不了结。
-  const fallback = derive(snapshot([run({
-    runId: "run_fb", lineageRootRunId: "run_root", lineageClosedAt: closedAt, startedAt: null,
-    delivery: delivered({ settledAt: ago(2.5 * HOUR) }),
-  })]));
-  assert.deepEqual(outcome(fallback).decide, [["awaiting_decision:run_fb", "open"]], "开始时间读不到时用事项开始的时间：晚于关线 → 不了结");
-  assert.deepEqual(fallback.resolved, []);
-  // 两个时间都读不到：说不清先后，按未了结显示（而不是悄悄了结）。
-  const unknown = derive(snapshot([run({
-    runId: "run_unk", lineageRootRunId: "run_root", lineageClosedAt: closedAt, startedAt: null,
-    delivery: delivered({ settledAt: null }),
-  })]));
-  assert.deepEqual(outcome(unknown).decide, [["awaiting_decision:run_unk", "unknown"]], "说不清先后就不了结");
-  assert.deepEqual(unknown.resolved, []);
-  // 关线时间本身读不出：同样不了结——不拿一个读不出的时刻去结束事项。
+test("C 第 244 批：关线时间读不出就不了结——不拿一个读不出的时刻去结束事项", () => {
   const badClose = derive(snapshot([run({
     runId: "run_bc", lineageRootRunId: "run_root", lineageClosedAt: "not-a-time",
     delivery: delivered({ settledAt: ago(2.5 * HOUR) }),

@@ -65,7 +65,7 @@ import {
   liveDeliveryFacts,
   projectDelivery,
 } from "./ownerReadModel.js";
-import { consultSeatsArrived, lineageClosedForRound, ownerLaneKey, ownerRunTitles, ownerTaskKey } from "./ownerAttention.js";
+import { consultSeatsArrived, isLineageClosed, ownerLaneKey, ownerRunTitles, ownerTaskKey } from "./ownerAttention.js";
 import { DELIVERY_VERIFICATION_FAILURE_CODES, DELIVERY_VERIFICATION_STATUSES } from "./runDelivery.js";
 import { headOfRedactedText } from "./runActivityProjection.js";
 
@@ -244,14 +244,12 @@ function parentDecisionOf(parent) {
  * 已裁决或已被取代 → false；裁决状态读不到、"是否被取代"没能判定、收口判不出（undeterminable）
  * → null（不替它们下结论）；还没收口 → false。
  *
- * 第 262 批：运行所在谱系已关线、且关线时间管到这一轮（第 244 批续修的口径：关线之后才开的
- * 轮次不算）→ false，不再等裁决。这条结论排在交付的各道"判不出"之前：收口判不出、是否被取代
- * 判不出，都不影响"这条线已经结束"。判定与 ownerAttention 的 lineageCloseOf 是同一份
- * （lineageClosedForRound），退路时间用它给事项用的同一个 settledAt；读不到就不下结论。
+ * 第 262 批：运行所在谱系已关线 → false，不再等裁决。这条结论排在交付的各道"判不出"之前：收口判不出、是否被取代
+ * 判不出，都不影响"这条线已经结束"。判定与 ownerAttention 的事项是同一份（isLineageClosed）。
  */
 export function awaitingDecision(run) {
   const delivery = run.delivery;
-  if (lineageClosedForRound(run, delivery.settledAt)) return false;
+  if (isLineageClosed(run)) return false;
   const settlement = delivery.settlement;
   if (settlement?.status === "undeterminable") return null;
   if (settlement?.status !== "settled" || settlement?.reason !== "delivery_settled") return false;

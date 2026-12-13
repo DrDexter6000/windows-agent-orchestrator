@@ -355,40 +355,19 @@ function supersessionOf(run, runsById) {
 }
 
 /**
- * 关线时间是否管到这一轮：谱系已关，且这一轮不晚于关线时间就开始了。
- *
- * 第 244 批：主控关掉了这条谱系（根转录里有 run.lineage_closed，快照把那条事件的时间给到
- * 谱系里每个运行的 lineageClosedAt）。关线就是说"这条线结束了，不再需要裁决"。
- *
- * 第 244 批续修：快照把根上的关线时间原样贴给谱系里每一轮，不区分这一轮是关线前开的还是
- * 关线之后才开的（lineageClose.js 写明的那个"续修检查完、还没占位"的极短窗口）。关线之后
- * 才开的轮次不是关线要结束的那件事：以它的开始时间（startedAt）为准，读不到就用事项自己的
- * 开始时间（since）；开始时间晚于关线时间、或两个时间都读不到，都不算关线管到这一轮。
- *
- * 第 262 批起导出：交付轴（ownerWorkerDetail 的 awaitingDecision）与这里的主控事项共用同一份
- * 判定——"等不等主控裁决"两处必须同时了结，不另写一套时间比较。
- *
- * @param {object|null|undefined} run — 快照里的一行（startedAt / lineageClosedAt）
- * @param {string|null} [since] — 事项自己的开始时间（轮次开始时间读不到时的退路）
- * @returns {boolean}
+ * 主控是否已关掉这一轮所在的谱系（快照把根转录里 run.lineage_closed 的时间给到谱系里每一轮）。
+ * 关线就是"这条线结束了，不再需要裁决"；交付轴（ownerWorkerDetail 的 awaitingDecision）共用这一份。
  */
-export function lineageClosedForRound(run, since = null) {
-  const at = text(run?.lineageClosedAt);
-  if (at === null) return false;
-  const closedMs = msOf(at);
-  if (closedMs === null) return false;
-  const startedMs = msOf(run?.startedAt) ?? msOf(since);
-  return startedMs !== null && startedMs <= closedMs;
+export function isLineageClosed(run) {
+  return msOf(text(run?.lineageClosedAt)) !== null;
 }
 
 /**
- * 第 244 批：主控关掉了这条谱系——failed 与要等裁决的交付类事项一并了结，resolvedAt 取关线
- * 事件的时间，证据引用谱系根。时间口径与"关线之后才开的轮次不了结"的防护见
- * lineageClosedForRound（两处共用的那一份）。
+ * 谱系已关 → failed 与要等裁决的交付类事项一并了结，resolvedAt 取关线事件的时间，证据引用谱系根。
  * 排在所有已有的解除方式之后：关线之前已经裁决 / 被取代 / 复验通过的照旧按各自的方式记。
  */
-function lineageCloseOf(run, since = null) {
-  if (!lineageClosedForRound(run, since)) return null;
+function lineageCloseOf(run) {
+  if (!isLineageClosed(run)) return null;
   const at = text(run.lineageClosedAt);
   return {
     resolution: "lineage_closed",
@@ -410,7 +389,7 @@ export function deliveryStillWithLead(run) {
   if (delivery.branchPresent === false) return false; // 分支被收回：没有可等的交付
   if (isDecided(delivery.acceptance)) return false; // 已裁决（含被拒收）
   if (text(run?.supersededByRunId) !== null || run?.superseded === true) return false; // 后面的一轮取代了它
-  if (lineageClosedForRound(run, delivery.settledAt)) return false; // 谱系已关：这条线结束了
+  if (isLineageClosed(run)) return false; // 谱系已关：这条线结束了
   if (delivery.branches?.landed === true) return false; // 已落地：主控已经收下，只差补记
   return text(delivery.commit) !== null;
 }
@@ -705,16 +684,13 @@ export function deriveOwnerAttention(snapshot, { now } = {}) {
 
       const reverifyPassed = effective === "passed" && verification.reverify?.status === "complete";
       // 第 244 批：谱系已关 → 要等裁决的交付类事项一并了结；已有的解除方式优先，它排最后。
-      // 续修：关线时间只管关线之前就存在的轮次（见 lineageCloseOf）；各事项用自己的开始时间作退路——
-      // 验证类 / 等裁决用 settledAt，收口不清 / 验证长期没结果用终态时刻。
       const decidedOrSuperseded = decided
         ? decisionOf(run.runId, acceptance)
         : supersessionOf(run, runsById);
-      const lineageClosedAtSettled = lineageCloseOf(run, settledAt);
-      const lineageClosedAtTerminal = lineageCloseOf(run, text(run.terminalAt));
+      const lineageClosed = lineageCloseOf(run);
       const verificationResolution = reverifyPassed
         ? { resolution: "reverify_passed", resolvedAt: settledAt, evidence: evidenceOf(run.runId, settledAt, delivery.settledSeq) }
-        : decidedOrSuperseded ?? lineageClosedAtSettled;
+        : decidedOrSuperseded ?? lineageClosed;
       // 解除不了、也确认不了"仍未解除"：裁决状态读不到，或"是否已被取代"没能判定。
       const unresolvedUnknown = acceptanceStatus === null || run.supersessionUndeterminable === true;
       const base = { runIds: [run.runId], projectSlugs: projectSlugsOf(slugOf(run)), commit: text(delivery.commit) };
@@ -744,11 +720,11 @@ export function deriveOwnerAttention(snapshot, { now } = {}) {
           state: unresolvedUnknown ? "unknown" : "open",
           since: text(run.terminalAt),
           evidence: [evidenceOf(run.runId, run.terminalAt, run.terminalSeq)],
-        }, reverifyPassed ? verificationResolution : decidedOrSuperseded ?? lineageClosedAtTerminal));
+        }, reverifyPassed ? verificationResolution : decidedOrSuperseded ?? lineageClosed));
       }
 
       if (settlement?.status === "settled" && settlement?.reason === "delivery_settled" && (acceptanceStatus === "pending" || decided)) {
-        const resolution = decidedOrSuperseded ?? lineageClosedAtSettled;
+        const resolution = decidedOrSuperseded ?? lineageClosed;
         // "等了多久"算到解除那一刻：仍待裁决算到现在，已解除的算到 resolvedAt。
         const settledMs = msOf(settledAt);
         const untilMs = resolution === null ? now : msOf(resolution.resolvedAt);
@@ -786,7 +762,7 @@ export function deriveOwnerAttention(snapshot, { now } = {}) {
           state: unresolvedUnknown ? "unknown" : "open",
           since: text(run.terminalAt),
           evidence: [evidenceOf(run.runId, run.terminalAt, run.terminalSeq)],
-        }, supersessionOf(run, runsById) ?? lineageClosedAtTerminal));
+        }, supersessionOf(run, runsById) ?? lineageClosed));
       }
     }
 
@@ -806,8 +782,8 @@ export function deriveOwnerAttention(snapshot, { now } = {}) {
       const acceptance = delivery?.acceptance ?? null;
       // 第 238 批：主控关掉了这条谱系（根转录里的 run.lineage_closed）→ failed 事项了结，
       // resolvedAt 取那条事件的时间。已有解除方式（后续成功、裁决、被审交付已了结）先说话，
-      // 它排最后。续修：关线之后才开始的一轮不了结（见 lineageCloseOf）。
-      const lineageClosed = lineageCloseOf(run, text(run.terminalAt));
+      // 它排最后。
+      const lineageClosed = lineageCloseOf(run);
       const resolution = success !== null
         ? success
         : redispatch !== null ? redispatch
@@ -879,10 +855,9 @@ export function deriveOwnerAttention(snapshot, { now } = {}) {
     if (!split || reviewed === undefined || reviewed.delivery?.branchPresent !== true) continue;
     const acceptance = reviewed.delivery.acceptance;
     // 第 244 批：被审运行的谱系已关 → 会审分裂一并了结；已有的解除方式优先。
-    // 续修：被审的这一轮是关线之后才开始的就不了结（开始时间读不到时用会审自己的创建时刻）。
     const resolution = isDecided(acceptance)
       ? decisionOf(reviewed.runId, acceptance)
-      : supersessionOf(reviewed, runsById) ?? lineageCloseOf(reviewed, text(consult.createdAt));
+      : supersessionOf(reviewed, runsById) ?? lineageCloseOf(reviewed);
     decide.push(makeItem({
       id: `consult_split:${text(consult.projectSlug) ?? ""}:${text(consult.consultId) ?? ""}`,
       kind: "consult_split",

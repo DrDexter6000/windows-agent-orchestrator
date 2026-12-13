@@ -4145,7 +4145,7 @@ test("第 262 批：/api/workers 行带交付轴的 awaitingDecision——关线
   const closedAt = ago(HOUR);
   const waiting = (over = {}) => snapDelivery({ commit: COMMIT("c"), settledAt: ago(2 * HOUR), settledSeq: 9, ...over });
   const bodies = await chain(snapshotOf({ runs: [
-    // 关线前就开的一轮、交付待裁决：关线即结束。
+    // 交付待裁决：关线即结束。
     snapRun("run_lineage_closed", { title: "Closed lineage", startedAt: ago(4 * HOUR), terminalAt: ago(3 * HOUR), lineageClosedAt: closedAt, delivery: waiting() }),
     // 同一个项目里没关线的那一轮：照旧等裁决。
     snapRun("run_lineage_open", { title: "Open lineage", startedAt: ago(4 * HOUR), terminalAt: ago(3 * HOUR), delivery: waiting() }),
@@ -4156,15 +4156,12 @@ test("第 262 批：/api/workers 行带交付轴的 awaitingDecision——关线
     }),
     // 关线 + 是否被取代判不出：同样 false。
     snapRun("run_lineage_unsure", { title: "Closed, relation unknown", startedAt: ago(4 * HOUR), terminalAt: ago(3 * HOUR), lineageClosedAt: closedAt, supersessionUndeterminable: true, delivery: waiting() }),
-    // 关线之后才开的轮次：不是这次关线要结束的事，照旧等裁决。
-    snapRun("run_lineage_after", { title: "Opened after the close", startedAt: ago(30 * MIN), terminalAt: ago(10 * MIN), lineageClosedAt: closedAt, delivery: waiting({ settledAt: ago(5 * MIN) }) }),
   ] }));
   const rows = new Map(bodies.workers.workers.map((row) => [row.runId, row]));
-  assert.equal(rows.get("run_lineage_closed").delivery.awaitingDecision, false, "关线管到这一轮：false");
+  assert.equal(rows.get("run_lineage_closed").delivery.awaitingDecision, false, "谱系已关：false");
   assert.equal(rows.get("run_lineage_open").delivery.awaitingDecision, true, "未关线：true");
   assert.equal(rows.get("run_lineage_undet").delivery.awaitingDecision, false, "关线排在收口判不出之前");
   assert.equal(rows.get("run_lineage_unsure").delivery.awaitingDecision, false, "关线排在是否被取代判不出之前");
-  assert.equal(rows.get("run_lineage_after").delivery.awaitingDecision, true, "关线之后才开的轮次照旧等");
 });
 
 test("第 262 批：关线后 landed / 分支看不见的行在列表里只是'完成'，全景不画（关线即结束）", async () => {
