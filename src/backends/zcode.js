@@ -1145,6 +1145,8 @@ export class ZcodeBackend {
   // token 计量：本轮 step-finish 逐步求和（metricsEventFromSteps）。
   reportsTokenUsage = true;
   usageScope = "run";
+  // 没写 usageScope 的旧转录记的是 session/usage 的会话累计。
+  legacyUsageScope = "session";
   inputIncludesCacheRead = false;
 
   // 命令退出码：live 闭集（text|step-finish）无退出码；bundle 核证的 tool part
@@ -2536,8 +2538,8 @@ export class ZcodeBackend {
         .join(""));
     }
     const speeches = segments.filter((segment) => segment.trim().length > 0);
-    // TD-199（双席会审修正）：终态先跑台账补漏扫描再判失败——空文本路径下，已发生的工具事实必须保留（原实现空文本会压掉全部证据，已记录的
-    // 真实工具活动随失败丢失）；轮询期已增量发过的事件由台账天然去重。
+    // TD-199（双席会审修正）：终态先跑台账补漏扫描再判失败——空文本路径下，已发生的
+    // 工具事实必须保留；轮询期已增量发过的事件由台账天然去重。
     for (const event of projectTurnToolEvents(newMsgs, toolLedger)) {
       yield event;
     }

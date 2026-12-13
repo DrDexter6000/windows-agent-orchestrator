@@ -580,6 +580,7 @@ export class DeepSeekAcpBackend {
     let acpSessionId = null;
     let nextRequestId = 1;
     let terminalQueued = false;
+    let turnEnded = false;
     let stderrTail = "";
     let cleanupStarted = false;
 
@@ -884,7 +885,8 @@ export class DeepSeekAcpBackend {
       if (frame && typeof frame === "object" && typeof frame.method === "string") {
         if (frame.method !== "session/update") return; // 其余通知：不涉及本轮事实
         // 未绑定 sessionId（不匹配本轮 session）→ 丢弃，绝不投影为本 run 事实。
-        if (acpSessionId === null || frame.params?.sessionId !== acpSessionId) return;
+        // 回合结束后到达的更新同样丢弃：最后一条发言必须是回答。
+        if (turnEnded || acpSessionId === null || frame.params?.sessionId !== acpSessionId) return;
         handleSessionUpdate(frame.params?.update);
         return;
       }
@@ -1148,6 +1150,7 @@ export class DeepSeekAcpBackend {
         // 回合正常结束：尾段发言（最后一条非空 assistant message 即回答）先于终局
         // usage 与 done 发出。
         flushSegment();
+        turnEnded = true;
         const usage = await readDshTurnUsage({ home: dshHome, sessionId: acpSessionId, offset: usageOffset });
         if (terminalQueued) return;
         if (usage !== null) queue.push({ ...metricsEvent(usage.tokens), firstRequest: usage.firstRequest });

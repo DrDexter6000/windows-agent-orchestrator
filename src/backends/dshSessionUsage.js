@@ -15,13 +15,14 @@ const SESSION_FILE = "session.v4.jsonl.zstd";
 const FLUSH_WAIT_MS = 100;
 const FLUSH_POLLS = 20;
 
-/** 会话文件路径；没有时为 null。home = 子进程实际用的 DSH_HOME。 */
-function findDshSessionFile(home, sessionId) {
+/** 会话文件 { path, size }；没有或读不了为 null。home = 子进程实际用的 DSH_HOME。 */
+function dshSessionFile(home, sessionId) {
   try {
     const root = join(home, "sessions");
     for (const dir of readdirSync(root)) {
       const path = join(root, dir, sessionId, SESSION_FILE);
-      if (statSync(path, { throwIfNoEntry: false })?.isFile()) return path;
+      const size = statSync(path, { throwIfNoEntry: false })?.size;
+      if (size !== undefined) return { path, size };
     }
   } catch { /* 目录不在或读不了 */ }
   return null;
@@ -29,8 +30,7 @@ function findDshSessionFile(home, sessionId) {
 
 /** 会话文件此刻的字节数（发 prompt 前记下，续接轮据此只读本轮新增的帧）。 */
 export function dshSessionSize(home, sessionId) {
-  const path = findDshSessionFile(home, sessionId);
-  return path === null ? 0 : statSync(path, { throwIfNoEntry: false })?.size ?? 0;
+  return dshSessionFile(home, sessionId)?.size ?? 0;
 }
 
 function recordsFrom(path, offset) {
@@ -46,29 +46,31 @@ function recordsFrom(path, offset) {
 
 const count = (value) => (Number.isFinite(value) ? value : 0);
 
+/** 本轮用量 { tokens, firstRequest }；本轮还没有 turn/end 为 undefined，没有用量记录为 null。 */
+function turnUsage(records) {
+  if (!records.some((record) => record.type === "turn/end")) return undefined;
+  let firstRequest = null;
+  const tokens = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
+  for (const { type, data } of records) {
+    if (type !== "assistant/message" || !data?.usage) continue;
+    firstRequest ??= { input: count(data.usage.inputTokens), cacheRead: count(data.usage.cacheReadTokens) };
+    for (const key of Object.keys(tokens)) tokens[key] += count(data.usage[`${key}Tokens`]);
+  }
+  return firstRequest === null ? null : { tokens, firstRequest };
+}
+
 /**
- * 本轮（offset 之后）的用量：{ tokens, firstRequest }，读不到为 null。prompt 响应可能先于最后一次
- * 落盘，所以等到本轮的 turn/end 出现（有上界）。
+ * 读本轮（offset 之后）的用量，读不到为 null。prompt 响应可能先于最后一次落盘，正读到半帧也会
+ * 解析失败，所以有上界地重试到本轮的 turn/end 出现。
  */
 export async function readDshTurnUsage({ home, sessionId, offset = 0 }) {
-  const path = findDshSessionFile(home, sessionId);
-  if (path === null) return null;
-  try {
-    for (let poll = 0; poll < FLUSH_POLLS; poll += 1) {
-      const records = recordsFrom(path, offset);
-      if (records.some((record) => record.type === "turn/end")) {
-        const requests = records.filter((record) => record.type === "assistant/message" && record.data?.usage)
-          .map(({ data: { usage } }) => ({
-            input: count(usage.inputTokens), output: count(usage.outputTokens),
-            cacheRead: count(usage.cacheReadTokens), cacheWrite: count(usage.cacheWriteTokens),
-          }));
-        if (requests.length === 0) return null;
-        const tokens = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
-        for (const request of requests) for (const key of Object.keys(tokens)) tokens[key] += request[key];
-        return { tokens, firstRequest: { input: requests[0].input, cacheRead: requests[0].cacheRead } };
-      }
-      await new Promise((resolve) => setTimeout(resolve, FLUSH_WAIT_MS));
-    }
-  } catch { /* 格式不认识 / 没有 zstd */ }
+  const file = dshSessionFile(home, sessionId);
+  for (let poll = 0; file !== null && poll < FLUSH_POLLS; poll += 1) {
+    try {
+      const usage = turnUsage(recordsFrom(file.path, offset));
+      if (usage !== undefined) return usage;
+    } catch { /* 半帧、格式不认识或没有 zstd */ }
+    await new Promise((resolve) => setTimeout(resolve, FLUSH_WAIT_MS));
+  }
   return null;
 }

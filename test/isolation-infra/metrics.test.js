@@ -9,7 +9,7 @@ import {
   usageScopeForBackend,
 } from "../../src/metrics.js";
 
-function sessionCreated(runId, providerSessionId = "sess_1", backend = "codex") {
+function sessionCreated(runId, providerSessionId = "sess_1", backend = "zcode") {
   return { type: "session.created", runId, backend, backendSessionId: providerSessionId };
 }
 
@@ -149,14 +149,14 @@ test("aggregateSummary: 多 run 聚合（旧事件无范围、后端不可解析
 
 test("aggregateSummary: 会话累计三轮 100/160/200 → 自身 100/60/40，合计 200 不是 460", () => {
   const root = [
-    { type: "run.started", backend: "codex", runId: "run_root", ts: "2026-06-15T10:00:00.000Z" },
+    { type: "run.started", backend: "zcode", runId: "run_root", ts: "2026-06-15T10:00:00.000Z" },
     sessionCreated("run_root"),
     { type: "run.session_reuse", runId: "run_root", mode: "run_lineage", turn: "first", rootRunId: "run_root" },
     { type: "run.metrics", runId: "run_root", tokens: { input: 100, output: 10 }, usageScope: "session" },
     { type: "run.completed", runId: "run_root", ts: "2026-06-15T10:00:30.000Z" },
   ];
   const child = (runId, parentRunId, ts, input, output) => ([
-    { type: "run.started", backend: "codex", runId, ts },
+    { type: "run.started", backend: "zcode", runId, ts },
     sessionCreated(runId),
     {
       type: "run.background_submitted", runId, continuation: true,
@@ -186,7 +186,7 @@ test("上一轮按同一 provider 会话里紧邻的前一轮：请求错误的�
   // 第二轮仍请求续修根运行，但运行时实际接回第一子轮：会话 id 相同，
   // 第三方（child2）的紧邻前一轮是 child1，不是它请求的 root。
   const run = (runId, requestedParent, input, ts) => ([
-    { type: "run.started", backend: "codex", runId, ts },
+    { type: "run.started", backend: "zcode", runId, ts },
     sessionCreated(runId, "sess_chain"),
     {
       type: "run.background_submitted", runId, continuation: true,
@@ -196,7 +196,7 @@ test("上一轮按同一 provider 会话里紧邻的前一轮：请求错误的�
     { type: "run.metrics", runId, tokens: { input, output: 1 }, usageScope: "session" },
   ]);
   const root = [
-    { type: "run.started", backend: "codex", runId: "run_root", ts: "2026-06-15T10:00:00.000Z" },
+    { type: "run.started", backend: "zcode", runId: "run_root", ts: "2026-06-15T10:00:00.000Z" },
     sessionCreated("run_root", "sess_chain"),
     { type: "run.session_reuse", runId: "run_root", mode: "run_lineage", turn: "first", rootRunId: "run_root" },
     { type: "run.metrics", runId: "run_root", tokens: { input: 100, output: 1 }, usageScope: "session" },
@@ -213,7 +213,7 @@ test("上一轮按同一 provider 会话里紧邻的前一轮：请求错误的�
 
 test("上一轮按开始时间而不是文件名：run_a→run_z→run_m，run_m 自身 40", () => {
   const run = (runId, input, ts) => ([
-    { type: "run.started", backend: "codex", runId, ts },
+    { type: "run.started", backend: "zcode", runId, ts },
     sessionCreated(runId, "sess_time_order"),
     { type: "run.session_reuse", runId, mode: "lead_workspace", turn: runId === "run_a" ? "first" : "resume" },
     { type: "run.metrics", runId, tokens: { input }, usageScope: "session" },
@@ -228,13 +228,13 @@ test("上一轮按开始时间而不是文件名：run_a→run_z→run_m，run_m
 
 test("停止的兄弟轮没有 run.metrics → 后续轮自身用量未知（不拿更早的父轮冒充）", () => {
   const root = [
-    { type: "run.started", backend: "codex", runId: "run_root", ts: "2026-06-15T10:00:00.000Z" },
+    { type: "run.started", backend: "zcode", runId: "run_root", ts: "2026-06-15T10:00:00.000Z" },
     sessionCreated("run_root", "sess_sibling"),
     { type: "run.session_reuse", runId: "run_root", mode: "run_lineage", turn: "first", rootRunId: "run_root" },
     { type: "run.metrics", runId: "run_root", tokens: { input: 219059 }, usageScope: "session" },
   ];
   const sibling = [
-    { type: "run.started", backend: "codex", runId: "run_sibling", ts: "2026-06-15T10:01:00.000Z" },
+    { type: "run.started", backend: "zcode", runId: "run_sibling", ts: "2026-06-15T10:01:00.000Z" },
     sessionCreated("run_sibling", "sess_sibling"),
     {
       type: "run.background_submitted", runId: "run_sibling", continuation: true,
@@ -244,7 +244,7 @@ test("停止的兄弟轮没有 run.metrics → 后续轮自身用量未知（不
     // 被用户停止：没有 run.metrics。
   ];
   const next = [
-    { type: "run.started", backend: "codex", runId: "run_next", ts: "2026-06-15T10:02:00.000Z" },
+    { type: "run.started", backend: "zcode", runId: "run_next", ts: "2026-06-15T10:02:00.000Z" },
     sessionCreated("run_next", "sess_sibling"),
     {
       type: "run.background_submitted", runId: "run_next", continuation: true,
@@ -337,7 +337,7 @@ test("显式 unknown 范围：第一轮也记未知", () => {
 
 test("续轮读不到 provider 会话 id → 自身用量未知", () => {
   const events = [
-    { type: "run.started", backend: "codex", runId: "run_orphan", ts: "2026-06-15T10:00:00.000Z" },
+    { type: "run.started", backend: "zcode", runId: "run_orphan", ts: "2026-06-15T10:00:00.000Z" },
     { type: "run.session_reuse", runId: "run_orphan", mode: "run_lineage", turn: "resume", rootRunId: "run_root" },
     { type: "run.metrics", runId: "run_orphan", tokens: { input: 200 }, usageScope: "session" },
   ];
@@ -348,7 +348,7 @@ test("续轮读不到 provider 会话 id → 自身用量未知", () => {
 
 test("aggregateSummary: 专家复用同一 provider 会话累计减上一轮", () => {
   const run = (runId, turn, input, ts) => ([
-    { type: "run.started", backend: "codex", runId, ts },
+    { type: "run.started", backend: "zcode", runId, ts },
     sessionCreated(runId, "sess_expert_1"),
     { type: "run.session_reuse", runId, mode: "lead_workspace", turn },
     { type: "run.metrics", runId, tokens: { input, output: 1 }, usageScope: "session" },
@@ -362,11 +362,11 @@ test("aggregateSummary: 专家复用同一 provider 会话累计减上一轮", (
 });
 
 test("runUsageFacts: 旧转录按后端声明解释范围，不按名字在共享代码分支", () => {
-  const codex = runUsageFacts([
-    { type: "run.started", backend: "codex", ts: "2026-06-15T10:00:00.000Z" },
+  const zcode = runUsageFacts([
+    { type: "run.started", backend: "zcode", ts: "2026-06-15T10:00:00.000Z" },
     { type: "run.metrics", tokens: { input: 10 } },
   ]);
-  assert.equal(codex.usageScope, "session", "codex 类声明 session");
+  assert.equal(zcode.usageScope, "session", "zcode 类声明 session");
   const claude = runUsageFacts([
     { type: "run.started", backend: "claude-code", ts: "2026-06-15T10:00:00.000Z" },
     { type: "run.metrics", tokens: { input: 10 } },
@@ -391,7 +391,7 @@ test("usageScopeForBackend: 在用后端的计量范围声明（读类声明，�
   assert.equal(usageScopeForBackend("codex"), "session");
   assert.equal(usageScopeForBackend("deepseek-acp"), "run");
   assert.equal(usageScopeForBackend("kimi-web"), "run");
-  assert.equal(usageScopeForBackend("zcode"), "run");
+  assert.equal(usageScopeForBackend("zcode"), "session", "没写范围的旧转录按当时的口径读");
   assert.equal(usageScopeForBackend("no-such-backend"), "unknown");
   // 旧转录可读性钉（决定 0123）：已退役的 backend 名解析不出类 → 如实 unknown，
   // 读侧不抛、不猜——旧 run 的 metrics 读路径照常工作。

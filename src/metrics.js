@@ -51,7 +51,7 @@ function normalizeCacheInclusion(value) {
 }
 
 /**
- * 后端类声明快照：`usageScope`（run/session/unknown）与 `inputIncludesCacheRead`
+ * 后端类声明快照：没写范围的旧转录怎么读（`legacyUsageScope`，没有就用 `usageScope`）与 `inputIncludesCacheRead`
  * （input 是否已含缓存读取）。`backendFor` 构造是纯静态的（各构造函数零副作用）；
  * 后端不可解析 → null，由调用方保持历史读法。绝不在共享代码里按后端名分支。
  */
@@ -62,7 +62,7 @@ function backendDeclaration(backendName) {
   try {
     const backend = backendFor({ backend: backendName });
     declaration = {
-      usageScope: normalizeUsageScope(backend?.usageScope),
+      usageScope: normalizeUsageScope(backend?.legacyUsageScope ?? backend?.usageScope),
       inputIncludesCacheRead: normalizeCacheInclusion(backend?.inputIncludesCacheRead),
     };
   } catch {
