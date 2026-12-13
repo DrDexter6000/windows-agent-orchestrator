@@ -389,6 +389,7 @@ test("ownerDashboardServer.js imports exactly the pinned set (node builtins + ap
     "./application/openFailures.js", // 270: the one unresolved-failure list (overview counts + History filter)
     "./application/ownerArtifact.js", // 141a: Git object reads (numstat, image bytes) for /api/worker + /api/artifact
     "./application/ownerAttention.js", // 140c: the attention derivation
+    "./application/ownerPeriod.js", // period: the History page's /api/period aggregation
     "./application/ownerReadModel.js", // 140c: the Owner read model
     "./application/ownerWorkerActivity.js", // 141c: the Owner activity projection (/api/worker/activity + /api/worker/event)
     "./application/ownerWorkerDetail.js", // 141a: the single-worker detail DTO

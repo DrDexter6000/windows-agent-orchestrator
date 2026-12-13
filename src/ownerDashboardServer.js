@@ -175,13 +175,19 @@
 // at most once in 10 minutes (30 s for refresh=1), and only because a page asked. Without an injected
 // quotaBoard the answer is empty and nothing is read.
 //
+// The History page's period card: GET /api/period?days=1|7|30 (days is the only key, absent = 1) —
+// the same publication as the three read-model routes, aggregated server-side by
+// application/ownerPeriod.js (whole-station counts, token usage by lane/project, per subscription).
+// It only PEEKS at the quota board (never starts a quota read) and reuses one result per
+// (publication, days, subscriptions) when a computation measured over ~20 ms.
+//
 // Imports (the import-contract test in ownerDashboardServer.test.js pins it):
 // node:http / node:crypto / node:url / node:fs / node:path, the Owner read model
 // (createOwnerReadModel + OWNER_LIVENESS_VALUES), the Owner
 // attention derivation (ownerAttention), the one unresolved-failure list (openFailures),
 // the Owner worker detail (ownerWorkerDetail), activity
 // projection (ownerWorkerActivity), the Activity event stream (ownerWorkerStream), artifact reader
-// (ownerArtifact), the quota board's all-empty answer (quotaBoard.EMPTY_QUOTA_BOARD),
+// (ownerArtifact), the History period aggregation (ownerPeriod.PERIOD_DAYS + ownerPeriod), the quota board's all-empty answer (quotaBoard.EMPTY_QUOTA_BOARD),
 // the project slug shape (projectBuckets.SAFE_BUCKET_SLUG_RE) and the runId
 // validator (delivery.isValidRunId). No second copy of any closed set lives here.
 
@@ -204,6 +210,8 @@ import {
   readCommitImage,
 } from "./application/ownerArtifact.js";
 import { awaitingDecision, continuationRound, currentDelivery, projectWorkerDetail } from "./application/ownerWorkerDetail.js";
+// 历史页的时段统计（/api/period 的数据面）：快照 + days + 订阅 → counts/usage/subscriptions。
+import { PERIOD_DAYS, ownerPeriod } from "./application/ownerPeriod.js";
 import {
   OWNER_ACTIVITY_FILTERS,
   OWNER_ACTIVITY_LIMIT_MAX,
@@ -226,6 +234,9 @@ const PORT_MAX = 65535;
 // row cap of /api/workers (the response says truncated:true when exceeded).
 const DEFAULT_REFRESH_INTERVAL_MS = 5000;
 const WORKERS_ROWS_MAX = 500;
+// /api/period 的结果缓存门槛：一次 ownerPeriod 计算超过这个毫秒数才值得缓存（同一份
+// 发布、同一 days、同一份额度结果直接复用）；快的时候每个请求现算，不多这一层。
+const PERIOD_CACHE_THRESHOLD_MS = 20;
 
 // The complete configuration surface (145a + 145b + 272 + the quota board): the legacy-only
 // knobs are gone. An unknown key must fail closed — a test or caller that still passes
@@ -683,14 +694,60 @@ const READ_MODEL_ROUTES = new Map([
       };
     },
   }],
+  // 历史页的时段统计：同一份发布，全站口径（counts/usage/subscriptions 由 ownerPeriod
+  // 一次算好，页面不再从 24 小时的行列表自己数）。days 只认 1/7/30，不给等于 1。
+  // payload 收到的 cache/quotaBoard 由 serveReadModelRoute 传入（其余路由不用）。
+  ["/api/period", {
+    keys: ["days"],
+    parse: parsePeriodQuery,
+    payload: ({ pub, status, days, quotaBoard, periodCache }) => {
+      // 只拿看板手上的订阅，绝不因这个统计请求起一轮额度读取；没有看板（或看板没有
+      // peek）按"还没读到额度"算——空数组。
+      const subscriptions = quotaBoard !== null && typeof quotaBoard.peek === "function"
+        ? quotaBoard.peek().subscriptions
+        : null;
+      // 同一份发布、同一档 days、同一份额度结果（同一数组引用）且上次算超过约 20 毫秒
+      // 才缓存：慢机器的大快照不必每个请求重算，快的时候不值得多这一层。
+      const cached = periodCache !== null && periodCache.pub === pub && periodCache.days === days
+        && periodCache.subscriptions === subscriptions
+        ? periodCache.result
+        : null;
+      if (cached !== null) return { ...status, ...cached };
+      const startedAt = Date.now();
+      const result = ownerPeriod({ snapshot: pub.snapshot, now: pub.now, days, subscriptions });
+      if (Date.now() - startedAt > PERIOD_CACHE_THRESHOLD_MS) {
+        periodCache.pub = pub;
+        periodCache.days = days;
+        periodCache.subscriptions = subscriptions;
+        periodCache.result = result;
+      }
+      return { ...status, ...result };
+    },
+  }],
 ]);
+
+// days 的取值闭集以 ownerPeriod 的 PERIOD_DAYS 为唯一来源；线上形状只收规范的
+// 十进制串（"1"/"7"/"30"），不给 days 等于 1。
+const PERIOD_DAYS_RAW = new Set(PERIOD_DAYS.map(String));
+
+/** GET /api/period?days=1|7|30：`days` 是唯一的键；缺省 1，别的写法都 400。 */
+function parsePeriodQuery(sp) {
+  const raw = sp.get("days");
+  if (raw === null) return 1;
+  if (!PERIOD_DAYS_RAW.has(raw)) throw new BadRequest();
+  return Number(raw);
+}
 
 // Serve one read-model route: strict query keys (+ slug shape) → loading → the current publication.
 // The request-level guard already ran in the handler, before any route was chosen.
+// /api/period additionally carries its own `parse` (the days value) and reads the injected
+// quota board + this server's result cache through the payload args.
 function serveReadModelRoute(ctx, res, sp, route) {
   let project = null;
+  let days = 1;
   try {
     assertStrictKeys(sp, new Set(route.keys));
+    if (route.parse !== undefined) days = route.parse(sp);
     if (sp.has("project")) {
       const raw = sp.get("project");
       if (!SAFE_BUCKET_SLUG_RE.test(raw)) throw new BadRequest();
@@ -705,7 +762,10 @@ function serveReadModelRoute(ctx, res, sp, route) {
   // (never published and the latest round failed) — 200, no data, never "0 runs".
   if (pub === null) return sendJson(res, 200, ctx.status());
   try {
-    return sendJson(res, 200, route.payload({ pub, project, status: ctx.status(), runsById: ctx.runsById(pub), nonce: ctx.nonce }));
+    return sendJson(res, 200, route.payload({
+      pub, project, status: ctx.status(), runsById: ctx.runsById(pub), nonce: ctx.nonce,
+      days, quotaBoard: ctx.quotaBoard, periodCache: ctx.periodCache,
+    }));
   } catch {
     return sendJson(res, 500, ERR.internal);
   }
@@ -1246,6 +1306,9 @@ export function createOwnerDashboardServer(config) {
     quotaBoard: quotaBoard ?? null,
     // 145b：实例身份 nonce（/health 回显；复用检查核对）。不承载凭据语义。
     nonce: issueHex(randomBytesFn, 16),
+    // /api/period 的结果缓存（只在单次计算超过 PERIOD_CACHE_THRESHOLD_MS 时写）：
+    // 键是发布对象、days 与订阅数组的引用——新的发布、新的档位或看板换了结果都自然失效。
+    periodCache: { pub: null, days: 0, subscriptions: null, result: null },
     // Batch 141a: proves a run's delivery objects against its repository (commit type,
     // parent = base, actual changed files = changedFiles, message + author/committer identity)
     // and hands back the per-file line

@@ -144,7 +144,7 @@ const iso = (ms) => new Date(ms).toISOString();
 const RUN_DIR = "D:\\private\\dashboard-runs";
 const WORKSPACE_ROOT = "D:\\private\\repos\\alpha";
 const REFRESH_ERROR = `EACCES: permission denied, open '${RUN_DIR}\\projects\\alpha\\run_x.jsonl'`;
-const ROUTES = ["/api/overview", "/api/workers", "/api/attention"];
+const ROUTES = ["/api/overview", "/api/workers", "/api/attention", "/api/period"];
 const ZERO_COUNTS = {
   running: 0, starting: 0,
   liveness: { terminal: 0, progress: 0, process_only: 0, silent: 0, unknown: 0 },
@@ -2178,4 +2178,135 @@ test("QUOTA: 看板抛错 → 固定 500，原文不出接口；close 传导到�
   assert.ok(!r.body.includes("SECRET_BOARD_ERROR"), "错误原文不出接口");
   await s.close();
   assert.equal(closed, 1, "close 传导到看板");
+});
+
+// =====================================================================
+// 历史页的时段统计 /api/period —— 路由这一层：参数闭集与 days 形状、没发布过只给
+// 状态字段、订阅取自看板手上的结果（peek，绝不因它起额度读取）。counts/usage/
+// subscriptions 的统计口径在 test/application/ownerPeriod.test.js。
+// =====================================================================
+
+test("PERIOD QUERY: days 只认 1/7/30（缺省 1）；未知键、坏值、重复键固定 400，且先于 loading", async () => {
+  const { model } = fakeReadModel();
+  const s = makeServer({ readModel: model });
+  for (const url of [
+    "/api/period?x=1",
+    "/api/period?days=2", "/api/period?days=0", "/api/period?days=-1", "/api/period?days=7.5",
+    "/api/period?days=abc", "/api/period?days=01", "/api/period?days=%207", "/api/period?days=7%20",
+    "/api/period?days=7&days=30", "/api/period?days=7&project=alpha",
+  ]) {
+    const r = await drive(s.handler, { url, headers: auth(s) });
+    assert.deepEqual([r.status, jsonOf(r)], [400, { error: "bad_request" }], `${url} → 400`);
+    assertSafeHeaders(r);
+  }
+  for (const url of ["/api/period", "/api/period?days=1", "/api/period?days=7", "/api/period?days=30"]) {
+    const r = await drive(s.handler, { url, headers: auth(s) });
+    assert.deepEqual([r.status, jsonOf(r)], [200, { status: "loading" }], `${url}: 没发布过只给状态字段`);
+    assertSafeHeaders(r);
+  }
+});
+
+test("PERIOD READY: 按档位给 days/counts/usage/subscriptions；订阅与看板手上结果一一对应、同序", async () => {
+  const resetsAt = NOW + HOUR;
+  const subs = [
+    { brand: "glm", lanes: ["glm-pro"], status: "ok", windows: [{ windowMins: 10080, leftPercent: 42, resetsAt: iso(resetsAt), regen: false }] },
+    { brand: "kimi", lanes: ["kimi"], status: "ok", windows: [] },
+  ];
+  const board = {
+    calls: { peek: 0, read: 0 },
+    peek() { this.calls.peek += 1; return { refreshing: false, readAt: null, subscriptions: subs, laneBrands: {} }; },
+    read() { this.calls.read += 1; return {}; },
+    close() {},
+  };
+  const { model } = fakeReadModel();
+  const s = makeServer({ readModel: model, quotaBoard: board });
+  assert.equal(await s.refreshNow(), "ready");
+  const body = jsonOf(await drive(s.handler, { url: "/api/period", headers: auth(s) }));
+  // 夹具三行（在跑的、失败、完成）全在 1 天窗内；counts 与页面 buildDay 同口径。
+  // usage 只数结束过的两行（在跑的没有结束时刻），行上没有用量事实 → 全部未记录。
+  // 订阅按车道键归属：glm-pro 只有完成的那行结束过，kimi 的是失败那行。
+  assert.deepEqual(body, {
+    status: "ready", generatedAt: NOW_ISO, days: 1,
+    counts: { dispatched: 3, planReview: 0, planDone: 1, deliveryReview: 0, errors: 1 },
+    usage: { runs: 2, unrecorded: 2, fresh: 0, cached: 0, lanes: [], projects: [] },
+    subscriptions: [
+      { brand: "glm", lanes: ["glm-pro"], since: iso(resetsAt - 7 * 24 * HOUR), usedPercent: 58, fresh: 0, cached: 0, unrecorded: 1 },
+      { brand: "kimi", lanes: ["kimi"], since: null, usedPercent: null, fresh: 0, cached: 0, unrecorded: 1 },
+    ],
+  });
+  const seven = jsonOf(await drive(s.handler, { url: "/api/period?days=7", headers: auth(s) }));
+  assert.equal(seven.days, 7);
+  assert.deepEqual(seven.counts, body.counts, "夹具全在 24 小时内：7 天档同数");
+  // 统计请求只 peek：read 一次都不该被调（额度读取只能由 /api/quota 触发）。
+  assert.equal(board.calls.read, 0, "不因统计请求起额度读取");
+  assert.ok(board.calls.peek >= 1, "订阅取自看板手上的结果");
+});
+
+test("PERIOD USAGE: 行上的用量进 usage、按车道/项目分组、按订阅车道归属", async () => {
+  const snap = () => ({
+    generatedAt: NOW_ISO, projects: [], consults: [],
+    // delivery/failure 是快照行的合同字段（事项推导要读），其余按统计真正消费的形状给。
+    runs: [
+      { runId: "r1", project: { slug: "alpha", name: "Alpha" }, laneId: "glm-pro", agentId: "glm-pro", state: "completed", taskType: "code", startedAt: ago(2 * HOUR), terminalAt: ago(HOUR), usage: { fresh: 100, cached: 30 }, delivery: null, failure: null },
+      { runId: "r2", project: { slug: "alpha", name: "Alpha" }, laneId: "glm-pro", agentId: "glm-pro", state: "failed", taskType: "code", startedAt: ago(2 * HOUR), terminalAt: ago(HOUR), usage: null, delivery: null, failure: null },
+      { runId: "r3", project: null, laneId: "kimi", agentId: "kimi", state: "completed", taskType: "code", startedAt: ago(2 * HOUR), terminalAt: ago(HOUR), usage: { fresh: 5, cached: 0 }, delivery: null, failure: null },
+    ],
+  });
+  const subs = [{ brand: "glm", lanes: ["glm-pro"], status: "ok", windows: [] }];
+  const board = { peek() { return { subscriptions: subs }; }, read() { throw new Error("must not be called"); }, close() {} };
+  const { model } = fakeReadModel({ snapshotFactory: snap });
+  const s = makeServer({ readModel: model, quotaBoard: board });
+  assert.equal(await s.refreshNow(), "ready");
+  const body = jsonOf(await drive(s.handler, { url: "/api/period?days=7", headers: auth(s) }));
+  assert.deepEqual(body.usage, {
+    runs: 3, unrecorded: 1, fresh: 105, cached: 30,
+    lanes: [
+      { lane: "glm-pro", fresh: 100, cached: 30 },
+      { lane: "kimi", fresh: 5, cached: 0 },
+    ],
+    projects: [
+      { slug: "alpha", name: "Alpha", fresh: 100, cached: 30 },
+      { slug: null, name: null, fresh: 5, cached: 0 },
+    ],
+  });
+  assert.deepEqual(body.subscriptions, [
+    { brand: "glm", lanes: ["glm-pro"], since: null, usedPercent: null, fresh: 100, cached: 30, unrecorded: 1 },
+  ]);
+});
+
+test("PERIOD FALLBACK: 没注入看板 / 看板没有 peek——订阅按空算；peek 抛错固定 500", async () => {
+  const { s } = await readyServer();
+  assert.deepEqual(jsonOf(await drive(s.handler, { url: "/api/period", headers: auth(s) })).subscriptions, []);
+  const noPeek = { read() { return { subscriptions: [{ brand: "x", lanes: [], windows: [] }] }; }, close() {} };
+  const a = makeServer({ readModel: fakeReadModel().model, quotaBoard: noPeek });
+  assert.equal(await a.refreshNow(), "ready");
+  assert.deepEqual(jsonOf(await drive(a.handler, { url: "/api/period", headers: auth(a) })).subscriptions, [], "没有 peek 的看板按还没读到额度算");
+  const broken = { peek() { throw new Error("SECRET_BOARD_ERROR"); }, read() { return {}; }, close() {} };
+  const b = makeServer({ readModel: fakeReadModel().model, quotaBoard: broken });
+  assert.equal(await b.refreshNow(), "ready");
+  const r = await drive(b.handler, { url: "/api/period", headers: auth(b) });
+  assert.deepEqual([r.status, jsonOf(r)], [500, { error: "internal" }]);
+  assert.ok(!r.body.includes("SECRET_BOARD_ERROR"), "错误原文不出接口");
+});
+
+test("PERIOD CACHE: 新发布要重算——不会把上一份发布的结果端出来", async () => {
+  let round = 0;
+  const snap = () => ({
+    generatedAt: NOW_ISO, projects: [], consults: [],
+    runs: [{
+      runId: "r1", project: { slug: "alpha", name: "Alpha" }, laneId: "glm-pro", agentId: "glm-pro",
+      state: round === 0 ? "completed" : "failed", taskType: "code",
+      startedAt: ago(HOUR), terminalAt: ago(HOUR), delivery: null, failure: null,
+    }],
+  });
+  const { model } = fakeReadModel({ snapshotFactory: snap });
+  const s = makeServer({ readModel: model });
+  assert.equal(await s.refreshNow(), "ready");
+  const first = jsonOf(await drive(s.handler, { url: "/api/period?days=7", headers: auth(s) }));
+  assert.equal(first.counts.planDone, 1);
+  round = 1;
+  assert.equal(await s.refreshNow(), "ready");
+  const second = jsonOf(await drive(s.handler, { url: "/api/period?days=7", headers: auth(s) }));
+  assert.equal(second.counts.errors, 1, "新发布重算：失败轮算进 errors");
+  assert.equal(second.counts.planDone, 0);
 });

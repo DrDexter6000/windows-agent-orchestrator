@@ -82,8 +82,9 @@ function lanesOf(handle, brandFor) {
 
 /**
  * @param {object} opts registryPath（每次读取前重新读）；其余都是测试缝
- * @returns {{ read(query?: {refresh?: boolean}): object, idle(): Promise<void>, close(): void }}
- *   read 立刻给手上的结果；idle 等在途的一轮；close 之后不再起新读取，在途的不等
+ * @returns {{ read(query?: {refresh?: boolean}): object, peek(): object, idle(): Promise<void>, close(): void }}
+ *   read 立刻给手上的结果（需要时顺手起一轮）；peek 只给手上的结果、绝不起读取；
+ *   idle 等在途的一轮；close 之后不再起新读取，在途的不等
  */
 export function createQuotaBoard({
   registryPath, readRegistryFn = readRegistry, brandFor = quotaBrandFor, collect = collectLaneQuota, now = Date.now,
@@ -115,6 +116,11 @@ export function createQuotaBoard({
         startedAt = now();
         inflight = round().finally(() => { inflight = null; });
       }
+      return { ...board, refreshing: inflight !== null };
+    },
+    // 只看不读：手上的结果原样给出，绝不因这次调用起一轮读取（/api/period 用——
+    // 一个统计请求不该碰得起额度读取）。形状与 read 的返回一致。
+    peek() {
       return { ...board, refreshing: inflight !== null };
     },
     idle: async () => { await inflight; },

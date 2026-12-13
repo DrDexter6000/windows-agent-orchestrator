@@ -6,7 +6,9 @@ import {
   aggregateSummary,
   inputIncludesCacheReadForBackend,
   runUsageFacts,
+  selfUsages,
   usageScopeForBackend,
+  usageTotals,
 } from "../../src/metrics.js";
 
 function sessionCreated(runId, providerSessionId = "sess_1", backend = "zcode") {
@@ -404,4 +406,60 @@ test("aggregateSummary: 空 runs", () => {
   assert.equal(s.totalRuns, 0);
   assert.equal(s.successRate, 0);
   assert.equal(s.unknownSelfUsageCount, 0);
+});
+
+// ===== 时段统计的两步拆分（ownerReadModel 的快照行消费）=====
+
+test("selfUsages: 一组已读出的事实 → 各自的自身用量，按输入顺序；aggregateRunUsages 是两步相接，行为不变", () => {
+  // 同一 provider 会话的两轮（session 范围）：第二轮 = 记下的数减紧邻前一轮。
+  // 全事件带信封（runId）：任一事件带信封即严格绑定，其余行必须自己带。
+  const eventsOf = (runId, session, tokens) => [
+    sessionCreated(runId, session),
+    { type: "run.started", runId, backend: "zcode", ts: "2026-06-15T10:00:00.000Z" },
+    { type: "run.metrics", runId, tokens, usageScope: "session" },
+    { type: "run.completed", runId },
+  ];
+  const runs = [
+    ["run_b", "sess_1", { input: 300, output: 30 }],
+    ["run_a", "sess_1", { input: 100, output: 10 }],
+    // 无绑定读法之外的独立一轮：第一轮照记下的数。
+    ["run_c", "sess_2", { input: 7, output: 1 }],
+  ];
+  const factsList = runs.map(([runId, session, tokens]) => runUsageFacts(eventsOf(runId, session, tokens), runId));
+  const self = selfUsages(factsList);
+  assert.equal(self.length, 3);
+  assert.deepEqual(self[1].selfTokens, { input: 100, output: 10 }, "会话第一轮记下的数");
+  assert.deepEqual(self[0].selfTokens, { input: 200, output: 20 }, "续轮减紧邻前一轮");
+  assert.deepEqual(self[2].selfTokens, { input: 7, output: 1 });
+  // 与 aggregateRunUsages 的整包结果逐行相同（拆分不改行为；信封仍各带各的 runId）。
+  const whole = aggregateRunUsages(runs.map(([runId, session, tokens]) => eventsOf(runId, session, tokens)),
+    runs.map(([runId]) => runId));
+  assert.deepEqual(whole.map((row) => row.selfTokens), self.map((row) => row.selfTokens));
+});
+
+test("usageTotals: 两种缓存口径——input 已含缓存读取减 cacheRead；不含则加 cacheWrite；reasoning 不另加", () => {
+  // inputIncludesCacheRead = true：fresh = input − cacheRead + output。
+  assert.deepEqual(
+    usageTotals({ input: 1000, cacheRead: 700, output: 50, reasoning: 10 }, true),
+    { fresh: 350, cached: 700 },
+  );
+  // inputIncludesCacheRead = false：fresh = input + cacheWrite + output。
+  assert.deepEqual(
+    usageTotals({ input: 1000, cacheRead: 700, cacheWrite: 20, output: 50 }, false),
+    { fresh: 1070, cached: 700 },
+  );
+  // 声明读不出（"unknown"）按"否则"那条：不加不减。
+  assert.deepEqual(
+    usageTotals({ input: 100, cacheRead: 30, output: 5 }, "unknown"),
+    { fresh: 105, cached: 30 },
+  );
+  // flag true 而这份没有缓存读取：没有可减的，input 本来就是新读入。
+  assert.deepEqual(usageTotals({ input: 100, output: 5 }, true), { fresh: 105, cached: null });
+});
+
+test("usageTotals: 没有数字就是 null——selfTokens 为 null、凑不出 fresh、没有 cacheRead 各自如实", () => {
+  assert.equal(usageTotals(null, true), null, "自身用量未知");
+  assert.equal(usageTotals({}, false), null, "空 tokens");
+  assert.deepEqual(usageTotals({ cacheRead: 12 }, false), { fresh: null, cached: 12 }, "只有缓存读取，fresh 凑不出");
+  assert.deepEqual(usageTotals({ input: 1, output: 2 }, false), { fresh: 3, cached: null }, "没有缓存读取的字段");
 });

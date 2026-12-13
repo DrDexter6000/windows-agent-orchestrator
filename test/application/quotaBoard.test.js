@@ -239,3 +239,27 @@ test("ttl 0 的看板缓存：手动刷新真的重读（5 分钟缓存挡不住
   }], "两条车道同键同读数 → 合并成一格订阅");
   assert.deepEqual(answer.laneBrands, { a1: "claude", a2: "claude" });
 });
+
+test("peek：只给手上的结果，任何时机都不起一轮——从来没读过时是空表", async () => {
+  const clock = makeClock();
+  const { board, calls } = makeBoard({ clock });
+  // 从没读过：peek 是空表（与 read 缺省应答同一形状），且不因这次调用起读取。
+  assert.deepEqual(board.peek(), { refreshing: false, readAt: null, subscriptions: [], laneBrands: {} });
+  assert.equal(calls.length, 0);
+  // 读过一轮之后：peek 给手上的订阅；过了刷新门也一样——peek 绝不起一轮。
+  board.read();
+  await board.idle();
+  assert.equal(calls.length, 1);
+  clock.advance(QUOTA_BOARD_MIN_INTERVAL_MS + 1);
+  const peeked = board.peek();
+  assert.equal(peeked.refreshing, false);
+  assert.equal(calls.length, 1, "过了刷新门 peek 也不读");
+  assert.deepEqual(board.read().subscriptions, peeked.subscriptions, "peek 与 read 的内容一致");
+  await board.idle();
+  assert.equal(calls.length, 2, "read 自己照旧按门起轮");
+  // close 之后 peek 仍是手上的结果。
+  board.close();
+  clock.advance(QUOTA_BOARD_MIN_INTERVAL_MS + 1);
+  assert.equal(board.peek().refreshing, false);
+  assert.equal(calls.length, 2, "close 后 peek 不读");
+});

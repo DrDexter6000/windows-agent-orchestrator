@@ -407,6 +407,19 @@ function attachSelfUsage(factsList) {
 }
 
 /**
+ * 两步里的第二步：给一组**已读出的用量事实**算各自的自身用量（会话链、紧邻前一轮
+ * 减法都在这一步）。输入数组被原位附上 selfResult，返回值按输入顺序给出各自结果，
+ * 供不想碰事实对象的调用方直接用。第一步是 runUsageFacts（逐运行读事实）。
+ *
+ * @param {Array<object>} factsList runUsageFacts 的结果数组
+ * @returns {Array<object>} 与输入等长、按输入顺序的 selfResult（buildResult 的形状）
+ */
+export function selfUsages(factsList) {
+  attachSelfUsage(factsList);
+  return factsList.map((facts) => facts.selfResult);
+}
+
+/**
  * 给一组运行算自身用量（单运行 / --lineage / --summary 共用的唯一入口）。
  * 返回值按输入 runs 顺序，带 runId/agentId。
  *
@@ -421,12 +434,36 @@ export function aggregateRunUsages(runs, runIds = null) {
     facts.index = index;
     return facts;
   });
-  attachSelfUsage(factsList);
-  return factsList.map((facts) => ({
+  const self = selfUsages(factsList);
+  return factsList.map((facts, index) => ({
     runId: facts.runId,
     agentId: facts.agentId,
-    ...facts.selfResult,
+    ...self[index],
   }));
+}
+
+/**
+ * 一份自身用量（selfTokens）→ { fresh, cached }（token 数；读模型快照行用）。
+ *
+ * fresh = 新读入（含写缓存）+ 输出：input 已含缓存读取（true）时减去 cacheRead，
+ * 否则照 input + cacheWrite + output 取（声明读不出时也按这条，缺哪个数按 0）；
+ * reasoning 已含在 output 里，不另加。cached = 缓存读取。哪一边凑不出数字就是
+ * null：一个数都没有的 fresh、没有 cacheRead 的 cached。selfTokens 为 null（自身
+ * 用量未知）→ 整体 null。
+ *
+ * @param {object|null} selfTokens
+ * @param {boolean|"unknown"} inputIncludesCacheRead
+ * @returns {{fresh: number|null, cached: number|null}|null}
+ */
+export function usageTotals(selfTokens, inputIncludesCacheRead) {
+  if (!hasNumbers(selfTokens)) return null;
+  const num = (value) => (typeof value === "number" && Number.isFinite(value) ? value : null);
+  const read = num(selfTokens.cacheRead);
+  const freshParts = ["input", "cacheWrite", "output"].map((key) => num(selfTokens[key]));
+  const fresh = freshParts.every((value) => value === null)
+    ? null
+    : freshParts.reduce((sum, value) => sum + (value ?? 0), 0) - (inputIncludesCacheRead === true ? (read ?? 0) : 0);
+  return { fresh, cached: read };
 }
 
 /**

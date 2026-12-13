@@ -2848,6 +2848,8 @@ test("快照里没有任何路径：键集是白名单，任何字符串都不�
       "supersessionUndeterminable", "superseded", "supersededByRunId",
       // 第 238 批：谱系根转录里的 run.lineage_closed 时间。
       "lineageClosedAt",
+      // 时段统计（/api/period 经 ownerPeriod）读的自身用量 { fresh, cached } | null。
+      "usage",
     ].sort();
     assert.equal(snap.runs.length, 2, "夹具前提：一个可读运行 + 一个读不出的运行");
     for (const run of snap.runs) {

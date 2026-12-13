@@ -6,6 +6,7 @@
       "application/ownerAttention.test.js",
       "application/ownerLeaseWrite.test.js",
       "application/ownerLivenessIdentity.test.js",
+      "application/ownerPeriod.test.js",
       "application/ownerWorkerDetailBrief.test.js",
       "application/runSettle.test.js",
       "application/runnerStderr.test.js",

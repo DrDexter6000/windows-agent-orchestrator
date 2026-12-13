@@ -3086,6 +3086,7 @@ test("快照无路径：遍历覆盖全部新增字段——项目 key、工作�
       "state", "superseded", "supersededByRunId", "taskType", "terminal", "terminalAt", "terminalSeq", "title", "titleBasis", "typeBasis",
       "lineageClosedAt", // 第 238 批：根转录里的 run.lineage_closed 时间
       // 第 255 批：被后续轮取代的布尔事实（看板行要用，不额外带运行 id）。
+      "usage", // 时段统计（/api/period 经 ownerPeriod）读的自身用量 { fresh, cached } | null。
     ].sort();
     for (const run of snap.runs) {
       assert.deepEqual(Object.keys(run).sort(), RUN_KEYS, `${run.runId} 的运行行键集`);

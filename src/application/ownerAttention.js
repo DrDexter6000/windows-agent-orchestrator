@@ -1091,7 +1091,7 @@ export function deriveOwnerAttention(snapshot, { now } = {}) {
  * 与列表上可见的席位无关——按车道等筛选掉还在启动的那一席后，整组仍不能算结束。前端只筛可见卡片，
  * 不再用"看得见的席都结束了"代替整组事实。
  */
-function consultBySeatRun(snapshot) {
+export function consultBySeatRun(snapshot) {
   const out = new Map();
   for (const consult of Array.isArray(snapshot?.consults) ? snapshot.consults : []) {
     const seats = Array.isArray(consult?.seats) ? consult.seats : [];

@@ -139,7 +139,7 @@ import {
   PROVIDER_CAPACITY_DIAGNOSIS_CODES,
 } from "../diagnosis.js";
 import { PACKAGING_FAILURE_CODES, UNKNOWN_PACKAGING_CODE, safeProjectPackagingCode } from "../deliveryFailureCodes.js";
-import { boundReportScope } from "../metrics.js";
+import { boundReportScope, runUsageFacts, selfUsages, usageTotals } from "../metrics.js";
 import { createSecretRedactor, redactSecretShapes } from "../secretRedaction.js";
 import { ID_RE, isValidCanonicalAgentId } from "../canonicalAgentId.js";
 import { RUNTIME_ACTIVITY_STATUSES } from "../runEvent.js";
@@ -932,6 +932,10 @@ function extractFacts(events, runId, redactString) {
     // 只有它会真正走到谱系派生（有谱系引用、已打包、自身未裁决、已收口）时才需要读别的成员。
     supersessionCandidate: safeFact(() => supersessionCandidateGate(events, runId).candidate === true, false),
     lineageRoots: safeFact(() => lineageRootsOf(events, runId), [runId]),
+    // 时段统计的用量事实（metrics.runUsageFacts：tokens、计量范围、provider 会话身份等，
+    // 全部与时间无关）：随这份事实缓存一起按文件身份缓存，不重读。自身用量在 snapshot()
+    // 里对同一代事实统一算（会话链要跨运行分组）。
+    usageFacts: runUsageFacts(events, runId),
     // 第 238 批：本转录里有绑定本 runId 的 run.lineage_closed 时，给出那条事件的时间
     // （主控关掉这条谱系）。成员运行的这个事实在根转录里——projectRun 从根的 facts 取。
     lineageClosedAtMs: safeFact(() => tsMs(findLatestBound(events, "run.lineage_closed", runId)?.ts), null),
@@ -2330,9 +2334,17 @@ export function createOwnerReadModel({ runDir, nowFn = Date.now, batchSize = 200
     if (timeMs(at) === null) {
       throw new TypeError("ownerReadModel.snapshot: now must be a representable epoch ms (finite and within the Date range)");
     }
-    const runs = [...runIndex.values()].sort(byRunId).map((run) => projectRun(run, at));
+    const runs = [...runIndex.values()].sort(byRunId);
+    // 时段统计要的自身用量：对全部 ok 的运行、按同一代已缓存的事实算一遍（会话链的
+    // 分组要看到所有运行，所以在发布前整表一次）。只做纯计算，不再读盘——量级是
+    // 排序加逐行加、减，约 5000 个运行时仍是毫秒级。结果挂在事实对象的 selfResult
+    // 上，projectRun 逐行投影成 { fresh, cached }。
+    selfUsages(runs
+      .filter((run) => run.availability === "ok" && run.facts?.usageFacts !== undefined)
+      .map((run) => run.facts.usageFacts));
+    const projected = runs.map((run) => projectRun(run, at));
     const slugs = new Set([...projectNames.keys()]);
-    for (const run of runs) if (run.project !== null) slugs.add(run.project.slug);
+    for (const run of projected) if (run.project !== null) slugs.add(run.project.slug);
     return {
       generatedAt: iso(at),
       projects: [...slugs].sort().map((slug) => {
@@ -2345,7 +2357,7 @@ export function createOwnerReadModel({ runDir, nowFn = Date.now, batchSize = 200
           consultRecords: consultProjectStatus.get(slug) === "unknown" ? "unknown" : "available",
         };
       }),
-      runs,
+      runs: projected,
       consults: [...consultIndex.values()]
         .map((entry) => projectConsult(entry.value))
         .sort(byConsultCreatedAt),
@@ -2481,6 +2493,13 @@ export function createOwnerReadModel({ runDir, nowFn = Date.now, batchSize = 200
       // 完全一致：取到的取代者是合法运行 id 才算被取代。
       superseded,
       supersededByRunId: derivedForRoot?.superseded.get(run.runId) ?? null,
+      // 时段统计（/api/period 经 ownerPeriod）读的自身用量：fresh = 新读入（含写缓存）+
+      // 输出，cached = 缓存读取，单位 token；自身用量未知（转录没记、会话链减不出、
+      // 不是 ok 的运行）就是 null。别的接口的 DTO 按各自白名单挑字段，不带它出去。
+      usage: usageTotals(
+        f?.usageFacts?.selfResult?.selfTokens ?? null,
+        f?.usageFacts?.selfResult?.inputIncludesCacheRead ?? "unknown",
+      ),
     };
   }
 
