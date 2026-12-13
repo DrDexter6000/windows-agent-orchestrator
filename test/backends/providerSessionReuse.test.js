@@ -195,4 +195,7 @@ test("会审谱系 ProcessBackend：只有 consult_lineage 路由才把 opaqueUu
   assert.equal(await run({ mode: "consult_lineage", opaqueUuid: uuid, turn: "first" }), uuid);
   assert.equal(await run({ mode: "lead_workspace", opaqueUuid: uuid, turn: "first" }), null, "别的路由不核对、不捕获");
   assert.equal(await run(null), undefined, "非复用 run 不暴露读取器");
+  const resumeFlag = (task) => new ClaudeCodeBackend().parserOptions({}, task).isResumeTurn;
+  assert.deepEqual([{}, { sessionReuse: { turn: "first" } }, { sessionReuse: { turn: "resume" } }].map(resumeFlag),
+    [false, false, true], "解析器据此区分续接轮的用量口径");
 });

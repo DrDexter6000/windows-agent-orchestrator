@@ -26,7 +26,7 @@ npm run cli -- runs metrics <runId> --lineage  # 整条续修谱系
 npm run cli -- runs metrics --summary          # 跨 run 合计
 ```
 
-`tokens` 是转录里记的原值；`usageScope`（文本 `scope`）说明它是本运行（`run`）、会话累计（`session`）还是未知。`selfTokens`（文本 `self`）是**自身用量**：同一 provider 会话第一轮取记下的数，后续轮减同一会话紧邻的前一轮；前一轮无 metrics、范围不同或会话 id 读不到 → `unknown (原因码)`，不猜。
+`tokens` 是转录里记的原值；`usageScope`（文本 `scope`）说明它是本运行（`run`）、会话累计（`session`）还是未知。`selfTokens`（文本 `self`）是**自身用量**：同一 provider 会话第一轮取记下的数，后续轮减同一会话紧邻的前一轮；前一轮无 metrics、范围不同或会话 id 读不到 → `unknown (原因码)`。Claude 车道的续接轮不报花费。
 `cacheRatio`（文本 `cache`）是缓存占比（口径见[架构](../02-architecture.md) §2.2）；后端看得到逐请求用量时 `firstRequest`（文本 `first`）给出第一个请求的 input/cacheRead 及其缓存占比；只报每轮合计的后端没有这一项。
 `--lineage` 从根到最新列出 runId、席位、范围、自身 input/output、缓存占比与第一个请求的缓存占比，并给自身用量合计。`--summary` 按自身用量相加，会话累计不重复计；自身用量未知的 run 单列 `Self usage unknown: N run(s)`，不以 0 计入。三者都支持 `--format json`。
 

@@ -48,12 +48,6 @@ function addCounts(totals, source, column) {
     const value = source?.[row[column]];
     if (typeof value === "number" && Number.isFinite(value)) totals[row[0]] = (totals[row[0]] ?? 0) + value;
   }
-  return totals;
-}
-
-// 子代理的 assistant 帧（parent_tool_use_id 非空）不是主会话请求。
-function isSubagentFrame(obj) {
-  return typeof obj?.parent_tool_use_id === "string" && obj.parent_tool_use_id.length > 0;
 }
 
 function resultReportsMissingProviderSession(obj) {
@@ -220,7 +214,7 @@ export class ClaudeStreamParser extends LineStreamParser {
       if (!Array.isArray(content)) return [];
       // 首个请求用量（见构造函数注释）。usage 在 message.usage；只记上游报出
       // 的 input_tokens 与 cache_read_input_tokens。子代理帧不算、也不占"第一条"。
-      if (!this._firstRequestSeen && !isSubagentFrame(obj)) {
+      if (!this._firstRequestSeen && !obj.parent_tool_use_id) {
         this._firstRequestSeen = true;
         const usage = obj.message?.usage;
         if (usage && typeof usage === "object") {
