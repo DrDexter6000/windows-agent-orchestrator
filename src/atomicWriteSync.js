@@ -25,7 +25,7 @@ function sleepSync(ms) {
 }
 
 // Run op until it succeeds, retrying only the transient codes within the budget.
-function withTransientRetry(op, deps) {
+export function withTransientRetry(op, deps = {}) {
   const sleepFn = deps.sleepFn ?? sleepSync;
   const nowFn = deps.nowFn ?? Date.now;
   const deadline = nowFn() + (deps.budgetMs ?? ATOMIC_WRITE_RETRY_BUDGET_MS);

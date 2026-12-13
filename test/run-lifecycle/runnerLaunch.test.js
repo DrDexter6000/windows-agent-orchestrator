@@ -682,11 +682,11 @@ test("兜底结束：第二次扫描失败 → killScanOk=false → 同样折叠
 
 test("兜底结束：预算用完（第二次扫描没做成）→ killScanOk=false", { skip: !IS_WINDOWS && "WMI 路径仅 Windows" }, async () => {
   const restore = withoutSpawnSwitch();
-  const kill = makeFakeKillDeps({ budgetMs: 1 });
-  // 第一次扫描真睡 50ms：预算（1ms）在它做完时就没了 → 不做第二次扫描。
+  const kill = makeFakeKillDeps({ budgetMs: 400 });
+  // 第一次扫描真睡 500ms：预算（400ms，机器再忙也够开始第一次扫描）在它做完时就没了 → 不做第二次扫描。
   const realScan = kill.deps.scanFn;
   kill.deps.scanFn = async (runId, notBeforeMs, opts) => {
-    await new Promise((res) => { setTimeout(res, 50); });
+    await new Promise((res) => { setTimeout(res, 500); });
     return realScan(runId, notBeforeMs, opts);
   };
   const { wmiSpawnBrokerFn } = makeFakeBroker({ pid: 8809, onPayload: (_p, socket) => { socket.destroy(); } });
@@ -701,7 +701,7 @@ test("兜底结束：预算用完（第二次扫描没做成）→ killScanOk=fa
     assert.equal(r.killScanOk, false, "预算用完按扫描不成功处理");
     assert.equal(kill.scanned.length, 1, "只做了第一次扫描");
     assert.ok(Number.isInteger(kill.scanned[0].timeoutMs) && kill.scanned[0].timeoutMs >= 1
-      && kill.scanned[0].timeoutMs <= 1, "扫描的超时取剩余预算（这里预算只有 1ms）");
+      && kill.scanned[0].timeoutMs <= 400, "扫描的超时取剩余预算");
     assert.deepEqual(kill.events, ["taskkill:8809", "scan1"], "已知 pid 的结束不受预算影响");
   } finally {
     restore();

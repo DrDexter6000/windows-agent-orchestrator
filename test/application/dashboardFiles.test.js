@@ -25,6 +25,7 @@ import { join } from "node:path";
 import { spawn } from "node:child_process";
 
 import {
+  writeJsonAtomicSync,
   removeLaunchLockIfGeneration,
   removeCandidateRecord,
   sweepStateDirLeftovers,
@@ -516,5 +517,19 @@ test("instance log: rewritten each generation, capped, one fixed truncation line
     assert.match(text.split("\n").find((l) => l.length > 0), /^\[.*\]/, "lines are timestamp-prefixed");
   } finally {
     done();
+  }
+});
+
+test("写记录：目标被短暂占住（EPERM/EBUSY）就重试，别的错误当场抛", () => {
+  const dir = mkdtempSync(join(tmpdir(), "wao-dash-retry-"));
+  try {
+    const file = join(dir, "instance.json");
+    let calls = 0;
+    const busyTwice = (from, to) => { calls += 1; if (calls < 3) throw Object.assign(new Error("busy"), { code: calls === 1 ? "EPERM" : "EBUSY" }); renameSync(from, to); };
+    writeJsonAtomicSync(file, { a: 1 }, { renameFn: busyTwice, sleepFn: () => {} });
+    assert.deepEqual([calls, JSON.parse(readFileSync(file, "utf8"))], [3, { a: 1 }]);
+    assert.throws(() => writeJsonAtomicSync(file, {}, { renameFn: () => { throw Object.assign(new Error("gone"), { code: "ENOENT" }); } }), { code: "ENOENT" });
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
   }
 });

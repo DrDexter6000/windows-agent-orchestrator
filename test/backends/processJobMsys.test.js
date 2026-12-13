@@ -32,6 +32,11 @@ import {
   snapshotRunProcesses,
 } from "../../src/backends/processActivity.js";
 
+/** 清实验目录：进程已逐个证实结束之后才到这里；杀毒还占着就留给全量自己的临时根去清，不算失败。 */
+function removeScratch(dir) {
+  try { rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }); } catch { /* 见上 */ }
+}
+
 // Git 安装定位：常见路径 → 注册表 HKLM\SOFTWARE\GitForWindows\InstallPath。
 // 找不到 = 无法建立 MSYS 断链前置条件，调用方 skip。
 function findGitBash() {
@@ -235,7 +240,7 @@ test("processJobMsys: MSYS env 断链的忙循环走树不可见，作业证词�
         const gone = await waitProcessGone(busyPid, 5_000);
         assert.ok(gone, `忙循环进程 pid=${busyPid} 清场后仍存活——实验进程残留`);
       }
-      rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+      removeScratch(dir);
       log("cleanup done");
     } catch (cleanupError) {
       if (bodyError === null) bodyError = cleanupError;
@@ -330,7 +335,7 @@ async function runnerExitLeafScenario({ bashExe, attach, goneWaitMs, label }) {
         const gone = await waitProcessGone(leafPid, 5_000);
         assert.ok(gone, `叶子 pid=${leafPid} 清场后仍存活——实验进程残留`);
       }
-      rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+      removeScratch(dir);
       log("cleanup done");
     } catch (cleanupError) {
       if (bodyError === null) bodyError = cleanupError;

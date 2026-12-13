@@ -27,6 +27,7 @@
 import { randomBytes } from "node:crypto";
 import { join } from "node:path";
 import { readFileSync, writeFileSync, renameSync, unlinkSync, linkSync, existsSync, readdirSync, lstatSync } from "node:fs";
+import { withTransientRetry } from "../atomicWriteSync.js";
 
 import {
   DASHBOARD_INSTANCE_LOG_MAX_BYTES,
@@ -91,11 +92,11 @@ function validCandidate(value) {
     && isBuild(value.build);
 }
 
-/** 写 JSON 文件：先写临时文件再原子改名（半写窗口外不可见）。 */
-function writeJsonAtomicSync(file, value) {
+/** 写 JSON 文件：先写临时文件再原子改名（半写窗口外不可见）；杀毒等短暂占住目标时限时重试。临时名留给残余清扫认。 */
+export function writeJsonAtomicSync(file, value, deps = {}) {
   const tmp = `${file}.tmp-${process.pid}-${randomBytes(6).toString("hex")}`;
   writeFileSync(tmp, JSON.stringify(value), { flag: "wx" });
-  renameSync(tmp, file);
+  withTransientRetry(() => (deps.renameFn ?? renameSync)(tmp, file), deps);
 }
 
 /** 读 JSON；缺失/损坏返回 null。 */
