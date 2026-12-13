@@ -243,7 +243,8 @@ export class ClaudeStreamParser extends LineStreamParser {
       const textParts = content
         .filter((c) => c.type === "text" && c.text)
         .map((c) => ({ type: "text", text: c.text }));
-      if (textParts.length > 0) {
+      // 子代理的报告不是 worker 的发言：不落，免得被当成运行的回答。
+      if (textParts.length > 0 && !obj.parent_tool_use_id) {
         events.push(messageEvent("assistant", textParts));
         // M12-21: record the streamed answer so a terminal result.result that
         // merely repeats it is not emitted again (exact-text dedupe).

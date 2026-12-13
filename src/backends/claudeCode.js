@@ -25,11 +25,8 @@ const DISABLE_AUTO_MEMORY_ENV = "CLAUDE_CODE_DISABLE_AUTO_MEMORY";
 // 内置类型（含带命令行的 Explore）与 fork 由 runtimeEnv 关掉。何时用写在 description，角色合同不提。
 const SUBAGENTS_JSON = JSON.stringify({
   investigator: {
-    description: "Read-only code investigation in a fresh context: reads and searches files, cannot run commands or edit. "
-      + "Use it when answering one question means reading many files you will not need afterwards; read a few known files yourself. "
-      + "State the question and where to look, ask for file:line evidence, and check what it reports before relying on it.",
-    prompt: "Answer the question you are given by reading and searching the code. "
-      + "Report conclusions with file:line evidence, say what you could not determine, and keep it short.",
+    description: "Read-only search in a fresh context. Use it when one question means reading many files you will not need afterwards; verify what it reports.",
+    prompt: "Answer from the code, briefly, with file:line evidence and what stays unknown. Do not read credentials.",
     tools: ["Read", "Grep", "Glob"],
   },
 });

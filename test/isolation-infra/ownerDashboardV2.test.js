@@ -1674,7 +1674,7 @@ test("V3 the freshness words: Live while fresh, Auto-refresh while nothing is lo
   assert.equal(text({ kind: "stale", cause: "offline", sinceMs: at }, "zh"), "已断开 · 最后 11-26 10:41");
   assert.equal(text({ kind: "stale", cause: "offline", sinceMs: null }), "Offline");
   // The server answers, its refresh lags: the page says the DATA is old, never that it is disconnected.
-  // {time} is WHEN it started being old (generatedAt + 30s, or the server's first failed refresh),
+  // {time} is WHEN it started being old (generatedAt + STALE_AFTER_MS, or the server's first failed refresh),
   // not when the data was made: "since", never "as of".
   assert.equal(text({ kind: "stale", cause: "lagging", sinceMs: at }), "Not updating since 11-26 10:41");
   assert.equal(text({ kind: "stale", cause: "lagging", sinceMs: at }, "zh"), "数据未更新 · 自 11-26 10:41 起");

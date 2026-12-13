@@ -1115,3 +1115,12 @@ test("b197 + b194 叠加：后台任务未做完时零回合 result 也不收口
   assert.equal(pending.concat(stillHeld, drained).filter((e) => e.kind === "done").length, 1,
     "整个运行只在真实 result 处收口一次");
 });
+
+test("b284: 子代理帧的文字不当作 worker 的发言，工具调用照记", () => {
+  const parser = new ClaudeStreamParser();
+  const frame = (id, parent, content) => JSON.stringify({ type: "assistant", parent_tool_use_id: parent, message: { id, content } }) + "\n";
+  const kinds = (line) => parser.feed(line).map((e) => e.kind);
+  assert.deepEqual(kinds(frame("m1", "toolu_1", [{ type: "text", text: "报告" }])), []);
+  assert.deepEqual(kinds(frame("m2", "toolu_1", [{ type: "tool_use", id: "t1", name: "Grep", input: {} }])), ["tool_use"]);
+  assert.deepEqual(kinds(frame("m3", null, [{ type: "text", text: "汇总" }])), ["message"]);
+});
