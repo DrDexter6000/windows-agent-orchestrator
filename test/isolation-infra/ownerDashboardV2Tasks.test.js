@@ -1,12 +1,12 @@
 // test/isolation-infra/ownerDashboardV2Tasks.test.js
 //
-// 第 237 批·模型这一半：一件事一行、"过去 24 小时"、全景的站台图、上一批留下的几处（第 3 节）。
+// 第 237 批·模型这一半：一件事一行、用量时段（/api/period）、全景的站台图、上一批留下的几处（第 3 节）。
 //
 //   P  tasks   按 taskKey 合成一件事：续修的两轮一行带"第 2 轮"、交付审查的席位挂到被审的那件事上、
 //              方案会审自成一组、代表取最新一轮、只有会审行时就是那场会审
 //   S  sections "现在"页三节按件算：正在干 / 等主控处理（只放已经停下来等主控的事）/ 刚结束；
 //              没动静 / 只有进程在动不进等待列表；失败是坏色；7 天以上的折叠放最后、不算进"最久已等"
-//   D  day     "过去 24 小时"五格的口径（每格一个计入、一个不计入），截断标"至少"
+//   D  period  用量时段卡读 /api/period 的回答：五格计数照单全收、畸形回答不成卡、清单剔畸留好
 //   M  pano    全景只画活跃的事、站的推法、失败标红虚线、项目排序、收起规则
 //
 // 夹具纪律同其余看板测试：接口形状的值一律走真实服务端链。画出来的节点在 ownerDashboardV2Pano.test.js。
@@ -18,6 +18,7 @@ import assert from "node:assert/strict";
 
 import * as model from "../../src/owner-dashboard/v2/model.js";
 import * as workers from "../../src/owner-dashboard/v2/workers.js";
+import * as i18n from "../../src/owner-dashboard/v2/i18n.js";
 
 import {
   COMMIT, DAY, GEN_MS, HOUR, MIN, ago, chain, snapConsult, snapDelivery, snapLive, snapProject, snapRun, snapSeat, snapshotOf, taskSnapshot,
@@ -193,65 +194,80 @@ test("S6 a silent item older than 7 days is not a waiting item at all (it is a g
 });
 
 // =====================================================================
-// D) THE PAST 24 HOURS
+// D) THE USAGE WINDOW (/api/period)
 // =====================================================================
 
-/** Each count has one run that is in it and one that is out (the boundary and the kind decide). */
-function daySnapshot() {
-  const seat = (runId, over = {}) => snapRun(runId, { taskType: "plan_review", laneId: "opus", agentId: "opus", title: "Review", startedAt: ago(3 * HOUR), terminalAt: ago(2 * HOUR), ...over });
-  const runs = [
-    snapRun("run_d1", { title: "Code in", startedAt: ago(5 * HOUR), terminalAt: ago(4 * HOUR) }), // dispatched, executed
-    snapRun("run_d2", { title: "Research in, started long ago", taskType: "research", startedAt: ago(30 * HOUR), terminalAt: ago(20 * HOUR) }), // executed only
-    snapRun("run_d3", { title: "Old but listed", startedAt: ago(30 * HOUR), terminalAt: ago(25 * HOUR), deliveryRequested: true, delivery: snapDelivery({ settledAt: ago(25 * HOUR) }) }), // neither
-    snapRun("run_d4", { title: "Image", taskType: "image", startedAt: ago(2 * HOUR), terminalAt: ago(HOUR) }), // dispatched, executed
-    snapRun("run_d5", { title: "Failed", state: "failed", startedAt: ago(3 * HOUR), terminalAt: ago(2 * HOUR), failure: { category: "provider_error", code: "backend_error" } }), // dispatched, error
-    snapLive("run_d6", { title: "Going", startedAt: ago(10 * MIN) }), // dispatched
-    snapRun("run_d7", { title: "Stopped", state: "aborted", startedAt: ago(2 * HOUR), terminalAt: ago(HOUR) }), // dispatched only
-    seat("run_c1a"), seat("run_c1b", { laneId: "sol", agentId: "sol" }), // a finished plan review: one session
-    seat("run_c2a"), snapLive("run_c2b", { taskType: "plan_review", laneId: "sol", agentId: "sol", title: "Review", startedAt: ago(3 * HOUR) }), // a plan review with a reviewer still out
-    seat("run_r1a", { taskType: "delivery_review" }), seat("run_r1b", { taskType: "delivery_review", laneId: "sol", agentId: "sol" }), // a finished delivery review
-    seat("run_r2a", { taskType: "delivery_review" }), seat("run_r2b", { taskType: "delivery_review", laneId: "sol", agentId: "sol", state: "failed", failure: { category: "provider_error", code: "backend_error" } }), // one reviewer failed
-  ];
-  const consults = [
-    snapConsult({ consultId: "c1", reviewedRunId: null, seats: [snapSeat("run_c1a", "PASS"), snapSeat("run_c1b", "PASS")] }),
-    snapConsult({ consultId: "c2", reviewedRunId: null, seats: [snapSeat("run_c2a", "PASS"), snapSeat("run_c2b", null)] }),
-    snapConsult({ consultId: "r1", reviewedRunId: "run_d1", seats: [snapSeat("run_r1a", "PASS"), snapSeat("run_r1b", "PASS")] }),
-    snapConsult({ consultId: "r2", reviewedRunId: "run_d4", seats: [snapSeat("run_r2a", "PASS"), snapSeat("run_r2b", null, { runState: "failed", replied: false })] }),
-  ];
-  return snapshotOf({ runs, consults });
-}
+/** The contract's own shape, small numbers where they help. The page reads it; it never counts runs itself. */
+const periodBody = (over = {}) => ({
+  status: "ready",
+  generatedAt: new Date(GEN_MS).toISOString(),
+  days: 7,
+  counts: { dispatched: 83, planReview: 9, planDone: 51, deliveryReview: 23, errors: 4 },
+  usage: { runs: 1099, unrecorded: 454, fresh: 131700000, cached: 2288000000 },
+  subscriptions: [],
+  ...over,
+});
+const periodOf = async (body) => workers.workersPage({ ...mainOf(await getWorld()), page: "hist" }, workers.emptyView(), false, body).period;
+const cellsOf = (period) => Object.fromEntries(period.cells.map((cell) => [cell.id, cell.n]));
 
-const dayCells = (day) => Object.fromEntries(day.cells.map((cell) => [cell.id, cell.n]));
-
-test("D1 the card's five cells, in the fixed order, with the counts each rule gives (one run in, one run out for every cell); the card is the History page's now (242b round 4)", async () => {
-  const bodies = await chain(daySnapshot());
-  const vm = workers.workersPage({ ...mainOf(bodies), page: "hist" }, workers.emptyView());
-  assert.deepEqual(vm.day.cells.map((cell) => cell.id), ["dispatched", "planReview", "planDone", "deliveryReview", "errors"], "派发 › 方案会审 › 方案执行 › 交付会审 › 出错");
-  // dispatched: the non-reviewer runs started within 24h (d1 d4 d5 d6 d7; d2 and d3 started earlier) + one per review session (c1 c2 r1 r2).
-  assert.equal(dayCells(vm.day).dispatched, 9);
-  // plan reviews that ended: c1 (c2 still has a reviewer out).
-  assert.equal(dayCells(vm.day).planReview, 1);
-  // plans carried out: completed non-review runs that ended within 24h: d1 d2 d4 (d3 ended 25 h ago; d5 failed; d7 was stopped).
-  assert.equal(dayCells(vm.day).planDone, 3);
-  // delivery reviews that ended: r1 r2.
-  assert.equal(dayCells(vm.day).deliveryReview, 2);
-  // errors: runs that ended in failure — d5 and the failed reviewer.
-  assert.equal(dayCells(vm.day).errors, 2);
-  assert.equal(vm.day.truncated, false);
-  assert.equal(vm.day.refMs, GEN_MS, "as of the publication");
+test("D1 the card's five cells are the answer's own counts, in the fixed order (派发 › 方案会审 › 方案执行 › 交付会审 › 出错); the page computes none of them and invents nothing", async () => {
+  const period = await periodOf(periodBody());
+  assert.deepEqual(period.cells.map((cell) => cell.id), ["dispatched", "planReview", "planDone", "deliveryReview", "errors"]);
+  assert.deepEqual(cellsOf(period), { dispatched: 83, planReview: 9, planDone: 51, deliveryReview: 23, errors: 4 });
+  assert.equal(period.days, 7);
+  assert.equal(period.refMs, GEN_MS, "as of the answer's own generatedAt");
+  // The day card of the workers rows is gone: the window is the route's, the page's old buildDay with it.
+  const vm = workers.workersPage({ ...mainOf(await getWorld()), page: "hist" }, workers.emptyView());
+  assert.ok(!("day" in vm), "no day card is computed from the rows any more");
+  for (const table of [i18n.STRINGS.en, i18n.STRINGS.zh]) {
+    assert.equal(table["pz.atLeast"], undefined, "the lower-bound word is gone with it");
+    assert.equal(table["pz.day"], undefined, "the title is the window's own word now, not a fixed one");
+  }
 });
 
-test("D2 a cut list says 'at least': the card carries the server's truncated flag", async () => {
-  const bodies = await chain(daySnapshot());
-  const cut = workers.workersPage({ ...mainOf({ ...bodies, workers: { ...bodies.workers, truncated: true } }), page: "hist" }, workers.emptyView());
-  assert.equal(cut.day.truncated, true);
-  assert.deepEqual(dayCells(cut.day), dayCells(workers.workersPage({ ...mainOf(bodies), page: "hist" }, workers.emptyView()).day), "the numbers themselves are the rows' own");
+test("D2 a body that is not a ready answer, or that does not carry the numbers, is not a card: null, the card goes undrawn — never a made-up number", async () => {
+  assert.equal(await periodOf(null), null, "the answer has not arrived");
+  assert.equal(await periodOf({ status: "loading" }), null, "nothing published yet: only the status field");
+  assert.equal(await periodOf(periodBody({ status: "stale" })), null);
+  assert.equal(await periodOf(periodBody({ counts: { ...periodBody().counts, dispatched: -1 } })), null, "a negative count is not a count");
+  assert.equal(await periodOf(periodBody({ counts: { ...periodBody().counts, errors: 1.5 } })), null);
+  assert.equal(await periodOf(periodBody({ counts: null })), null);
+  assert.equal(await periodOf(periodBody({ usage: { ...periodBody().usage, runs: "1099" } })), null);
+  assert.equal(await periodOf(periodBody({ usage: null })), null);
+  assert.equal(await periodOf(periodBody({ days: 9 })), null, "a window the card does not know is not a card");
 });
 
-test("D3 the card counts the rows the server listed — nothing is invented for what it did not send: an empty list is five zeros", async () => {
-  const bodies = await chain(snapshotOf({}));
-  const vm = workers.workersPage({ ...mainOf(bodies), page: "hist" }, workers.emptyView());
-  assert.deepEqual(vm.day.cells.map((cell) => cell.n), [0, 0, 0, 0, 0]);
+test("D3 the lists drop their malformed entries and keep the good ones: only counted lanes / projects are listed (biggest first), a subscription with no usage speaks only when something ran unrecorded on it", async () => {
+  const period = await periodOf(periodBody({
+    usage: {
+      runs: 1099, unrecorded: 454, fresh: 100, cached: 200,
+      lanes: [
+        { lane: "sonnet", fresh: 30, cached: 0 },
+        { lane: "kimi", fresh: 0, cached: 0 }, // nothing counted: not listed
+        { lane: "opus", fresh: 10, cached: 40 },
+        { lane: "sol", fresh: "x", cached: 1 }, // unreadable numbers: dropped
+        { lane: "neon", fresh: 1, cached: 1 },
+      ],
+      projects: [
+        { slug: "alpha-1a2b3c4d", name: "alpha", fresh: 5, cached: 5 },
+        { slug: null, name: null, fresh: 7, cached: 0 }, // the unassigned: kept, it sorts by ""
+        { slug: "beta", name: null, fresh: 3, cached: 1 },
+      ],
+    },
+    subscriptions: [
+      { brand: "glm", lanes: ["glm-flash"], since: "2026-12-11T14:34:00.000Z", usedPercent: 58, fresh: 375, cached: 350, unrecorded: 30 },
+      { brand: null, lanes: [], since: null, usedPercent: null, fresh: 0, cached: 0, unrecorded: 0 }, // no brand, no lanes: dropped
+      { brand: "kimi", lanes: ["kimi"], since: null, usedPercent: 200, fresh: 0, cached: 0, unrecorded: 1 }, // no usage, something unrecorded: kept, "no records"
+      { brand: "codex", lanes: ["sol"], since: null, usedPercent: null, fresh: 0, cached: 0, unrecorded: 0 }, // neither: dropped
+    ],
+  }));
+  // The biggest total first; a tie reads by the row's key.
+  assert.deepEqual(period.usage.lanes.rows.map((row) => [row.lane, row.total]), [["opus", 50], ["sonnet", 30], ["neon", 2]]);
+  // The biggest total first; a tie reads by the row's key. The unassigned row keeps its nulls (the view draws its own word for it).
+  assert.deepEqual(period.usage.projects.rows.map((row) => [row.slug, row.name, row.total]), [["alpha-1a2b3c4d", "alpha", 10], [null, null, 7], ["beta", null, 4]]);
+  // The subscriptions keep /api/quota's own order; the two silent ones drop off.
+  assert.deepEqual(period.usage.subscriptions.map((row) => [row.title, row.total, row.usedPercent, row.unrecorded]), [["GLM", 725, 58, 30], ["Kimi", 0, null, 1]]);
+  assert.equal(period.usage.subscriptions[1].brand, "kimi", "a no-record row keeps its brand: the view draws it");
 });
 
 // =====================================================================

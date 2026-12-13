@@ -529,15 +529,33 @@ const EN = {
   "dd.all.project": "All projects",
   "dd.all.lane": "All lanes",
   // 237: the platform map
-  "pz.day": "Past 24h",
   "pz.asOf": "as of {time}",
-  "pz.atLeast": "at least",
   "pz.cap": "Right now · where each task is",
   "pz.day.dispatched": "Dispatched",
   "pz.day.planReview": "Plan reviews",
   "pz.day.planDone": "Work done",
   "pz.day.deliveryReview": "Work reviews",
   "pz.day.errors": "Errors",
+  // The History usage card: its window, the token line, the three views and their words.
+  "tk.menu": "Usage period",
+  "tk.days.1": "Past 24h",
+  "tk.days.7": "Past 7 days",
+  "tk.days.30": "Past 30 days",
+  "tk.title": "token usage",
+  "tk.cached": "whereof cached {p}%",
+  "tk.none": "no records",
+  "tk.by.lane": "By lane",
+  "tk.by.proj": "By project",
+  "tk.by.sub": "By subscription · this week's quota",
+  "tk.legend.fresh": "Fresh read + write",
+  "tk.legend.cached": "Cached",
+  "tk.note.runs": "{n} of {runs} runs had no usage record and were left out.",
+  "tk.note.sub": "Counted from each subscription's last weekly reset. Only work dispatched through WAO counts; your quota also covers what you use directly.",
+  "tk.used": "quota {p}% used",
+  "tk.sub.pastWeek": "past 7 days",
+  "tk.moreLanes": "Other {n}",
+  "tk.moreProjects": "Other {n}",
+  "tk.unassigned": "Unassigned",
   "pz.moving.one": "{n} in motion",
   "pz.moving.other": "{n} in motion",
   // 270: one project's unresolved failures (the row's link to History).
@@ -1071,15 +1089,32 @@ const ZH = {
   "dd.all.project": "全部项目",
   "dd.all.lane": "全部车道",
   // 237: the platform map
-  "pz.day": "过去 24 小时",
   "pz.asOf": "截至 {time}",
-  "pz.atLeast": "至少",
   "pz.cap": "此刻 · 每件事走到哪一站",
   "pz.day.dispatched": "派发",
   "pz.day.planReview": "方案会审",
   "pz.day.planDone": "方案执行",
   "pz.day.deliveryReview": "交付会审",
   "pz.day.errors": "出错",
+  "tk.menu": "统计时段",
+  "tk.days.1": "过去 24 小时",
+  "tk.days.7": "过去 7 天",
+  "tk.days.30": "过去 30 天",
+  "tk.title": "token 用量",
+  "tk.cached": "其中缓存 {p}%",
+  "tk.none": "没有记录",
+  "tk.by.lane": "按车道",
+  "tk.by.proj": "按项目",
+  "tk.by.sub": "按订阅 · 本周额度",
+  "tk.legend.fresh": "新读写",
+  "tk.legend.cached": "缓存",
+  "tk.note.runs": "{runs} 次运行里 {n} 次没有用量记录，没算进来。",
+  "tk.note.sub": "从各自上次每周重置算起。只算经 WAO 派的活；额度还包括你直接用掉的。",
+  "tk.used": "额度用掉 {p}%",
+  "tk.sub.pastWeek": "过去 7 天",
+  "tk.moreLanes": "其他 {n} 条",
+  "tk.moreProjects": "其他 {n} 个",
+  "tk.unassigned": "未归属",
   "pz.moving.one": "{n} 件在动",
   "pz.moving.other": "{n} 件在动",
   "pz.unresolved.one": "{n} 件未收尾",
@@ -1212,6 +1247,34 @@ export function formatAgo(lang, ms) {
   const hours = Math.floor(ms / 3600000);
   if (hours < 24) return t(lang, "ago.hour", { n: hours });
   return t(lang, "ago.day", { n: Math.floor(ms / 86400000) });
+}
+
+/** Group an integer with commas ("131700000" -> "131,700,000"); no locale data, the same everywhere. */
+export const groupedNumber = (n) => String(n).replace(/\B(?=(\d{3})+(?!\d))/g, ",");
+
+/** One decimal, its ".0" gone: 372.0 -> "372", 62.35 -> "62.4". */
+const oneDecimal = (value) => {
+  const text = value.toFixed(1);
+  return text.endsWith(".0") ? text.slice(0, -2) : text;
+};
+
+/**
+ * A token count as the usage card draws it: Chinese rounds to 亿 from 1e8 up (two decimals) and to
+ * 万 from 1e4 up (a grouped number), anything smaller stays the grouped raw number; English rounds
+ * to B / M / K. The screen reader always gets the complete word (label): the English abbreviation
+ * never stands alone, the Chinese 亿 / 万 are words already. Unreadable -> a dash.
+ */
+export function formatTokens(lang, n) {
+  if (typeof n !== "number" || !Number.isFinite(n) || n < 0) return { text: "—", label: "—" };
+  if (resolveLang(lang) === "zh") {
+    if (n >= 1e8) return { text: `${(n / 1e8).toFixed(2)} 亿`, label: `${(n / 1e8).toFixed(2)} 亿` };
+    if (n >= 1e4) return { text: `${groupedNumber(Math.round(n / 1e4))} 万`, label: `${groupedNumber(Math.round(n / 1e4))} 万` };
+    return { text: groupedNumber(n), label: groupedNumber(n) };
+  }
+  if (n >= 1e9) return { text: `${oneDecimal(n / 1e9)}B`, label: `${oneDecimal(n / 1e9)} billion` };
+  if (n >= 1e6) return { text: `${oneDecimal(n / 1e6)}M`, label: `${oneDecimal(n / 1e6)} million` };
+  if (n >= 1e3) return { text: `${groupedNumber(Math.round(n / 1e3))}K`, label: `${groupedNumber(Math.round(n / 1e3))} thousand` };
+  return { text: groupedNumber(n), label: groupedNumber(n) };
 }
 
 /** Local wall-clock HH:MM of an epoch-ms value; unreadable -> "--:--". Same in both languages. */

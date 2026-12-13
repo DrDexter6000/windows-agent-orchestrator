@@ -2377,7 +2377,7 @@ async function shopDetail(runId, over = {}) {
 /** What the globals were before any app booted: every restore goes back to exactly this. */
 const BASE = { document: globalThis.document, window: globalThis.window, fetch: globalThis.fetch, navigator: Object.getOwnPropertyDescriptor(globalThis, "navigator") };
 
-function installBrowser({ hash, details, artifacts = new Map(), lang = null, shop: shopChainOverride = null, narrow = false }) {
+function installBrowser({ hash, details, artifacts = new Map(), lang = null, shop: shopChainOverride = null, narrow = false, period = null }) {
   const calls = [];
   const copied = [];
   const history = { replaced: [], pushed: [] };
@@ -2453,6 +2453,8 @@ function installBrowser({ hash, details, artifacts = new Map(), lang = null, sho
       const provider = artifacts.get(url);
       return provider === undefined ? reply(404, { error: "not_found" }) : provider();
     }
+    // The usage window: null (the default) is a server without the route; a body answers every window.
+    if (bare === "/api/period") return period === null ? reply(404, { error: "not_found" }) : reply(200, period);
     return reply(404, { error: "not_found" });
   };
   const restore = () => {
@@ -3908,6 +3910,55 @@ test("X25b (237b, 240) the Now page's 'N more · History' goes to a CLEAN Histor
   await b.tick();
   await openSection(b, "fold:sec:done");
   assert.equal(recentRows().length, 5);
+});
+
+test("X25c the usage window: History (and only History) asks /api/period for the fragment's window every cycle; a pick writes the fragment (the default writes nothing) and asks at once; a filter pick leaves it alone", async (t) => {
+  const period = {
+    status: "ready", generatedAt: new Date(GEN_MS).toISOString(), days: 1,
+    counts: { dispatched: 2, planReview: 0, planDone: 1, deliveryReview: 0, errors: 1 },
+    usage: { runs: 190, unrecorded: 18, fresh: 131700000, cached: 2288000000 },
+    subscriptions: [],
+  };
+  const b = await bootApp(t, { hash: "#hist", details: new Map(), period });
+  const periodCalls = () => b.calls.map((c) => c.url).filter((url) => String(url).startsWith("/api/period"));
+  assert.deepEqual(periodCalls(), ["/api/period"], "the default window asks without the key");
+  assert.equal(byClass(b.elements.main, "pz-day").length, 1, "the answer draws the card");
+  // Another page asks for no window.
+  b.clickOn(tabButton(b, "now"));
+  await b.tick();
+  assert.equal(periodCalls().length, 1, "Now asks for no window");
+  // Back on History with 7 days written on the fragment: asked at once, under its own key.
+  b.back("#hist?days=7");
+  await b.tick();
+  assert.equal(b.location.hash, "#hist?days=7");
+  assert.deepEqual(periodCalls().slice(-1), ["/api/period?days=7"], "the new window is asked at once");
+  assert.ok(!periodCalls().includes("/api/period?days=1"), "the old window is not asked again");
+  await b.tick(5000);
+  assert.equal(byClass(b.elements.main, "pz-day").length, 1, "the cycle's own answer keeps the card drawn");
+  // (While a window's answer is still on the wire the card shows dashes, never the old window's
+  // numbers — drawn and pinned at the card level in ownerDashboardV2MapHist P10.)
+  // A pick through the real menu writes the fragment; the default pick unwrites it.
+  b.clickOn(find(b.elements.main, (n) => n.getAttribute("data-fk") === "dd:days")[0]);
+  await b.tick();
+  b.clickOn(find(b.elements.main, (n) => n.getAttribute("data-fk") === "ddi:days:30")[0]);
+  await b.tick();
+  assert.equal(b.location.hash, "#hist?days=30", "the pick wrote the window like a filter writes a value");
+  assert.deepEqual(periodCalls().slice(-1), ["/api/period?days=30"]);
+  b.clickOn(find(b.elements.main, (n) => n.getAttribute("data-fk") === "dd:days")[0]);
+  await b.tick();
+  b.clickOn(find(b.elements.main, (n) => n.getAttribute("data-fk") === "ddi:days:1")[0]);
+  await b.tick();
+  assert.equal(b.location.hash, "#hist", "the default window writes nothing");
+  // A filter pick does not touch the window: both survive on one fragment.
+  b.back("#hist?days=7&lane=opus");
+  await b.tick();
+  b.clickOn(find(b.elements.main, (n) => n.getAttribute("data-fk") === "dd:lane")[0]);
+  await b.tick();
+  b.clickOn(find(b.elements.main, (n) => n.getAttribute("data-fk") === "ddi:lane:all")[0]);
+  await b.tick();
+  assert.equal(b.location.hash, "#hist?days=7", "clearing the filter left the window alone");
+  assert.equal(byClass(b.elements.main, "pz-day").length, 1, "the card still draws");
+  assert.equal(byClass(b.elements.main, "message").length, 0, "the route's own failures stay out of the page's freshness");
 });
 
 test("X26 (237b) the detail's Copy for the Lead copies exactly the sentence the waiting row stands for — one plain sentence, then the reference; 'Copied' goes back after 1.6 s", async (t) => {

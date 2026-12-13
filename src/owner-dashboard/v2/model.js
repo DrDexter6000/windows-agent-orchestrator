@@ -107,8 +107,17 @@ export function cleanQuery(value) {
   return trimmed.length > SEARCH_MAX || CONTROL_RE.test(trimmed) ? "" : trimmed;
 }
 
-/** The state of one page, as the fragment carries it: the page, its filter and its open run. */
-export const emptyPageState = (page = DEFAULT_PAGE) => ({ page, project: null, run: null, lane: null, type: null, status: null, health: null, q: "" });
+/** The state of one page, as the fragment carries it: the page, its filter and its open run.
+ *  History also carries `days` — the usage card's window (the fragment's own key; not a filter:
+ *  it never narrows the list and no clear-filter touches it). */
+export const emptyPageState = (page = DEFAULT_PAGE) => ({ page, project: null, run: null, lane: null, type: null, status: null, health: null, q: "", days: null });
+
+/**
+ * The usage card's window lengths, as the fragment and the /api/period route write them.
+ * "1" (the past 24 hours) is the default: never written, read back as null.
+ */
+export const PERIOD_DAYS = Object.freeze(["1", "7", "30"]);
+export const isPeriodDays = (value) => value === "1" || value === "7" || value === "30";
 
 const FILTER_SHAPES = {
   lane: (value) => LANE_RE.test(value),
@@ -143,6 +152,7 @@ export function parseHash(hash) {
     else if (key === "project") { if (state.page !== "map" && isValidProject(value)) state.project = value; }
     else if (state.page === "hist" && Object.hasOwn(FILTER_SHAPES, key)) { if (FILTER_SHAPES[key](value)) state[key] = value; }
     else if (state.page === "hist" && key === "q") state.q = cleanQuery(value);
+    else if (state.page === "hist" && key === "days") { if (isPeriodDays(value) && value !== "1") state.days = value; }
   }
   return state;
 }
@@ -160,6 +170,8 @@ export function formatHash(state) {
     }
     const q = cleanQuery(next?.q);
     if (q !== "") parts.push(`q=${encodeURIComponent(q)}`);
+    // The usage window is the page's own choice (not a filter): written only off the default.
+    if (isPeriodDays(next?.days) && next.days !== "1") parts.push(`days=${next.days}`);
   }
   if (typeof next?.run === "string" && RUN_ID_RE.test(next.run)) parts.push(`run=${encodeURIComponent(next.run)}`);
   return parts.length === 0 ? `#${page}` : `#${page}?${parts.join("&")}`;

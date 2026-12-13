@@ -12,18 +12,20 @@
 // it ("All …" first, then every value, the current one marked) OVER the list — nothing below moves. The
 // open / closed state is the app's (the key of the open menu, passed in); the menu is open while its
 // wrapper carries data-open and its trigger aria-expanded. A pick, a click outside, Esc close it
-// (app.js); the arrow keys walk the items (here).
+// (app.js); the arrow keys walk the items (here). The usage card's window menu (tk days) shares every
+// part of this behaviour.
 //
 // The regions redraw separately, so typing in the search box never rebuilds the box itself (a
 // rebuilt input would lose its caret and break an input method mid-word):
-//   .wk-day     the publication's past-24-hours card — redrawn when the day changes
+//   .wk-day     the usage card of the fragment's window — redrawn when it or the window changes
 //   .wk-top     the filter controls / labels     — redrawn when they change
 //   .wk-search  the search box                   — built once; only its value and words are synced
 //   .wk-list    the column of rows               — redrawn when it changes
 
-import { claim, chevron, copyLeadButton, copyLeadFallback, dayCard, h, laneNameNode, mount, taskRowNode } from "./views.js";
-import { t, tn } from "./i18n.js";
-import { TYPE_CHIPS, STATUS_CHIPS, hasFilters } from "./workers.js";
+import { claim, chevron, copyLeadButton, copyLeadFallback, h, laneNameNode, mount, taskRowNode, brandMarkNode } from "./views.js";
+import { formatClock, formatTokens, groupedNumber, t, tn } from "./i18n.js";
+import { TYPE_CHIPS, STATUS_CHIPS, PERIOD_CELLS, hasFilters } from "./workers.js";
+import { PERIOD_DAYS } from "./model.js";
 
 const WORKERS_MARKER = "workers-page";
 
@@ -66,6 +68,16 @@ function entriesOf(key, vm, lang) {
   return chosen === null || listed.some((entry) => entry.value === chosen) ? listed : [...listed, { value: chosen, word: chosen }];
 }
 
+/** The arrow-key walk of an open dropdown's items (Home / End included) — the filter menus' and the window menu's one behaviour. */
+const menuWalk = (items) => (event, from) => {
+  const step = event.key === "ArrowDown" ? 1 : event.key === "ArrowUp" ? -1 : 0;
+  if ((step === 0 && event.key !== "Home" && event.key !== "End") || items.length === 0) return;
+  event.preventDefault();
+  const at = items.indexOf(from);
+  const next = event.key === "Home" ? 0 : event.key === "End" ? items.length - 1 : at < 0 ? (step > 0 ? 0 : items.length - 1) : (at + step + items.length) % items.length;
+  items[next].focus();
+};
+
 /** One dropdown: its trigger, and while it is the open one, the thin menu floating under it. */
 function dropdownNode(key, vm, lang, actions, openKey, brands) {
   const chosen = vm.view[key];
@@ -73,15 +85,16 @@ function dropdownNode(key, vm, lang, actions, openKey, brands) {
   const entries = entriesOf(key, vm, lang);
   const word = chosen === null ? label : entries.find((entry) => entry.value === chosen)?.word ?? chosen;
   const open = openKey === key;
-  let items = [];
-  const walk = (event, from) => {
-    const step = event.key === "ArrowDown" ? 1 : event.key === "ArrowUp" ? -1 : 0;
-    if ((step === 0 && event.key !== "Home" && event.key !== "End") || items.length === 0) return;
-    event.preventDefault();
-    const at = items.indexOf(from);
-    const next = event.key === "Home" ? 0 : event.key === "End" ? items.length - 1 : at < 0 ? (step > 0 ? 0 : items.length - 1) : (at + step + items.length) % items.length;
-    items[next].focus();
-  };
+  const items = open
+    ? [{ value: null, word: t(lang, `dd.all.${key}`) }, ...entries].map((entry) => h("button", {
+      type: "button",
+      role: "menuitemradio",
+      "aria-checked": (chosen ?? null) === entry.value ? "true" : "false",
+      "data-fk": `ddi:${key}:${entry.value ?? "all"}`,
+      on: { click: () => actions.setFilter(key, entry.value) },
+    }, key === "lane" && entry.value !== null ? laneNameNode(entry.value, brands) : null, entry.value === null || key !== "lane" ? h("span", { text: entry.word }) : null))
+    : [];
+  const walk = menuWalk(items);
   const trigger = h(
     "button",
     {
@@ -102,13 +115,6 @@ function dropdownNode(key, vm, lang, actions, openKey, brands) {
     chevron(open),
   );
   if (!open) return h("div", { class: "wk-dd", "data-set": chosen === null ? null : "true" }, trigger);
-  items = [{ value: null, word: t(lang, `dd.all.${key}`) }, ...entries].map((entry) => h("button", {
-    type: "button",
-    role: "menuitemradio",
-    "aria-checked": (chosen ?? null) === entry.value ? "true" : "false",
-    "data-fk": `ddi:${key}:${entry.value ?? "all"}`,
-    on: { click: () => actions.setFilter(key, entry.value) },
-  }, key === "lane" && entry.value !== null ? laneNameNode(entry.value, brands) : null, entry.value === null || key !== "lane" ? h("span", { text: entry.word }) : null));
   const menu = h("div", { class: "wk-ddm", role: "menu", "aria-label": label, on: { keydown: (event) => walk(event, event.target) } }, items);
   return h("div", { class: "wk-dd", "data-open": "true", "data-set": chosen === null ? null : "true" }, trigger, menu);
 }
@@ -135,6 +141,192 @@ export function focusDropdown(root, key) {
 
 /** The words of the control line: the controls and the open menu, never the search text (it has its own box). */
 const filterSignature = (vm, lang, openKey, brands) => JSON.stringify([vm.view, vm.chips, vm.options, openKey, lang, brands]);
+
+// ===== the usage card (the window the fragment names, /api/period) =====
+
+/**
+ * The card's top (the window's counts), where the day card used to be: the window dropdown in the gold
+ * title's place — the filter menus' own interaction, keyed `dd:days` — the as-of clock beside it, the
+ * errors tally at the title's right (the narrow drawing's copy; the wide one is the row's last cell),
+ * then the four counts. `period` is THIS window's answer; while it is still on the wire the numbers
+ * are dashes — never another window's numbers under this title.
+ */
+function periodHead(tk, period, lang, actions, menuOpen) {
+  const word = (days) => t(lang, `tk.days.${days}`);
+  const countWords = (n, id) => [h("b", { text: n === null ? "—" : String(n) }), h("span", { text: t(lang, `pz.day.${id}`) })];
+  const cells = period === null ? PERIOD_CELLS.map((id) => ({ id, n: null })) : period.cells;
+  const errors = cells.find((cell) => cell.id === "errors") ?? null;
+  const items = menuOpen ? PERIOD_DAYS.map((days) => h("button", {
+    type: "button",
+    role: "menuitemradio",
+    "aria-checked": tk.days === days ? "true" : "false",
+    "data-fk": `ddi:days:${days}`,
+    on: { click: () => actions.setPeriod(days) },
+  }, h("span", { text: word(days) }))) : [];
+  const walk = menuWalk(items);
+  const dropdown = h(
+    "div",
+    { class: "wk-dd pd" },
+    h(
+      "button",
+      {
+        type: "button",
+        class: "pd-t",
+        "aria-haspopup": "menu",
+        "aria-expanded": menuOpen ? "true" : "false",
+        "aria-label": word(tk.days),
+        "data-fk": "dd:days",
+        on: {
+          click: () => actions.toggleDropdown("days"),
+          keydown: (event) => { if (menuOpen) walk(event, null); },
+        },
+      },
+      h("span", { text: word(tk.days) }),
+      chevron(menuOpen),
+    ),
+    menuOpen ? h("div", { class: "wk-ddm", role: "menu", "aria-label": t(lang, "tk.menu"), on: { keydown: (event) => walk(event, event.target) } }, items) : null,
+  );
+  return h(
+    "section",
+    { class: "pz-day day-chips", "aria-label": word(tk.days) },
+    h(
+      "div",
+      { class: "lbl" },
+      dropdown,
+      period !== null && period.refMs !== null ? h("small", { text: t(lang, "pz.asOf", { time: formatClock(period.refMs) }) }) : null,
+      errors === null ? null : h("span", { class: "day-err" }, countWords(errors.n, "errors")),
+    ),
+    cells.filter((cell) => cell.id !== "errors").map((cell) => h("div", {}, countWords(cell.n, cell.id))),
+    errors === null ? null : h("div", { class: "day-err-cell" }, countWords(errors.n, "errors")),
+  );
+}
+
+/** A token count's node: the compact figure on screen, the complete word as its accessible name. */
+const tokenWords = (lang, n, tag, extraClass = null) => {
+  const words = formatTokens(lang, n);
+  return h(tag, { class: extraClass, "aria-label": words.label, text: words.text });
+};
+
+/** A usage row's bar: the fresh share in the accent, the cached share beside it — one row's width against the biggest row's total. Widths are CSSOM writes (the CSP refuses style attributes). */
+function usageBar(row, max) {
+  const bar = h("div", { class: "tk-bar", "aria-hidden": "true" }, h("u"), h("i"));
+  bar.children[0].style.width = `${(row.fresh / max) * 100}%`;
+  bar.children[1].style.width = `${(row.cached / max) * 100}%`;
+  return bar;
+}
+
+/** One usage row: its name and total (a subscription's small word beside it) over the two-segment bar. `nameClass` is the name span's own: plain "n", or "n pj" for the plain-text views. */
+function usageRowNode(name, row, max, lang, nameClass = "n") {
+  return h(
+    "div",
+    { class: "tk-r" },
+    h("span", { class: nameClass }, name),
+    h("strong", {}, tokenWords(lang, row.total, "b")),
+    max > 0 ? usageBar(row, max) : null,
+  );
+}
+
+/** The subscription row's own small word: how much of this week's quota is gone, or that its window is not weekly. */
+const subDetail = (row, lang) => h("small", { text: row.usedPercent !== null ? t(lang, "tk.used", { p: row.usedPercent }) : t(lang, "tk.sub.pastWeek") });
+
+/**
+ * The card's opened body: the three views (lanes / projects left, the subscriptions right — a radio
+ * group, the page's own choice, not the fragment's), the rows of the picked one, then the legend and
+ * the note. Lanes and projects stop at seven rows plus one carrying the rest's sum; a project nobody
+ * can name reads as the unassigned row; a subscription without usage speaks only when something ran
+ * unrecorded on it.
+ */
+function usageBody(tk, usage, lang, actions, brands) {
+  const seg = (key, wordKey) => h(
+    "button",
+    {
+      type: "button",
+      "aria-pressed": tk.by === key ? "true" : "false",
+      "data-fk": `tk:${key}`,
+      on: { click: () => actions.toggleTkBy(key) },
+    },
+    h("span", { text: t(lang, wordKey) }),
+  );
+  const rows = [];
+  let note = null;
+  if (tk.by === "sub") {
+    const max = usage.subscriptions.reduce((big, row) => Math.max(big, row.total), 0);
+    for (const row of usage.subscriptions) {
+      const name = h("span", { class: "lane-name", title: row.title ?? "" }, brandMarkNode(row.brand), row.title ?? "");
+      const total = row.total > 0
+        ? tokenWords(lang, row.total, "b")
+        : h("b", { text: t(lang, "tk.none") });
+      rows.push(h("div", { class: "tk-r" }, h("span", { class: "n" }, name), h("strong", {}, total, subDetail(row, lang)), max > 0 && row.total > 0 ? usageBar(row, max) : null));
+    }
+    note = t(lang, "tk.note.sub");
+  } else {
+    const view = tk.by === "proj" ? usage.projects : usage.lanes;
+    const max = view.rows.reduce((big, row) => Math.max(big, row.total), 0);
+    for (const row of view.rows) {
+      const name = tk.by === "proj" ? row.name ?? row.slug ?? t(lang, "tk.unassigned") : laneNameNode(row.lane, brands);
+      rows.push(usageRowNode(name, row, max, lang, tk.by === "proj" ? "n pj" : "n"));
+    }
+    if (view.rest !== null) {
+      const rest = { ...view.rest, total: view.rest.fresh + view.rest.cached };
+      rows.push(usageRowNode(t(lang, tk.by === "proj" ? "tk.moreProjects" : "tk.moreLanes", { n: rest.n }), rest, max, lang, "n pj"));
+    }
+    // The note only says how many runs were left out when some were.
+    if (usage.unrecorded > 0) note = t(lang, "tk.note.runs", { runs: groupedNumber(usage.runs), n: groupedNumber(usage.unrecorded) });
+  }
+  return h(
+    "div",
+    { class: "tk-body" },
+    h("div", { class: "tk-seg" }, seg("lane", "tk.by.lane"), seg("proj", "tk.by.proj"), h("span", { class: "sp" }), seg("sub", "tk.by.sub")),
+    rows,
+    h(
+      "div",
+      { class: "tk-foot" },
+      // Each bar's two segments are already named by these words.
+      h("span", { class: "a", text: t(lang, "tk.legend.fresh") }),
+      h("span", { class: "b", text: t(lang, "tk.legend.cached") }),
+      note === null ? null : h("p", { text: note }),
+    ),
+  );
+}
+
+/**
+ * The token line, folded by default (the page's own fold, `folds.tk`): the word, the window's total
+ * with its cache share, the arrow. Dashes while this window's answer is on the wire; "no records"
+ * when nothing was counted — never a bare 0. Open, the body joins it.
+ */
+function usageCard(tk, period, lang, actions, brands) {
+  const usage = period?.usage ?? null;
+  const total = usage === null ? null : usage.total;
+  const head = h(
+    "button",
+    {
+      type: "button",
+      class: "tk-head",
+      "aria-expanded": tk.open ? "true" : "false",
+      "data-fk": "tk:head",
+      on: { click: () => actions.toggleCardFold("tk") },
+    },
+    h("span", { class: "k", text: t(lang, "tk.title") }),
+    usage === null && period === null
+      ? h("b", { text: "—" })
+      : total === 0
+        ? h("b", { text: t(lang, "tk.none") })
+        : tokenWords(lang, total, "b"),
+    usage?.cachedPct !== null && usage !== null ? h("small", { text: t(lang, "tk.cached", { p: usage.cachedPct }) }) : null,
+    chevron(tk.open),
+  );
+  if (!tk.open || usage === null) return h("section", { class: "tk" }, head);
+  return h("section", { class: "tk" }, head, usageBody(tk, usage, lang, actions, brands));
+}
+
+/** The two cards of the `.wk-day` slot: the window's counts, then the tokens (the head's continuation, its top border gone). Nothing while the route has never answered. */
+function periodNodes(tk, period, lang, actions, menuOpen, brands) {
+  if (tk.present !== true) return [];
+  return [periodHead(tk, period, lang, actions, menuOpen), usageCard(tk, period, lang, actions, brands)];
+}
+
+/** What the usage card draws from: the window on the fragment, whether the route has answered at all, the fold and the picked view. */
+const periodSignature = (tk, period, lang, menuOpen, brands) => JSON.stringify([tk, period ?? null, lang, menuOpen, brands]);
 
 // ===== the rows =====
 
@@ -260,13 +452,16 @@ function syncSearch(input, q, lang) {
  * search and the open run (they live in the URL fragment) and whether the Starting line is open.
  * `copy` is the app's last "Copy for the Lead" result (its key, result and full text); null for none.
  * `brands` is the quota answer's lane -> brand map: the lane names take their logos from it.
+ * `tk` is the usage card's own state: the fragment's window (days), whether the period route has
+ * ever answered, whether the token line is opened, and which view (lane / proj / sub) it shows.
  */
-export function renderWorkersPage(root, vm, lang, actions, openKey = null, copy = null, brands = {}) {
+export function renderWorkersPage(root, vm, lang, actions, openKey = null, copy = null, brands = {}, tk = null) {
+  const tkState = tk ?? { days: "1", present: false, open: false, by: "lane" };
   const frame = ensureFrame(root, lang, actions);
   const [, day, top, list] = frame.children;
   const [search, filters] = top.children;
   filters.setAttribute("aria-label", t(lang, "wk.filters"));
-  mount(day, JSON.stringify(["day", vm.day ?? null, lang]), () => (vm.day === null || vm.day === undefined ? [] : [dayCard(vm.day, lang)]));
+  mount(day, periodSignature(tkState, vm.period, lang, openKey === "days", brands), () => periodNodes(tkState, vm.period ?? null, lang, actions, openKey === "days", brands));
   mount(filters, filterSignature(vm, lang, openKey, brands), () => filterNodes(vm, lang, actions, openKey, brands));
   syncSearch(search, vm.q, lang);
   mount(list, JSON.stringify([vm, lang, copy, brands]), () => listNodes(vm, lang, actions, copy, brands));

@@ -8,11 +8,12 @@
 // page was reached through another host name) — that is reported like any other connection problem,
 // never as a missing passphrase.
 //
-// DATA PLANE: the page may read exactly these eight read-only routes; the request
+// DATA PLANE: the page may read exactly these read-only routes; the request
 // functions refuse any other path (and any query that is not the route's own closed,
 // shape-checked key set), and this module holds the only direct network call in the v2
 // code. Every request is a GET, never cached, no referrer.
 //   /api/overview /api/workers[?project=] /api/attention   the three list pages
+//   /api/period[?days=1|7|30]                              the History usage card's window
 //   /api/worker?runId=                                     one worker's detail (JSON)
 //   /api/artifact?runId=&commit=&fileIndex=                one delivered image (a blob)
 //   /api/worker/activity?runId=&afterSeq=&beforeSeq=&limit=&filter=  one page of the event timeline
@@ -33,7 +34,7 @@
 //     reason one of "unauthorized" | "notFound" | "network" | "server" | "timeout" | "aborted".
 
 export const API_PATHS = Object.freeze([
-  "/api/overview", "/api/workers", "/api/attention", "/api/worker", "/api/artifact",
+  "/api/overview", "/api/workers", "/api/attention", "/api/period", "/api/worker", "/api/artifact",
   "/api/worker/activity", "/api/worker/event", "/api/worker/stream", "/api/quota",
 ]);
 export const REQUEST_TIMEOUT_MS = 10_000;
@@ -69,6 +70,8 @@ const STREAM_CURSOR_RE = /^1\.[0-9a-f]{16}\.[0-9a-f]{16}\.[0-9a-z]{1,11}\.[0-9a-
 /** Per route: the closed query keys, each with its shape and whether it is required. */
 const QUERY_SHAPES = Object.freeze({
   "/api/overview": {},
+  // The usage card's window; without the key the server answers the past 24 hours.
+  "/api/period": { days: { re: /^(?:1|7|30)$/, required: false } },
   // The quota snapshot: the answer is whatever the server has on hand; refresh=1 asks it to go read now.
   "/api/quota": { refresh: { re: /^1$/, required: false } },
   "/api/workers": { project: { re: SLUG_RE, required: false } },
@@ -131,6 +134,8 @@ function build(base, entries) {
 
 /** /api/workers, narrowed to one project (the server filters before its row cap) when given. */
 export const workersPath = (project = null) => build("/api/workers", [["project", project]]);
+/** One usage window of the History card; the past 24 hours is the route's own default, so "1" sends no key. */
+export const periodPath = (days = null) => build("/api/period", [["days", days === "7" || days === "30" ? days : null]]);
 /** The quota snapshot; refresh asks the server to go read the providers now (the answer is still immediate). */
 export const quotaPath = (refresh = false) => build("/api/quota", [["refresh", refresh === true ? "1" : null]]);
 /** One worker's detail. */

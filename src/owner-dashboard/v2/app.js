@@ -29,17 +29,17 @@
 // on screen); every other duration counts to the publication's own generatedAt.
 
 import {
-  INITIAL_NET, POLL_MS, applyCycle, buildMain, buildTopbar, emptyPageState, endpointsFor, parseHash, formatHash, parseStoredVisit, visitWindow,
+  INITIAL_NET, POLL_MS, applyCycle, buildMain, buildTopbar, emptyPageState, endpointsFor, isPeriodDays, parseHash, formatHash, parseStoredVisit, visitWindow,
 } from "./model.js";
 import { LANG_STORAGE_KEY, THEME_STORAGE_KEY, formatDurationClock, isLang, isTheme, resolveLang, resolveTheme, t } from "./i18n.js";
 import { readStored, writeStored } from "./store.js";
 import {
-  activityPath, artifactPath, eventPath, quotaPath, readStream, request, requestImage, streamPath, workerPath,
+  activityPath, artifactPath, eventPath, periodPath, quotaPath, readStream, request, requestImage, streamPath, workerPath,
 } from "./api.js";
 import { activeTab, buildSidebar, createDetailFeed, imagesWanted } from "./detail.js";
 import { activityRef, buildActivityView, createActivityFeed } from "./activity.js";
 import { createImageStore } from "./artifacts.js";
-import { closesSidebar, evidenceSeqFor, mapPage, neighborRun, nowPage, parseQuota, sidebarKeyAction, workersPage } from "./workers.js";
+import { buildPeriod, closesSidebar, evidenceSeqFor, mapPage, neighborRun, nowPage, parseQuota, sidebarKeyAction, workersPage } from "./workers.js";
 import { addContentIn, askQuote, focusCard, openFailuresQuote, placeThumbs, renderMain, renderTabbar, renderTopbar, selectRefText, thinThumb } from "./views.js";
 import { focusDropdown, renderWorkersPage } from "./workersview.js";
 import { followZone, keepTabBarPlace, renderSidebar } from "./sidebarview.js";
@@ -53,10 +53,12 @@ const SKIPPED_RETRY_MS = 1000;
 const AUTO_OLDER_MAX = 8;
 /** How long a copy button shows that it copied before it goes back. */
 const COPIED_MS = 1600;
-/** What a page remembers of its state when the Owner leaves it: the project and (History) the filters and the search. */
-const PAGE_MEMO_KEYS = Object.freeze(["project", "lane", "type", "status", "health", "q"]);
+/** What a page remembers of its state when the Owner leaves it: the project and (History) the filters, the search and the usage window. */
+const PAGE_MEMO_KEYS = Object.freeze(["project", "lane", "type", "status", "health", "q", "days"]);
+/** The usage card's three views (the radio group under the token line). */
+const TK_BY = Object.freeze(["lane", "proj", "sub"]);
 
-const freshUi = () => ({ legacyOpen: { wait: false }, startingOpen: false, folds: {}, moreOpen: { wait: false }, dd: null, pick: null });
+const freshUi = () => ({ legacyOpen: { wait: false }, startingOpen: false, folds: {}, moreOpen: { wait: false }, dd: null, pick: null, tkBy: "lane" });
 /** The detail column's own state: the tab picked (null: the default of the run's state), folds (files, brief entries), the open image, the copy results. */
 const freshSui = () => ({ tab: null, filesOpen: false, imageOpen: null, briefOpen: {}, copy: null, eventCopy: null });
 
@@ -117,6 +119,11 @@ async function boot() {
     // leaves it null forever) and whether a read is in flight. Its failure never touches the freshness
     // judgement: the quota cells draw from the last body, everything else draws as usual.
     quota: { body: null, refreshing: false },
+    // The History usage card's answers, per window: the days the fragment names -> the /api/period
+    // body that named it (kept only while the body parses into a card). A window without an answer
+    // yet draws dashes, never another window's numbers; a route the server does not have leaves the
+    // card undrawn, and its failures stay out of the freshness judgement like the quota's.
+    period: { bodies: {} },
   };
 
   // ----- the open run: its detail, the images of its Deliverable, and the Activity stream -----
@@ -222,6 +229,17 @@ async function boot() {
     return { runId: state.ps.run, note: null, project: state.ps.project, seq: attention === null ? null : evidenceSeqFor(attention, state.ps.run) };
   }
 
+  /** The window the fragment names for the usage card ("1" is the default and is never written). */
+  const periodDays = () => (isPeriodDays(state.ps.days) && state.ps.days !== "1" ? state.ps.days : "1");
+
+  /** The usage card's own state: the window, whether the route has answered at all, the fold, the picked view. */
+  const tkState = () => ({
+    days: periodDays(),
+    present: Object.keys(state.period.bodies).length > 0,
+    open: state.ui.folds?.tk === true,
+    by: TK_BY.includes(state.ui.tkBy) ? state.ui.tkBy : "lane",
+  });
+
   /** The minute dial tick (Owner 240e: no seconds on screen): the [data-dial] spans recount against the client
    *  clock. Nothing else moves. */
   function tickDials() {
@@ -267,9 +285,9 @@ async function boot() {
     const brands = parseQuota(state.quota.body)?.laneBrands ?? {};
     let open = null;
     if (body.page === "hist") {
-      const vm = workersPage(body, state.ps, state.ui.startingOpen);
+      const vm = workersPage(body, state.ps, state.ui.startingOpen, state.period.bodies[periodDays()] ?? null);
       state.sequence = vm.sequence;
-      renderWorkersPage(mainEl, vm, state.lang, actions, state.ui.dd, state.ui.copy, brands);
+      renderWorkersPage(mainEl, vm, state.lang, actions, state.ui.dd, state.ui.copy, brands, tkState());
       open = vm.open;
     } else {
       state.sequence = [];
@@ -380,8 +398,19 @@ async function boot() {
       pollActivity();
       // /api/quota rides along on every page (its laneBrands name the logos of the whole site); the
       // server decides by itself whether to really read the providers. Its failure stays out of the
-      // cycle: the lists keep their own freshness judgement, the cells keep their last body.
-      const results = await Promise.all([...paths.map((path) => request(path)), request(quotaPath())]);
+      // cycle: the lists keep their own freshness judgement, the cells keep their last body. The
+      // usage card's window rides along on History the same way: one request per cycle, for the
+      // window the fragment names, kept only while the answer parses into a card.
+      const requestedDays = periodDays();
+      const requests = [...paths.map((path) => request(path)), request(quotaPath())];
+      if (page === "hist") requests.push(request(periodPath(requestedDays)));
+      const results = await Promise.all(requests);
+      if (page === "hist") {
+        const periodResult = results.pop();
+        if (periodResult.ok && buildPeriod(periodResult.body) !== null) {
+          state.period = { ...state.period, bodies: { ...state.period.bodies, [periodResult.body.days]: periodResult.body } };
+        }
+      }
       const quotaResult = results.pop();
       if (quotaResult.ok) state.quota = { ...state.quota, body: quotaResult.body };
       // The server was restarted, perhaps on new code: this page's own files may be old. The fragment keeps the place.
@@ -525,6 +554,26 @@ async function boot() {
       state.ui = { ...state.ui, dd: state.ui.dd === key ? null : key };
       render();
     },
+    /**
+     * The usage card's window: written to the fragment like a filter (the default 24 hours writes
+     * nothing), but it is not one — no list filter ever touches it. The menu closes at once and the
+     * trigger keeps the focus, exactly as a filter pick does.
+     */
+    setPeriod(days) {
+      const open = state.ui.dd;
+      state.ui = { ...state.ui, dd: null };
+      writeState({ ...baseState(), days: isPeriodDays(days) && days !== "1" ? days : null });
+      if (open !== null) {
+        render();
+        focusDropdown(mainEl, open);
+      }
+    },
+    /** The usage card's view under the token line: lanes / projects / subscriptions — a radio group, one always on. */
+    toggleTkBy(by) {
+      if (!TK_BY.includes(by)) return;
+      state.ui = { ...state.ui, tkBy: by };
+      render();
+    },
     closeDropdown() {
       const open = state.ui.dd;
       if (open === null) return;
@@ -640,11 +689,12 @@ async function boot() {
   /** The fragment changed (a link, back / forward, a control that wrote it): take it over and draw. */
   function applyLocation() {
     const next = parseHash(window.location.hash);
-    const keys = ["page", "project", "run", "lane", "type", "status", "health", "q"];
+    const keys = ["page", "project", "run", "lane", "type", "status", "health", "q", "days"];
     const changed = keys.some((key) => next[key] !== state.ps[key]);
     if (changed) {
       const pageChanged = next.page !== state.ps.page;
       const projectChanged = next.project !== state.ps.project;
+      const daysChanged = next.days !== state.ps.days;
       const opening = state.ps.run === null && next.run !== null;
       const closing = state.ps.run !== null && next.run === null;
       // Where the list is scrolled to, read before the run opens over it (a narrow screen hides the list then).
@@ -671,7 +721,9 @@ async function boot() {
           state.listRestore = null;
         }
       }
-      if (pageChanged || projectChanged) pollSoon();
+      // Another window asks for its own /api/period answer at once; the old one keeps the card drawn
+      // with dashes until it arrives.
+      if (pageChanged || projectChanged || daysChanged) pollSoon();
     }
   }
 
