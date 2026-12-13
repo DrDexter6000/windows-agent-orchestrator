@@ -13,7 +13,8 @@
 //     present 时行带 v2 画像与 ratingsState/reviewReasons（0087），表头带
 //     刻度行与维度中文名；
 //   - 车道表权威失败（ok:false / sha256=null）≠ 成功的空面；合法空表≠失败。
-//   - 交叉报告：孤儿画像键/registry 额外键不静默丢弃。
+//   - 交叉报告：孤儿画像键不静默丢弃；registry 侧不在车道表的自包含条目进
+//     registryLanes（287 批：本机私有车道，不再算 issue），表不可用时省略。
 // （画像文件加载与 v2 形状校验的钉在 test/application/laneProfile.test.js。）
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -184,7 +185,7 @@ test("buildLanesView：画像三态 + v2 行形状（ratingsState/reviewReasons/
   assert.ok(view.issues.includes("车道 l3 画像形状错误（cost）"),
     "形状错误的原因进尾部 issues（行面写的是\"见尾部 issues\"）");
   assert.ok(view.issues.some((s) => s.includes("画像孤儿键：ghost")), "孤儿画像键上报");
-  assert.ok(view.issues.some((s) => s.includes("registry 额外键")), "registry 额外键上报");
+  assert.ok(!view.issues.some((s) => s.includes("registry 额外键")), "registry 额外键不再是 issue（287 批进 registryLanes）");
 
   // 表头：刻度行一次 + 七个维度中文名 + sourceNotes.profile 现状文案。
   assert.equal(view.traitsScale, "5 最强；4 强；3 堪用；2 弱；1 不适合；null 未评");
@@ -211,6 +212,41 @@ test("buildLanesView：车道表权威失败≠成功的空面；合法空表≠
   const empty = buildLanesView({ ...baseInputs(), lanesDoc: laneDoc([]) });
   assert.equal(empty.state, "ok");
   assert.equal(empty.lanesStateNote, "车道表为空（lanes.json 合法但零车道）", "合法空表=正常面+注记");
+});
+
+test("buildLanesView：registry 侧不在车道表的自包含条目进 registryLanes（287 批）；表不可用时省略", () => {
+  const view = viewWithInvalidL3(baseInputs());
+  assert.deepEqual(view.registryLanes.map((r) => r.id), ["extra_seat"], "只有不在车道表的生效条目进私有车道");
+  assert.deepEqual(view.registryLanes[0], {
+    id: "extra_seat",
+    backend: "codex",
+    modelId: "m9",
+    providerID: null,
+    effort: "max",
+    wiring: "wired",
+    certification: null,
+    certificationLastHealthyAt: null,
+    readyState: null,
+  }, "行形状：身份四元组 + 接线恒 wired + 认证/就绪与车道行同源");
+
+  // 认证与就绪取自 inventory/readyRows（与车道行同一来源）。
+  const withFacts = baseInputs();
+  withFacts.inventory = {
+    agents: [...withFacts.inventory.agents, { id: "extra_seat", certification: "certified", certificationLastHealthyAt: "2026-10-06T00:00:00.000Z" }],
+    issues: [],
+  };
+  withFacts.readyRows = [...withFacts.readyRows, { id: "extra_seat", readyState: "ready" }];
+  const factsView = buildLanesView(withFacts);
+  assert.equal(factsView.registryLanes[0].certification, "certified");
+  assert.equal(factsView.registryLanes[0].certificationLastHealthyAt, "2026-10-06T00:00:00.000Z");
+  assert.equal(factsView.registryLanes[0].readyState, "ready");
+
+  // 车道表不可用（结构非法/文件缺失）时归属判定不了：整组省略，不把原车道
+  // 冒充成私有车道。
+  const bad = buildLanesView({ ...baseInputs(), lanesDoc: laneDoc([], { ok: false, issues: ["结构坏"] }) });
+  assert.deepEqual(bad.registryLanes, [], "结构非法时不列私有车道");
+  const unreadable = buildLanesView({ ...baseInputs(), lanesDoc: laneDoc([], { sha256: null }) });
+  assert.deepEqual(unreadable.registryLanes, [], "文件缺失时同样省略");
 });
 
 // ── TD-283：dispatchHold 行投影（原话住私有注册表 lanePolicy，经句柄进视图）────

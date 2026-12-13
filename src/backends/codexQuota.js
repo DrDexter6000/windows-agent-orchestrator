@@ -90,6 +90,7 @@ function projectWindow(kind, raw) {
     windowMins: nullableInteger(raw.windowDurationMins),
     usedPercent: raw.usedPercent,
     resetsAt: nullableInteger(raw.resetsAt),
+    nextRegen: null, // codex 侧没有"下次恢复"通道：如实为 null（闭集键必须都在）
   };
 }
 
@@ -148,6 +149,7 @@ export function projectRateLimits(result, observedAt) {
     resetCredits: isPlainObject(credits) ? credits.availableCount : null,
     ordinaryUsageAllowed: typeof result.ordinaryUsageAllowed === "boolean"
       ? result.ordinaryUsageAllowed : null,
+    balances: [], // codex 侧没有余额通道：如实为空（闭集键必须都在）
     observedAt,
     source: QUOTA_SOURCE,
   };

@@ -1,6 +1,6 @@
 {
   "lanes": {
-    "text": "wao lanes — 车道一屏参考（只读；事实陈列，非推荐；细节只列例外，出处加 --evidence）\n\n车道对照表（只列三个实测维度，其余见下方；行序=声明序）:\n  此刻：北京时间 周四 15:00（法定节假日不识别，按工作日算）\n  车道      族系      写代码   把关     调研     成本档  此刻            状态\n  alpha     未知族系  3★ n=2   3★ n=19  3★ n=99  1       高峰，至 18:00\n  paused    未知族系  —        —        —        4       —               暂停\n  bare      GPT       —        —        —        —       —               无画像\n  broken    GPT       —        —        —        —       —               画像无效\n  disabled  Claude    5★ 主观  —        —        —       —               待复核\n  格：星级、n=样本量；主观=Owner 评；—=无评分（未评或画像不可用）；此刻列 —=车道未声明高峰时段\n  成本档：Owner 给的相对档位，0.5–5，数越小越便宜；不是价格倍数\n  Owner 规则（排在前面的优先）:\n    - 夹具规则一：非高峰优先派低价车道\n    - 夹具规则二：越级要写理由\n\n  profile: 画像=分项星级与依据（measured 是 Lead 实测，owner 是 Owner 写在私有注册表的评分；有实测的维度以实测为准）；与\n  车道表身份不一致即待复核\n  certification: 认证=reliability 台账简表口径（不比较 effort，非当前执行画像适用性结论）；无匹配记录的原因未区分：无记\n  录/身份不匹配/台账缺失或不可读\n  readyState: 就绪=环境探测（口径同 wao onboarding；未接线/条目无效=跳过探测）\n  dispatchHold: 暂停说明=私有注册表 lanePolicy 的 dispatchHold（Owner 原话；只告知不拦截，派发决定权在 Lead）\n  刻度: 5 最强；4 强；3 堪用；2 弱；1 不适合；null 未评\n\nlane alpha — zcode · p1/m1 · effort max · 推断族系 未知族系\n  评分（刻度见表头）:\n    调研整理: 3 星（measured，n=99，68/99 与终裁一致）\n    写代码: 3 星（measured，n=2，27/28 隐藏测试通过）\n    抓 bug/把关: 3 星（measured，n=19）\n    方案设计: 4 星（owner）\n      note: 夹具方案评\n  未评: 长程自主、文案、视觉设计\n  成本（夹具池甲）: 夹具订阅价\n  注意事项:\n    - 注意甲\n    - 注意乙\n  上下文: 1000000 tokens · 图片 是 · 视频 否\n  认证: certified（lastHealthy 2026-11-01T00:00:00.000Z）；就绪: unknown\n\nlane paused — zcode · p1/m-paused · effort high · 推断族系 未知族系\n  dispatchHold: 夹具：暂停派发（Owner 原话）\n  评分状态: 未评（七格全未评——未评不折算成任何星数）\n  成本: 未提供\n  上下文: 262144 tokens · 图片 否 · 视频 否\n  认证: 无匹配记录；就绪: unknown\n\nlane bare — codex · gpt-bare · effort low · 推断族系 GPT\n  接线: 未启用——启用它请运行：npm run cli -- wao onboarding --agent bare --apply（会先核实本机必需值）；认证/就绪跳过\n  画像: 未提供（画像文件无该车道键）\n\nlane broken — codex · gpt-broken · effort medium · 推断族系 GPT\n  接线: 未启用——启用它请运行：npm run cli -- wao onboarding --agent broken --apply（会先核实本机必需值）；认证/就绪跳过\n  画像: 形状错误（见尾部 issues）\n\nlane disabled — claude-code · claude-disabled · effort low · 推断族系 Claude\n  接线: 未启用——启用它请运行：npm run cli -- wao onboarding --agent disabled --apply（会先核实本机必需值）；认证/就绪跳过\n  评分（刻度见表头）:\n    写代码: 5 星（owner）\n  未评: 调研整理、抓 bug/把关、方案设计、长程自主、文案、视觉设计\n  评分状态: 待复核——\n    modelId：打分时 claude-old，现为 claude-disabled\n  成本: 夹具按量计费\n  注意事项:\n    - 夹具注意丙\n  上下文: 200000 tokens · 图片 是 · 视频 是\n\nissues（6）:\n  - 车道 broken 画像形状错误（cost）\n  - 画像孤儿键：orphan（不在 lanes.json 车道表）\n  - 画像观察：车道 disabled 画像：peak 不合法，按未给（无高峰）处理\n  - 画像观察：lanePolicy[\"disabled\"].costTier 不合法（null 或 0.5–5、步长 0.5），按未给处理\n  - 画像观察：lanePolicy[\"dup\"] 不在车道表 config/lanes.json（不生效，可删）\n  - registry 额外键：free-agent（不在 lanes.json 车道表，不进行面）",
+    "text": "wao lanes — 车道一屏参考（只读；事实陈列，非推荐；细节只列例外，出处加 --evidence）\n\n车道对照表（只列三个实测维度，其余见下方；行序=声明序）:\n  此刻：北京时间 周四 15:00（法定节假日不识别，按工作日算）\n  车道      族系      写代码   把关     调研     成本档  此刻            状态\n  alpha     未知族系  3★ n=2   3★ n=19  3★ n=99  1       高峰，至 18:00\n  paused    未知族系  —        —        —        4       —               暂停\n  bare      GPT       —        —        —        —       —               无画像\n  broken    GPT       —        —        —        —       —               画像无效\n  disabled  Claude    5★ 主观  —        —        —       —               待复核\n  格：星级、n=样本量；主观=Owner 评；—=无评分（未评或画像不可用）；此刻列 —=车道未声明高峰时段\n  成本档：Owner 给的相对档位，0.5–5，数越小越便宜；不是价格倍数\n  Owner 规则（排在前面的优先）:\n    - 夹具规则一：非高峰优先派低价车道\n    - 夹具规则二：越级要写理由\n\n  profile: 画像=分项星级与依据（measured 是 Lead 实测，owner 是 Owner 写在私有注册表的评分；有实测的维度以实测为准）；与\n  车道表身份不一致即待复核\n  certification: 认证=reliability 台账简表口径（不比较 effort，非当前执行画像适用性结论）；无匹配记录的原因未区分：无记\n  录/身份不匹配/台账缺失或不可读\n  readyState: 就绪=环境探测（口径同 wao onboarding；未接线/条目无效=跳过探测）\n  dispatchHold: 暂停说明=私有注册表 lanePolicy 的 dispatchHold（Owner 原话；只告知不拦截，派发决定权在 Lead）\n  刻度: 5 最强；4 强；3 堪用；2 弱；1 不适合；null 未评\n\nlane alpha — zcode · p1/m1 · effort max · 推断族系 未知族系\n  评分（刻度见表头）:\n    调研整理: 3 星（measured，n=99，68/99 与终裁一致）\n    写代码: 3 星（measured，n=2，27/28 隐藏测试通过）\n    抓 bug/把关: 3 星（measured，n=19）\n    方案设计: 4 星（owner）\n      note: 夹具方案评\n  未评: 长程自主、文案、视觉设计\n  成本（夹具池甲）: 夹具订阅价\n  注意事项:\n    - 注意甲\n    - 注意乙\n  上下文: 1000000 tokens · 图片 是 · 视频 否\n  认证: certified（lastHealthy 2026-11-01T00:00:00.000Z）；就绪: unknown\n\nlane paused — zcode · p1/m-paused · effort high · 推断族系 未知族系\n  dispatchHold: 夹具：暂停派发（Owner 原话）\n  评分状态: 未评（七格全未评——未评不折算成任何星数）\n  成本: 未提供\n  上下文: 262144 tokens · 图片 否 · 视频 否\n  认证: 无匹配记录；就绪: unknown\n\nlane bare — codex · gpt-bare · effort low · 推断族系 GPT\n  接线: 未启用——启用它请运行：npm run cli -- wao onboarding --agent bare --apply（会先核实本机必需值）；认证/就绪跳过\n  画像: 未提供（画像文件无该车道键）\n\nlane broken — codex · gpt-broken · effort medium · 推断族系 GPT\n  接线: 未启用——启用它请运行：npm run cli -- wao onboarding --agent broken --apply（会先核实本机必需值）；认证/就绪跳过\n  画像: 形状错误（见尾部 issues）\n\nlane disabled — claude-code · claude-disabled · effort low · 推断族系 Claude\n  接线: 未启用——启用它请运行：npm run cli -- wao onboarding --agent disabled --apply（会先核实本机必需值）；认证/就绪跳过\n  评分（刻度见表头）:\n    写代码: 5 星（owner）\n  未评: 调研整理、抓 bug/把关、方案设计、长程自主、文案、视觉设计\n  评分状态: 待复核——\n    modelId：打分时 claude-old，现为 claude-disabled\n  成本: 夹具按量计费\n  注意事项:\n    - 夹具注意丙\n  上下文: 200000 tokens · 图片 是 · 视频 是\n\nissues（5）:\n  - 车道 broken 画像形状错误（cost）\n  - 画像孤儿键：orphan（不在 lanes.json 车道表）\n  - 画像观察：车道 disabled 画像：peak 不合法，按未给（无高峰）处理\n  - 画像观察：lanePolicy[\"disabled\"].costTier 不合法（null 或 0.5–5、步长 0.5），按未给处理\n  - 画像观察：lanePolicy[\"dup\"] 不在车道表 config/lanes.json（不生效，可删）\n\n本机私有车道（注册表 agents，不在车道表，没有画像）:\n  free-agent — zcode · p1/m-free · provider null · effort null\n    接线: 已接线；认证: 无匹配记录；就绪: unknown",
     "json": {
       "state": "ok",
       "lanes": [
@@ -268,13 +268,25 @@
           "dispatchHold": null
         }
       ],
+      "registryLanes": [
+        {
+          "id": "free-agent",
+          "backend": "zcode",
+          "modelId": "p1/m-free",
+          "providerID": null,
+          "effort": null,
+          "wiring": "wired",
+          "certification": null,
+          "certificationLastHealthyAt": null,
+          "readyState": "unknown"
+        }
+      ],
       "issues": [
         "车道 broken 画像形状错误（cost）",
         "画像孤儿键：orphan（不在 lanes.json 车道表）",
         "画像观察：车道 disabled 画像：peak 不合法，按未给（无高峰）处理",
         "画像观察：lanePolicy[\"disabled\"].costTier 不合法（null 或 0.5–5、步长 0.5），按未给处理",
-        "画像观察：lanePolicy[\"dup\"] 不在车道表 config/lanes.json（不生效，可删）",
-        "registry 额外键：free-agent（不在 lanes.json 车道表，不进行面）"
+        "画像观察：lanePolicy[\"dup\"] 不在车道表 config/lanes.json（不生效，可删）"
       ],
       "lanesSha256": "b0907fc921a43af9a0257633a34a04ed0a33e11ec8e7387b875528e5a7338dc2",
       "registryError": null,
@@ -306,7 +318,7 @@
     }
   },
   "registryList": {
-    "text": "id\tbackend\tmodel\tcertification\tcwd\tdispatchHold\nalpha\tzcode\tp1/m1\tcertified\t.\t-\npaused\tzcode\tp1/m-paused\t-\t.\t夹具：暂停派发（Owner 原话）\nfree-agent\tclaude-code\tclaude-free\t-\t.\t-",
+    "text": "id\tbackend\tmodel\tcertification\tcwd\tdispatchHold\nalpha\tzcode\tp1/m1\tcertified\t.\t-\npaused\tzcode\tp1/m-paused\t-\t.\t夹具：暂停派发（Owner 原话）\nfree-agent\tzcode\tp1/m-free\t-\t.\t-",
     "json": [
       {
         "id": "alpha",
@@ -352,8 +364,8 @@
       },
       {
         "id": "free-agent",
-        "backend": "claude-code",
-        "model": "claude-free",
+        "backend": "zcode",
+        "model": "p1/m-free",
         "reasoningEffort": null,
         "certification": null,
         "certificationReasonCode": null,
@@ -405,8 +417,8 @@
       },
       {
         "id": "free-agent",
-        "backend": "claude-code",
-        "model": "claude-free",
+        "backend": "zcode",
+        "model": "p1/m-free",
         "reasoningEffort": null,
         "certification": null,
         "certificationReasonCode": null,
@@ -723,6 +735,7 @@
             "dispatchHold": "夹具：暂停派发（Owner 原话）"
           }
         ],
+        "registryLanes": [],
         "issues": [
           "lanes.json 结构非法：未知顶层键 \"unexpectedTopLevelKey\"（白名单 schema/lanes/_comment）",
           "lanes.json 观察：lane \"paused\" 的 dispatchHold 还在车道表里——搬到私有注册表 lanePolicy[\"paused\"].dispatchHold，这里不再读",
@@ -766,6 +779,7 @@
       "json": {
         "state": "lanes_unreadable",
         "lanes": [],
+        "registryLanes": [],
         "issues": [
           "lanes.json 不可读",
           "车道 broken 画像形状错误（cost）",
@@ -1066,6 +1080,7 @@
             "dispatchHold": null
           }
         ],
+        "registryLanes": [],
         "issues": [
           "车道 broken 画像形状错误（cost）",
           "画像孤儿键：orphan（不在 lanes.json 车道表）",
@@ -1099,7 +1114,7 @@
       }
     },
     "duplicateLaneIds": {
-      "text": "wao lanes — 车道一屏参考（只读；事实陈列，非推荐；细节只列例外，出处加 --evidence）\n\n车道对照表（只列三个实测维度，其余见下方；行序=声明序）:\n  此刻：北京时间 周四 15:00（法定节假日不识别，按工作日算）\n  车道  族系  写代码  把关  调研  成本档  此刻  状态\n  dup   GPT   —       —     —     —       —     暂停\n  dup   GPT   —       —     —     —       —     暂停\n  格：星级、n=样本量；主观=Owner 评；—=无评分（未评或画像不可用）；此刻列 —=车道未声明高峰时段\n  成本档：Owner 给的相对档位，0.5–5，数越小越便宜；不是价格倍数\n  Owner 规则（排在前面的优先）:\n    - 夹具规则一：非高峰优先派低价车道\n    - 夹具规则二：越级要写理由\n\n  profile: 画像=分项星级与依据（measured 是 Lead 实测，owner 是 Owner 写在私有注册表的评分；有实测的维度以实测为准）；与\n  车道表身份不一致即待复核\n  certification: 认证=reliability 台账简表口径（不比较 effort，非当前执行画像适用性结论）；无匹配记录的原因未区分：无记\n  录/身份不匹配/台账缺失或不可读\n  readyState: 就绪=环境探测（口径同 wao onboarding；未接线/条目无效=跳过探测）\n  dispatchHold: 暂停说明=私有注册表 lanePolicy 的 dispatchHold（Owner 原话；只告知不拦截，派发决定权在 Lead）\n  刻度: 5 最强；4 强；3 堪用；2 弱；1 不适合；null 未评\n\nlane dup — codex · dup-model-a · effort low · 推断族系 GPT\n  dispatchHold: 夹具：重复甲\n  接线: 未启用——启用它请运行：npm run cli -- wao onboarding --agent dup --apply（会先核实本机必需值）；认证/就绪跳过\n  画像: 未提供（画像文件无该车道键）\n\nlane dup — codex · dup-model-b · effort high · 推断族系 GPT\n  dispatchHold: 夹具：重复甲\n  接线: 未启用——启用它请运行：npm run cli -- wao onboarding --agent dup --apply（会先核实本机必需值）；认证/就绪跳过\n  画像: 未提供（画像文件无该车道键）\n\nissues（11）:\n  - 车道 broken 画像形状错误（cost）\n  - 画像孤儿键：alpha（不在 lanes.json 车道表）\n  - 画像孤儿键：paused（不在 lanes.json 车道表）\n  - 画像孤儿键：disabled（不在 lanes.json 车道表）\n  - 画像孤儿键：orphan（不在 lanes.json 车道表）\n  - 画像观察：车道 disabled 画像：peak 不合法，按未给（无高峰）处理\n  - 画像观察：lanePolicy[\"disabled\"].costTier 不合法（null 或 0.5–5、步长 0.5），按未给处理\n  - 画像观察：lanePolicy[\"alpha\"] 不在车道表 config/lanes.json（不生效，可删）\n  - 画像观察：lanePolicy[\"paused\"] 不在车道表 config/lanes.json（不生效，可删）\n  - 画像观察：lanePolicy[\"disabled\"] 不在车道表 config/lanes.json（不生效，可删）\n  - registry 额外键：free-agent（不在 lanes.json 车道表，不进行面）",
+      "text": "wao lanes — 车道一屏参考（只读；事实陈列，非推荐；细节只列例外，出处加 --evidence）\n\n车道对照表（只列三个实测维度，其余见下方；行序=声明序）:\n  此刻：北京时间 周四 15:00（法定节假日不识别，按工作日算）\n  车道  族系  写代码  把关  调研  成本档  此刻  状态\n  dup   GPT   —       —     —     —       —     暂停\n  dup   GPT   —       —     —     —       —     暂停\n  格：星级、n=样本量；主观=Owner 评；—=无评分（未评或画像不可用）；此刻列 —=车道未声明高峰时段\n  成本档：Owner 给的相对档位，0.5–5，数越小越便宜；不是价格倍数\n  Owner 规则（排在前面的优先）:\n    - 夹具规则一：非高峰优先派低价车道\n    - 夹具规则二：越级要写理由\n\n  profile: 画像=分项星级与依据（measured 是 Lead 实测，owner 是 Owner 写在私有注册表的评分；有实测的维度以实测为准）；与\n  车道表身份不一致即待复核\n  certification: 认证=reliability 台账简表口径（不比较 effort，非当前执行画像适用性结论）；无匹配记录的原因未区分：无记\n  录/身份不匹配/台账缺失或不可读\n  readyState: 就绪=环境探测（口径同 wao onboarding；未接线/条目无效=跳过探测）\n  dispatchHold: 暂停说明=私有注册表 lanePolicy 的 dispatchHold（Owner 原话；只告知不拦截，派发决定权在 Lead）\n  刻度: 5 最强；4 强；3 堪用；2 弱；1 不适合；null 未评\n\nlane dup — codex · dup-model-a · effort low · 推断族系 GPT\n  dispatchHold: 夹具：重复甲\n  接线: 未启用——启用它请运行：npm run cli -- wao onboarding --agent dup --apply（会先核实本机必需值）；认证/就绪跳过\n  画像: 未提供（画像文件无该车道键）\n\nlane dup — codex · dup-model-b · effort high · 推断族系 GPT\n  dispatchHold: 夹具：重复甲\n  接线: 未启用——启用它请运行：npm run cli -- wao onboarding --agent dup --apply（会先核实本机必需值）；认证/就绪跳过\n  画像: 未提供（画像文件无该车道键）\n\nissues（10）:\n  - 车道 broken 画像形状错误（cost）\n  - 画像孤儿键：alpha（不在 lanes.json 车道表）\n  - 画像孤儿键：paused（不在 lanes.json 车道表）\n  - 画像孤儿键：disabled（不在 lanes.json 车道表）\n  - 画像孤儿键：orphan（不在 lanes.json 车道表）\n  - 画像观察：车道 disabled 画像：peak 不合法，按未给（无高峰）处理\n  - 画像观察：lanePolicy[\"disabled\"].costTier 不合法（null 或 0.5–5、步长 0.5），按未给处理\n  - 画像观察：lanePolicy[\"alpha\"] 不在车道表 config/lanes.json（不生效，可删）\n  - 画像观察：lanePolicy[\"paused\"] 不在车道表 config/lanes.json（不生效，可删）\n  - 画像观察：lanePolicy[\"disabled\"] 不在车道表 config/lanes.json（不生效，可删）\n\n本机私有车道（注册表 agents，不在车道表，没有画像）:\n  free-agent — zcode · p1/m-free · provider null · effort null\n    接线: 已接线；认证: 无匹配记录；就绪: unknown",
       "json": {
         "state": "ok",
         "lanes": [
@@ -1136,6 +1151,19 @@
             "dispatchHold": "夹具：重复甲"
           }
         ],
+        "registryLanes": [
+          {
+            "id": "free-agent",
+            "backend": "zcode",
+            "modelId": "p1/m-free",
+            "providerID": null,
+            "effort": null,
+            "wiring": "wired",
+            "certification": null,
+            "certificationLastHealthyAt": null,
+            "readyState": "unknown"
+          }
+        ],
         "issues": [
           "车道 broken 画像形状错误（cost）",
           "画像孤儿键：alpha（不在 lanes.json 车道表）",
@@ -1146,8 +1174,7 @@
           "画像观察：lanePolicy[\"disabled\"].costTier 不合法（null 或 0.5–5、步长 0.5），按未给处理",
           "画像观察：lanePolicy[\"alpha\"] 不在车道表 config/lanes.json（不生效，可删）",
           "画像观察：lanePolicy[\"paused\"] 不在车道表 config/lanes.json（不生效，可删）",
-          "画像观察：lanePolicy[\"disabled\"] 不在车道表 config/lanes.json（不生效，可删）",
-          "registry 额外键：free-agent（不在 lanes.json 车道表，不进行面）"
+          "画像观察：lanePolicy[\"disabled\"] 不在车道表 config/lanes.json（不生效，可删）"
         ],
         "lanesSha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
         "registryError": null,

@@ -5,9 +5,10 @@
   },
   "agents": {
     "free-agent": {
-      "backend": "claude-code",
+      "backend": "zcode",
       "cwd": ".",
-      "model": { "id": "claude-free" }
+      "binary": "C:/wao-fixtures/zcode.cjs",
+      "model": { "id": "p1/m-free" }
     }
   },
   "certification": {

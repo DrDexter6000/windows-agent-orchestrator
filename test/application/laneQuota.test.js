@@ -35,11 +35,11 @@ function makeClock(startMs = T0) {
 
 const okReading = (over = {}) => ({
   status: "ok", reasonCode: null, limits: [], resetCredits: null, ordinaryUsageAllowed: null,
-  observedAt: iso(T0), source: SOURCE, ...over,
+  balances: [], observedAt: iso(T0), source: SOURCE, ...over,
 });
 const windowAt = (resetsAtSec) => ({
   limitId: "codex", limitName: "Codex",
-  windows: [{ kind: "primary", windowMins: 300, usedPercent: 37, resetsAt: resetsAtSec }],
+  windows: [{ kind: "primary", windowMins: 300, usedPercent: 37, resetsAt: resetsAtSec, nextRegen: null }],
 });
 const lane = (id, wiring = "wired") => ({ id, wiring });
 const agent = (id, over = {}) => ({ id, backend: "fake", cwd: "D:/wao-lane-quota", ...over });
@@ -238,7 +238,7 @@ test("collectLaneQuota：多个窗口取最早的重置时刻；两个上限（5
   const clock = makeClock();
   const limits = [
     windowAt((T0 + 40 * 60_000) / 1000), // 晚于 5 分钟
-    { limitId: "review", limitName: "Code Review", windows: [{ kind: "secondary", windowMins: 10080, usedPercent: 81, resetsAt: (T0 + 90_000) / 1000 }] },
+    { limitId: "review", limitName: "Code Review", windows: [{ kind: "secondary", windowMins: 10080, usedPercent: 81, resetsAt: (T0 + 90_000) / 1000, nextRegen: null }] },
   ];
   const { calls, readerFor } = recordingReaders(() => okContext("home-a"), () => okReading({ limits }));
   const cache = createQuotaCache({ now: clock.now });
@@ -251,6 +251,25 @@ test("collectLaneQuota：多个窗口取最早的重置时刻；两个上限（5
   clock.advance(2_000); // 最早的那个窗口重置了
   await collectLaneQuota(input, { readerFor, cache, now: clock.now });
   assert.equal(readCalls(calls).length, 2, "最早的 resetsAt 决定失效");
+});
+
+test("collectLaneQuota：缓存提前失效也看 nextRegen.at（第 287 批的下次恢复通道）", async () => {
+  const clock = makeClock();
+  const regenWindow = () => ({
+    limitId: "planWeeklyLimit", limitName: null,
+    windows: [{ kind: "primary", windowMins: 10080, usedPercent: 25, resetsAt: null, nextRegen: { percent: 2, at: (T0 + 60_000) / 1000 } }],
+  });
+  const { calls, readerFor } = recordingReaders(() => okContext("home-a"), () => okReading({ limits: [regenWindow()] }));
+  const cache = createQuotaCache({ now: clock.now });
+  const input = { lanes: [lane("sol")], agents: { sol: agent("sol") } };
+
+  await collectLaneQuota(input, { readerFor, cache, now: clock.now });
+  clock.advance(59_000);
+  await collectLaneQuota(input, { readerFor, cache, now: clock.now });
+  assert.equal(readCalls(calls).length, 1, "下次恢复前复用");
+  clock.advance(2_000); // 越过 nextRegen.at
+  await collectLaneQuota(input, { readerFor, cache, now: clock.now });
+  assert.equal(readCalls(calls).length, 2, "到 nextRegen.at 即失效（resetsAt=null 不挡）");
 });
 
 // ════ 服务：失败 ════
@@ -315,6 +334,30 @@ test("collectLaneQuota：读取器抛错 / 给不出作用域 → read_failed，
   assert.equal(readCalls(noScope.calls).length, 0, "不给作用域就不去读");
 });
 
+test("collectLaneQuota：上下文为 null = 该车道没有数据源 → no_source；闭集内的失败原因码如实透传（credential_missing）", async () => {
+  const noSource = recordingReaders(() => null, () => okReading());
+  const { readings } = await collectLaneQuota(
+    { lanes: [lane("sol")], agents: { sol: agent("sol") } },
+    { readerFor: noSource.readerFor, now: makeClock().now },
+  );
+  assert.deepEqual(readings.get("sol"), noQuotaSource(iso(T0)), "读取器答 null（如按 providerID 没有固定地址）= 没有数据源");
+  assert.equal(readCalls(noSource.calls).length, 0, "没有数据源就不去读");
+
+  const missing = recordingReaders(() => okContext("ignored"), () => okReading());
+  missing.readerFor = (a) => ({
+    source: SOURCE,
+    contextOf: async () => ({ ok: false, reasonCode: "credential_missing" }),
+    read: async () => { missing.calls.push({ phase: "read", id: a.id }); return okReading(); },
+  });
+  const { readings: missingReadings } = await collectLaneQuota(
+    { lanes: [lane("sol")], agents: { sol: agent("sol") } },
+    { readerFor: missing.readerFor, now: makeClock().now },
+  );
+  assert.deepEqual(missingReadings.get("sol"), quotaReadingFailed("credential_missing", iso(T0), SOURCE),
+    "凭据解析不到值：读取前就被挡下");
+  assert.equal(readCalls(missing.calls).length, 0, "不发请求");
+});
+
 test("collectLaneQuota：读取器给出闭集外的读数 → read_failed（unexpected_shape），不缓存、不外泄", async () => {
   const clock = makeClock();
   const expected = quotaReadingFailed("unexpected_shape", iso(T0), SOURCE);
@@ -327,6 +370,13 @@ test("collectLaneQuota：读取器给出闭集外的读数 → read_failed（une
     { ...okReading(), resetCredits: -1 },
     { ...okReading(), resetCredits: "two" },
     { ...okReading(), ordinaryUsageAllowed: "yes" },
+    { ...okReading(), balances: "not-an-array" },
+    { ...okReading(), balances: [{ currency: "CNY" }] }, // 余额缺 total
+    { ...okReading(), balances: [{ currency: "CNY", total: "many" }] }, // total 不是数字
+    { ...okReading(), balances: [{ currency: "CNY", total: 0, granted: 1 }] }, // 余额多带一个键
+    { ...okReading(), limits: [{ limitId: "codex", limitName: null, windows: [{ kind: "primary", windowMins: 1, usedPercent: 1, resetsAt: null, nextRegen: { percent: 1 } }] }] }, // nextRegen 缺 at
+    { ...okReading(), limits: [{ limitId: "codex", limitName: null, windows: [{ kind: "primary", windowMins: 1, usedPercent: 1, resetsAt: null, nextRegen: { percent: "2", at: 1 } }] }] }, // nextRegen.percent 不是数字
+    { ...okReading(), limits: [{ limitId: "codex", limitName: null, windows: [{ kind: "primary", windowMins: 1, usedPercent: 1, resetsAt: null, nextRegen: 2 }] }] }, // nextRegen 不是对象也不是 null
     { ...okReading(), accountId: "acct-SHOULD_NOT_PASS" }, // 读数层多带一个键
     { ...okReading(), limits: [{ ...windowAt(1), accountId: "acct-SHOULD_NOT_PASS" }] }, // 额度项层多带一个键
     { ...okReading(), limits: [{ limitId: "codex", limitName: "Codex", windows: [{ kind: "primary", windowMins: 1, usedPercent: 1, resetsAt: 1, accountId: "acct-SHOULD_NOT_PASS" }] }] }, // 窗口层多带一个键

@@ -139,6 +139,7 @@ const failedShape = (reasonCode) => ({
   limits: [],
   resetCredits: null,
   ordinaryUsageAllowed: null,
+  balances: [],
   observedAt: OBSERVED_AT,
   source: QUOTA_SOURCE,
 });
@@ -171,18 +172,19 @@ test("readQuota：正常应答 → ok；握手序列、字段、不泄漏 accoun
             limitId: "codex",
             limitName: "Codex",
             windows: [
-              { kind: "primary", windowMins: 300, usedPercent: 37, resetsAt: resetsAt[0] },
-              { kind: "secondary", windowMins: 10080, usedPercent: 81, resetsAt: resetsAt[1] },
+              { kind: "primary", windowMins: 300, usedPercent: 37, resetsAt: resetsAt[0], nextRegen: null },
+              { kind: "secondary", windowMins: 10080, usedPercent: 81, resetsAt: resetsAt[1], nextRegen: null },
             ],
           },
           {
             limitId: "review",
             limitName: "Code Review",
-            windows: [{ kind: "primary", windowMins: null, usedPercent: 0, resetsAt: null }],
+            windows: [{ kind: "primary", windowMins: null, usedPercent: 0, resetsAt: null, nextRegen: null }],
           },
         ],
         resetCredits: 2,
         ordinaryUsageAllowed: true,
+        balances: [],
         observedAt: OBSERVED_AT,
         source: "codex-app-server",
       });
@@ -408,7 +410,7 @@ test("projectRateLimits：优先 rateLimitsByLimitId（键在 limitId 为空时�
       rateLimits: { limitId: "legacy", limitName: "Legacy", primary: window(), secondary: null },
       rateLimitsByLimitId: absent,
     }, OBSERVED_AT);
-    assert.deepEqual(fallback.limits, [{ limitId: "legacy", limitName: "Legacy", windows: [{ kind: "primary", windowMins: 60, usedPercent: 10, resetsAt: 1_800_000_000 }] }],
+    assert.deepEqual(fallback.limits, [{ limitId: "legacy", limitName: "Legacy", windows: [{ kind: "primary", windowMins: 60, usedPercent: 10, resetsAt: 1_800_000_000, nextRegen: null }] }],
       `rateLimitsByLimitId=${JSON.stringify(absent)} 时退回单桶 rateLimits`);
   }
 });
@@ -426,7 +428,8 @@ test("projectRateLimits：重置券与可正常用量缺失如实为 null；窗�
   }, OBSERVED_AT);
   assert.equal(reading.resetCredits, null);
   assert.equal(reading.ordinaryUsageAllowed, null);
-  assert.deepEqual(reading.limits[0].windows, [{ kind: "primary", windowMins: null, usedPercent: 100, resetsAt: null }]);
+  assert.deepEqual(reading.limits[0].windows, [{ kind: "primary", windowMins: null, usedPercent: 100, resetsAt: null, nextRegen: null }]);
+  assert.deepEqual(reading.balances, [], "codex 侧没有余额通道：balances 如实为空");
   assert.ok(reading.limits[0].limitId.length <= 120 && reading.limits[0].limitName.length <= 120, "来自网络的标签有长度上界");
 
   const noReading = projectRateLimits({ rateLimits: { primary: null, secondary: null } }, OBSERVED_AT);
@@ -571,7 +574,7 @@ test("quotaContext：凭据形状的键走派发的同一道检查 → credentia
 
 // ════ 4. 能力面 ════
 
-test("能力面：只有 codex 后端有 readQuota/quotaContext；工厂按能力查询，其余后端与未知后端得 null；不是认证能力轴", () => {
+test("能力面：codex 与 deepseek-acp 有 readQuota/quotaContext；工厂按能力查询，其余后端与未知后端得 null；不是认证能力轴", () => {
   const codex = backendFor({ backend: "codex" });
   assert.equal(typeof codex.readQuota, "function");
   assert.equal(typeof codex.quotaContext, "function");
@@ -582,9 +585,14 @@ test("能力面：只有 codex 后端有 readQuota/quotaContext；工厂按能�
   assert.equal(typeof reader.contextOf, "function");
   assert.equal(typeof reader.read, "function");
 
+  // deepseek-acp 的读取面自第 287 批起在册（细节在 deepSeekQuota.test.js）。
+  const deepseek = backendFor({ backend: "deepseek-acp" });
+  assert.equal(typeof deepseek.readQuota, "function");
+  assert.equal(typeof deepseek.quotaContext, "function");
+  assert.equal(quotaReaderFor({ backend: "deepseek-acp" })?.source, "deepseek-acp-quota-api");
+
   const others = [
     ["claude-code", { backend: "claude-code", cwd: "D:/x" }],
-    ["deepseek-acp", { backend: "deepseek-acp", cwd: "D:/x" }],
     ["kimi-web", { backend: "kimi-web", serveUrl: "http://127.0.0.1:4310", cwd: "D:/x", model: { id: "kimi-code/k3" }, tokenEnv: "T" }],
     ["zcode", { backend: "zcode", cwd: "D:/x" }],
   ];

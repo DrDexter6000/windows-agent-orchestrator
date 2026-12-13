@@ -28,6 +28,10 @@
 //   application/laneQuota.js，按后端能力取数据源）。每条车道多一行"额度"，--json
 //   每条车道多一个 quota 字段；读失败不改变其余输出与退出码；不带开关时行为逐字节
 //   不变。lanesView 不碰额度（保持纯函数）：额度在这里读好后随行注入。
+// 287 批：注册表 agents 里的自包含条目（私有车道）不再只报一句"registry 额外键"
+//   issue——进视图的 registryLanes；就绪探测与 --quota 覆盖它们；文本在车道块之后
+//   加"本机私有车道"节（每条两三行），车道表不可用时整节省略。额度窗口新形状
+//   nextRegen（下次恢复 N%）与 balances（余额）随之渲染。
 
 import { resolve } from "node:path";
 import { readFile } from "node:fs/promises";
@@ -212,7 +216,18 @@ export function quotaReadingFor(quotaById, laneId, observedAtIso) {
   return reading ?? noQuotaSource(observedAtIso);
 }
 
-/** "额度:" 冒号后的值：读数时间、每个额度项的每个窗口、重置券、可正常用量、共用注记。 */
+/** 一个窗口的重置/恢复时刻：有 nextRegen 写"下次恢复 N%"，没有才看 resetsAt
+ *  （第 287 批：不再把带 nextRegen 的窗口写成"重置时间未知"）。 */
+function windowResetText(w) {
+  if (w.nextRegen) return `下次恢复 ${w.nextRegen.percent}%：${localDateTime(w.nextRegen.at * 1000)} / ${utcClock(w.nextRegen.at)}`;
+  return w.resetsAt === null
+    ? "重置时间未知"
+    : `重置 ${localDateTime(w.resetsAt * 1000)} / ${utcClock(w.resetsAt)}`;
+}
+
+/** "额度:" 冒号后的值：读数时间、每个额度项的每个窗口、余额、重置券、可正常
+ *  用量、共用注记。第 287 批：有余额写"余额 CNY 0.00"；重置券与可正常用量为
+ *  null 时整段不写（给了值的来源照旧）。 */
 function quotaValue(reading, peers, notWired) {
   const shared = peers.length > 0 ? `；与 ${peers.join("、")} 共用` : "";
   if (reading.status === "read_failed") return `读取失败（${reading.reasonCode}）${shared}`;
@@ -225,11 +240,16 @@ function quotaValue(reading, peers, notWired) {
       ? "无窗口数据"
       : limit.windows.map((w) => `${QUOTA_WINDOW_LABEL[w.kind] ?? w.kind} 已用 ${w.usedPercent}%（`
         + `${w.windowMins === null ? "窗口长度未知" : `${w.windowMins} 分钟`}，`
-        + `${w.resetsAt === null ? "重置时间未知" : `重置 ${localDateTime(w.resetsAt * 1000)} / ${utcClock(w.resetsAt)}`}）`).join("，");
+        + `${windowResetText(w)}）`).join("，");
     parts.push(`${limit.limitName ?? limit.limitId ?? "额度"}: ${windows}`);
   }
-  parts.push(`重置券 ${reading.resetCredits === null ? "数量未知" : `${reading.resetCredits} 张`}`);
-  parts.push(`可正常用量: ${reading.ordinaryUsageAllowed === null ? "未知" : reading.ordinaryUsageAllowed ? "是" : "否"}`);
+  if (reading.balances.length > 0) {
+    parts.push(`余额 ${reading.balances.map((b) => `${b.currency} ${b.total.toFixed(2)}`).join("、")}`);
+  }
+  if (reading.resetCredits !== null) parts.push(`重置券 ${reading.resetCredits} 张`);
+  if (reading.ordinaryUsageAllowed !== null) {
+    parts.push(`可正常用量: ${reading.ordinaryUsageAllowed ? "是" : "否"}`);
+  }
   return `${parts.join("；")}${shared}`;
 }
 
@@ -385,13 +405,20 @@ export async function lanesCommand(args, config) {
   // nowMsFn（152 批）：对照表"此刻"的时钟缝；生产缺省 Date.now()。
   const nowMs = (config?.nowMsFn ?? Date.now)();
 
-  // 就绪轴：探测权威只吃 registry 有效条目 ∩ 车道键（wired 才探测——条目无效或
-  // 未启用=无行）。
+  // 就绪轴：探测权威只吃 registry 有效条目 ∩（车道键 ∪ 私有车道键）（wired 才
+  // 探测——条目无效或未启用=无行）。第 287 批：注册表 agents 里的自包含条目
+  // （私有车道）也探测；车道表不可渲染时私有车道节整个省略，探测一并跳过。
   const laneIdSet = new Set((Array.isArray(viewLanesDoc.lanes) ? viewLanesDoc.lanes : [])
     .map((l) => l?.id).filter((id) => typeof id === "string"));
+  const lanesViewOk = viewLanesDoc?.ok === true && viewLanesDoc?.sha256 !== null;
+  const registryLaneIdSet = new Set(
+    lanesViewOk && registryError === null
+      ? Object.keys(registryAgents).filter((id) => !laneIdSet.has(id))
+      : [],
+  );
   if (registryError === null) {
     const candidates = (inventory.agents ?? [])
-      .filter((a) => laneIdSet.has(a.id))
+      .filter((a) => laneIdSet.has(a.id) || registryLaneIdSet.has(a.id))
       .map((a) => ({ id: a.id, backend: a.backend, model: null }));
     ready = await buildRecommendations(
       candidates, { agents: registryAgents },
@@ -413,8 +440,9 @@ export async function lanesCommand(args, config) {
   // 220 批：额度只在显式带 --quota 时读。读取从不抛出，每条车道都拿到闭集形状的
   // 读数（没有数据源、读失败都是读数的一种），所以这一步不改退出码，也不改其余
   // 输出。config.laneQuota 是测试缝（读取器/缓存/用户环境读器的注入）。
+  // 第 287 批：私有车道也读（车道表不可用时视图里 registryLanes=[]，自然不读）。
   const quota = options.quota
-    ? await collectLaneQuota({ lanes: view.lanes, agents: registryAgents }, config?.laneQuota)
+    ? await collectLaneQuota({ lanes: [...view.lanes, ...view.registryLanes], agents: registryAgents }, config?.laneQuota)
     : null;
   const quotaById = quota?.readings ?? null;
   const quotaCacheKeys = quota?.cacheKeys ?? null;
@@ -423,7 +451,12 @@ export async function lanesCommand(args, config) {
 
   if (options.json) {
     const payload = quotaById
-      ? { ...view, lanes: view.lanes.map((row) => ({ ...row, quota: quotaReadingFor(quotaById, row.id, quotaObservedAt) })), registryPath }
+      ? {
+          ...view,
+          lanes: view.lanes.map((row) => ({ ...row, quota: quotaReadingFor(quotaById, row.id, quotaObservedAt) })),
+          registryLanes: view.registryLanes.map((row) => ({ ...row, quota: quotaReadingFor(quotaById, row.id, quotaObservedAt) })),
+          registryPath,
+        }
       : { ...view, registryPath };
     console.log(JSON.stringify(payload, null, 2));
   } else {
@@ -497,6 +530,23 @@ export async function lanesCommand(args, config) {
         out.push("");
         out.push(`issues（${view.issues.length}）:`);
         for (const i of view.issues) out.push(`  - ${i}`);
+      }
+      // 第 287 批：车道块之后列本机私有车道（车道表不可用时不产出，见视图层）。
+      // 每条两三行：身份、接线/认证/就绪、（带 --quota 时的）额度。
+      if (view.registryLanes.length > 0) {
+        out.push("");
+        out.push("本机私有车道（注册表 agents，不在车道表，没有画像）:");
+        const allRows = [...view.lanes, ...view.registryLanes];
+        for (const row of view.registryLanes) {
+          out.push(`  ${row.id} — ${row.backend ?? "?"} · ${row.modelId ?? "?"} · provider ${row.providerID ?? "null"} · effort ${row.effort ?? "null"}`);
+          const certValue = row.certification === null
+            ? "无匹配记录"
+            : `${row.certification}${row.certificationLastHealthyAt ? `（lastHealthy ${row.certificationLastHealthyAt}）` : ""}`;
+          out.push(`    接线: 已接线；认证: ${certValue}；就绪: ${row.readyState ?? "—（无探测行）"}`);
+          if (options.quota) {
+            out.push(`    额度: ${quotaValue(quotaReadingFor(quotaById, row.id, quotaObservedAt), sharedQuotaPeers(row, allRows, quotaCacheKeys), false)}`);
+          }
+        }
       }
     }
     // TD-318（三）：每行元素在 join 前转义——程序自身的换行只来自 join，元素

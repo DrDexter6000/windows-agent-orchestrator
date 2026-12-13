@@ -107,6 +107,28 @@ export function buildLanesView({ handle = null, lanesDoc = null, traitsResult = 
   const invAgents = new Map((inventory?.agents ?? []).map((a) => [a.id, a]));
   const readyMap = new Map((readyRows ?? []).map((r) => [r.id, r]));
 
+  // 第 287 批：私有车道（注册表 agents 里的自包含条目，不在 lanes.json 车道表）。
+  // 来源与车道行相同（生效条目 + inventory 认证 + 就绪探测行）；接线恒为 wired
+  // （registryAgents 只收生效条目）。车道表不可用（结构非法/缺失）时车道的归属
+  // 判定不了——全部省略（[]），不把原车道冒充成私有车道。
+  const registryLanes = lanesUnavailable || lanesUnreadable ? [] : Object.keys(registryAgents ?? {})
+    .filter((id) => !laneIds.has(id))
+    .map((id) => {
+      const agent = registryAgents[id];
+      const inv = invAgents.get(id) ?? null;
+      return {
+        id,
+        backend: agent?.backend ?? null,
+        modelId: agent?.model?.id ?? null,
+        providerID: agent?.model?.providerID ?? null,
+        effort: agent?.reasoning?.effort ?? null,
+        wiring: "wired",
+        certification: inv?.certification ?? null,
+        certificationLastHealthyAt: inv?.certificationLastHealthyAt ?? null,
+        readyState: readyMap.get(id)?.readyState ?? null,
+      };
+    });
+
   const rows = [];
   // 车道视图行（声明序）与车道表一一对应；画像三态与 ratingsState 已由合成器
   // 判定（句柄的核心合成，唯一实现）——这里只排成视图形状。**按行**配对（不用
@@ -175,8 +197,9 @@ export function buildLanesView({ handle = null, lanesDoc = null, traitsResult = 
   // 画像加载器的 issue（某车道形状错误及其字段、整文件不可读或顶层形状错误）
   // 原样上报——行面写"见尾部 issues"，原因就得在尾部。
   for (const i of (traits.issues ?? [])) pushIssue(i);
-  // 交叉报告（不静默丢弃）：孤儿画像键（traits 有、lanes 无）与 registry 额外键
-  // （registry 有、lanes 无——非车道，不进行面）。
+  // 交叉报告（不静默丢弃）：孤儿画像键（traits 有、lanes 无）。registry 侧不在
+  // 车道表的自包含条目不再算 issue——第 287 批起它们进 registryLanes（本机私有
+  // 车道节），Lead 能看到接线/认证/就绪/额度。
   if (traits.state === "ok") {
     for (const key of Object.keys(traits.traits ?? {})) {
       if (!laneIds.has(key)) pushIssue(`画像孤儿键：${key}（不在 lanes.json 车道表）`);
@@ -184,9 +207,6 @@ export function buildLanesView({ handle = null, lanesDoc = null, traitsResult = 
     // 0097：降级观察（costTier/ownerRules/costTierScale 一类）如实上报——降级
     // 不吞掉，也不连累行面。
     for (const obs of (traits.observations ?? [])) pushIssue(`画像观察：${obs}`);
-  }
-  for (const key of Object.keys(registryAgents ?? {})) {
-    if (!laneIds.has(key)) pushIssue(`registry 额外键：${key}（不在 lanes.json 车道表，不进行面）`);
   }
   // inventory 侧与车道无关的 issue 原样上报（invalid_id 等）。
   for (const i of (inventory?.issues ?? [])) {
@@ -200,6 +220,8 @@ export function buildLanesView({ handle = null, lanesDoc = null, traitsResult = 
     ...(laneList.length === 0 && !lanesUnavailable && !lanesUnreadable
       ? { lanesStateNote: "车道表为空（lanes.json 合法但零车道）" } : {}),
     lanes: rows,
+    // 第 287 批：本机私有车道（注册表 agents 自包含条目，不在车道表、没有画像）。
+    registryLanes,
     issues,
     lanesSha256: resolvedLanesDoc?.sha256 ?? null,
     // 注册表失败是独立事实（缺失/待迁移/格式错误）：不混进车道表 state，也不把

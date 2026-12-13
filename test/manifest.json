@@ -35,6 +35,7 @@
       "backends/kimiWeb.test.js",
       "backends/minimaxCode.test.js",
       "backends/antigravityCli.test.js",
+      "backends/deepSeekQuota.test.js",
       "backends/serveStopVerify.test.js",
       "backends/m12-14-claudeContextIsolation.test.js",
       "backends/claudeSessionConfigDir.test.js",

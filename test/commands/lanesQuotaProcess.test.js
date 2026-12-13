@@ -42,8 +42,10 @@ const traitWithPool = (quotaPool) => ({
 });
 
 /** 夹具：sol、astra（codex，车道入口 = 假 app-server）与 other（zcode）。
- *  laneEnv/laneCwd：按车道造环境变量与工作目录（相对路径 CODEX_HOME 的用例用）。 */
-function makeEnv({ mode = "ok", wired = ["sol", "astra"], laneEnv = () => ({}), laneCwd = () => null } = {}) {
+ *  laneEnv/laneCwd：按车道造环境变量与工作目录（相对路径 CODEX_HOME 的用例用）。
+ *  privateAgent=true：注册表 agents 另带自包含条目 solo（codex，同一个假
+ *  app-server；不在 lanes.json 车道表——287 批的私有车道）。 */
+function makeEnv({ mode = "ok", wired = ["sol", "astra"], laneEnv = () => ({}), laneCwd = () => null, privateAgent = false } = {}) {
   const dir = mkdtempSync(join(tmpdir(), "wao-lanes-quota-e2e-"));
   mkdirSync(join(dir, "runs"), { recursive: true });
   const logPath = join(dir, "fake-app-server.log");
@@ -65,7 +67,18 @@ function makeEnv({ mode = "ok", wired = ["sol", "astra"], laneEnv = () => ({}), 
     };
   }
   laneOverrides.other = { binary: "C:/wao-test-zcode/zcode.cjs", cwd: dir };
-  writeFileSync(join(dir, "agents.json"), JSON.stringify({ laneOverrides }), "utf8");
+  writeFileSync(join(dir, "agents.json"), JSON.stringify({
+    laneOverrides,
+    ...(privateAgent ? {
+      agents: {
+        solo: {
+          backend: "codex", cwd: dir, binary: process.execPath, prependArgs: [FAKE_HELPER],
+          model: { id: "m-fake" },
+          env: { FAKE_APP_SERVER_MODE: mode, FAKE_APP_SERVER_LOG: logPath },
+        },
+      },
+    } : {}),
+  }), "utf8");
   const traitsResult = {
     state: "ok", path: join(dir, "traits.json"), sha256: "b".repeat(64),
     scale: { "5": "最强", "4": "强", "3": "堪用", "2": "弱", "1": "不适合" },
@@ -252,11 +265,38 @@ test("端到端：不带 --quota、或 codex 车道未接线 → 不起任何子
   try {
     const asJson = await runLanes(unwired, ["--quota", "--json"]);
     assert.equal(existsSync(unwired.logPath), false, "未接线的 codex 车道不起进程");
-    for (const row of asJson.payload.lanes) assert.deepEqual(Object.keys(row.quota), ["status", "reasonCode", "limits", "resetCredits", "ordinaryUsageAllowed", "observedAt", "source"]);
+    for (const row of asJson.payload.lanes) {
+      assert.deepEqual(Object.keys(row.quota),
+        ["status", "reasonCode", "limits", "resetCredits", "ordinaryUsageAllowed", "balances", "observedAt", "source"]);
+    }
     assert.ok(asJson.payload.lanes.every((row) => row.quota.status === "no_source"));
     const asText = await runLanes(unwired, ["--quota"]);
     assert.equal(quotaLineOf(asText.text, "sol"), "无数据源（车道未启用或条目无效，不读）",
       "未接线 = 没有读数、没有缓存键，也不标共用");
     assert.equal(existsSync(unwired.logPath), false);
   } finally { cleanupDir(unwired.dir); }
+});
+
+test("端到端：注册表自包含条目（私有车道）也走真实工厂读额度——与同登录的车道共用一次读取，文本节与 --json 都如实标注", async () => {
+  const env = makeEnv({ privateAgent: true });
+  try {
+    const first = await runLanes(env, ["--quota"]);
+    // solo 与 sol、astra 同一个假 app-server 入口、同一个默认登录作用域：共用一份读数。
+    assert.equal(fakeLog(env).starts.length, 1, "私有车道与车道共用同一份登录：仍只起一次假 app-server");
+    const sectionAt = first.text.split("\n").findIndex((l) => l === "本机私有车道（注册表 agents，不在车道表，没有画像）:");
+    assert.ok(sectionAt > 0, "私有车道节在场");
+    const sectionLines = first.text.split("\n").slice(sectionAt);
+    assert.equal(sectionLines[1], "  solo — codex · m-fake · provider null · effort null", "身份行（自包含条目无车道表四轴，model.id 如实）");
+    assert.match(sectionLines[2], /^    接线: 已接线；认证: 无匹配记录；就绪: /, "接线/认证/就绪行");
+    assert.match(sectionLines[3], /^    额度: 读于 \d{4}-\d{2}-\d{2} \d{2}:\d{2}；.+；与 sol、astra 共用$/,
+      "额度行与车道同一份读数，并注明与谁共用");
+
+    const second = await runLanes(env, ["--quota", "--json"]);
+    assert.deepEqual(second.payload.registryLanes.map((r) => r.id), ["solo"]);
+    const soloQuota = second.payload.registryLanes[0].quota;
+    assert.equal(soloQuota.status, "ok");
+    assert.equal(soloQuota.source, "codex-app-server");
+    const solQuota = second.payload.lanes.find((r) => r.id === "sol").quota;
+    assert.deepEqual(soloQuota, solQuota, "私有车道与车道拿到同一份读数（JSON 各自序列化，比内容）");
+  } finally { cleanupDir(env.dir); }
 });

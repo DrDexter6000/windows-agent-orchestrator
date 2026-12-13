@@ -7,20 +7,27 @@
 // 形状（闭集）：
 //   { status: "ok" | "no_source" | "read_failed", reasonCode: string|null,
 //     limits: [{ limitId, limitName, windows: [{ kind: "primary"|"secondary",
-//               windowMins, usedPercent, resetsAt }] }],
+//               windowMins, usedPercent, resetsAt,
+//               nextRegen: { percent, at }|null }] }],
 //     resetCredits: number|null, ordinaryUsageAllowed: boolean|null,
+//     balances: [{ currency, total }],
 //     observedAt: ISO 字符串, source: string|null }
 //   - ok：reasonCode=null，limits 按上游额度项列出，source=读到它的数据源；
-//   - no_source：该车道没有可读的额度数据源——limits 空，其余 null，source=null；
+//     没有窗口重置时刻而只有"下次恢复 N%"的窗口带 nextRegen（at=Unix 秒）；
+//     按余额计费的来源带 balances（total 归一成数字，-0 记 0）；
+//   - no_source：该车道没有可读的额度数据源——limits/balances 空，其余 null，
+//     source=null；
 //   - read_failed：reasonCode 取 QUOTA_READ_FAILED_REASONS 之一（credential_rejected =
-//     车道 env 里写了凭据形状的键，与派发同一道检查，不起子进程），limits 空，其余
-//     null。
+//     车道 env 里写了凭据形状的键，与派发同一道检查，不起读取；credential_missing =
+//     声明的凭据 env 解析不到值；http_error = HTTP 面失败：非 2xx、重定向或网络
+//     不通），limits/balances 空，其余 null。
 // 结果里没有任何自由文本字段：失败原因只有闭集码，子进程原文与响应原文无处可放。
 
 export const QUOTA_STATUSES = Object.freeze(["ok", "no_source", "read_failed"]);
 
 export const QUOTA_READ_FAILED_REASONS = Object.freeze([
-  "timeout", "spawn_failed", "protocol_error", "rpc_error", "unexpected_shape", "credential_rejected",
+  "timeout", "spawn_failed", "protocol_error", "rpc_error", "unexpected_shape",
+  "credential_rejected", "credential_missing", "http_error",
 ]);
 
 export const QUOTA_WINDOW_KINDS = Object.freeze(["primary", "secondary"]);
@@ -28,7 +35,7 @@ export const QUOTA_WINDOW_KINDS = Object.freeze(["primary", "secondary"]);
 /** 一次额度读取的总预算（从起子进程到拿到响应）；超时即结束子进程。 */
 export const QUOTA_READ_TIMEOUT_MS = 15_000;
 
-const EMPTY_FACTS = Object.freeze({ limits: [], resetCredits: null, ordinaryUsageAllowed: null });
+const EMPTY_FACTS = Object.freeze({ limits: [], resetCredits: null, ordinaryUsageAllowed: null, balances: [] });
 
 /** 读失败的读数。不在闭集内的原因码归 unexpected_shape（闭集不漏）。 */
 export function quotaReadingFailed(reasonCode, observedAt, source = null) {
@@ -53,12 +60,20 @@ const isNullableString = (value) => value === null || typeof value === "string";
 // 读数的键集从构造函数派生（与产出侧不会漂）；额度项与窗口各是一个小闭集。
 const READING_KEYS = Object.freeze(Object.keys(quotaReadingFailed("timeout", "")));
 const LIMIT_KEYS = Object.freeze(["limitId", "limitName", "windows"]);
-const WINDOW_KEYS = Object.freeze(["kind", "windowMins", "usedPercent", "resetsAt"]);
+const WINDOW_KEYS = Object.freeze(["kind", "windowMins", "usedPercent", "resetsAt", "nextRegen"]);
+const NEXT_REGEN_KEYS = Object.freeze(["percent", "at"]);
+const BALANCE_KEYS = Object.freeze(["currency", "total"]);
 const hasOnlyKeys = (object, keys) => Object.keys(object).every((key) => keys.includes(key));
+
+const isNextRegen = (nextRegen) => nextRegen === null
+  || (isPlainObject(nextRegen) && hasOnlyKeys(nextRegen, NEXT_REGEN_KEYS)
+    && typeof nextRegen.percent === "number" && Number.isFinite(nextRegen.percent)
+    && typeof nextRegen.at === "number" && Number.isFinite(nextRegen.at));
 
 function isQuotaWindow(window) {
   return isPlainObject(window) && hasOnlyKeys(window, WINDOW_KEYS) && QUOTA_WINDOW_KINDS.includes(window.kind)
     && isNullableInteger(window.windowMins) && isNullableInteger(window.resetsAt)
+    && isNextRegen(window.nextRegen)
     && typeof window.usedPercent === "number" && Number.isFinite(window.usedPercent);
 }
 
@@ -80,26 +95,36 @@ export function isQuotaReading(value) {
           && Array.isArray(limit.windows) && limit.windows.every(isQuotaWindow))
         && (value.resetCredits === null || (Number.isInteger(value.resetCredits) && value.resetCredits >= 0))
         && (value.ordinaryUsageAllowed === null || typeof value.ordinaryUsageAllowed === "boolean")
+        && Array.isArray(value.balances) && value.balances.every((balance) => isPlainObject(balance)
+          && hasOnlyKeys(balance, BALANCE_KEYS) && typeof balance.currency === "string"
+          && balance.currency.length > 0 && typeof balance.total === "number" && Number.isFinite(balance.total))
         && typeof value.source === "string";
     case "no_source":
       return value.reasonCode === null && value.limits.length === 0
-        && value.resetCredits === null && value.ordinaryUsageAllowed === null && value.source === null;
+        && value.resetCredits === null && value.ordinaryUsageAllowed === null
+        && Array.isArray(value.balances) && value.balances.length === 0 && value.source === null;
     case "read_failed":
       return QUOTA_READ_FAILED_REASONS.includes(value.reasonCode) && value.limits.length === 0
-        && value.resetCredits === null && value.ordinaryUsageAllowed === null && isNullableString(value.source);
+        && value.resetCredits === null && value.ordinaryUsageAllowed === null
+        && Array.isArray(value.balances) && value.balances.length === 0 && isNullableString(value.source);
     default:
       return false;
   }
 }
 
-/** 读数里最早的窗口重置时刻（Unix 毫秒）；没有带 resetsAt 的窗口返回 null。 */
+/** 读数里最早的窗口重置/恢复时刻（Unix 毫秒；resetsAt 与 nextRegen.at 都算）；
+ *  两者都没有的读数返回 null。 */
 export function earliestQuotaResetMs(reading) {
   let earliest = null;
+  const consider = (unixSec) => {
+    if (!Number.isFinite(unixSec)) return;
+    const ms = unixSec * 1000;
+    if (earliest === null || ms < earliest) earliest = ms;
+  };
   for (const limit of reading?.limits ?? []) {
     for (const window of limit?.windows ?? []) {
-      if (!Number.isFinite(window?.resetsAt)) continue;
-      const ms = window.resetsAt * 1000;
-      if (earliest === null || ms < earliest) earliest = ms;
+      consider(window?.resetsAt);
+      consider(window?.nextRegen?.at);
     }
   }
   return earliest;

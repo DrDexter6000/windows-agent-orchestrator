@@ -7,6 +7,8 @@
 //   - --json 白名单投影：不泄漏 cwd/sessionReuse/missingCredentialEnvNames；
 //   - 车道表权威失败：exitCode 1 + 不渲染正常车道面；
 //   - 未知选项 fail-fast。
+//   - 287 批：注册表自包含条目（私有车道）列进"本机私有车道"节；探测与
+//     --quota 覆盖它们；额度窗口的 nextRegen 与 balances 写法。
 // readyState 断言只验闭集成员（真探测随机器环境变化——不断言具体值）。
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -841,11 +843,11 @@ test("153 修正一 wao lanes：未接线车道与画像无效车道照常渲染
 // 真实工厂 + 真实后端 + 假 app-server 的端到端在 test/commands/lanesQuotaProcess.test.js。
 
 const GOLDEN_TEXT_BEFORE_QUOTA = "wao lanes — 车道一屏参考（只读；事实陈列，非推荐；细节只列例外，出处加 --evidence）\n\n车道对照表（只列三个实测维度，其余见下方；行序=声明序）:\n  此刻：北京时间 周四 12:30（法定节假日不识别，按工作日算）\n  车道   族系      写代码  把关  调研  成本档  此刻  状态\n  sol    GPT       —       —     —     3       —     未评\n  astra  GPT       —       —     —     3       —     未评\n  other  未知族系  —       —     —     1       —     未评\n  格：星级、n=样本量；主观=Owner 评；—=无评分（未评或画像不可用）；此刻列 —=车道未声明高峰时段\n  成本档：Owner 给的相对档位，0.5–5，数越小越便宜；不是价格倍数\n  共用额度:\n    同一 quotaPool 的车道共用一份额度：派其中一条会消耗同池其它车道的额度，限流或用尽时多半一起受限；不同池互不影响；各池的消耗倍数未测。\n    codex 订阅：sol、astra\n  Owner 规则（排在前面的优先）:\n    - 规则一（先）\n    - 规则二（后）\n\n  profile: 画像=分项星级与依据（measured 是 Lead 实测，owner 是 Owner 写在私有注册表的评分；有实测的维度以实测为准）；与\n  车道表身份不一致即待复核\n  certification: 认证=reliability 台账简表口径（不比较 effort，非当前执行画像适用性结论）；无匹配记录的原因未区分：无记\n  录/身份不匹配/台账缺失或不可读\n  readyState: 就绪=环境探测（口径同 wao onboarding；未接线/条目无效=跳过探测）\n  dispatchHold: 暂停说明=私有注册表 lanePolicy 的 dispatchHold（Owner 原话；只告知不拦截，派发决定权在 Lead）\n  刻度: 5 最强；4 强；3 堪用；2 弱；1 不适合；null 未评\n\nlane sol — codex · gpt-test-sol · effort high · 推断族系 GPT\n  接线: 未启用——启用它请运行：npm run cli -- wao onboarding --agent sol --apply（会先核实本机必需值）；认证/就绪跳过\n  评分状态: 未评（七格全未评——未评不折算成任何星数）\n  成本（codex 订阅）: codex 订阅额度\n  上下文: 1000000 tokens · 图片 是 · 视频 否\n\nlane astra — codex · gpt-test-astra · effort medium · 推断族系 GPT\n  接线: 未启用——启用它请运行：npm run cli -- wao onboarding --agent astra --apply（会先核实本机必需值）；认证/就绪跳过\n  评分状态: 未评（七格全未评——未评不折算成任何星数）\n  成本（codex 订阅）: codex 订阅额度\n  上下文: 1000000 tokens · 图片 是 · 视频 否\n\nlane other — zcode · p1/m1 · effort max · 推断族系 未知族系\n  接线: 未启用——启用它请运行：npm run cli -- wao onboarding --agent other --apply（会先核实本机必需值）；认证/就绪跳过\n  评分状态: 未评（七格全未评——未评不折算成任何星数）\n  成本（GLM Coding Plan）: GLM Coding Plan 订阅\n  上下文: 1000000 tokens · 图片 是 · 视频 否";
-const GOLDEN_JSON_BEFORE_QUOTA = "{\"state\":\"ok\",\"lanes\":[{\"id\":\"sol\",\"backend\":\"codex\",\"modelId\":\"gpt-test-sol\",\"providerID\":null,\"effort\":\"high\",\"family\":\"GPT\",\"wiring\":\"unwired\",\"traitsState\":\"present\",\"traits\":{\"ratings\":{\"research\":{\"stars\":null,\"basis\":null},\"code\":{\"stars\":null,\"basis\":null},\"review\":{\"stars\":null,\"basis\":null},\"design\":{\"stars\":null,\"basis\":null},\"longHorizon\":{\"stars\":null,\"basis\":null},\"writing\":{\"stars\":null,\"basis\":null},\"visual\":{\"stars\":null,\"basis\":null}},\"ratedAgainst\":null,\"cost\":\"codex 订阅额度\",\"costTier\":3,\"caveats\":[],\"contextWindow\":{\"tokens\":1000000,\"source\":\"official（测试）\"},\"multimodal\":{\"image\":true,\"video\":false,\"source\":\"official\"},\"quotaPool\":\"codex 订阅\"},\"ratingsState\":\"unrated\",\"reviewReasons\":[],\"certification\":null,\"certificationLastHealthyAt\":null,\"certificationNote\":null,\"readyState\":null,\"readyTokenFile\":null,\"dispatchHold\":null},{\"id\":\"astra\",\"backend\":\"codex\",\"modelId\":\"gpt-test-astra\",\"providerID\":null,\"effort\":\"medium\",\"family\":\"GPT\",\"wiring\":\"unwired\",\"traitsState\":\"present\",\"traits\":{\"ratings\":{\"research\":{\"stars\":null,\"basis\":null},\"code\":{\"stars\":null,\"basis\":null},\"review\":{\"stars\":null,\"basis\":null},\"design\":{\"stars\":null,\"basis\":null},\"longHorizon\":{\"stars\":null,\"basis\":null},\"writing\":{\"stars\":null,\"basis\":null},\"visual\":{\"stars\":null,\"basis\":null}},\"ratedAgainst\":null,\"cost\":\"codex 订阅额度\",\"costTier\":3,\"caveats\":[],\"contextWindow\":{\"tokens\":1000000,\"source\":\"official（测试）\"},\"multimodal\":{\"image\":true,\"video\":false,\"source\":\"official\"},\"quotaPool\":\"codex 订阅\"},\"ratingsState\":\"unrated\",\"reviewReasons\":[],\"certification\":null,\"certificationLastHealthyAt\":null,\"certificationNote\":null,\"readyState\":null,\"readyTokenFile\":null,\"dispatchHold\":null},{\"id\":\"other\",\"backend\":\"zcode\",\"modelId\":\"p1/m1\",\"providerID\":null,\"effort\":\"max\",\"family\":\"未知族系\",\"wiring\":\"unwired\",\"traitsState\":\"present\",\"traits\":{\"ratings\":{\"research\":{\"stars\":null,\"basis\":null},\"code\":{\"stars\":null,\"basis\":null},\"review\":{\"stars\":null,\"basis\":null},\"design\":{\"stars\":null,\"basis\":null},\"longHorizon\":{\"stars\":null,\"basis\":null},\"writing\":{\"stars\":null,\"basis\":null},\"visual\":{\"stars\":null,\"basis\":null}},\"ratedAgainst\":null,\"cost\":\"GLM Coding Plan 订阅\",\"costTier\":1,\"caveats\":[],\"contextWindow\":{\"tokens\":1000000,\"source\":\"official（测试）\"},\"multimodal\":{\"image\":true,\"video\":false,\"source\":\"official\"},\"quotaPool\":\"GLM Coding Plan\"},\"ratingsState\":\"unrated\",\"reviewReasons\":[],\"certification\":null,\"certificationLastHealthyAt\":null,\"certificationNote\":null,\"readyState\":null,\"readyTokenFile\":null,\"dispatchHold\":null}],\"issues\":[],\"lanesSha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"registryError\":null,\"traitsSha256\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"traitsScale\":\"5 最强；4 强；3 堪用；2 弱；1 不适合；null 未评\",\"costTierScale\":\"成本档：Owner 给的相对档位，0.5–5，数越小越便宜；不是价格倍数\",\"ownerRules\":[\"规则一（先）\",\"规则二（后）\"],\"quotaPoolNote\":\"同一 quotaPool 的车道共用一份额度：派其中一条会消耗同池其它车道的额度，限流或用尽时多半一起受限；不同池互不影响；各池的消耗倍数未测。\",\"dimensionLabels\":{\"research\":\"调研整理\",\"code\":\"写代码\",\"review\":\"抓 bug/把关\",\"design\":\"方案设计\",\"longHorizon\":\"长程自主\",\"writing\":\"文案\",\"visual\":\"视觉设计\"},\"sourceNotes\":{\"profile\":\"画像=分项星级与依据（measured 是 Lead 实测，owner 是 Owner 写在私有注册表的评分；有实测的维度以实测为准）；与车道表身份不一致即待复核\",\"certification\":\"认证=reliability 台账简表口径（不比较 effort，非当前执行画像适用性结论）；无匹配记录的原因未区分：无记录/身份不匹配/台账缺失或不可读\",\"readyState\":\"就绪=环境探测（口径同 wao onboarding；未接线/条目无效=跳过探测）\",\"dispatchHold\":\"暂停说明=私有注册表 lanePolicy 的 dispatchHold（Owner 原话；只告知不拦截，派发决定权在 Lead）\"}}";
+const GOLDEN_JSON_BEFORE_QUOTA = "{\"state\":\"ok\",\"lanes\":[{\"id\":\"sol\",\"backend\":\"codex\",\"modelId\":\"gpt-test-sol\",\"providerID\":null,\"effort\":\"high\",\"family\":\"GPT\",\"wiring\":\"unwired\",\"traitsState\":\"present\",\"traits\":{\"ratings\":{\"research\":{\"stars\":null,\"basis\":null},\"code\":{\"stars\":null,\"basis\":null},\"review\":{\"stars\":null,\"basis\":null},\"design\":{\"stars\":null,\"basis\":null},\"longHorizon\":{\"stars\":null,\"basis\":null},\"writing\":{\"stars\":null,\"basis\":null},\"visual\":{\"stars\":null,\"basis\":null}},\"ratedAgainst\":null,\"cost\":\"codex 订阅额度\",\"costTier\":3,\"caveats\":[],\"contextWindow\":{\"tokens\":1000000,\"source\":\"official（测试）\"},\"multimodal\":{\"image\":true,\"video\":false,\"source\":\"official\"},\"quotaPool\":\"codex 订阅\"},\"ratingsState\":\"unrated\",\"reviewReasons\":[],\"certification\":null,\"certificationLastHealthyAt\":null,\"certificationNote\":null,\"readyState\":null,\"readyTokenFile\":null,\"dispatchHold\":null},{\"id\":\"astra\",\"backend\":\"codex\",\"modelId\":\"gpt-test-astra\",\"providerID\":null,\"effort\":\"medium\",\"family\":\"GPT\",\"wiring\":\"unwired\",\"traitsState\":\"present\",\"traits\":{\"ratings\":{\"research\":{\"stars\":null,\"basis\":null},\"code\":{\"stars\":null,\"basis\":null},\"review\":{\"stars\":null,\"basis\":null},\"design\":{\"stars\":null,\"basis\":null},\"longHorizon\":{\"stars\":null,\"basis\":null},\"writing\":{\"stars\":null,\"basis\":null},\"visual\":{\"stars\":null,\"basis\":null}},\"ratedAgainst\":null,\"cost\":\"codex 订阅额度\",\"costTier\":3,\"caveats\":[],\"contextWindow\":{\"tokens\":1000000,\"source\":\"official（测试）\"},\"multimodal\":{\"image\":true,\"video\":false,\"source\":\"official\"},\"quotaPool\":\"codex 订阅\"},\"ratingsState\":\"unrated\",\"reviewReasons\":[],\"certification\":null,\"certificationLastHealthyAt\":null,\"certificationNote\":null,\"readyState\":null,\"readyTokenFile\":null,\"dispatchHold\":null},{\"id\":\"other\",\"backend\":\"zcode\",\"modelId\":\"p1/m1\",\"providerID\":null,\"effort\":\"max\",\"family\":\"未知族系\",\"wiring\":\"unwired\",\"traitsState\":\"present\",\"traits\":{\"ratings\":{\"research\":{\"stars\":null,\"basis\":null},\"code\":{\"stars\":null,\"basis\":null},\"review\":{\"stars\":null,\"basis\":null},\"design\":{\"stars\":null,\"basis\":null},\"longHorizon\":{\"stars\":null,\"basis\":null},\"writing\":{\"stars\":null,\"basis\":null},\"visual\":{\"stars\":null,\"basis\":null}},\"ratedAgainst\":null,\"cost\":\"GLM Coding Plan 订阅\",\"costTier\":1,\"caveats\":[],\"contextWindow\":{\"tokens\":1000000,\"source\":\"official（测试）\"},\"multimodal\":{\"image\":true,\"video\":false,\"source\":\"official\"},\"quotaPool\":\"GLM Coding Plan\"},\"ratingsState\":\"unrated\",\"reviewReasons\":[],\"certification\":null,\"certificationLastHealthyAt\":null,\"certificationNote\":null,\"readyState\":null,\"readyTokenFile\":null,\"dispatchHold\":null}],\"registryLanes\":[],\"issues\":[],\"lanesSha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"registryError\":null,\"traitsSha256\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"traitsScale\":\"5 最强；4 强；3 堪用；2 弱；1 不适合；null 未评\",\"costTierScale\":\"成本档：Owner 给的相对档位，0.5–5，数越小越便宜；不是价格倍数\",\"ownerRules\":[\"规则一（先）\",\"规则二（后）\"],\"quotaPoolNote\":\"同一 quotaPool 的车道共用一份额度：派其中一条会消耗同池其它车道的额度，限流或用尽时多半一起受限；不同池互不影响；各池的消耗倍数未测。\",\"dimensionLabels\":{\"research\":\"调研整理\",\"code\":\"写代码\",\"review\":\"抓 bug/把关\",\"design\":\"方案设计\",\"longHorizon\":\"长程自主\",\"writing\":\"文案\",\"visual\":\"视觉设计\"},\"sourceNotes\":{\"profile\":\"画像=分项星级与依据（measured 是 Lead 实测，owner 是 Owner 写在私有注册表的评分；有实测的维度以实测为准）；与车道表身份不一致即待复核\",\"certification\":\"认证=reliability 台账简表口径（不比较 effort，非当前执行画像适用性结论）；无匹配记录的原因未区分：无记录/身份不匹配/台账缺失或不可读\",\"readyState\":\"就绪=环境探测（口径同 wao onboarding；未接线/条目无效=跳过探测）\",\"dispatchHold\":\"暂停说明=私有注册表 lanePolicy 的 dispatchHold（Owner 原话；只告知不拦截，派发决定权在 Lead）\"}}";
 
 const Q_NOW_ISO = "2026-12-04T12:00:00.000Z";
 const Q_RESETS = [1_800_000_000, 1_800_000_600]; // 2027-01-15 08:00 / 08:10 UTC
-const QUOTA_KEYS = ["status", "reasonCode", "limits", "resetCredits", "ordinaryUsageAllowed", "observedAt", "source"];
+const QUOTA_KEYS = ["status", "reasonCode", "limits", "resetCredits", "ordinaryUsageAllowed", "balances", "observedAt", "source"];
 
 const qOkReading = (over = {}) => ({
   status: "ok",
@@ -854,12 +856,13 @@ const qOkReading = (over = {}) => ({
     limitId: "codex",
     limitName: "Codex",
     windows: [
-      { kind: "primary", windowMins: 300, usedPercent: 37, resetsAt: Q_RESETS[0] },
-      { kind: "secondary", windowMins: 10080, usedPercent: 81, resetsAt: Q_RESETS[1] },
+      { kind: "primary", windowMins: 300, usedPercent: 37, resetsAt: Q_RESETS[0], nextRegen: null },
+      { kind: "secondary", windowMins: 10080, usedPercent: 81, resetsAt: Q_RESETS[1], nextRegen: null },
     ],
   }],
   resetCredits: 2,
   ordinaryUsageAllowed: true,
+  balances: [],
   observedAt: Q_NOW_ISO,
   source: "codex-app-server",
   ...over,
@@ -867,8 +870,10 @@ const qOkReading = (over = {}) => ({
 
 /** 夹具：sol、astra（codex，共用额度池「codex 订阅」）与 other（zcode）。
  *  wired=false：三条都未接线——不跑就绪探测，输出与机器环境无关（逐字节对照用）。
- *  wired=true：三条都接线——就绪探测随机器变，断言只看额度行与"其余行不变"。 */
-function makeQuotaEnv({ wired = false } = {}) {
+ *  wired=true：三条都接线——就绪探测随机器变，断言只看额度行与"其余行不变"。
+ *  privateAgent=true：注册表 agents 另带一个自包含条目 solo（zcode——无 PATH CLI
+ *  探测面，readyState 恒 unknown，输出与机器环境无关）。 */
+function makeQuotaEnv({ wired = false, privateAgent = false } = {}) {
   const dir = mkdtempSync(join(tmpdir(), "wao-lanescmd-quota-"));
   mkdirSync(join(dir, "runs"), { recursive: true });
   writeFileSync(join(dir, "lanes.json"), JSON.stringify({
@@ -887,6 +892,11 @@ function makeQuotaEnv({ wired = false } = {}) {
     ownerRules: ["规则一（先）", "规则二（后）"],
     lanePolicy: { sol: { costTier: 3 }, astra: { costTier: 3 }, other: { costTier: 1 } },
     laneOverrides,
+    ...(privateAgent ? {
+      agents: {
+        solo: { backend: "zcode", cwd: dir, binary: "C:/wao-test-zcode/zcode.cjs", model: { id: "p1/m1" }, reasoning: { effort: "max" } },
+      },
+    } : {}),
   }), "utf8");
   const traitsResult = {
     state: "ok", path: join(dir, "traits.json"), sha256: "b".repeat(64), scale: SCALE,
@@ -1060,7 +1070,7 @@ test("第 220 批 wao lanes --quota：sol、astra 只读一次，两条显示同
     assert.deepEqual(byId.astra, byId.sol, "共用额度池的两条车道是同一份读数（JSON 各自序列化，比内容）");
     assert.deepEqual(byId.other, {
       status: "no_source", reasonCode: null, limits: [], resetCredits: null, ordinaryUsageAllowed: null,
-      observedAt: byId.other.observedAt, source: null,
+      balances: [], observedAt: byId.other.observedAt, source: null,
     }, "非 codex 车道：无数据源");
     assert.match(byId.other.observedAt, /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/);
   } finally { cleanupDir(dir); }
@@ -1075,7 +1085,7 @@ test("第 220 批 wao lanes --quota：额度行写法——读数时间、每个
       resetCredits: null,
       ordinaryUsageAllowed: null,
       limits: [
-        { limitId: "review", limitName: "Code Review", windows: [{ kind: "primary", windowMins: null, usedPercent: 0, resetsAt: null }] },
+        { limitId: "review", limitName: "Code Review", windows: [{ kind: "primary", windowMins: null, usedPercent: 0, resetsAt: null, nextRegen: null }] },
         { limitId: null, limitName: null, windows: [] },
         ...qOkReading().limits,
       ],
@@ -1087,7 +1097,8 @@ test("第 220 批 wao lanes --quota：额度行写法——读数时间、每个
       "读于 2026-12-04 20:00；Code Review: 主窗口 已用 0%（窗口长度未知，重置时间未知）；额度: 无窗口数据；"
       + "Codex: 主窗口 已用 37%（300 分钟，重置 2027-01-15 16:00 UTC+08:00 / 2027-01-15 08:00 UTC），"
       + "次窗口 已用 81%（10080 分钟，重置 2027-01-15 16:10 UTC+08:00 / 2027-01-15 08:10 UTC）；"
-      + "重置券 数量未知；可正常用量: 未知；与 astra 共用",
+      + "与 astra 共用",
+      "287 批起重置券与可正常用量为 null 时整段不写",
     );
   } finally {
     if (prevTz === undefined) delete process.env.TZ; else process.env.TZ = prevTz;
@@ -1146,4 +1157,97 @@ test("第 220 批 wao lanes --quota：读数缺失兜底——quota 字段不消
   assert.deepEqual(quotaReadingFor(readings, "astra", observedAt), noQuotaSource(observedAt), "缺的兜成 no_source");
   assert.deepEqual(quotaReadingFor(null, "sol", observedAt), noQuotaSource(observedAt), "整个读取结果缺席也兜得住");
   assert.deepEqual(Object.keys(quotaReadingFor(readings, "astra", observedAt)), QUOTA_KEYS, "兜底值仍是闭集形状");
+});
+
+// ── 第 287 批：本机私有车道（注册表 agents 自包含条目）───────────────────────
+
+test("287 wao lanes：自包含条目列进『本机私有车道』节（接线/认证/就绪）；registry 额外键 issue 消失；--json 带 registryLanes", async () => {
+  const { dir, traitsResult } = makeQuotaEnv({ privateAgent: true });
+  try {
+    const plain = await runQuotaLanes(dir, traitsResult, [], {});
+    const lines = plain.lines;
+    const sectionAt = lines.findIndex((l) => l === "本机私有车道（注册表 agents，不在车道表，没有画像）:");
+    assert.ok(sectionAt > 0, "私有车道节标题在场");
+    assert.ok(lines.findIndex((l) => l.startsWith("lane sol — ")) < sectionAt, "节在车道块之后");
+    assert.deepEqual(lines.slice(sectionAt, sectionAt + 3), [
+      "本机私有车道（注册表 agents，不在车道表，没有画像）:",
+      "  solo — zcode · p1/m1 · provider null · effort max",
+      "    接线: 已接线；认证: 无匹配记录；就绪: unknown",
+    ], "每条两行（不带 --quota）：身份 + 接线/认证/就绪（zcode 无 CLI 探测面，readyState 恒 unknown）");
+    assert.ok(!plain.text.includes("registry 额外键"), "额外键不再报 issue");
+    assert.equal(plain.exitCode, undefined, "私有车道不改退出码");
+
+    const json = await runQuotaLanes(dir, traitsResult, ["--json"], {});
+    assert.deepEqual(json.payload.registryLanes.map((r) => [r.id, r.backend, r.modelId, r.providerID, r.effort, r.wiring]), [
+      ["solo", "zcode", "p1/m1", null, "max", "wired"],
+    ], "--json registryLanes 行形状");
+    assert.ok(!("quota" in json.payload.registryLanes[0]), "不带 --quota 时无 quota 字段");
+  } finally { cleanupDir(dir); }
+});
+
+test("287 wao lanes --quota：私有车道也被读（--json 带 quota 字段、文本节带额度行）；无数据源如实写", async () => {
+  const { dir, traitsResult } = makeQuotaEnv({ wired: true, privateAgent: true });
+  const readers = fakeQuotaReaders();
+  try {
+    const json = await runQuotaLanes(dir, traitsResult, ["--json", "--quota"], { laneQuota: readers.laneQuota });
+    assert.deepEqual(readers.calls.filter((c) => c.phase === "reader").map((c) => c.id), ["sol", "astra", "other", "solo"],
+      "私有车道也问了一次能力（车道行之后）");
+    assert.deepEqual(Object.keys(json.payload.registryLanes[0].quota), QUOTA_KEYS, "--json 私有车道带 quota 字段");
+    assert.equal(json.payload.registryLanes[0].quota.status, "no_source", "zcode 私有车道无数据源");
+
+    const text = await runQuotaLanes(dir, traitsResult, ["--quota"], { laneQuota: readers.laneQuota });
+    const sectionAt = text.lines.findIndex((l) => l === "本机私有车道（注册表 agents，不在车道表，没有画像）:");
+    assert.match(text.lines[sectionAt + 3], /^    额度: 无数据源$/, "带 --quota 每条第三行=额度（无数据源）");
+    assert.equal(text.exitCode, undefined, "读失败/无数据源不改退出码");
+  } finally { cleanupDir(dir); }
+});
+
+test("287 wao lanes --quota：私有车道额度行写 nextRegen 与 balances；不带这些事实的窗口照旧", async () => {
+  const { dir, traitsResult } = makeQuotaEnv({ privateAgent: true });
+  const privateReading = {
+    status: "ok", reasonCode: null,
+    limits: [{ limitId: "planWeeklyLimit", limitName: null, windows: [
+      { kind: "primary", windowMins: 10080, usedPercent: 25, resetsAt: null, nextRegen: { percent: 2, at: Date.parse("2026-12-13T11:26:33.000Z") / 1000 } },
+    ] }],
+    resetCredits: null, ordinaryUsageAllowed: null,
+    balances: [{ currency: "CNY", total: 0 }],
+    observedAt: "2026-12-13T09:00:00.000Z",
+    source: "deepseek-acp-quota-api",
+  };
+  const laneQuota = {
+    cache: createQuotaCache(),
+    userEnvReader: async () => undefined,
+    readerFor: (agent) => (agent.id === "solo" ? {
+      source: "deepseek-acp-quota-api",
+      contextOf: async () => ({ ok: true, scopeKey: "home-solo", childEnv: {}, cwd: agent.cwd }),
+      read: async () => privateReading,
+    } : null),
+  };
+  const prevTz = process.env.TZ;
+  process.env.TZ = "Asia/Shanghai"; // 固定时区：恢复时刻的写法可逐字断言（UTC+8）
+  try {
+    const { lines } = await runQuotaLanes(dir, traitsResult, ["--quota"], { laneQuota });
+    const sectionAt = lines.findIndex((l) => l === "本机私有车道（注册表 agents，不在车道表，没有画像）:");
+    assert.equal(
+      lines[sectionAt + 3],
+      "    额度: 读于 2026-12-13 17:00；planWeeklyLimit: 主窗口 已用 25%（10080 分钟，"
+      + "下次恢复 2%：2026-12-13 19:26 UTC+08:00 / 2026-12-13 11:26 UTC）；余额 CNY 0.00",
+      "下次恢复 N% 替代重置时间未知；余额一行；null 的重置券/可正常用量不写",
+    );
+  } finally {
+    if (prevTz === undefined) delete process.env.TZ; else process.env.TZ = prevTz;
+    cleanupDir(dir);
+  }
+});
+
+test("287 wao lanes：车道表不可用时私有车道节整个省略（原车道不冒充私有车道）", async () => {
+  const { dir, traitsResult } = makeQuotaEnv({ privateAgent: true });
+  try {
+    const badDoc = () => ({ ok: false, path: join(dir, "lanes.json"), sha256: null, lanes: [], issues: ["结构坏"], rolesHint: [] });
+    const { text, payload, exitCode } = await runQuotaLanes(dir, traitsResult, ["--json", "--quota"], { loadLanesConfigFn: badDoc });
+    assert.ok(!text.includes("本机私有车道"), "文本不写私有车道节");
+    assert.deepEqual(payload.registryLanes, [], "--json registryLanes 为空");
+    assert.equal(payload.state, "lanes_invalid");
+    assert.equal(exitCode, 1, "表不可用仍 exitCode 1");
+  } finally { cleanupDir(dir); }
 });
