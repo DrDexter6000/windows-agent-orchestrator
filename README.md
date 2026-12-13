@@ -30,8 +30,8 @@ Experience Officer's chair. It builds WAO with WAO: when something gets in its w
 a complaint, dispatches workers through WAO to fix it, and goes back to work with the better
 tool.
 
-Six months in, its toolset is down from 23 to 17, and rules it had to memorize are now
-defaults, or errors that say what to do. Your agent starts where ours left off. People still
+Six months in, its toolset is down from 23 to 17; defaults and errors that say what to do
+have replaced rules it had to memorize. Your agent starts where ours left off. People still
 set the direction and decide what ships.
 
 ### Every model in its own harness
@@ -50,16 +50,15 @@ stronger one check it, or put one question to several families with `run_consult
 seat's full answer stays on record, nothing is blended into a summary, and your Lead
 makes the call. `wao lanes` shows who is good at what on one screen: star ratings for
 coding, bug-catching and research (measured ones carry their sample size), cost tier,
-shared quota pools and peak hours. Outside evidence for councils:
+shared quota pools and peak hours. Outside evidence:
 [OpenRouter Fusion](https://openrouter.ai/blog/announcements/fusion-beats-frontier),
 [Mixture-of-Agents](https://arxiv.org/abs/2406.04692).
 
 ### No new app to learn
 
 WAO has no chat window and no IDE. It is an MCP server with 17 MCP tools, plus a CLI. The
-interface, remote access and everything else you like stay with the host you already
-know. The one screen WAO adds is for you: a local, read-only dashboard of runs across
-projects, items that need your attention and live worker activity.
+one screen it adds is for you: a local, read-only dashboard of runs across projects, items
+that need your attention and live worker activity.
 
 ### Work comes back with a receipt
 
@@ -97,8 +96,8 @@ commit landed on 2026-06-29.
 As of 2026-12-13:
 
 - about 280 development batches, all down the same path: task brief, delivery, cross-family
-  review, full test run, Lead decision
-- 1,850+ commits and 430 test files; the full suite runs on Windows before code lands
+  review, full test run on Windows, Lead decision
+- 1,850+ commits, 430 test files
 - about 460 technical-debt items logged along the way; just over 40 remain, 13 of them deliberate
   design limits
 
