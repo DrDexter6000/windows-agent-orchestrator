@@ -53,7 +53,7 @@ Delivery 模式在 worktree 隔离中运行 worker，完成后打包一个 atomi
 
 - 遇到排队：后到者排队而不是并发踩踏，每个验证都在自己的完整预算内跑完（排队只拉长墙钟时长）；排队中每约 30 秒向 `%LOCALAPPDATA%\wao\gate.log` 打一条含持有者身份的等待日志。
 - `npm run cli -- runs gate` 只读查询当前持有者 / free / corrupt 与 kill switch 状态；`--release` 是文档在案的人工破锁通道，仅限确认没有验证在跑而租约残留时使用。
-- 交付还没裁决、验证停在 pending 时，CLI `runs delivery <runId>`（含 `--wait-ms`）与 MCP `run_delivery` 把同一份只读闸快照并入输出（CLI 文本多一行 `Verification gate: …`，JSON 与 MCP 多 `verificationGate`）。只报租约事实——谁持有（本 run / 别的持有者，点名）、开始时间、心跳年龄，无租约或读不出——不推断执行状态：租约可能陈旧（看心跳年龄），别人持有不能证明本 run 正在排队，无租约也不能证明验证尚未开始。
+- 交付还没裁决、验证停在 pending 时，CLI `runs delivery <runId>`（含 `--wait-ms`）与 MCP `run_delivery` 把同一份只读闸快照并入输出（CLI 文本多一行 `Verification gate: …`，JSON 与 MCP 多 `verificationGate`）。只报租约事实——谁持有（本 run / 别的持有者，点名）、开始时间、心跳年龄，无租约——不推断执行状态：租约可能陈旧（看心跳年龄），别人持有不能证明本 run 正在排队，无租约也不能证明验证尚未开始。
 
 ### 写入意图与越界检查
 

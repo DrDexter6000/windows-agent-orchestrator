@@ -761,7 +761,7 @@ test("C1 Now, by task: the two rounds are one card with 'Round 2', a plan review
   const { root, actions } = await drawNow("en", UI({ folds: { "sec:wait": true, "sec:done": true } }));
   const secs = byClass(root, "sec");
   assert.deepEqual(secs.map((s) => [byTag(s, "em")[0].textContent, byTag(s, "b")[0].textContent, byClass(s, "sec-n")[0]?.textContent ?? null]),
-    [["01", "Quota left", null], ["02", "Running", "4"], ["03", "Waiting for the Lead", "2"], ["04", "Just finished", String(vm.recent.entries.length)]], "tasks, not runs; the quota cells come first");
+    [["01", "Local lanes", null], ["02", "Working", "4"], ["03", "Waiting for the Lead", "2"], ["04", "Just finished", String(vm.recent.entries.length)]], "tasks, not runs; the quota cells come first");
   // Two rounds, one card.
   const login = byFk(root, "card:run_l2").parent;
   assert.equal(byClass(login, "round-tag")[0].textContent, "Round 2");
@@ -883,23 +883,25 @@ test("C4 a review that ended without answers: its waiting row counts the seats t
   assert.deepEqual(byClass(zhCard, "seat").map((seat) => seat.textContent), ["fable没完成", "kimi没完成", "sol还没答"]);
 });
 
-test("C2 the whole card opens its run: the main button's hit area is stretched over the card in CSS; the reviewers and the details fold are buttons of their own above it; no button inside a button, and only buttons are clickable", async () => {
-  // CSS: the pseudo-element covers the card (the card is the positioned box); the parts that must stay separate sit above.
+test("C2 an open card: its band folds it, its title row opens the run, every reviewer is a button of its own; folded, the whole card is the one button that opens it; no button inside a button, and only buttons are clickable", async () => {
+  // CSS: folded, the fold button covers the card (the card is the positioned box); open, only the band.
   assert.match(CSS, /(?:^|\n)\.card\s*\{\s*position:\s*relative;/, "the card is the positioned box");
-  assert.match(cssRule(".card-main::after"), /content:\s*""[^}]*position:\s*absolute[^}]*inset:\s*0/);
-  assert.match(cssRule(".card .seat"), /position:\s*relative[^}]*z-index:\s*1/);
-  // DOM: seats and the fold are SIBLINGS of the main button, never inside it.
+  assert.match(cssRule(".card-fold::after"), /content:\s*""[^}]*position:\s*absolute[^}]*inset:\s*0/);
+  assert.match(cssRule('.card-fold[aria-expanded="true"]::after'), /bottom:\s*auto;\s*height:\s*30px/);
+  // DOM: the title row alone opens the run; the track, the reviewers and the fold are its siblings.
   const { root } = await drawNow("en", UI({ legacyOpen: { wait: true }, folds: { "sec:wait": true, "sec:done": true } }));
   const cards = byClass(root, "card");
   assert.ok(cards.length >= 4);
   for (const card of cards) {
     const mains = card.children.filter((child) => child.tag === "button" && child.className.split(" ").includes("card-main"));
-    assert.ok(mains.length <= 1);
+    assert.equal(mains.length, 1);
     for (const main of mains) assert.equal(byTag(main, "button").length, 0, "no button inside the main button");
     for (const seat of byClass(card, "seat")) assert.ok(!mains.some((main) => main.contains(seat)), "a reviewer is not inside the main button");
-    for (const track of byClass(card, "stages")) assert.ok(mains.some((main) => main.contains(track)), "a click on the track opens the run too");
-    for (const fold of byClass(card, "card-fold")) assert.ok(!mains.some((main) => main.contains(fold)));
+    assert.deepEqual(mains[0].children.map((child) => child.className), ["r1"], "the title row, nothing else");
+    assert.deepEqual(byClass(card, "card-fold").map((fold) => byClass(fold, "r1").length), [0]);
   }
+  const folded = (await drawNow("en", { ...UI(), folds: {} })).root;
+  for (const card of byClass(folded, "card")) assert.deepEqual(byTag(card, "button").map((node) => node.className), ["card-fold"], "folded: one button");
   // The waiting rows are one button each, with nothing nested inside them.
   for (const row of byClass(root, "row")) assert.equal(byTag(row, "button").length, 0);
   for (const node of find(root, (n) => n.listeners.has("click"))) assert.equal(node.tag, "button", "only a <button> has a click handler");

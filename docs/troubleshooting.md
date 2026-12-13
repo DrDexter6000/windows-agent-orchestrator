@@ -219,7 +219,7 @@ worker 死于隔离守卫（workdir_escape）或供应商断流时，其 worktre
 # 1. 定位 worktree（.wao-worktrees/<runId>；或读转录 delivery 事件的 worktreePath（经链定位）
 # 2. 导出补丁（含 untracked：先 add -N；对 HEAD 比，打包已暂存的改动也在内）
 git -C <worktreeRoot> add -A -N
-git -C <worktreeRoot> diff HEAD > "$env:TEMP\<runId>-wip.patch"
+git -C <worktreeRoot> diff HEAD --output="$env:TEMP\<runId>-wip.patch"
 # 3. Lead 评估补丁后按采纳协议处理（如合入：commit 带 WAO-Adopted-From: <runId> trailer——见 docs/usage/delivery.md 验证失败采纳协议）
 # 4. 清理：npm run cli -- worktree remove <worktreeRoot>（内部即强制清理并重试；只删没上锁的链接工作树，只读运行的私有克隆见 docs/usage/maintenance.md）
 ```

@@ -326,7 +326,7 @@ export const RUN_DISPATCH_DESCRIPTION =
   "runner/transcript and returns a runId. expectedWorkspaceRoot (absolute Git " +
   "worktree top-level) is this call's target — the default binding is " +
   "not consulted; expectedGitHead/expectedDirty are optional assertions. " +
-  "Delivery and read-only runs are continuable by default (backend and environment permitting; the " +
+  "Delivery and read-only runs are usually continuable (backend and environment permitting; the " +
   "receipt reports continuable / continuableOff). Runs whose backend declares in-flight " +
   "correction keep one live process so run_correct can queue an in-flight turn. taskType:\"image\" " +
   "marks an image-generation task for the Owner dashboard's grouping; it does not affect " +

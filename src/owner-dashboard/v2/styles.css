@@ -477,16 +477,14 @@ button:focus-visible, input:focus-visible, select:focus-visible {
 
 .card-main:hover .card-title { text-decoration: underline; }
 
-/* The whole card opens its run (237): the main button's hit area is stretched over the card by a pseudo-element
-   — no handler on a non-button, no button inside a button. The arrow and the reviewers sit above it and
-   stay buttons of their own. */
+/* Folded (the default) a card is its gold band and its title row, all one button; open, the band folds it and the
+   title opens the run. The arrow stays at the title row's end. */
 .card { position: relative; }
-.card-main::after { content: ""; position: absolute; inset: 0; }
-.card .seat { position: relative; z-index: 1; }
-
-/* Folded (the default) a card is its gold band and its title row; the arrow at that row's end opens the rest. */
-.card-fold { position: absolute; z-index: 1; top: 31px; right: 0; width: 40px; height: 40px; display: grid; place-items: center; color: var(--mute); }
-.card-fold:hover { color: var(--fg); }
+.card-fold { display: flex; flex-direction: column; gap: 7px; width: 100%; text-align: left; }
+.card-fold::after { content: ""; position: absolute; inset: 0; }
+.card-fold[aria-expanded="true"]::after { bottom: auto; height: 30px; }
+.card-fold .chev { position: absolute; z-index: 1; top: 47px; right: 14px; color: var(--mute); }
+.card-fold:hover .chev { color: var(--fg); }
 
 /* "Round 2": the small label of a task that has been through more than one round. */
 .round-tag { flex: none; padding: 0 5px; border: 1px solid var(--line2); color: var(--mute); font: 600 10.5px/16px var(--font); letter-spacing: 0.04em; white-space: nowrap; }
@@ -1957,7 +1955,7 @@ button.seat:hover { background: var(--accent-soft); }
 .q-btn:not([aria-disabled]):hover { border-color: var(--accent); color: var(--accent); }
 .q-btn[aria-disabled] { color: var(--mute); cursor: default; border-color: var(--line2); }
 
-/* Sections 01, 03 and 04 fold: the whole header line is the toggle; the oldest wait rides the folded head
+/* The sections fold: the whole header line is the toggle, its word and arrow at the right; the oldest wait rides the folded head
    in the warning colour. The state is the page's fold record; the chevron turns like the cards' folds. */
 .q-fold { margin: 0; font: inherit; }
 .q-fold button {
@@ -1974,6 +1972,8 @@ button.seat:hover { background: var(--accent-soft); }
   min-height: 40px;
 }
 .q-fold .sec { margin: 0; }
+.sec-x { order: 4; flex: none; font-weight: 400; letter-spacing: 0; text-transform: none; color: var(--mute); }
+.q-fold button:hover .sec-x { color: var(--fg); }
 .q-fold .chev { order: 5; flex: none; margin-right: 3px; transition: transform 350ms var(--ease); }
 .q-hint { order: 3; flex: none; font-size: 12px; font-weight: 400; letter-spacing: 0; color: var(--warn); font-variant-numeric: tabular-nums; }
 

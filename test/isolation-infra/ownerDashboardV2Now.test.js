@@ -9,7 +9,7 @@
 //                推不出来画"未观测"），行 DTO 与 /api/worker 两个入口。
 //   D  dial      表盘时长：mm:ss，超过 1 小时 h:mm:ss；读不出是空。
 //   N  now       "现在"页视图模型：需要你（decide 卡 + anomalies 紧凑行 + 7 天折叠）、
-//                正在干（会审并成一张卡）、刚结束（没了结的在前）、车道格子。
+//                工作中（会审并成一张卡）、刚结束（没了结的在前）、车道格子。
 //   V  views     画出来的节点：节标题编号、卡三行、"需要你"条、底栏/竖条/分段控件的
 //                选中块只用 CSS 定位（html[data-page] / data-tab 属性）、菜单里的
 //                语言与主题切换。
@@ -548,7 +548,7 @@ const recorder = () => {
   const rec = (name) => (...args) => { calls.push([name, ...args]); };
   return {
     calls,
-    ...Object.fromEntries(["navigate", "setLang", "setTheme", "openRun", "select", "toggleLegacy", "copyRef", "closeRun", "setTab", "toggleFiles", "toggleImage", "copyWorkerRef", "toggleMenu", "toggleCardFold", "toggleMore"].map((n) => [n, rec(n)])),
+    ...Object.fromEntries(["navigate", "setLang", "setTheme", "openRun", "select", "toggleLegacy", "copyRef", "closeRun", "setTab", "toggleFiles", "toggleImage", "copyWorkerRef", "toggleMenu", "toggleCardFold", "setFolds", "toggleMore"].map((n) => [n, rec(n)])),
   };
 };
 
@@ -653,13 +653,13 @@ test("V4 the tab bar: three numbered tabs (01 Lanes / 02 Projects / 03 History);
   assert.match(css, /@media \(min-width:\s*900px\)/, "the rail layout joins at 900px");
 });
 
-test("V5 the Now page: the fixed numbered sections (01 Quota left, 02 Running always, 03 / 04 folded), the running cards, and inside the folds the waiting and finished rows; the quota grid takes the lanes' place", async () => {
+test("V5 the Now page: the fixed numbered sections (01 Local lanes, 02 Working always, 03 / 04 folded), the running cards, and inside the folds the waiting and finished rows; the quota grid takes the lanes' place", async () => {
   const root = region();
   const actions = recorder();
   const vm = await nowVmOf();
   renderMain(root, vm, "en", ui236(), actions);
   const secs = byClass(root, "sec");
-  assert.deepEqual(secs.map((s) => [byTag(s, "em")[0]?.textContent, byTag(s, "b")[0]?.textContent]), [["01", "Quota left"], ["02", "Running"], ["03", "Waiting for the Lead"], ["04", "Just finished"]]);
+  assert.deepEqual(secs.map((s) => [byTag(s, "em")[0]?.textContent, byTag(s, "b")[0]?.textContent]), [["01", "Local lanes"], ["02", "Working"], ["03", "Waiting for the Lead"], ["04", "Just finished"]]);
   assert.deepEqual(secs.slice(1).map((s) => byClass(s, "sec-n")[0].textContent), [String(vm.active.entries.length + vm.starting.count), String(vm.wait.total), String(vm.recent.entries.length)], "the counts beside the titles");
   // 03 / 04 are folds, closed by default: no waiting or finished rows until the Owner opens them.
   assert.equal(find(root, (n) => String(n.getAttribute("data-fk") ?? "").startsWith("need:")).length, 0, "03 closed");
@@ -712,7 +712,7 @@ test("V5 the Now page: the fixed numbered sections (01 Quota left, 02 Running al
   // An empty page: 01 and 02 always draw; 02 says in one line that nothing runs; a section with nothing in it folds nothing.
   const empty = region();
   renderMain(empty, { ...vm, active: { entries: [] }, starting: { count: 0, cards: [] }, wait: { items: [], legacy: [], total: 0, sinceMs: null }, handling: { items: [], total: 0 }, recent: { entries: [] }, quota: { cells: [], readAtMs: null, refreshing: false } }, "en", ui236(), actions);
-  assert.deepEqual(secTitles(empty), ["Quota left", "Running"], "the two fixed sections are always drawn");
+  assert.deepEqual(secTitles(empty), ["Local lanes", "Working"], "the two fixed sections are always drawn");
   assert.equal(byClass(empty, "lanes-none")[0].textContent, "No task is running here right now");
   assert.equal(find(empty, (n) => n.getAttribute("data-fk") === "fold:sec:wait" || n.getAttribute("data-fk") === "fold:sec:done").length, 0, "an empty section folds nothing");
 });
@@ -784,7 +784,7 @@ test("W4 a running card with no activity time still reads clean — its stage wo
   assert.match(at("zh"), /干活中$/);
 });
 
-test("V9 (292) a running card is folded by default: its gold band and its title row; the arrow opens the track, the reviewers and the details together", async () => {
+test("V9 (292) a running card is folded by default: its gold band and its title row; a click opens the track, the reviewers and the details together; the section head opens or folds them all", async () => {
   const vm = await nowVmOf();
   const draw = (folds) => { const root = region(); const actions = recorder(); renderMain(root, vm, "en", { ...ui236(), folds }, actions); return { root, actions }; };
   const { root, actions } = draw({});
@@ -800,6 +800,15 @@ test("V9 (292) a running card is folded by default: its gold band and its title 
   const open = byClass(draw({ [key]: true }).root, "card");
   assert.equal(byClass(open[0], "card-fold")[0].getAttribute("aria-expanded"), "true");
   assert.deepEqual(open.map((card) => byClass(card, "card-foot").length), open.map((_, index) => (index === 0 ? 1 : 0)), "only that card opens");
+  // The head: "Show more" until every card is open, then "Show less".
+  const keys = vm.active.entries.map((entry) => `card:${entry.key}`).concat(vm.starting.cards.map((card) => `card:${card.taskKey}`));
+  for (const [folds, word, next] of [[{ [key]: true }, "Show more", true], [Object.fromEntries(keys.map((one) => [one, true])), "Show less", false]]) {
+    const drawn = draw(folds);
+    const head = find(drawn.root, (n) => n.getAttribute("data-fk") === "fold:sec:run")[0];
+    assert.equal(byClass(head, "sec-x")[0].textContent, word);
+    head.click();
+    assert.deepEqual(drawn.actions.calls.pop(), ["setFolds", keys, next]);
+  }
 });
 
 test("V10 (292) the stage track's line is gold up to the stage reached, the running one included", () => {
@@ -899,10 +908,10 @@ const textOfAll = (nodes) => nodes.map((n) => n.textContent);
 
 test("X1 (236b, 240, 291b) the Now page has its fixed sections in this order — Quota left, Running, Waiting for the Lead (folded), Just finished (folded); no Needs-you section, no jump target", async () => {
   const en = await drawNow("en");
-  assert.deepEqual(secTitles(en.root), ["Quota left", "Running", "Waiting for the Lead", "Just finished"]);
+  assert.deepEqual(secTitles(en.root), ["Local lanes", "Working", "Waiting for the Lead", "Just finished"]);
   assert.deepEqual(byClass(en.root, "sec").map((s) => byTag(s, "em")[0].textContent), ["01", "02", "03", "04"]);
   const zh = await drawNow("zh");
-  assert.deepEqual(secTitles(zh.root), ["订阅余量", "正在干", "等主控处理", "刚结束"]);
+  assert.deepEqual(secTitles(zh.root), ["本机车道", "工作中", "等主控处理", "刚结束"]);
   assert.equal(find(en.root, (n) => n.attrs.has("data-section-title") || n.attrs.has("tabindex")).length, 0, "nothing on the page is a landing mark any more");
 });
 
@@ -1677,10 +1686,7 @@ test("X4 (236b) a run card is two rows: row 0 gold band with the AI's name and t
   const cards = byClass(root, "card").filter((card) => find(card, (n) => String(n.getAttribute("data-fk") ?? "").startsWith("card:")).length > 0);
   assert.equal(cards.length, vm.active.entries.length + vm.starting.cards.length);
   for (const card of cards) {
-    const main = byTag(card, "button")[0];
-    assert.deepEqual(byClass(main, "r0").length + byClass(main, "r1").length, 2, "two rows in the clickable top");
-    assert.equal(main.children[0].className, "r0", "the gold band is the FIRST row");
-    assert.equal(main.children[1].className, "r1", "title and status are the SECOND row");
+    assert.deepEqual(card.children.slice(0, 2).map((node) => [node.className, node.children[0].className]), [["card-fold", "r0"], ["card-main", "r1"]], "the gold band, then title and status");
     const r0 = byClass(card, "r0")[0];
     assert.deepEqual(r0.children.map((c) => c.className.split(" ")[0]), ["r0-lane", "tm"], "name (and its hat) left, timer right");
     const laneRow = byClass(r0, "r0-lane")[0];
@@ -2206,7 +2212,7 @@ test("Y2 (238) 现在页：'主控在处理'一节在'等主控处理'后面、'
 
   const en = region();
   renderMain(en, vm, "en", ui236({ folds: { "sec:wait": true } }), recorder());
-  assert.deepEqual(secTitles(en), ["Quota left", "Running", "Waiting for the Lead", "Just finished"], "节序：订阅余量 → 正在干 → 等主控处理(内含主控在处理) → 刚结束");
+  assert.deepEqual(secTitles(en), ["Local lanes", "Working", "Waiting for the Lead", "Just finished"], "节序：订阅余量 → 正在干 → 等主控处理(内含主控在处理) → 刚结束");
   assert.deepEqual(byClass(en, "sec").map((s) => byTag(s, "em")[0].textContent), ["01", "02", "03", "04"]);
   const sub = byClass(en, "q-sub")[0];
   assert.equal(sub.textContent, "Being handled 2", "the small head inside the fold; the count is the handled tasks");
@@ -2220,7 +2226,7 @@ test("Y2 (238) 现在页：'主控在处理'一节在'等主控处理'后面、'
   // 语言：中文的节名与状态字。
   const zh = region();
   renderMain(zh, vm, "zh", ui236({ folds: { "sec:wait": true } }), recorder());
-  assert.deepEqual(secTitles(zh), ["订阅余量", "正在干", "等主控处理", "刚结束"]);
+  assert.deepEqual(secTitles(zh), ["本机车道", "工作中", "等主控处理", "刚结束"]);
   const zhSub = byClass(zh, "q-sub")[0];
   const zhHandled = byClass(zh.children[zh.children.indexOf(zhSub) + 1], "row");
   assert.deepEqual(zhHandled.map((row) => byClass(row, "rl-st")[0].textContent), ["主控在处理：已收进 integration", "主控在处理：已收进 integration"]);
@@ -2282,7 +2288,7 @@ test("Z2 (240, 291b) the quota section sits on top (01), the cells a grid under 
   const vm = await nowVmOf();
   const { root } = await drawNow("en", {}, vm);
   const secs = byClass(root, "sec");
-  assert.deepEqual([byTag(secs[0], "em")[0].textContent, byTag(secs[0], "b")[0].textContent], ["01", "Quota left"]);
+  assert.deepEqual([byTag(secs[0], "em")[0].textContent, byTag(secs[0], "b")[0].textContent], ["01", "Local lanes"]);
   const parts = root.children.map((child) => child.className.split(" ")[0]);
   assert.equal(parts[parts.indexOf("q-fold") + 1], "q-grid", "the cells are right under the first section line");
   assert.equal(byClass(root, "q").length, vm.quota.cells.length);
@@ -2468,7 +2474,7 @@ test("第 244 批（242b 现场）：谱系已关、没有未了结事项 → �
   // 画出来也没有这件事的卡。
   const root = region();
   renderMain(root, vm, "zh", ui236(), recorder());
-  assert.deepEqual(secTitles(root), ["订阅余量", "正在干"], "订阅余量与正在干两节常在；没有任何任务节（03 / 04 无事不画）");
+  assert.deepEqual(secTitles(root), ["本机车道", "工作中"], "本机车道与工作中两节常在；没有任何任务节（03 / 04 无事不画）");
   // 历史页（同一份 rows）仍有这条线的各轮。
   const history = workers.buildWorkers(bodies, { refMs: GEN_MS, view: workers.emptyView() });
   const entry = history.finished.entries.find((row) => row.runIds.includes("run_ln1"));

@@ -1820,14 +1820,14 @@ test("V7 the Map: a capped list says so in a note; an empty directory says so (t
   assert.equal(byClass(root2, "pz-proj").length, 0);
 });
 
-test("V8 the Now page (real chain): the fixed sections — 01 Quota left, 02 Running, 03 Waiting for the Lead FOLDED with its count and the oldest wait on the head, 04 Just finished folded with its count; opened, one compact row per waiting task, longest wait first", async () => {
+test("V8 the Now page (real chain): the fixed sections — 01 Local lanes, 02 Working, 03 Waiting for the Lead FOLDED with its count and the oldest wait on the head, 04 Just finished folded with its count; opened, one compact row per waiting task, longest wait first", async () => {
   const root = region();
   const actions = noopActions();
   const vm = await nowVmOf();
   renderMain(root, vm, "en", UI0(), actions);
   const secs = byClass(root, "sec");
   assert.deepEqual(secs.map((s) => [byTag(s, "em")[0].textContent, byTag(s, "b")[0].textContent, byClass(s, "sec-n")[0]?.textContent ?? null]),
-    [["01", "Quota left", null], ["02", "Running", String(vm.active.entries.length + vm.starting.cards.length)], ["03", "Waiting for the Lead", String(vm.wait.total)], ["04", "Just finished", String(vm.recent.entries.length)]]);
+    [["01", "Local lanes", null], ["02", "Working", String(vm.active.entries.length + vm.starting.cards.length)], ["03", "Waiting for the Lead", String(vm.wait.total)], ["04", "Just finished", String(vm.recent.entries.length)]]);
   assert.equal(vm.wait.total, 4, "tasks, not runs: the stopped ones (the split review's task is Running while its seat is out), one folded away");
   // No section is a jump target any more.
   assert.equal(find(root, (n) => n.getAttribute("data-section-title") !== null || n.getAttribute("tabindex") !== null).length, 0);
@@ -1953,7 +1953,7 @@ test("V11 the older-than-7-days fold opens on request; nothing anywhere draws th
   const quietRoot = region();
   renderMain(quietRoot, await nowVmOf(null, calm), "en", UI0(), actions);
   assert.deepEqual(byClass(quietRoot, "sec").map((s) => [byTag(s, "em")[0].textContent, byTag(s, "b")[0].textContent]),
-    [["01", "Quota left"], ["02", "Running"], ["04", "Just finished"]]);
+    [["01", "Local lanes"], ["02", "Working"], ["04", "Just finished"]]);
   assert.equal(byClass(quietRoot, "lanes-none")[0].textContent, "No task is running here right now", "02 never draws empty: the line stands in");
   assert.equal(byClass(quietRoot, "q").length, 0, "no quota cells without lanes to show");
 });

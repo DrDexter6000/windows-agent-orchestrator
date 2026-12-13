@@ -4223,7 +4223,9 @@ test("X33 (237) the floating scroll thumb is not 'the empty page': a click that 
   // The detail opening gives its column something to scroll: its thumb is placed.
   const sidebar = b.elements.sidebar;
   sidebar.scrollHeight = 1500; sidebar.clientHeight = 500;
-  b.clickOn(find(b.elements.main, (n) => String(n.getAttribute("data-fk") ?? "").startsWith("row:") || String(n.getAttribute("data-fk") ?? "").startsWith("card:"))[0]);
+  b.clickOn(find(b.elements.main, (n) => String(n.getAttribute("data-fk") ?? "").startsWith("row:") || String(n.getAttribute("data-fk") ?? "").startsWith("acc:card:"))[0]);
+  await b.tick();
+  b.clickOn(find(b.elements.main, (n) => String(n.getAttribute("data-fk") ?? "").startsWith("card:"))[0]);
   await b.tick();
   assert.equal(thumbs[1].style.display, "");
 });

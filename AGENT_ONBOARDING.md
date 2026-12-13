@@ -205,7 +205,7 @@ npm run cli -- mcp bind --host <host> --cwd <目标项目>
 npm run cli -- run <agentId> --prompt "Read package.json and report the package name. One sentence." --cwd <目标项目> --registry <WAO目录>/config/agents.json --format json --read-only
 ```
 
-如果这个跑通返回 `completed: true` + assistant 文本，说明 WAO 调度链路通了。`--read-only` 声明只读观察 run（advisory、强制隔离、注入只读执行合同、不带 delivery）。`--cwd <目标项目>` 指定被开发项目，`--registry <WAO目录>/config/agents.json` 指定 WAO worker registry；首次上手不要省略这三个参数。新机器上还没有别的项目时，可以暂时用 WAO 仓自身作 `<目标项目>`（上面带 `--read-only` 的 canary 在隔离目录里跑，不动它的文件）。
+如果这个跑通返回 `completed: true` + assistant 文本，说明 WAO 调度链路通了。`--read-only` 声明只读观察 run（advisory、强制隔离、注入只读执行合同、不带 delivery）。`--cwd <目标项目>` 指定被开发项目，`--registry <WAO目录>/config/agents.json` 指定 WAO worker registry；首次上手不要省略这三个参数。新机器上还没有别的项目时，可以暂时用 WAO 仓自身作 `<目标项目>`（上面带 `--read-only` 的 canary 在隔离目录里跑）。
 
 ---
 
@@ -291,7 +291,7 @@ lead_preflight  →  run_dispatch（只读、no-delivery canary）  →  run_awa
 3. **超时 / 传输窗口到期**（`timeout` / 等待窗口 / MCP 传输断）：**传输或窗口到期 ≠ worker 停止**——是控制器不再等/stdio 断了，worker 进程可能还活着，别当成 crash，先查进程/重新 await。
 4. **PASS**：clean terminal + `completed` + 非空 assistant 文本。
 
-**host-neutral MCP 片段**：`mcp bind` 与 `wao onboarding --json` 给出通用 `mcpServers.wao` stdio 片段（入口是 Node 启动器 `scripts/wao-node.cjs`）；各宿主的形状见 `docs/usage/host.md`。
+**host-neutral MCP 片段**：`wao onboarding --json` 给出通用 `mcpServers.wao` stdio 片段（入口是 Node 启动器 `scripts/wao-node.cjs`）；各宿主的形状见 `docs/usage/host.md`。
 
 **`wao onboarding` 结果携带 bounded acceptance projection**：`wao onboarding --json` 附一段 bounded **acceptance projection**——**advisory**、**host-neutral**，列出三个 MCP 步骤（`lead_preflight` → `run_dispatch` → `run_await_result`，canary 只读、no-delivery）、PASS 判据与 accepted ≠ PASS 的区分，以及四个 closed recovery 分支：`host-not-invoked`（Host 在调用前被证取消，不是一次 WAO run）、`transport-unknown`（结果缺失/传输丢失是 unknown、非证明 worker 未启动——任何重试前必先查最近运行（`lead_preflight` `recentRuns`）/ point-in-time 事实：unknown ⇒ no blind redispatch，无自动重试、不盲目重新派发）、`workspace/preflight`（workspace 绑定或 preflight 问题阻断派发就绪）、`provider/runtime`（provider/runtime 失败是 post-run 分支，只在 runId 绑定的 WAO run 存在后诊断）。它只给事实不给处方、不点名 Host、不带绝对路径/凭证/prompt/argv/PID/session，也不触发任何自动重试或 mutation。本节是这段投影的权威说明；命令输出只是它的载体，不复制 `docs/usage/host.md` 全量配置。
 

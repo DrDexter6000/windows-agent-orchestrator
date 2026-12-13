@@ -28,6 +28,7 @@ import * as views from "../../src/owner-dashboard/v2/views.js";
 import * as detail from "../../src/owner-dashboard/v2/detail.js";
 import * as i18n from "../../src/owner-dashboard/v2/i18n.js";
 import { OWNER_ATTENTION_DECIDE_KINDS } from "../../src/application/ownerAttention.js";
+import { cardsOpen } from "./ownerDashboardV2PanoWorld.js";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const V2 = join(HERE, "..", "..", "src", "owner-dashboard", "v2");
@@ -1629,7 +1630,7 @@ test("A-voice one run, one voice: the same square class, the same aria words and
 
   const rowOf = (root, fk) => find(root, (n) => n.getAttribute("data-fk") === fk)[0];
   const renderHist = () => { const r = region(); renderWorkersPage(r, histVm, "en", recorder()); return r; };
-  const renderNow = () => { const r = region(); renderMain(r, nowVm, "en", UI0({ folds: { "sec:wait": true, "sec:done": true } }), recorder()); return r; };
+  const renderNow = () => { const r = region(); renderMain(r, nowVm, "en", UI0({ folds: cardsOpen({ "sec:wait": true, "sec:done": true }) }), recorder()); return r; };
   const hist = renderHist();
   const now = renderNow();
 
@@ -1712,7 +1713,7 @@ async function listLooks(bodies, runId, lang) {
   renderWorkersPage(hist, workers.buildWorkers(bodies, { refMs: GEN_MS, view: workers.emptyView(), startingOpen: true }), lang, recorder());
   const now = region();
   const nowVm = workers.nowPage({ page: "now", project: null, projectName: null, refMs: GEN_MS, bodies: { overview: bodies.overview, workers: bodies.workers, attention: bodies.attention } });
-  renderMain(now, nowVm, lang, { ...UI0(), legacyOpen: { wait: true }, folds: { "sec:wait": true, "sec:done": true } }, recorder());
+  renderMain(now, nowVm, lang, { ...UI0(), legacyOpen: { wait: true }, folds: cardsOpen({ "sec:wait": true, "sec:done": true }) }, recorder());
   const waiting = [...nowVm.wait.items, ...nowVm.wait.legacy].find((item) => item.entry?.runIds.includes(runId));
   const node = { hist: atFk(hist, `row:${runId}`), now: atFk(now, `card:${runId}`, `row:${runId}`, ...(waiting === undefined ? [] : [`need:${waiting.id}`])) };
   const out = {};
@@ -1726,7 +1727,7 @@ async function listLooks(bodies, runId, lang) {
 /** Any node of the Now page, by its focus key: the Need-you card (`need:…`), the anomaly row (`anom:…`), a card, a just-finished row. */
 function nowLooks(bodies, fk, lang) {
   const now = region();
-  renderMain(now, workers.nowPage({ page: "now", project: null, projectName: null, refMs: GEN_MS, bodies: { overview: bodies.overview, workers: bodies.workers, attention: bodies.attention } }), lang, UI0({ folds: { "sec:wait": true, "sec:done": true } }), recorder());
+  renderMain(now, workers.nowPage({ page: "now", project: null, projectName: null, refMs: GEN_MS, bodies: { overview: bodies.overview, workers: bodies.workers, attention: bodies.attention } }), lang, UI0({ folds: cardsOpen({ "sec:wait": true, "sec:done": true }) }), recorder());
   const node = atFk(now, fk);
   assert.ok(node, `the Now page draws ${fk}`);
   return looksOf(byClass(node, "sym")[0], rowWords(node));

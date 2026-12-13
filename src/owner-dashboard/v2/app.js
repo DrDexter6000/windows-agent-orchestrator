@@ -517,6 +517,11 @@ async function boot() {
       state.ui = { ...state.ui, folds: { ...state.ui.folds, [foldKey]: !(state.ui.folds?.[foldKey] === true) } };
       render();
     },
+    /** Every running card at once (the section head). */
+    setFolds(foldKeys, open) {
+      state.ui = { ...state.ui, folds: { ...state.ui.folds, ...Object.fromEntries(foldKeys.map((key) => [key, open])) } };
+      render();
+    },
     /** "Waiting for the Lead" / "Being handled" show their first five tasks; this opens / folds the rest (kept while the page stays). */
     toggleMore(section) {
       state.ui = { ...state.ui, moreOpen: { ...state.ui.moreOpen, [section]: !(state.ui.moreOpen?.[section] === true) } };

@@ -416,7 +416,7 @@ function Get-WaoRunningProcesses {
 }
 
 # 升级迁移：config/agents.json 存在且还没迁时，先预览；预览通过才 --apply。
-# 预览被拒 = 不改文件、打印拒绝的车道 id 与键名、给出手动重跑命令；安装本身不失败。
+# 预览被拒 = 不改文件、打印拒绝的车道 id 与键名、提示改好后重跑本脚本；安装本身不失败。
 function Invoke-WaoRegistryMigration {
     param([string]$NodeExe, [string]$Path)
     # 要不要迁移由迁移脚本自己判断（它按 config/default.json 解析
@@ -439,7 +439,7 @@ function Invoke-WaoRegistryMigration {
     Write-Host ($preview.TrimEnd())
     if ($previewCode -ne 0) {
         Write-WaoWarn '迁移预览被拒——config/agents.json 未改动。'
-        Write-WaoInfo "改好后手动重跑：cd '$Path'; node scripts\wao-node.cjs scripts\migration\registry-lane-overrides.mjs --apply"
+        Write-WaoInfo "改好后重跑 install.ps1。"
         return
     }
     if ($preview -match '"verdict"\s*:\s*"no-registry"') {
@@ -466,7 +466,7 @@ function Invoke-WaoRegistryMigration {
     Write-Host ($apply.TrimEnd())
     if ($applyCode -ne 0) {
         Write-WaoWarn "迁移未完成（exit $applyCode）——原文件未动（已生成的备份路径见上方输出）。"
-        Write-WaoInfo "重试命令（可直接照抄）：cd '$Path'; node scripts\wao-node.cjs scripts\migration\registry-lane-overrides.mjs --apply"
+        Write-WaoInfo "处理后重跑 install.ps1。"
         return
     }
     Write-WaoInfo '迁移完成。'

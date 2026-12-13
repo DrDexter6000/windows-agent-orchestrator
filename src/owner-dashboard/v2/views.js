@@ -510,7 +510,7 @@ export function seatsNode(chips, lang, actions, brands = {}) {
   }));
 }
 
-/** One numbered section header: 01 订阅余量, the count (or "shown / whole") beside the name. */
+/** One numbered section header: 01 本机车道, the count (or "shown / whole") beside the name. */
 function secNode(no, name, count) {
   return h(
     "h2",
@@ -582,11 +582,13 @@ const seatCardsOf = (entry) => (entry.kind === "group" ? entry.cards : entry.rev
 /**
  * A run card of the Now page, two rows: row 0 the gold band (the lane name, the timer), row 1 the square,
  * the task name and the status word; folded by default.
- * The arrow opens the rest at once: the track, the reviewers (each a button), the project and the start time.
+ * Folded, the whole card is one button that opens the rest: the track, the reviewers (each a button), the
+ * project and the start time. Open, the band (with the arrow) folds it again and the title row opens the run.
  * The card is ONE thing, a task: the newest round stands for it ("round N" when there are several) and the
- * reviewers of its delivery review sit under it. The main button's hit area is stretched over the whole card in
- * CSS (a pseudo-element, never a handler on a non-button), with the reviewers and the arrow above it.
+ * reviewers of its delivery review sit under it.
  */
+const cardFoldKey = (entry) => `card:${entry.key ?? entry.card?.runId ?? entry.cards[0].runId}`; // the task's: a new round keeps the card open
+
 function runCardNode(entry, lang, ui, actions) {
   const brands = ui.brands ?? {};
   const card = entry.kind === "card" ? entry.card : null;
@@ -594,7 +596,7 @@ function runCardNode(entry, lang, ui, actions) {
   // A bare entry (no facts): the card itself is the representative, so the hat still says what it is.
   const representative = facts === null ? card : facts.representative;
   const runId = card !== null ? card.runId : entry.cards[0].runId;
-  const foldKey = `card:${entry.key ?? runId}`; // the task's: a new round keeps the card open
+  const foldKey = cardFoldKey(entry);
   const open = ui.folds?.[foldKey] === true;
   const title = card !== null ? card.title : entry.title;
   const face = faceOf(entry);
@@ -605,32 +607,26 @@ function runCardNode(entry, lang, ui, actions) {
   const hatType = representative !== null && HAT_TYPES.has(representative.type) ? representative.type : null;
   const hat = hatType === null ? null : h("span", { class: "lane-hat", text: t(lang, `type.${hatType}`) });
   const status = entryStatus(entry, lang);
-  const top = [
-    h("div", { class: "r0" },
-      h("div", { class: "r0-lane" },
-        laneCell,
-        hat),
-      dialNode("run", entry.sinceMs, lang, "tm")),
-    h("div", { class: "r1" }, symbol(face.tone, faceWord(face, lang)), h("span", { class: "card-title", title, text: title }), roundTag(entry.rounds, lang), sttNode(status.word, status.tone)),
-  ];
+  const band = h("div", { class: "r0" },
+    h("div", { class: "r0-lane" },
+      laneCell,
+      hat),
+    dialNode("run", entry.sinceMs, lang, "tm"));
+  const row = h("div", { class: "r1" }, symbol(face.tone, faceWord(face, lang)), h("span", { class: "card-title", title, text: title }), roundTag(entry.rounds, lang), sttNode(status.word, status.tone));
   const seats = seatCardsOf(entry);
   return h(
     "article",
     { class: `card${entry.runIds?.includes(ui.run) || ui.run === runId ? " card-open" : ""}` },
-    h(
-      "button",
-      { type: "button", class: "card-main", "data-fk": `card:${runId}`, on: { click: () => actions.openRun(runId) } },
-      top,
-      !open || entry.track === null || entry.track === undefined ? null : stageTrack(entry.track, lang), // in the button: its squares sit above the hit area
-    ),
     h("button", {
       type: "button",
       class: "card-fold",
       "aria-expanded": open ? "true" : "false",
-      "aria-label": `${t(lang, "card.detail")} · ${title}`,
+      "aria-label": open ? `${t(lang, "row.less")} · ${title}` : null,
       "data-fk": `acc:${foldKey}`,
       on: { click: () => actions.toggleCardFold(foldKey) },
-    }, chevron(open)),
+    }, band, open ? null : row, chevron(open)),
+    !open ? null : h("button", { type: "button", class: "card-main", "data-fk": `card:${runId}`, on: { click: () => actions.openRun(runId) } }, row),
+    !open || entry.track === null || entry.track === undefined ? null : stageTrack(entry.track, lang),
     !open || seats.length === 0 ? null : seatsNode(seats.map((seat) => ({ runId: seat.runId, lane: seat.lane, q1: seat.q1, runState: seat.outcome, ended: seat.outcome !== null })), lang, actions, brands),
     !open ? null : runFootNode(card ?? entry.cards[0], lang), // the run the card opens
   );
@@ -657,20 +653,17 @@ function laneCellOf(entry, facts, lang, brands) {
 }
 
 /** A starting run: the same card at dispatch (its track's first cell is the current one). */
-function startingCardNode(card, lang, ui, actions, facts = null) {
-  const entry = {
-    kind: "card",
-    key: card.taskKey,
-    card,
-    rounds: 1,
-    review: null,
-    face: { tone: card.tone, mark: card.mark },
-    facts,
-    sinceMs: facts === null ? card.startedMs : facts.sinceMs,
-    track: facts === null ? card.track ?? null : facts.track,
-  };
-  return runCardNode(entry, lang, ui, actions);
-}
+const startingEntry = (card, facts = null) => ({
+  kind: "card",
+  key: card.taskKey,
+  card,
+  rounds: 1,
+  review: null,
+  face: { tone: card.tone, mark: card.mark },
+  facts,
+  sinceMs: facts === null ? card.startedMs : facts.sinceMs,
+  track: facts === null ? card.track ?? null : facts.track,
+});
 
 /** The reviewers' words of a task that has a review: how many answered, then who failed / waits. */
 function reviewWords(review, lang) {
@@ -1052,18 +1045,18 @@ function quotaNodes(quota, lang, ui, open, actions, refMs) {
   return parts;
 }
 
-/** A folded section head: the whole line is the toggle (the prototype's fold); the count and, while folded,
- *  the oldest wait, ride on it. The state is the page's own fold record (ui.folds, batch 291b). */
-function secFoldNode(foldKey, open, no, name, count, hint, actions) {
+/** A section head that folds: the whole line is the toggle, its word and arrow at the right; the count and, while
+ *  folded, the oldest wait, ride on it. The state is the page's own fold record (ui.folds). */
+function secFoldNode(foldKey, open, no, name, count, hint, lang, onToggle) {
   return h("h2", { class: "q-fold" }, h(
     "button",
     {
       type: "button",
       "aria-expanded": open ? "true" : "false",
       "data-fk": `fold:${foldKey}`,
-      on: { click: () => actions.toggleCardFold(foldKey) },
+      on: { click: onToggle },
     },
-    h("span", { class: "sec" }, h("em", { text: no }), h("b", { text: name }), count === null ? null : h("span", { class: "sec-n mono", text: String(count) }), hint, chevron(open)),
+    h("span", { class: "sec" }, h("em", { text: no }), h("b", { text: name }), count === null ? null : h("span", { class: "sec-n mono", text: String(count) }), hint, h("span", { class: "sec-x", text: t(lang, open ? "row.less" : "sec.open") }), chevron(open)),
   ));
 }
 
@@ -1089,35 +1082,33 @@ function nowNodes(vm, lang, ui, actions) {
   const brands = ui.brands !== null && typeof ui.brands === "object" ? ui.brands : {};
   const parts = [pageTitle(lang, "now")];
   if (vm.staleMsg !== null && vm.staleMsg !== undefined) parts.push(h("p", { class: "message", role: "status", text: t(lang, vm.staleMsg) }));
-  // 01 订阅余量 (Quota left): the subscription cells, then the lanes with no quota source behind them.
+  // 01 本机车道 (Local lanes): the subscription cells, then the lanes with no quota source behind them.
   const quotaOpen = ui.folds?.["sec:quota"] === true;
   const looks = quotaOpen ? 0 : vm.quota.cells.filter(wantsLook).length;
-  parts.push(secFoldNode("sec:quota", quotaOpen, "01", t(lang, "now.lanes"), null, looks === 0 ? null : h("span", { class: "q-hint", text: tn(lang, "q.look", looks) }), actions));
+  parts.push(secFoldNode("sec:quota", quotaOpen, "01", t(lang, "now.lanes"), null, looks === 0 ? null : h("span", { class: "q-hint", text: tn(lang, "q.look", looks) }), lang, () => actions.toggleCardFold("sec:quota")));
   parts.push(...quotaNodes(vm.quota, lang, ui, quotaOpen, actions, vm.refMs));
-  // 02 正在干: the unfinished runs (a review's reviewers one card); a picked subscription narrows the cards
-  // to its own lanes and turns the count into "shown / whole".
+  // 02 工作中: the unfinished runs (a review's reviewers one card); a picked subscription narrows the cards
+  // to its own lanes and turns the count into "shown / whole". Its head opens or folds every card shown.
   const picked = pickedLanesOf(vm.quota, ui.pick);
   const shownEntries = picked === null ? vm.active.entries : vm.active.entries.filter((entry) => worksOn(entry, picked));
   const shownStarting = picked === null ? vm.starting.cards : vm.starting.cards.filter((card) => picked.has(card.lane));
-  const runningCount = shownEntries.length + shownStarting.length;
+  const running = [...shownEntries, ...shownStarting.map((card) => startingEntry(card, vm.starting.facts?.[vm.starting.cards.indexOf(card)]))];
   const totalCount = vm.active.entries.length + vm.starting.count;
-  parts.push(secNode("02", t(lang, "wk.running"), picked === null ? totalCount : `${runningCount} / ${totalCount}`));
-  if (runningCount > 0) {
-    parts.push(h("div", { class: "cards" }, [
-      ...shownEntries.map((entry) => runCardNode(entry, lang, ui, actions)),
-      ...shownStarting.map((card) => {
-        const at = vm.starting.cards.indexOf(card);
-        return startingCardNode(card, lang, ui, actions, vm.starting.facts?.[at] ?? null);
-      }),
-    ]));
+  const count = picked === null ? totalCount : `${running.length} / ${totalCount}`;
+  if (running.length > 0) {
+    const keys = running.map(cardFoldKey);
+    const allOpen = keys.every((key) => ui.folds?.[key] === true);
+    parts.push(secFoldNode("sec:run", allOpen, "02", t(lang, "wk.running"), count, null, lang, () => actions.setFolds(keys, !allOpen)));
+    parts.push(h("div", { class: "cards" }, running.map((entry) => runCardNode(entry, lang, ui, actions))));
   } else {
+    parts.push(secNode("02", t(lang, "wk.running"), count));
     parts.push(h("p", { class: "lanes-none", text: t(lang, "now.none") }));
   }
   // 03 等主控处理: folded by default; the oldest wait rides the folded head. Being handled lives inside the
   // same fold, under its own small head; the count is the WAITING tasks alone.
   if (vm.wait.total > 0 || vm.handling.total > 0) {
     const open = ui.folds?.["sec:wait"] === true;
-    parts.push(secFoldNode("sec:wait", open, "03", t(lang, "now.wait"), vm.wait.total, open ? null : dialNode("oldest", vm.wait.sinceMs, lang, "q-hint"), actions));
+    parts.push(secFoldNode("sec:wait", open, "03", t(lang, "now.wait"), vm.wait.total, open ? null : dialNode("oldest", vm.wait.sinceMs, lang, "q-hint"), lang, () => actions.toggleCardFold("sec:wait")));
     if (open) {
       const waitOpen = ui.moreOpen?.wait === true;
       const shown = waitOpen ? vm.wait.items : vm.wait.items.slice(0, SECTION_MAX);
@@ -1136,7 +1127,7 @@ function nowNodes(vm, lang, ui, actions) {
   // 04 刚结束: folded by default, its count on the head; the first five inside, the rest is History's.
   if (vm.recent.entries.length > 0) {
     const open = ui.folds?.["sec:done"] === true;
-    parts.push(secFoldNode("sec:done", open, "04", t(lang, "wk.finished"), vm.recent.entries.length, null, actions));
+    parts.push(secFoldNode("sec:done", open, "04", t(lang, "wk.finished"), vm.recent.entries.length, null, lang, () => actions.toggleCardFold("sec:done")));
     if (open) {
       parts.push(h("div", { class: "rows" }, vm.recent.entries.slice(0, SECTION_MAX).map((entry) => taskRowNode(entry, lang, actions, null, brands))));
       const hidden = vm.recent.entries.length - SECTION_MAX;

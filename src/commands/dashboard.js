@@ -92,10 +92,10 @@ export function openInWindowsDefaultBrowser(url, { spawnFn } = {}) {
 }
 
 /** 命令族的公共输入：规范化运行目录身份与状态根。 */
-function resolveTargets(options, config) {
+function resolveTargets(options, config, { create = false } = {}) {
   const runDirRaw = resolve(options.runDir ?? config.runDir);
-  // 新装还没派发过：缺省运行目录由这里建；显式给的 --run-dir 不存在照旧报错。
-  if (options.runDir === undefined) mkdirSync(runDirRaw, { recursive: true });
+  // 新装还没派发过：要拉起看板时建缺省运行目录；显式给的 --run-dir 不存在照旧报错。
+  if (create && options.runDir === undefined) mkdirSync(runDirRaw, { recursive: true });
   const runDir = normalizeRunDir(runDirRaw);
   const stateRoot = typeof options.stateRoot === "string" && options.stateRoot.length > 0
     ? resolve(options.stateRoot)
@@ -162,7 +162,7 @@ async function launchCommand(args, config, injections = {}) {
   const log = injections.log ?? ((s) => console.log(s));
   let targets;
   try {
-    targets = resolveTargets(options, config);
+    targets = resolveTargets(options, config, { create: true });
   } catch (error) {
     throw linesError([error.message]);
   }
@@ -255,7 +255,7 @@ async function stopCommand(args, config, injections = {}) {
 async function restartCommand(args, config, injections = {}) {
   const options = parseOptions(args);
   const log = injections.log ?? ((s) => console.log(s));
-  const { runDir, stateRoot } = resolveTargets(options, config);
+  const { runDir, stateRoot } = resolveTargets(options, config, { create: true });
   const port = coercePort(options);
   const io = injections.controlIo ?? defaultControlIo();
   let outcome;
