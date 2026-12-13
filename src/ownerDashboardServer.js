@@ -1225,8 +1225,8 @@ export function createOwnerDashboardServer(config) {
     throw new TypeError("invalid createWorkerStreamsFn: must be a function");
   }
   if (quotaBoard !== undefined
-    && (quotaBoard === null || typeof quotaBoard !== "object" || typeof quotaBoard.read !== "function")) {
-    throw new TypeError("invalid quotaBoard: an object with a read() function is required");
+    && (quotaBoard === null || typeof quotaBoard !== "object" || typeof quotaBoard.read !== "function" || typeof quotaBoard.close !== "function")) {
+    throw new TypeError("invalid quotaBoard: an object with read() and close() is required");
   }
   const intervalMs = refreshIntervalMs === undefined ? DEFAULT_REFRESH_INTERVAL_MS : refreshIntervalMs;
   if (!Number.isSafeInteger(intervalMs) || intervalMs <= 0) {
@@ -1489,7 +1489,7 @@ export function createOwnerDashboardServer(config) {
       } catch {
         // close() is final: a broken read model must never keep the dashboard open
       }
-      ctx.quotaBoard?.close(); // 不再起新读取；在途的不等（自带 15 秒上限）
+      ctx.quotaBoard?.close(); // 不再起新读取；在途的不等（每种读取各有时限）
       closePromise = (async () => {
         if (inflight !== null) await inflight; // never rejects; publishes nothing after close
         // Let a pending listen() settle first: on failure there is no socket and

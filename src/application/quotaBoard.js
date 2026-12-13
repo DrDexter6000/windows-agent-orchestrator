@@ -96,16 +96,16 @@ export function createQuotaBoard({
   let closed = false;
 
   async function round() {
-    let subscriptions = [];
+    const readAt = new Date(startedAt).toISOString(); // 开始读的时刻：读的途中新出现的"额度用尽"不算旧
     try {
       const { lanes, agents, laneBrands } = lanesOf(await readRegistryFn(registryPath), brandFor);
       board = { ...board, laneBrands }; // logo 不等额度读完
       const { readings, cacheKeys } = await collect({ lanes, agents }, { cache, now });
-      subscriptions = projectSubscriptions({ lanes, readings, cacheKeys, laneBrands });
+      board = { laneBrands, readAt, subscriptions: projectSubscriptions({ lanes, readings, cacheKeys, laneBrands }) };
     } catch {
-      // 注册表读不出：没有订阅可显示。
+      // 这一轮没读成（多半是注册表正在被改写）：留着上次的结果和时间，30 秒后就能再试。
+      startedAt += QUOTA_BOARD_REFRESH_MIN_INTERVAL_MS - QUOTA_BOARD_MIN_INTERVAL_MS;
     }
-    board = { ...board, readAt: new Date(now()).toISOString(), subscriptions };
   }
 
   return {

@@ -114,7 +114,7 @@ test("品牌：各后端的 brandOf（真后端实例，构造零副作用——
   assert.equal(quotaBrandFor({ backend: "no-such-backend" }), null, "未知后端品牌不猜");
 });
 
-test("读哪些车道：生效的，去掉暂停的和条目坏的；停用与暂停的车道仍有 logo；注册表读不出 = 没有订阅", async () => {
+test("读哪些车道：生效的，去掉暂停的和条目坏的；停用与暂停的车道仍有 logo；注册表读不出就什么也不说", async () => {
   const { answer, calls } = await settled({
     entries: [["sonnet", entry()], ["paused", entry()], ["broken", {}], ["bad id!", entry()]],
     holds: { paused: "说明" },
@@ -124,7 +124,7 @@ test("读哪些车道：生效的，去掉暂停的和条目坏的；停用与�
   assert.deepEqual(calls, [["sonnet"]]);
   assert.deepEqual(answer.laneBrands, { retired: "glm", sonnet: "claude", paused: "deepseek" });
   const bad = await settled({ readRegistryFn: async () => { throw new Error("D:/secret/path"); } });
-  assert.deepEqual(bad.answer, { refreshing: false, readAt: iso(T0), subscriptions: [], laneBrands: {} });
+  assert.deepEqual(bad.answer, EMPTY_QUOTA_BOARD);
   assert.deepEqual(bad.calls, []);
 });
 
@@ -142,6 +142,33 @@ test("刷新门：普通请求满 10 分钟才起一轮（按上次读取开始�
   assert.equal(calls.length, 2);
   clock.advance(1000);
   assert.equal(board.read().refreshing, false, "刚读完的请求不再读");
+});
+
+test("一轮没读成：留着上次的订阅和时间，30 秒后普通请求就再试；时间记的是开始读的时刻", async () => {
+  const clock = makeClock();
+  let broken = false;
+  const { board } = makeBoard({
+    clock, byLane: { sonnet: [okReading(), "K"] },
+    readRegistryFn: async () => {
+      clock.advance(5000); // 读取要花时间
+      if (broken) throw new Error("half-written");
+      return handleOf([["sonnet", entry()]]);
+    },
+  });
+  board.read();
+  await board.idle();
+  const good = board.read();
+  assert.deepEqual([good.readAt, good.subscriptions.length], [iso(T0), 1]);
+  broken = true;
+  clock.advance(QUOTA_BOARD_MIN_INTERVAL_MS);
+  board.read();
+  await board.idle();
+  assert.deepEqual(board.read(), good);
+  broken = false;
+  clock.advance(QUOTA_BOARD_REFRESH_MIN_INTERVAL_MS);
+  assert.equal(board.read().refreshing, true);
+  await board.idle();
+  assert.notEqual(board.read().readAt, good.readAt);
 });
 
 test("刷新门：refresh=1 满 30 秒就起（普通请求 30 秒仍不读）", async () => {

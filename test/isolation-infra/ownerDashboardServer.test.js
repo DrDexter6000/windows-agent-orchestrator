@@ -363,9 +363,9 @@ test("CONFIG (272): unknown config keys are rejected before any side effect — 
     refreshIntervalMs: 5000,
     quotaBoard: { read: async () => ({ refreshing: false, readAt: null, subscriptions: [], laneBrands: {} }), close: () => {} },
   }), "all supported keys accepted");
-  // The quota board must be a real { read } service: anything else fails closed
+  // The quota board must be a real { read, close } service: anything else fails closed
   // before any side effect (the serve command builds the real one from config.registry).
-  for (const bad of ["x", null, 42, {}, { read: "nope" }, { close: () => {} }]) {
+  for (const bad of ["x", null, 42, {}, { read: "nope" }, { close: () => {} }, { read: () => {} }]) {
     assert.throws(
       () => createOwnerDashboardServer({ runDir: "/x", quotaBoard: bad }),
       /invalid quotaBoard/i,

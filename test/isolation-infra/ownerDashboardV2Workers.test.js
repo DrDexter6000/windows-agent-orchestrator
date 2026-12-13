@@ -4054,8 +4054,8 @@ test("X35 (237b, 240) the Waiting section's fold: five rows first, expanding in 
   assert.ok(now.wait.items.length > 5 && now.recent.entries.length > 5, "the fixture fills both sections past five");
   const rowsOf = (title) => {
     const sec = byClass(b.elements.main, "sec").find((node) => byTag(node, "b")[0]?.textContent === title);
-    // 291b: the h2 lives inside the section's fold button; the rows are that button's next sibling's.
-    const holder = sec.parentNode.className.split(" ").includes("q-fold") ? sec.parentNode : sec;
+    // 291b: a folding section is h2 > button > .sec; the rows are the h2's next sibling's.
+    const holder = sec.parentNode.tag === "button" ? sec.parentNode.parentNode : sec;
     const next = holder.parentNode.children[holder.parentNode.children.indexOf(holder) + 1];
     return next === undefined ? [] : byClass(next, "row");
   };

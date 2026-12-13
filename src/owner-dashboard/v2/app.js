@@ -21,7 +21,7 @@
 // Each column remembers where the Owner was: back from a run restores the list's scroll, a page
 // switch starts at the top, a page's filters come back when the Owner returns to it.
 //
-// Read-only: the page only reads the /api routes (the three list routes every 5 seconds, the open
+// Read-only: the page only reads the /api routes (the list routes and the quota every 5 seconds, the open
 // run's detail with them, a delivered image when its tab is open, and the Activity tab's event
 // stream while that tab is open — its rows arrive as they happen, with the page after the cursor
 // polled again whenever the stream is not up) and shows them. There is no control that changes
@@ -354,7 +354,6 @@ async function boot() {
   let polling = false;
   let serverInstance = null; // the server instance this page was loaded from
   let pollAgain = false;
-  let quotaRefreshSeq = 0; // the refresh button's in-flight read (a newer one takes over)
 
   function schedule(delayMs) {
     clearTimeout(timer);
@@ -505,10 +504,8 @@ async function boot() {
     async refreshQuota() {
       if (state.quota.refreshing) return;
       state.quota = { ...state.quota, refreshing: true };
-      const seq = ++quotaRefreshSeq;
       render();
       const result = await request(quotaPath(true)).catch(() => ({ ok: false }));
-      if (seq !== quotaRefreshSeq) return; // a newer refresh took over
       state.quota = { refreshing: false, body: result.ok ? result.body : state.quota.body };
       render();
     },

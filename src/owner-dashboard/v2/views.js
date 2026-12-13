@@ -950,10 +950,21 @@ const moneyWord = ({ currency, total }) => (currency === "CNY" ? "¥" : currency
 /** A DeepSeek yuan balance under ¥5 is the warning colour (the Owner's own rule for the page). */
 const lowBalance = (cell, balance) => cell.brand === "deepseek" && balance.currency === "CNY" && balance.total < 5;
 
-/** The bar's fill: a style-property write (CSSOM), the page's one allowed way — the CSP refuses style attributes. */
-function qBarNode(left) {
-  const bar = h("div", { class: "q-bar", "aria-hidden": "true" }, h("u"));
-  bar.children[0].style.width = `${Math.max(0, Math.min(100, left))}%`;
+/** How much of a window's TIME is left, in percent; null when it has no reset moment to count to. */
+function qTimeLeft(win, refMs) {
+  if (win.regen || win.resetMs === null || win.mins === null) return null;
+  return Math.max(0, Math.min(100, ((win.resetMs - refMs) / (win.mins * 60_000)) * 100));
+}
+
+/**
+ * The bar: its fill is the quota left, its tick the time left until the reset — a fill that ends short of the
+ * tick is being used up faster than it comes back. Positions are style-property writes (CSSOM), the page's one
+ * allowed way: the CSP refuses style attributes.
+ */
+function qBarNode(left, timeLeft) {
+  const bar = h("div", { class: "q-bar", "aria-hidden": "true" }, h("u"), timeLeft === null ? null : h("i", { class: "q-tick" }));
+  bar.children[0].style.width = `${left}%`;
+  if (timeLeft !== null) bar.children[1].style.left = `${timeLeft}%`;
   return bar;
 }
 
@@ -966,23 +977,23 @@ function qResetWords(win, lang, refMs) {
   return t(lang, "q.reset.at", { t: `${t(lang, `wd.${new Date(win.resetMs).getDay()}`)} ${formatClock(win.resetMs)}` });
 }
 
-/** One window row: the icon (300 min the clock, a week the calendar, any other length its duration in words),
+/** One window row: the icon (300 min the clock, a week the calendar, any other length its duration in words, an unknown one nothing),
  *  the reset words, the percent — and, at 20% or less, all of it in the warning colour. */
 function qWindowNode(win, lang, refMs) {
   const lead = win.mins === 300 ? windowIconNode("hours5", t(lang, "q.legend.hours5"))
     : win.mins === 10080 ? windowIconNode("week", t(lang, "q.legend.week"))
-      : formatDuration(lang, win.mins * 60_000);
+      : win.mins === null ? null : formatDuration(lang, win.mins * 60_000);
   return h(
     "div",
     { class: `q-w${win.left <= 20 ? " low" : ""}` },
     h("span", {}, lead, qResetWords(win, lang, refMs)),
     h("strong", { text: `${win.left}%` }),
-    qBarNode(win.left),
+    qBarNode(win.left, qTimeLeft(win, refMs)),
   );
 }
 
 /** One subscription cell: a button (aria-pressed) the Owner picks to see only its tasks. */
-function quotaCellNode(cell, lang, refMs, picked, actions) {
+function quotaCellNode(cell, lang, refMs, picked, open, actions) {
   const body = [];
   if (!cell.ok) body.push(h("p", { class: "q-none", text: t(lang, "q.read.failed") }));
   else {
@@ -995,8 +1006,8 @@ function quotaCellNode(cell, lang, refMs, picked, actions) {
   for (const mark of cell.marks) {
     body.push(h("p", { class: "q-none tone-warn", title: mark.lane, text: t(lang, mark.kind === "quota_exhausted" ? "lane.quota" : "lane.throttled", { time: formatWhen(mark.observedAtMs) }) }));
   }
-  // The lanes line: dropped when the one lane IS the title; running lanes carry the accent.
-  const lanesLine = cell.lanes.length === 1 && cell.lanes[0].toLowerCase() === cell.title.toLowerCase() ? null : h(
+  // The lanes line, on every cell alike; running lanes carry the accent.
+  const lanesLine = h(
     "div",
     { class: "q-l" },
     cell.lanes.flatMap((lane, index) => [
@@ -1016,30 +1027,34 @@ function quotaCellNode(cell, lang, refMs, picked, actions) {
     },
     h("div", { class: "q-h" }, h("b", {}, brandMarkNode(cell.brand), h("span", { text: cell.title })), runWord),
     lanesLine,
-    h("div", { class: "q-b" }, body),
+    open ? h("div", { class: "q-b" }, body) : null,
   );
 }
 
-/** The whole section 01: the grid of cells, then the legend, the read age and the refresh button. */
-function quotaNodes(quota, lang, ui, actions, refMs) {
-  const parts = [h("div", { class: "q-grid" }, quota.cells.map((cell) => quotaCellNode(cell, lang, refMs, ui.pick === cell.key, actions)))];
+/** The whole section 01: the grid of cells — folded, only who is there and who is at work — then, open, the legend,
+ *  the read age and the refresh button. */
+function quotaNodes(quota, lang, ui, open, actions, refMs) {
+  const parts = [h("div", { class: "q-grid" }, quota.cells.map((cell) => quotaCellNode(cell, lang, refMs, ui.pick === cell.key, open, actions)))];
+  if (!open) return parts;
   const age = quota.refreshing === true
     ? t(lang, "q.refreshing")
-    : quota.readAtMs === null ? t(lang, "q.read.never") : t(lang, "q.read.ago", { ago: formatAgo(lang, Math.max(0, Date.now() - quota.readAtMs)) });
+    : quota.readAtMs === null ? t(lang, "q.read.never") : t(lang, "q.read.ago", { ago: formatAgo(lang, Math.max(0, refMs - quota.readAtMs)) });
   parts.push(h(
     "div",
     { class: "q-foot" },
-    h("span", { class: "q-key" },
+    // Each window row's icon already says its name to a screen reader.
+    h("span", { class: "q-key", "aria-hidden": "true" },
       windowIconNode("hours5", t(lang, "q.legend.hours5")),
       h("span", { text: t(lang, "q.legend.hours5") }),
       windowIconNode("week", t(lang, "q.legend.week")),
-      h("span", { text: t(lang, "q.legend.week") })),
+      h("span", { text: t(lang, "q.legend.week") }),
+      h("i", { class: "q-tick" }),
+      h("span", { text: t(lang, "q.legend.time") })),
     h("span", { class: "q-age", text: age }),
     h("button", {
       type: "button",
       class: "q-btn",
-      disabled: quota.refreshing === true,
-      "aria-label": t(lang, "q.refresh"),
+      "aria-disabled": quota.refreshing === true ? "true" : null, // not `disabled`: that would drop the keyboard focus
       "data-fk": "q:refresh",
       on: { click: () => actions.refreshQuota() },
       text: quota.refreshing === true ? t(lang, "q.refreshing") : t(lang, "q.refresh"),
@@ -1051,17 +1066,16 @@ function quotaNodes(quota, lang, ui, actions, refMs) {
 /** A folded section head: the whole line is the toggle (the prototype's fold); the count and, while folded,
  *  the oldest wait, ride on it. The state is the page's own fold record (ui.folds, batch 291b). */
 function secFoldNode(foldKey, open, no, name, count, hint, actions) {
-  return h(
+  return h("h2", { class: "q-fold" }, h(
     "button",
     {
       type: "button",
-      class: "q-fold",
       "aria-expanded": open ? "true" : "false",
       "data-fk": `fold:${foldKey}`,
       on: { click: () => actions.toggleCardFold(foldKey) },
     },
-    h("h2", { class: "sec" }, h("em", { text: no }), h("b", { text: name }), h("span", { class: "sec-n mono", text: String(count) }), hint, chevron(open)),
-  );
+    h("span", { class: "sec" }, h("em", { text: no }), h("b", { text: name }), count === null ? null : h("span", { class: "sec-n mono", text: String(count) }), hint, chevron(open)),
+  ));
 }
 
 /** The waiting tasks older than 7 days: one fold at the END of the section (they are leftovers, not news). */
@@ -1087,8 +1101,9 @@ function nowNodes(vm, lang, ui, actions) {
   const parts = [pageTitle(lang, "now")];
   if (vm.staleMsg !== null && vm.staleMsg !== undefined) parts.push(h("p", { class: "message", role: "status", text: t(lang, vm.staleMsg) }));
   // 01 订阅余量 (Quota left): the subscription cells, then the lanes with no quota source behind them.
-  parts.push(secNode("01", t(lang, "now.lanes"), null));
-  parts.push(...quotaNodes(vm.quota, lang, ui, actions, vm.refMs));
+  const quotaOpen = ui.folds?.["sec:quota"] === true;
+  parts.push(secFoldNode("sec:quota", quotaOpen, "01", t(lang, "now.lanes"), null, null, actions));
+  parts.push(...quotaNodes(vm.quota, lang, ui, quotaOpen, actions, vm.refMs));
   // 02 正在干: the unfinished runs (a review's reviewers one card); a picked subscription narrows the cards
   // to its own lanes and turns the count into "shown / whole".
   const picked = pickedLanesOf(vm.quota, ui.pick);
@@ -1100,7 +1115,7 @@ function nowNodes(vm, lang, ui, actions) {
   if (runningCount > 0) {
     parts.push(h("div", { class: "cards" }, [
       ...shownEntries.map((entry) => runCardNode(entry, lang, ui, actions)),
-      ...shownStarting.map((card, index) => {
+      ...shownStarting.map((card) => {
         const at = vm.starting.cards.indexOf(card);
         return startingCardNode(card, lang, ui, actions, vm.starting.facts?.[at] ?? null);
       }),

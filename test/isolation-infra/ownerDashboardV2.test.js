@@ -1030,9 +1030,8 @@ test("P20 buildQuota (real chain): a lane's throttle mark rides the cell that ow
   assert.deepEqual([marksAfter("ok"), marksAfter("read_failed")], [0, 1]);
   // No quota answer at all: the cells come from the overview alone — the marked lane keeps its own bare
   // cell (the mark must stay visible), the running lane theirs.
-  const bare = workers.buildQuota({ quota: null, overview: bodies.overview }, { refMs: GEN_MS });
+  const bare = workers.buildQuota({ quota: null, overview: bodies.overview });
   assert.deepEqual(bare.cells.map((cell) => [cell.key, cell.marks.length]), [["lane:kimi", 1], ["lane:sol", 0]]);
-  assert.equal(bare.present, false);
 });
 
 test("P21 Overview block order (real chain): needs-you first, then alerts, then latest progress; idle one-liners last — an idle project with items is ordered by its items", async () => {
@@ -1946,6 +1945,7 @@ test("V11 the older-than-7-days fold opens on request; nothing anywhere draws th
 
 test("V12 section 01, the quota cells (real chain): a bare cell per running lane without an answer; with a quota body, one cell per subscription — brand title, running count, windows with bars, balances, unreadable, pick", async () => {
   const bodies = await getShop();
+  const OPEN = (over = {}) => UI0({ folds: { "sec:quota": true }, ...over });
   const mainAt = (quota) => workers.nowPage(mainOf(netOf(bodies, ["now"]), "now"), null, quota);
   // Without a quota answer the cells come from the overview alone: one bare cell per RUNNING lane.
   const vm0 = mainAt(null);
@@ -1971,7 +1971,7 @@ test("V12 section 01, the quota cells (real chain): a bare cell per running lane
   }, refreshing: false });
   const root = region();
   const actions = noopActions();
-  renderMain(root, quotaVm, "en", UI0(), actions);
+  renderMain(root, quotaVm, "en", OPEN(), actions);
   const cells = byClass(root, "q");
   const titleOf = (cell) => byTag(byClass(cell, "q-h")[0], "b")[0].textContent;
   // The three subscriptions first (in the answer's order); any lane left uncovered by them trails as a bare cell.
@@ -1981,8 +1981,8 @@ test("V12 section 01, the quota cells (real chain): a bare cell per running lane
   for (const [index, cell] of quotaVm.quota.cells.entries()) {
     assert.equal(cells[index].className.split(" ").includes("q-busy"), cell.running > 0, `${cell.key}: the edge`);
     const lit = byClass(cells[index], "lane-run").map((node) => node.textContent);
-    const drawn = byClass(cells[index], "q-l").length > 0;
-    assert.deepEqual(lit, drawn ? cell.lanes.filter((lane) => cell.runningByLane[lane] > 0) : [], `${cell.key}: the names`);
+    assert.deepEqual(lit, cell.lanes.filter((lane) => cell.runningByLane[lane] > 0), `${cell.key}: the names`);
+    assert.equal(byClass(cells[index], "q-l")[0].textContent, cell.lanes.join(" · "), `${cell.key}: every cell names its lanes`);
   }
   assert.ok(byClass(root, "lane-run").length > 0, "fixture: a lane is at work");
   // The windows: icon rows with the reset words, the percent, the bar; the low one carries the warning class.
@@ -1993,6 +1993,19 @@ test("V12 section 01, the quota cells (real chain): a bare cell per running lane
   assert.match(windows[1].textContent, /resets \w+ \d\d:\d\d/, "farther: weekday and clock");
   assert.ok(windows[1].className.split(" ").includes("low"), "12% is the warning colour");
   assert.ok(windows[0].children[0].children.some((n) => n.tag === "svg"), "the 5-hour window carries its icon");
+  // The tick is the TIME left: three of seven days. No reset moment, no tick.
+  const tickOf = (row) => byClass(row, "q-tick")[0]?.style.left ?? null;
+  assert.equal(Math.round(Number.parseFloat(tickOf(windows[1])) * 100), Math.round((3 / 7) * 10_000));
+  assert.equal(tickOf(windows[0]), `${(130 / 300) * 100}%`);
+  // Folded (the default): the same cells, who is at work, and none of the numbers.
+  const foldedRoot = region();
+  renderMain(foldedRoot, quotaVm, "en", UI0(), actions);
+  assert.deepEqual(byClass(foldedRoot, "q").map((cell) => [byClass(cell, "q-h")[0].textContent, byClass(cell, "q-l")[0].textContent]), cells.map((cell) => [byClass(cell, "q-h")[0].textContent, byClass(cell, "q-l")[0].textContent]));
+  assert.deepEqual(["q-b", "q-foot"].map((name) => byClass(foldedRoot, name).length), [0, 0]);
+  const quotaFold = find(foldedRoot, (n) => n.getAttribute("data-fk") === "fold:sec:quota")[0];
+  assert.equal(quotaFold.getAttribute("aria-expanded"), "false");
+  quotaFold.click();
+  assert.deepEqual(actions.calls.pop(), ["toggleCardFold", "sec:quota"]);
   // The money row: the word, the amount, the warning colour under ¥5 for DeepSeek.
   const money = byClass(cells[1], "q-money")[0];
   assert.match(money.textContent, /Balance/);
@@ -2008,19 +2021,25 @@ test("V12 section 01, the quota cells (real chain): a bare cell per running lane
   // A pick: the cell is pressed, a second click unpicks.
   claude.click();
   assert.deepEqual(actions.calls.pop(), ["toggleQuotaPick", "sub:glm-pro"]);
-  renderMain(root, quotaVm, "en", UI0({ pick: "sub:glm-pro" }), actions);
+  renderMain(root, quotaVm, "en", OPEN({ pick: "sub:glm-pro" }), actions);
   assert.equal(byClass(root, "q")[0].getAttribute("aria-pressed"), "true", "the picked cell is pressed");
   // 中文: the words switch (the cell titles are data).
   const zh = region();
-  renderMain(zh, quotaVm, "zh", UI0(), noopActions());
-  assert.match(byClass(zh, "q-age")[0].textContent, /前读取$/);
+  renderMain(zh, quotaVm, "zh", OPEN(), noopActions());
+  assert.match(byClass(zh, "q-age")[0].textContent, /读取$/);
   assert.equal(byClass(byClass(zh, "q")[2], "q-none")[0].textContent, "读不到额度");
-  // While a read is in flight the button is disabled and worded.
+  // A window whose length the provider did not say is still drawn: its words and percent, no icon.
+  const odd = workers.buildQuota({ quota: { body: { readAt: GEN, subscriptions: [{ brand: "glm", lanes: ["glm-pro"], status: "ok", windows: [{ windowMins: null, leftPercent: 50, resetsAt: null, regen: false }], balances: [] }] } }, overview: null });
+  const oddRoot = region();
+  renderMain(oddRoot, { ...quotaVm, quota: odd }, "en", OPEN(), noopActions());
+  assert.equal(byClass(oddRoot, "q-w")[0].textContent, "timer not started50%");
+  assert.equal(byClass(byClass(oddRoot, "q-w")[0], "q-tick").length, 0);
+  // While a read is in flight the button says so, and keeps the keyboard focus (never `disabled`).
   const busyVm = { ...quotaVm, quota: { ...quotaVm.quota, refreshing: true } };
   const busy = region();
-  renderMain(busy, busyVm, "en", UI0(), noopActions());
+  renderMain(busy, busyVm, "en", OPEN(), noopActions());
   const busyBtn = find(busy, (n) => n.getAttribute("data-fk") === "q:refresh")[0];
-  assert.equal(busyBtn.getAttribute("disabled"), "");
+  assert.deepEqual([busyBtn.getAttribute("aria-disabled"), busyBtn.getAttribute("disabled")], ["true", null]);
   assert.equal(busyBtn.textContent, "Reading…");
 });
 test("V13 Workers page: the project trigger shows the NAME in the accent, its menu clears it, and it survives the language switch (the page itself: ownerDashboardV2Workers.test.js)", async () => {

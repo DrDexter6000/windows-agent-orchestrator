@@ -711,7 +711,7 @@ test("V5 the Now page: the fixed numbered sections (01 Quota left, 02 Running al
   }
   // An empty page: 01 and 02 always draw; 02 says in one line that nothing runs; a section with nothing in it folds nothing.
   const empty = region();
-  renderMain(empty, { ...vm, active: { entries: [] }, starting: { count: 0, cards: [] }, wait: { items: [], legacy: [], total: 0, sinceMs: null }, handling: { items: [], total: 0 }, recent: { entries: [] }, quota: { cells: [], readAtMs: null, refreshing: false, present: false } }, "en", ui236(), actions);
+  renderMain(empty, { ...vm, active: { entries: [] }, starting: { count: 0, cards: [] }, wait: { items: [], legacy: [], total: 0, sinceMs: null }, handling: { items: [], total: 0 }, recent: { entries: [] }, quota: { cells: [], readAtMs: null, refreshing: false } }, "en", ui236(), actions);
   assert.deepEqual(secTitles(empty), ["Quota left", "Running"], "the two fixed sections are always drawn");
   assert.equal(byClass(empty, "lanes-none")[0].textContent, "No task is running here right now");
   assert.equal(find(empty, (n) => n.getAttribute("data-fk") === "fold:sec:wait" || n.getAttribute("data-fk") === "fold:sec:done").length, 0, "an empty section folds nothing");
@@ -1719,8 +1719,8 @@ test("X5 (236b, 237b) every reviewer is a button that opens THAT reviewer's run;
 const rowsAfter = (root, title) => {
   const sec = byClass(root, "sec").find((s) => byTag(s, "b")[0]?.textContent === title);
   assert.ok(sec, `the ${title} section`);
-  // 291b: sections 03 / 04 fold - the h2 lives INSIDE the fold button; the rows are that button's next sibling's.
-  const holder = sec.parentNode.className.split(" ").includes("q-fold") ? sec.parentNode : sec;
+  // 291b: a folding section is h2 > button > .sec; the rows are the h2's next sibling's.
+  const holder = sec.parentNode.tag === "button" ? sec.parentNode.parentNode : sec;
   const next = holder.parentNode.children[holder.parentNode.children.indexOf(holder) + 1];
   return next === undefined ? [] : byClass(next, "row");
 };
@@ -2094,7 +2094,7 @@ test("X15 (236b) clock times carry their date once they are not today (12-01 11:
 
 test("X16 (291b) the quota cells: a running lane without an answer is a bare cell — logo + name + 'N 个在跑'; a lane's throttle mark rides its cell in the warning colour; a lane name is upper case and bold by CSS only", async () => {
   const vm = await nowVmOf();
-  const { root } = await drawNow("zh", {}, vm);
+  const { root } = await drawNow("zh", { folds: { "sec:quota": true } }, vm);
   const cells = byClass(root, "q");
   assert.equal(cells.length, vm.quota.cells.length, "one cell per cell of the model");
   const cellOf = (lane) => cells.find((cell) => [...byClass(cell, "q-h")[0].children, ...byClass(cell, "q-l")[0]?.children ?? []].some((n) => n.textContent === lane));
@@ -2102,7 +2102,6 @@ test("X16 (291b) the quota cells: a running lane without an answer is a bare cel
   const glm = cellOf("glm-pro");
   assert.ok(glm, "the running lane is drawn");
   assert.equal(byClass(glm, "q-run")[0].textContent, "2 在跑");
-  assert.ok(byClass(glm, "q-l").length === 0 || glm, "a bare cell names the lane in the title");
   // A lane with a capacity mark and no subscription: its bare cell carries the note in the warning colour.
   const kimi = cellOf("kimi");
   assert.ok(kimi, "the marked lane is drawn");
@@ -2266,7 +2265,7 @@ test("Z2 (240, 291b) the quota section sits on top (01), the cells a grid under 
   const secs = byClass(root, "sec");
   assert.deepEqual([byTag(secs[0], "em")[0].textContent, byTag(secs[0], "b")[0].textContent], ["01", "Quota left"]);
   const parts = root.children.map((child) => child.className.split(" ")[0]);
-  assert.equal(parts[parts.indexOf("sec") + 1], "q-grid", "the cells are right under the first section line");
+  assert.equal(parts[parts.indexOf("q-fold") + 1], "q-grid", "the cells are right under the first section line");
   assert.equal(byClass(root, "q").length, vm.quota.cells.length);
   assert.equal(byClass(root, "lanes-none").length, 0, "something is running: no line");
   // Nothing running anywhere and no cells: 02's one line says so (in both languages).

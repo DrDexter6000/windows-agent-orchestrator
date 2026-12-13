@@ -6,7 +6,7 @@
 //
 // Input is the three bodies of ONE publication — /api/overview (project and lane names),
 // /api/workers (the rows of the default range) and /api/attention (what each row's attentionIds
-// stand for) — plus the page's own view state (filters + the open run, kept in the URL fragment).
+// stand for) — plus, for the Now page, the last /api/quota answer and the page's own view state (filters + the open run, kept in the URL fragment).
 // Nothing here rewrites worker text and nothing is made up: a fact the row does not carry (a file
 // count, a review verdict, how long a delivery has waited) is simply not shown on a card; the side
 // panel has it.
@@ -1361,9 +1361,9 @@ export function parseQuota(body) {
     const ok = raw.status === "ok";
     const windows = ok
       ? (Array.isArray(raw.windows) ? raw.windows : []).flatMap((win) => {
-        if (win === null || typeof win !== "object" || !Number.isFinite(win.windowMins) || win.windowMins <= 0) return [];
+        if (win === null || typeof win !== "object") return [];
         const left = leftPercentOf(win.leftPercent);
-        return left === null ? [] : [{ mins: win.windowMins, left, resetMs: msOf(win.resetsAt), regen: win.regen === true }];
+        return left === null ? [] : [{ mins: Number.isFinite(win.windowMins) && win.windowMins > 0 ? win.windowMins : null, left, resetMs: msOf(win.resetsAt), regen: win.regen === true }];
       })
       : [];
     const balances = ok
@@ -1442,7 +1442,6 @@ export function buildQuota({ quota, overview }) {
     cells,
     readAtMs: parsed?.readAtMs ?? null,
     refreshing: quota?.refreshing === true || parsed?.refreshing === true,
-    present: parsed !== null,
   };
 }
 
