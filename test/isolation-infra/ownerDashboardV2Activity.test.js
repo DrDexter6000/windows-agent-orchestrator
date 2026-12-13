@@ -3459,7 +3459,6 @@ const EASE = "cubic-bezier(0.215, 0.61, 0.355, 1)";
 test("M1 the motion: the design's durations on ONE ease-out curve, the required attribution, and a reduced-motion rule that turns it all off", () => {
   assert.ok(MOTION_START > 0, "the motion section exists");
   assert.match(MOTION, /#068/);
-  assert.match(MOTION, /#052/, "the cards' details accordion");
   assert.match(MOTION, /#060/, "the segmented control's sliding block");
   assert.match(MOTION, /#069/);
   assert.match(MOTION, /#081/);
@@ -3479,7 +3478,7 @@ test("M1 the motion: the design's durations on ONE ease-out curve, the required 
   assert.match(reduced, /animation:\s*none\s*!important/);
   assert.match(reduced, /transition:\s*none\s*!important/);
   // The table's durations.
-  for (const [what, ms] of [["step", 300], ["accordion close", 320], ["accordion open", 350], ["seg slide", 250], ["skeleton in", 150], ["skeleton sweep", 900], ["content in", 300], ["hover", 300], ["event append", 120], ["pulse period", 1570]]) {
+  for (const [what, ms] of [["step", 300], ["seg slide", 250], ["skeleton in", 150], ["skeleton sweep", 900], ["content in", 300], ["hover", 300], ["event append", 120], ["pulse period", 1570]]) {
     assert.match(moving, new RegExp(`[\\s:]${ms}ms`), `${what}: ${ms} ms`);
   }
   // Page switches are 0 ms: nothing on the list column transitions.

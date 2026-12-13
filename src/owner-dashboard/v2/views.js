@@ -422,7 +422,7 @@ const MARK_CLASS = Object.freeze({ done: "sym-mark-done", current: "sym-mark-cur
 const TRACK_MARK_WORD = { done: "sb.mark.done", current: "sb.mark.current", future: "sb.mark.future", unknown: "sb.mark.unknown", bad: "sb.mark.bad", ended: "sb.mark.ended" };
 
 /**
- * The five-cell stage track (spec §5): 12px squares joined by 2px lines, the past solid accent, the
+ * The five-cell stage track (spec §5): 12px squares joined by 2px lines (gold up to the stage reached), the past solid accent, the
  * current an accent outline with the soft frame, a problem solid bad, a stop solid faint, the
  * unobserved dashed. `big` shows every stage name larger (the detail); the card's own track names the
  * stages too, and its state word stands on the card's title row, not here.
@@ -431,7 +431,7 @@ export function stageTrack(track, lang, big = false) {
   const stateWord = trackLabel(track, lang).word;
   const cells = [];
   track.cells.forEach((cell, index) => {
-    if (index > 0) cells.push(h("span", { class: `link${["done", "bad", "ended"].includes(track.cells[index].mark) ? " link-done" : ""}`, "aria-hidden": "true" }));
+    if (index > 0) cells.push(h("span", { class: `link${["done", "current", "bad", "ended"].includes(cell.mark) ? " link-done" : ""}`, "aria-hidden": "true" }));
     const word = t(lang, `st.${cell.id}`);
     cells.push(h(
       "span",
@@ -520,24 +520,6 @@ function secNode(no, name, count) {
   );
 }
 
-/** A fold ("细节" / "复制给主控 · 细节"): closed by default, the content only the facts that exist. */
-function foldNode(foldKey, open, label, content, actions) {
-  return h(
-    "div",
-    { class: `acc${open ? " acc-open" : ""}` },
-    h("button", {
-      type: "button",
-      class: "acc-h",
-      "aria-expanded": open ? "true" : "false",
-      "data-fk": `acc:${foldKey}`,
-      on: { click: () => actions.toggleCardFold(foldKey) },
-    }, h("span", { text: label }), h("span", { class: "chev", "aria-hidden": "true" })),
-    h("div", { class: "acc-b" }, h("div", {}, content)),
-  );
-}
-
-const kvRow = (label, ...value) => [h("dt", { text: label }), h("dd", {}, ...value)];
-
 /**
  * The task types that carry a type hat on a going card (Owner 240b, widened 240f): every known type — code,
  * research, test, image, plan review, delivery review. Only "untyped" shows no hat.
@@ -582,15 +564,12 @@ function entryStatus(entry, lang) {
   return { word: current === null ? faceWord(face, lang) : t(lang, `st.now.${current}`), tone };
 }
 
-/** The details fold of a run: Lane / project / start / delivered commit / reference — only the facts that exist. */
-function runDetailRows(card, lane, startedMs, runId, lang, brands) {
-  const kv = [];
-  if (card?.projectName !== null && card?.projectName !== undefined) kv.push(...kvRow(t(lang, "at.d.project"), card.projectName));
-  if (lane !== null && lane !== undefined && lane !== "") kv.push(...kvRow(t(lang, "at.d.lane"), laneNameNode(lane, brands)));
-  if (startedMs !== null && startedMs !== undefined) kv.push(...kvRow(t(lang, "card.started"), formatWhen(startedMs)));
-  if (card?.delivery?.commit !== null && card?.delivery?.commit !== undefined && card?.delivery?.commit !== false) kv.push(...kvRow(t(lang, "card.commit"), h("span", { class: "mono", text: card.delivery.commit })));
-  kv.push(...kvRow(t(lang, "at.d.ref"), h("span", { class: "mono", text: runId })));
-  return h("dl", { class: "kv" }, kv);
+/** The last line of an opened card: the project at the left, when the run started at the right. */
+function runFootNode(card, lang) {
+  const pair = (label, value) => h("div", {}, h("dt", { text: t(lang, label) }), h("dd", { text: value }));
+  return h("dl", { class: "card-foot" },
+    pair("at.d.project", card.projectName ?? "—"),
+    card.startedMs === null || card.startedMs === undefined ? null : pair("card.started", formatWhen(card.startedMs)));
 }
 
 /** "Round 2": the small label of a task that has been through more than one round (null: just one). */
@@ -632,18 +611,6 @@ function runCardNode(entry, lang, ui, actions) {
       dialNode("run", entry.sinceMs, lang, "tm")),
     h("div", { class: "r1" }, symbol(face.tone, faceWord(face, lang)), h("span", { class: "card-title", title, text: title }), roundTag(entry.rounds, lang), sttNode(status.word, status.tone)),
   ];
-  // 240f (narrow review): the details fold names ONE run — the one the card opens. The gold band keeps the
-  // representative (a running review seat's lane), but the lane / start / commit / reference in the fold are
-  // that opened run's own facts, never a mix of two members.
-  const detailRun = card ?? entry.cards.find((member) => member.runId === runId) ?? entry.cards[0];
-  const detail = runDetailRows(
-    detailRun,
-    detailRun === null || detailRun === undefined ? null : detailRun.lane,
-    detailRun === null || detailRun === undefined ? null : detailRun.startedMs,
-    runId,
-    lang,
-    brands,
-  );
   const seats = seatCardsOf(entry);
   return h(
     "article",
@@ -652,10 +619,18 @@ function runCardNode(entry, lang, ui, actions) {
       "button",
       { type: "button", class: "card-main", "data-fk": `card:${runId}`, on: { click: () => actions.openRun(runId) } },
       top,
-      entry.track === null || entry.track === undefined ? null : stageTrack(entry.track, lang),
     ),
-    seats.length === 0 ? null : seatsNode(seats.map((seat) => ({ runId: seat.runId, lane: seat.lane, q1: seat.q1, runState: seat.outcome, ended: seat.outcome !== null })), lang, actions, brands),
-    foldNode(foldKey, open, t(lang, "card.detail"), detail, actions),
+    h("button", {
+      type: "button",
+      class: "card-fold",
+      "aria-expanded": open ? "true" : "false",
+      "aria-label": `${t(lang, "card.detail")} · ${title}`,
+      "data-fk": `acc:${foldKey}`,
+      on: { click: () => actions.toggleCardFold(foldKey) },
+    }, chevron(open)),
+    !open || entry.track === null || entry.track === undefined ? null : stageTrack(entry.track, lang),
+    !open || seats.length === 0 ? null : seatsNode(seats.map((seat) => ({ runId: seat.runId, lane: seat.lane, q1: seat.q1, runState: seat.outcome, ended: seat.outcome !== null })), lang, actions, brands),
+    !open ? null : runFootNode(card ?? entry.cards[0], lang), // the run the card opens
   );
 }
 

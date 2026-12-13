@@ -478,11 +478,15 @@ button:focus-visible, input:focus-visible, select:focus-visible {
 .card-main:hover .card-title { text-decoration: underline; }
 
 /* The whole card opens its run (237): the main button's hit area is stretched over the card by a pseudo-element
-   — no handler on a non-button, no button inside a button. The reviewers and the details fold sit above it and
-   stay buttons of their own; so does the details' text (it can be selected). */
+   — no handler on a non-button, no button inside a button. The arrow and the reviewers sit above it and
+   stay buttons of their own. */
 .card { position: relative; }
 .card-main::after { content: ""; position: absolute; inset: 0; }
-.card .seat, .card .acc { position: relative; z-index: 1; }
+.card .seat { position: relative; z-index: 1; }
+
+/* Folded (the default) a card is its gold band and its title row; the arrow at that row's end opens the rest. */
+.card-fold { position: absolute; z-index: 1; top: 31px; right: 0; width: 40px; height: 40px; display: grid; place-items: center; color: var(--mute); }
+.card-fold:hover { color: var(--fg); }
 
 /* "Round 2": the small label of a task that has been through more than one round. */
 .round-tag { flex: none; padding: 0 5px; border: 1px solid var(--line2); color: var(--mute); font: 600 10.5px/16px var(--font); letter-spacing: 0.04em; white-space: nowrap; }
@@ -595,7 +599,7 @@ button.row:hover { background: var(--accent-soft); }
 
 /* the stage track: five 12px squares joined by 2px lines (spec §5); the mini track on a card
    shows the stage names too (the Owner cannot read bare squares) */
-.stages { display: flex; align-items: center; margin-top: 2px; }
+.stages { display: flex; align-items: flex-start; margin-top: 2px; }
 
 .st {
   display: flex;
@@ -603,9 +607,13 @@ button.row:hover { background: var(--accent-soft); }
   align-items: center;
   gap: 3px;
   flex: none;
+  width: 12px; /* the square's own: the lines meet the squares, the names hang over */
   position: relative;
   z-index: 1;
 }
+
+.st:first-child { align-items: flex-start; }
+.st:last-child { align-items: flex-end; }
 
 .st .sym { width: 12px; height: 12px; }
 .st-name {
@@ -636,6 +644,7 @@ button.row:hover { background: var(--accent-soft); }
 .link {
   flex: 1;
   height: 2px;
+  margin-top: 5px; /* the middle of the 12px squares */
   background: var(--line2);
   position: relative;
   min-width: 12px;
@@ -685,50 +694,11 @@ button.row:hover { background: var(--accent-soft); }
 .seat-answered { border-color: var(--line2); color: var(--mute); }
 .seatsw .seat-answered { border-color: var(--line2); color: var(--mute); }
 
-/* the details accordion (#052) */
-.acc { margin: 0; }
-
-.acc-h {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  color: var(--mute);
-  font: 600 10.5px/14px var(--font);
-  letter-spacing: 0.12em;
-  text-transform: uppercase;
-  min-height: 24px;
-}
-
-.acc-h:hover { color: var(--fg); }
-
-.acc-b {
-  display: grid;
-  grid-template-rows: 0fr;
-  opacity: 0;
-}
-
-.acc-open .acc-b { grid-template-rows: 1fr; opacity: 1; }
-.acc-b > div { overflow: hidden; }
-
-.kv {
-  display: grid;
-  grid-template-columns: auto 1fr;
-  gap: 4px 14px;
-  font-size: 12.5px;
-  line-height: 19px;
-  padding-top: 8px;
-  margin: 0;
-}
-
-.kv dt {
-  color: var(--mute);
-  font: 600 10.5px/14px var(--font);
-  letter-spacing: 0.12em;
-  text-transform: uppercase;
-  padding-top: 2px;
-}
-
-.kv dd { margin: 0; min-width: 0; overflow-wrap: anywhere; }
+.card-foot { display: flex; justify-content: space-between; gap: 12px; margin: 0; padding-top: 4px; font-size: 12.5px; line-height: 19px; }
+.card-foot div { display: flex; gap: 8px; min-width: 0; }
+.card-foot div + div { flex: none; }
+.card-foot dt { flex: none; color: var(--mute); }
+.card-foot dd { margin: 0; min-width: 0; overflow-wrap: anywhere; }
 
 .ref {
   display: inline-block;
@@ -1313,7 +1283,7 @@ button.row:hover { background: var(--accent-soft); }
 
 /* ===== motion (decision 0131 A3; /v2 only) ===== */
 
-/* Motion: reference motion-prompt #068, #071, #052, #060, #069, #081, #163 (MIT License, © 2026 Shohei Ohtaki, https://showheyohtaki.github.io/motion-prompt/). */
+/* Motion: reference motion-prompt #068, #071, #060, #069, #081, #163 (MIT License, © 2026 Shohei Ohtaki, https://showheyohtaki.github.io/motion-prompt/). */
 /* Every duration uses the one curve, var(--ease); no bounce. Only transform / opacity / color /
    background-color change — never width, height, top, left, margin or padding, so nothing reflows
    while it moves. Page switches are 0 ms: the page body is replaced, nothing on .listcol transitions. */
@@ -1326,12 +1296,6 @@ button.row:hover { background: var(--accent-soft); }
   from { opacity: 0; transform: scale(0.8); }
   to { opacity: 1; transform: none; }
 }
-
-/* #052 Accordion (the cards' details fold): open 350 ms, close 320 ms; the chevron turns 180deg. */
-.acc-h .chev { transition: transform 350ms var(--ease); }
-.acc-open .acc-h .chev { transform: rotate(225deg) translateY(1px); }
-.acc-b { transition: grid-template-rows 320ms var(--ease), opacity 320ms var(--ease); }
-.acc-open .acc-b { transition-duration: 350ms; }
 
 /* #060 Segmented control (the detail's tabs): the selected block slides 250 ms — positioned by
    [data-tab], so CSS alone moves it. The tab/rail cells change colour in the same 250 ms. */
@@ -1480,7 +1444,7 @@ button.row:hover { background: var(--accent-soft); }
 }
 
 /* Row 1: the square, the task name, the status word at the far right. */
-.r1 { display: flex; align-items: center; gap: 9px; min-width: 0; }
+.r1 { display: flex; align-items: center; gap: 9px; min-width: 0; padding-right: 22px; }
 .stt { flex: none; color: var(--mute); font-size: 12.5px; line-height: 18px; }
 .stt.tone-accent { color: var(--accent); }
 .stt.tone-warn { color: var(--warn); }
@@ -1999,7 +1963,7 @@ button.seat:hover { background: var(--accent-soft); }
 .act-time,
 .act-status,
 .fresh,
-.kv dd,
+.card-foot dd,
 .panel-sub,
 .stat-dial,
 .sb-note,

@@ -1615,7 +1615,9 @@ const noopActions = () => {
     toggleQuotaPick: rec("toggleQuotaPick"), refreshQuota: rec("refreshQuota"),
   };
 };
-const UI0 = (over = {}) => ({ selected: null, legacyOpen: { wait: false }, resolvedOpen: false, copy: null, startingOpen: false, folds: {}, pick: null, brands: {}, ...over });
+/** The running cards are folded by default (batch 292); a drawing that reads what is inside them opens them all. */
+const cardsOpen = (folds = {}) => new Proxy(folds, { get: (own, key) => own[key] ?? (typeof key === "string" && key.startsWith("card:") ? true : undefined) });
+const UI0 = (over = {}) => ({ selected: null, legacyOpen: { wait: false }, resolvedOpen: false, copy: null, startingOpen: false, pick: null, brands: {}, ...over, folds: cardsOpen(over.folds) });
 /** The History page vm of a net: buildMain's body plus the view state (filters live in the fragment). */
 const workersVmOf = (net, view = workers.emptyView()) => workers.workersPage(mainOf(net, "hist", { project: view.project }), view);
 /** The Now page vm of a net (the Need-you section replaced the Attention page; batch 235a). */
@@ -1833,7 +1835,7 @@ test("V8 the Now page (real chain): the fixed sections — 01 Quota left, 02 Run
   assert.deepEqual(vm.wait.items.map((item) => item.kind).sort(), ["failed", "failed", "verification_failed"], "what has STOPPED waits: the split review's task is Running while its seat is still out");
   const waiting = waitingRows.find((row) => row.getAttribute("data-fk") === `need:${vm.wait.items.find((i) => i.kind === "verification_failed").id}`);
   assert.equal(byClass(waiting, "rl-st").length, 1, "the status word at line 1's right, from the data");
-  assert.equal(byClass(waiting, "seat").length + byClass(waiting, "copybox").length + byClass(waiting, "acc").length, 0, "no chips, no copy line, no details fold");
+  assert.equal(byClass(waiting, "seat").length + byClass(waiting, "copybox").length + byClass(waiting, "card-fold").length, 0, "no chips, no copy line, no details fold");
   assert.equal(byClass(open, "stages").length >= 1, true, "the running cards carry their track");
   assert.equal(find(open, (n) => String(n.getAttribute("data-fk") ?? "").startsWith("anom:")).length, 0, "no compact anomaly rows: they are rows in the one list");
   // The older-than-7-days group is ONE fold at the END of the section's rows (leftovers, not news).
@@ -1891,7 +1893,7 @@ test("V9 a waiting row: the sentence it stands for ends with the reference, in b
   assert.ok(row, "the waiting row");
   assert.equal(row.tag, "button");
   assert.equal(byClass(row, "copybox").length, 0, "no copy box");
-  assert.equal(byClass(row, "kv").length + byClass(row, "ref").length + byClass(row, "acc").length, 0, "no details fold, no machine reference on the page");
+  assert.equal(byClass(row, "ref").length + byClass(row, "card-fold").length, 0, "no details fold, no machine reference on the page");
   const quote = needQuote(item, "en");
   assert.ok(quote.endsWith(item.ref), "the phrase ends with the reference");
   assert.ok(quote.startsWith("Look into") || quote.startsWith("Handle"), `${quote}: an ask, not just the code`);
@@ -2557,7 +2559,7 @@ test("G10 geometry: radius 0 everywhere, 1.5px component borders, 1px separators
   assert.match(cssRule(".mono"), /font-size:\s*13px/);
   assert.match(cssRule(".mono"), /line-height:\s*20px/);
   // Small labels (section titles, the details fold): uppercase with tracking.
-  for (const selector of [".sb-h", ".acc-h", ".seg-btn"]) {
+  for (const selector of [".sb-h", ".seg-btn"]) {
     assert.match(cssRule(selector), /text-transform:\s*uppercase/, `${selector} is a label`);
     assert.match(cssRule(selector), /letter-spacing:\s*0\.1(?:[0-9]+)?em/, `${selector} carries tracking`);
   }

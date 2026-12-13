@@ -358,7 +358,7 @@ test("D1 (240e) the one duration clock: 时:分, zero padded (12 分 08 秒 → 
   const covered = [...css.matchAll(/([^{}]+)\{([^}]*)\}/g)]
     .filter((rule) => /font-variant-numeric:\s*tabular-nums/.test(rule[2]))
     .flatMap((rule) => rule[1].split(",").map((selector) => selector.trim()));
-  for (const selector of [".dur", ".tm", ".pz-when", ".act-time", ".kv dd", ".panel-sub", ".stat-dial", ".fresh", ".sb-note", ".brief-entry-ttl", ".rl-st", ".rl-dt", ".q-age"]) {
+  for (const selector of [".dur", ".tm", ".pz-when", ".act-time", ".card-foot dd", ".panel-sub", ".stat-dial", ".fresh", ".sb-note", ".brief-entry-ttl", ".rl-st", ".rl-dt", ".q-age"]) {
     assert.ok(covered.includes(selector), `${selector}: tabular-nums`);
   }
 });
@@ -784,6 +784,31 @@ test("W4 a running card with no activity time still reads clean — its stage wo
   assert.match(at("zh"), /干活中$/);
 });
 
+test("V9 (292) a running card is folded by default: its gold band and its title row; the arrow opens the track, the reviewers and the details together", async () => {
+  const vm = await nowVmOf();
+  const draw = (folds) => { const root = region(); const actions = recorder(); renderMain(root, vm, "en", { ...ui236(), folds }, actions); return { root, actions }; };
+  const { root, actions } = draw({});
+  const cards = byClass(root, "card");
+  assert.equal(cards.length, vm.active.entries.length + vm.starting.cards.length);
+  assert.deepEqual(["stages", "seats", "card-foot"].map((name) => byClass(root, name).length), [0, 0, 0]);
+  for (const card of cards) assert.deepEqual([byClass(card, "r0").length, byClass(card, "r1").length], [1, 1]);
+  const arrow = byClass(cards[0], "card-fold")[0];
+  assert.equal(arrow.getAttribute("aria-expanded"), "false");
+  arrow.click();
+  const [name, key] = actions.calls.pop();
+  assert.equal(name, "toggleCardFold");
+  const open = byClass(draw({ [key]: true }).root, "card");
+  assert.equal(byClass(open[0], "card-fold")[0].getAttribute("aria-expanded"), "true");
+  assert.deepEqual(open.map((card) => byClass(card, "card-foot").length), open.map((_, index) => (index === 0 ? 1 : 0)), "only that card opens");
+});
+
+test("V10 (292) the stage track's line is gold up to the stage reached, the running one included", () => {
+  const linksOf = (...marks) => byClass(views236.stageTrack({ current: "work", dead: null, cells: ["dispatch", "work", "deliver", "verify", "decide"].map((id, index) => ({ id, mark: marks[index] })) }, "en"), "link").map((link) => link.className.includes("link-done"));
+  assert.deepEqual(linksOf("done", "current", "future", "future", "future"), [true, false, false, false]);
+  assert.deepEqual(linksOf("done", "done", "done", "current", "future"), [true, true, true, false]);
+  assert.deepEqual(linksOf("done", "bad", "unknown", "unknown", "unknown"), [true, false, false, false]);
+});
+
 test("W5 the card's stage track names its five stages (the last is the Lead's turn); the state word stands on the title row, not on the track", async () => {
   const root = region();
   const vm = await nowVmOf();
@@ -858,7 +883,9 @@ test("V7 the guard's own words: no Animated word, the reduced-motion rule exists
 // the Now page is Running / Waiting for the Lead / Just finished / Lanes; every run card is the same two rows
 // (AI name · time / title · status); every reviewer of a review is a button; no native scrollbar anywhere.
 
-const ui236 = (over = {}) => ({ folds: {}, legacyOpen: { wait: false }, copy: null, startingOpen: false, run: null, pick: null, brands: {}, ...over });
+/** The running cards are folded by default (batch 292); a drawing that reads what is inside them opens them all. */
+const cardsOpen = (folds = {}) => new Proxy(folds, { get: (own, key) => own[key] ?? (typeof key === "string" && key.startsWith("card:") ? true : undefined) });
+const ui236 = (over = {}) => ({ legacyOpen: { wait: false }, copy: null, startingOpen: false, run: null, pick: null, brands: {}, ...over, folds: cardsOpen(over.folds) });
 const drawNow = async (lang = "en", over = {}, vmOver = undefined) => {
   const root = region();
   const actions = recorder();
@@ -898,7 +925,7 @@ test("X2 (236b, 237b) 'Waiting for the Lead': what has STOPPED, one compact row 
     const square = byClass(row, "sym")[0];
     assert.ok(typeof square.getAttribute("aria-label") === "string" && square.getAttribute("aria-label").length > 0, "the square says its state");
     assert.match(byClass(row, "dur")[0].textContent, /^已等 \d/, "the waiting time (its H:MM format is pinned at its own format test)");
-    assert.equal(byClass(row, "seat").length + byClass(row, "copybox").length + byClass(row, "acc").length, 0, "no chips, no copy line, no details fold: the row opens the detail");
+    assert.equal(byClass(row, "seat").length + byClass(row, "copybox").length + byClass(row, "card-fold").length, 0, "no chips, no copy line, no details fold: the row opens the detail");
     assert.ok(!row.textContent.includes("需要你") && !row.textContent.includes("拍板"));
   }
   // The split review's task is Running (its seat is still out); it is not a waiting row, but its card carries the reviewers.
@@ -1304,7 +1331,7 @@ test("X4f (240f, sol's must-fix 1–2) one derivation for both pages: a review s
   }
 });
 
-test("X4k (240f, narrow review) the card's details fold names ONE run: the opened run's lane, start and reference — the gold band keeps the representative seat", async () => {
+test("X4k (240f, narrow review) an opened card's last line names ONE run: the opened run's project and start — the gold band keeps the representative seat", async () => {
   const bodies = await chain(multiMemberSnapshot());
   const { now } = viewsOf(bodies);
   const entry = taskEntryOf(now, "run_round1");
@@ -1313,18 +1340,9 @@ test("X4k (240f, narrow review) the card's details fold names ONE run: the opene
   assert.ok(card, "the multi-member card is drawn");
   // The gold band still names the running review seat (the representative member).
   assert.equal(byClass(byClass(card, "r0")[0], "lane")[0].textContent, "kimi");
-  // The details fold belongs to the run the card opens (round 3, Glm-pro), never a mix of two members.
-  const kv = byClass(card, "kv")[0];
-  const valueOf = (label) => {
-    for (let index = 0; index + 1 < kv.children.length; index += 2) {
-      if (kv.children[index].textContent === label) return kv.children[index + 1].textContent;
-    }
-    return null;
-  };
+  // The opened card's last line belongs to the run the card opens (round 3): its project and its start, nothing else.
   assert.equal(entry.openId, "run_round3");
-  assert.equal(valueOf(i18n.t("zh", "at.d.lane")), "glm-pro", "the lane is the opened run's own (the wire id; the case is CSS)");
-  assert.equal(valueOf(i18n.t("zh", "card.started")), i18n.formatWhen(entry.card.startedMs), "the start is the opened run's own");
-  assert.equal(valueOf(i18n.t("zh", "at.d.ref")), "run_round3", "the reference is the opened run itself");
+  assert.deepEqual(byTag(byClass(card, "card-foot")[0], "dd").map((node) => node.textContent), [entry.card.projectName, i18n.formatWhen(entry.card.startedMs)]);
 });
 
 /** 240f (narrow review): a reviewed work round that was ACCEPTED, with one review seat still out (or ended). */
@@ -1825,15 +1843,14 @@ test("X7 (236b) no 'Needs you' / 拍板 / 'awaiting your decision' anywhere on t
 
 test("X8 (236b) the white words: AI / reviewers / a newer round exists / Lead's turn / waiting for the Lead — both languages, and no 席 left on the page", () => {
   const { en, zh } = i18n.STRINGS;
-  assert.deepEqual([zh["wk.filter.lane"], zh["at.d.lane"], zh["wk.chip.lane"]], ["车道", "车道", "车道：{name}"]);
-  assert.deepEqual([en["wk.filter.lane"], en["at.d.lane"], en["wk.chip.lane"]], ["Lane", "Lane", "Lane: {name}"]);
+  assert.deepEqual([zh["wk.filter.lane"], zh["wk.chip.lane"]], ["车道", "车道：{name}"]);
+  assert.deepEqual([en["wk.filter.lane"], en["wk.chip.lane"]], ["Lane", "Lane: {name}"]);
   assert.deepEqual([zh["st.decide"], en["st.decide"]], ["主控处理", "Lead's turn"]);
   assert.deepEqual([zh["wk.decision.awaiting"], en["wk.decision.awaiting"]], ["等主控处理", "waiting for the Lead"]);
   assert.deepEqual([zh["wk.status.decide"], en["wk.status.decide"]], ["等主控处理", "Waiting for the Lead"]);
   assert.deepEqual([zh["sb.prev.superseded"], en["sb.prev.superseded"]], ["有更新的一轮", "a newer round exists"]);
   assert.deepEqual([zh["sb.d.decision.superseded"], en["sb.d.decision.superseded"]], ["有更新的一轮", "A newer round exists"]);
   assert.deepEqual([zh["seat.pass"], zh["seat.notes"], zh["seat.fix"], zh["seat.wait"]], ["通过", "通过·有意见", "建议先改", "还没答"]);
-  assert.deepEqual([zh["at.d.ref"], en["at.d.ref"]], ["引用", "Reference"]);
   // 第 239 批：任务书谱系的来源词就是 Owner 点名要的白话（原任务书 / 续修 / 先停再续 / 纠偏），
   // 只有这四个来源键放行"续修 / Continuation"；其余界面词照旧不许用这些行话。
   // 第 255 批：交付与后续轮的关系由 Owner 点名的两句话说出来——"已被后续轮取代"承认"取代"一词。

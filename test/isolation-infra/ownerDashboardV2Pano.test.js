@@ -101,7 +101,9 @@ const recorder = () => {
   const calls = [];
   return new Proxy({ calls }, { get: (target, name) => (name in target ? target[name] : (...args) => { calls.push([name, ...args]); }) });
 };
-const UI = (over = {}) => ({ folds: {}, legacyOpen: { wait: false }, copy: null, startingOpen: false, run: null, pzOpen: {}, pick: null, brands: {}, ...over });
+/** The running cards are folded by default (batch 292); a drawing that reads what is inside them opens them all. */
+const cardsOpen = (folds = {}) => new Proxy(folds, { get: (own, key) => own[key] ?? (typeof key === "string" && key.startsWith("card:") ? true : undefined) });
+const UI = (over = {}) => ({ legacyOpen: { wait: false }, copy: null, startingOpen: false, run: null, pzOpen: {}, pick: null, brands: {}, ...over, folds: cardsOpen(over.folds) });
 
 let worldOnce = null;
 const getWorld = () => (worldOnce ??= chain(taskSnapshot()));
@@ -887,7 +889,7 @@ test("C2 the whole card opens its run: the main button's hit area is stretched o
   // CSS: the pseudo-element covers the card (the card is the positioned box); the parts that must stay separate sit above.
   assert.match(CSS, /(?:^|\n)\.card\s*\{\s*position:\s*relative;/, "the card is the positioned box");
   assert.match(cssRule(".card-main::after"), /content:\s*""[^}]*position:\s*absolute[^}]*inset:\s*0/);
-  assert.match(cssRule(".card .seat, .card .acc"), /position:\s*relative[^}]*z-index:\s*1/);
+  assert.match(cssRule(".card .seat"), /position:\s*relative[^}]*z-index:\s*1/);
   // DOM: seats and the fold are SIBLINGS of the main button, never inside it.
   const { root } = await drawNow("en", UI({ legacyOpen: { wait: true }, folds: { "sec:wait": true, "sec:done": true } }));
   const cards = byClass(root, "card");
@@ -897,7 +899,7 @@ test("C2 the whole card opens its run: the main button's hit area is stretched o
     assert.ok(mains.length <= 1);
     for (const main of mains) assert.equal(byTag(main, "button").length, 0, "no button inside the main button");
     for (const seat of byClass(card, "seat")) assert.ok(!mains.some((main) => main.contains(seat)), "a reviewer is not inside the main button");
-    for (const fold of byClass(card, "acc")) assert.ok(!mains.some((main) => main.contains(fold)));
+    for (const fold of byClass(card, "card-fold")) assert.ok(!mains.some((main) => main.contains(fold)));
   }
   // The waiting rows are one button each, with nothing nested inside them.
   for (const row of byClass(root, "row")) assert.equal(byTag(row, "button").length, 0);
