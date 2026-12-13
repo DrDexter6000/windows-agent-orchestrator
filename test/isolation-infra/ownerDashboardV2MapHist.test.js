@@ -1448,6 +1448,10 @@ test("P14 more than eight rows: the first seven stand, then one row carries the 
   const figures = (view) => byClass(view.root, "tk-r").map((row) => byTag(row, "b")[0].textContent);
   assert.deepEqual(figures(await histDayOf("zh", null, mixed, TK({ open: true }))), ["4.85 亿", "0.44 亿", "<0.01 亿"]);
   assert.deepEqual(figures(await histDayOf("en", null, mixed, TK({ open: true }))), ["485.0M", "44.2M", "0.3M"]);
+  const tail = periodBody({ usage: { ...periodBody().usage, lanes: [...Array(9)].map((_, i) => ({ lane: `l${i}`, fresh: i < 7 ? 2e8 : 1e6, cached: 0 })) } });
+  assert.equal(figures(await histDayOf("zh", null, tail, TK({ open: true }))).at(-1), "0.02 亿", "the others' row too");
+  const subs = periodBody({ subscriptions: [2e8, 1e6].map((fresh, i) => ({ brand: null, lanes: [`s${i}`], since: null, usedPercent: null, fresh, cached: 0, unrecorded: 0 })) });
+  assert.deepEqual(figures(await histDayOf("zh", null, subs, TK({ open: true, by: "sub" }))), ["2.00 亿", "0.01 亿"], "and the subscriptions");
   // No quota read yet: say so, not a note about numbers that are not there.
   const unread = await histDayOf("en", null, periodBody({ subscriptions: [] }), TK({ open: true, by: "sub" }));
   assert.equal(note(unread.root).textContent, "Not read yet");

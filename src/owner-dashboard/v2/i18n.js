@@ -1249,7 +1249,7 @@ export function formatAgo(lang, ms) {
   return t(lang, "ago.day", { n: Math.floor(ms / 86400000) });
 }
 
-/** Group an integer with commas ("131700000" -> "131,700,000"); no locale data, the same everywhere. */
+/** Group a number's thousands with commas ("131700000" -> "131,700,000"); no locale data, the same everywhere. */
 export const groupedNumber = (n) => String(n).replace(/\B(?=(\d{3})+(?!\d))/g, ",");
 
 /** A token count's units, biggest first: size, decimals, the figure's suffix, the spoken one. */
@@ -1260,7 +1260,7 @@ const TOKEN_UNITS = {
 
 /**
  * A token count as the usage card draws it, and the complete words for a screen reader (label). `of` is
- * the count that picks the unit: a list passes its biggest row, so one list reads in one unit. A count
+ * the count that picks the unit: a list passes the longest bar's, so one list reads in one unit. A count
  * too small for that unit says so instead of reading 0. Unreadable -> a dash.
  */
 export function formatTokens(lang, n, of = n) {
