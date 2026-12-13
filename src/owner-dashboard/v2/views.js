@@ -985,15 +985,21 @@ function qWindowNode(win, lang, refMs) {
       : win.mins === null ? null : formatDuration(lang, win.mins * 60_000);
   return h(
     "div",
-    { class: `q-w${win.left <= 20 ? " low" : ""}` },
+    { class: `q-w${lowWindow(win) ? " low" : ""}` },
     h("span", {}, lead, qResetWords(win, lang, refMs)),
     h("strong", { text: `${win.left}%` }),
     qBarNode(win.left, qTimeLeft(win, refMs)),
   );
 }
 
-/** One subscription cell: a button (aria-pressed) the Owner picks to see only its tasks. */
-function quotaCellNode(cell, lang, refMs, picked, open, actions) {
+/** A window this empty is the warning colour. */
+const lowWindow = (win) => win.left <= 20;
+
+/** Something in the cell's numbers wants a look: unreadable, marked, or nearly used up. The folded head counts these. */
+const wantsLook = (cell) => !cell.ok || cell.marks.length > 0 || cell.windows.some(lowWindow) || cell.balances.some((balance) => lowBalance(cell, balance));
+
+/** What a cell shows only while section 01 is open: its windows, its balances, its marks. */
+function quotaBodyNode(cell, lang, refMs) {
   const body = [];
   if (!cell.ok) body.push(h("p", { class: "q-none", text: t(lang, "q.read.failed") }));
   else {
@@ -1006,6 +1012,11 @@ function quotaCellNode(cell, lang, refMs, picked, open, actions) {
   for (const mark of cell.marks) {
     body.push(h("p", { class: "q-none tone-warn", title: mark.lane, text: t(lang, mark.kind === "quota_exhausted" ? "lane.quota" : "lane.throttled", { time: formatWhen(mark.observedAtMs) }) }));
   }
+  return h("div", { class: "q-b" }, body);
+}
+
+/** One subscription cell: a button (aria-pressed) the Owner picks to see only its tasks. */
+function quotaCellNode(cell, lang, refMs, picked, open, actions) {
   // The lanes line, on every cell alike; running lanes carry the accent.
   const lanesLine = h(
     "div",
@@ -1027,7 +1038,7 @@ function quotaCellNode(cell, lang, refMs, picked, open, actions) {
     },
     h("div", { class: "q-h" }, h("b", {}, brandMarkNode(cell.brand), h("span", { text: cell.title })), runWord),
     lanesLine,
-    open ? h("div", { class: "q-b" }, body) : null,
+    open ? quotaBodyNode(cell, lang, refMs) : null,
   );
 }
 
@@ -1102,7 +1113,8 @@ function nowNodes(vm, lang, ui, actions) {
   if (vm.staleMsg !== null && vm.staleMsg !== undefined) parts.push(h("p", { class: "message", role: "status", text: t(lang, vm.staleMsg) }));
   // 01 订阅余量 (Quota left): the subscription cells, then the lanes with no quota source behind them.
   const quotaOpen = ui.folds?.["sec:quota"] === true;
-  parts.push(secFoldNode("sec:quota", quotaOpen, "01", t(lang, "now.lanes"), null, null, actions));
+  const looks = quotaOpen ? 0 : vm.quota.cells.filter(wantsLook).length;
+  parts.push(secFoldNode("sec:quota", quotaOpen, "01", t(lang, "now.lanes"), null, looks === 0 ? null : h("span", { class: "q-hint", text: tn(lang, "q.look", looks) }), actions));
   parts.push(...quotaNodes(vm.quota, lang, ui, quotaOpen, actions, vm.refMs));
   // 02 正在干: the unfinished runs (a review's reviewers one card); a picked subscription narrows the cards
   // to its own lanes and turns the count into "shown / whole".

@@ -2002,6 +2002,13 @@ test("V12 section 01, the quota cells (real chain): a bare cell per running lane
   renderMain(foldedRoot, quotaVm, "en", UI0(), actions);
   assert.deepEqual(byClass(foldedRoot, "q").map((cell) => [byClass(cell, "q-h")[0].textContent, byClass(cell, "q-l")[0].textContent]), cells.map((cell) => [byClass(cell, "q-h")[0].textContent, byClass(cell, "q-l")[0].textContent]));
   assert.deepEqual(["q-b", "q-foot"].map((name) => byClass(foldedRoot, name).length), [0, 0]);
+  // The folded head counts what wants a look: the window at 12%, the ¥4.2, the unreadable one — nothing once open.
+  const hintOf = (node) => byClass(find(node, (n) => n.getAttribute("data-fk") === "fold:sec:quota")[0], "q-hint").map((n) => n.textContent);
+  const marked = quotaVm.quota.cells.slice(3).filter((cell) => cell.marks.length > 0).length;
+  assert.deepEqual([hintOf(foldedRoot), hintOf(root)], [[`${3 + marked} to check`], []]);
+  const calm = region();
+  renderMain(calm, { ...quotaVm, quota: { ...quotaVm.quota, cells: [{ ...quotaVm.quota.cells[0], windows: [], marks: [] }] } }, "en", UI0(), actions);
+  assert.deepEqual(hintOf(calm), []);
   const quotaFold = find(foldedRoot, (n) => n.getAttribute("data-fk") === "fold:sec:quota")[0];
   assert.equal(quotaFold.getAttribute("aria-expanded"), "false");
   quotaFold.click();

@@ -103,7 +103,7 @@ export function createQuotaBoard({
       const { readings, cacheKeys } = await collect({ lanes, agents }, { cache, now });
       board = { laneBrands, readAt, subscriptions: projectSubscriptions({ lanes, readings, cacheKeys, laneBrands }) };
     } catch {
-      // 这一轮没读成（多半是注册表正在被改写）：留着上次的结果和时间，30 秒后就能再试。
+      // 这一轮没读成（多半是注册表正在被改写）：留着上次的结果和时间；照常轮询的从这一轮开始算 30 秒后再试，手动刷新随时可以。
       startedAt += QUOTA_BOARD_REFRESH_MIN_INTERVAL_MS - QUOTA_BOARD_MIN_INTERVAL_MS;
     }
   }
