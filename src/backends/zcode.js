@@ -118,7 +118,10 @@
 // BACKGROUND_NOTIFICATION_GRACE_MS），就不收口；锚点扩为「原始 prompt + 各条通
 // 知」，收口覆盖全部轮次；等待期子会话
 // （backgroundJobs.childSessionId）的流分片算"流在收"的生命体征。读不到
-// （session/read 报错 / 没有 backgroundJobs 数组——旧版本）照旧直接收口。
+// （session/read 报错 / 没有 backgroundJobs 数组）：从没认领过任务照旧直接收口
+// （旧版本兼容）；确认过有后台活（已认领未收通知）就不放行，一直读不到由停滞门
+// 兜底。扣住收口的只剩 bash 类任务在 running（worker 留下的开发服务器）且停滞门
+// 到点无生命体征：按已有内容正常收口，不判失败；还有 subagent 在跑照旧停滞失败。
 // 通信失败 =
 // 进程死 = done(failed)（stdio 无 HTTP 重试面；请求超时/传输关闭同路径）。
 //
@@ -2169,6 +2172,12 @@ export class ZcodeBackend {
             pollResult = raced.value;
           }
         }
+        // 本拍完成判据与后台活判定（只在快照应答拍计算；未应答拍保持初值——
+        // 停滞门收口处的 bash 类豁免只认本拍的判定，第 3 轮）。
+        let finishReason = null;
+        let anchors = [];
+        let newMsgs = [];
+        let backgroundVerdict = null;
         if (!pollAnswered) {
           // 这一拍没等到应答：没有快照可处理——不判完成、不产新 part 证据；按无
           // 进展计（零 part 思考预算也数这一拍）；流分片计数与 streaming 事实照常；
@@ -2216,7 +2225,7 @@ export class ZcodeBackend {
           }
           // 本轮消息 = 基线 id 集之外的消息（缺 id 的新消息不可归属，保守跳过——
           // 锚点不成立由有界收口兜底）。
-          const newMsgs = [];
+          newMsgs = [];
           for (let i = 0; i < msgs.length; i += 1) {
             if (!idents[i] || baselineIdSet.has(idents[i].id)) continue;
             newMsgs.push({ ident: idents[i], message: msgs[i] });
@@ -2273,7 +2282,7 @@ export class ZcodeBackend {
               if (identity.taskId !== null) notifiedTaskIds.add(identity.taskId);
             }
           }
-          const anchors = resolveTurnAnchors(newMsgs, sentContent, notificationIds);
+          anchors = resolveTurnAnchors(newMsgs, sentContent, notificationIds);
           const anchorIds = new Set(anchors);
           let lastNotificationIndex = -1;
           for (let i = 0; i < newMsgs.length; i += 1) {
@@ -2281,7 +2290,7 @@ export class ZcodeBackend {
               lastNotificationIndex = i;
             }
           }
-          let finishReason = null;
+          finishReason = null;
           for (let i = lastNotificationIndex + 1; i < newMsgs.length; i += 1) {
             const { ident, message } = newMsgs[i];
             if (ident.role !== "assistant" || !anchorIds.has(ident.parentID)) continue;
@@ -2295,12 +2304,13 @@ export class ZcodeBackend {
           }
           if (finishReason === "stop") {
             // 完成判据成立也要多问一句（第 280 批）：本运行的后台活没收完就不收
-            // 口，继续轮询等通知/新一轮；读不到照旧直接收口。
-            const backgroundUnresolved = await this._backgroundJobsUnresolved({
+            // 口，继续轮询等通知/新一轮；读不到时只有从没认领过任务才照旧收口
+            // （第 3 轮）。
+            backgroundVerdict = await this._backgroundJobsUnresolved({
               wire, sessionId, runToolCallIds, runTaskIds, notifiedTaskIds,
               notifWaitStart, backgroundChildSessions, now: stallNow,
             });
-            if (!backgroundUnresolved) {
+            if (!backgroundVerdict.unresolved) {
               yield* this._completeTurn({
                 wire, child, sessionId, newMsgs, anchors, sentContent, finish, toolLedger,
               });
@@ -2406,6 +2416,17 @@ export class ZcodeBackend {
           // 不为每次退避重置预算时钟（有体征的运行没有自动上限，决定 0067）。
           if (closeGate === "stalled" && !retryWait) stallTracker.resetSilent();
         } else if (outcome !== null && outcome !== "pending") {
+          // 第 3 轮：完成判据成立、扣住收口的只剩非 subagent 任务在 running
+          // （worker 留下的开发服务器），且停滞门到点没有任何生命体征——按已有
+          // 内容正常收口，不判失败。还有 subagent 在跑就不适用，照旧停滞失败；
+          // 有生命体征时照旧一直等，去留归 Lead。
+          if (closeGate === "stalled" && finishReason === "stop"
+            && backgroundVerdict !== null && backgroundVerdict.quietBash) {
+            yield* this._completeTurn({
+              wire, child, sessionId, newMsgs, anchors, sentContent, finish, toolLedger,
+            });
+            return;
+          }
           finish();
           const streamFact = lastStreamChunks > 0
             ? `${lastStreamChunks} model stream chunk(s) seen this turn, none in the last ${Math.round(STREAM_ATTEST_RECENCY_MS / 1000)}s`
@@ -2466,27 +2487,38 @@ export class ZcodeBackend {
 
   /**
    * 第 280 批：完成判据成立后的后台活判定。session/read 读
-   * result.projection.backgroundJobs（test/fixtures/zcode-4.2.0/ 两份录制数据的
-   * 实测形状），只认本运行启动的任务（toolCallId 对得上本轮新消息里的工具调用；
-   * 历史确认过的 taskId 也算——续接运行的旧会话残留任务不得因它们等待）。
-   * 返回 true = 有未了的活：还在 running；或已结束但通知未到且宽限（自首见起
-   * BACKGROUND_NOTIFICATION_GRACE_MS）未过 / 会话非 idle——不收口，继续轮询。
-   * 返回 false = 全部已了，或 session/read 报错 / 没有 backgroundJobs 数组
-   * （旧版本）——调用方照今天的做法直接收口。
+   * result.projection.backgroundJobs（test/fixtures/zcode-4.2.0/ 实测形状），只认
+   * 本运行启动的任务（toolCallId 对得上本轮新消息里的工具调用；历史确认过的
+   * taskId 也算——续接运行的旧会话残留任务不得因它们等待）。
+   * 返回 { unresolved, quietBash }：
+   *   - unresolved = 有未了的活：还在 running；或已结束但通知未到且宽限（自首见
+   *     起 BACKGROUND_NOTIFICATION_GRACE_MS）未过 / 会话非 idle；或本运行有已认领
+   *     未收通知的任务而这一拍读不到状态（第 3 轮：确认过有后台活后读不到不放
+   *     行，一直读不到由停滞门兜底；从没认领过才照旧放行——旧版本兼容）。
+   *   - quietBash = 扣住收口的只剩非 subagent 任务在 running（worker 留下的开发
+   *     服务器）：停滞门到点且无生命体征时按已有内容正常收口，不判失败。读不到
+   *     状态时保守 false。
    */
   async _backgroundJobsUnresolved({
     wire, sessionId, runToolCallIds, runTaskIds, notifiedTaskIds, notifWaitStart,
     backgroundChildSessions, now,
   }) {
+    const hasUnnotifiedClaim = () => {
+      for (const taskId of runTaskIds) {
+        if (!notifiedTaskIds.has(taskId)) return true;
+      }
+      return false;
+    };
     let read;
     try {
       read = await wire.request("session/read", { sessionId });
     } catch {
-      return false;
+      return { unresolved: hasUnnotifiedClaim(), quietBash: false };
     }
     const jobs = read?.projection?.backgroundJobs;
-    if (!Array.isArray(jobs)) return false;
+    if (!Array.isArray(jobs)) return { unresolved: hasUnnotifiedClaim(), quietBash: false };
     let unresolved = false;
+    let subagentRunning = false;
     for (const job of jobs) {
       if (!job || typeof job !== "object") continue;
       const taskId = typeof job.taskId === "string" && job.taskId.length > 0 ? job.taskId : null;
@@ -2500,6 +2532,7 @@ export class ZcodeBackend {
       }
       if (job.status === "running") {
         unresolved = true;
+        if (job.taskKind === "subagent") subagentRunning = true;
         continue;
       }
       if (taskId !== null && notifiedTaskIds.has(taskId)) continue;
@@ -2509,7 +2542,7 @@ export class ZcodeBackend {
       notifWaitStart.set(taskId, seenAt);
       if (now() - seenAt < BACKGROUND_NOTIFICATION_GRACE_MS || !idle) unresolved = true;
     }
-    return unresolved;
+    return { unresolved, quietBash: unresolved && !subagentRunning };
   }
 
   /**

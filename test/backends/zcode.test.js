@@ -5379,6 +5379,9 @@ test("zcode ⑬g: 等待期只有子会话在流——子会话分片算生命�
   child.kill();
 
   // 反例腿：别的会话（非本运行任务的子会话）的分片不作证——停滞门照旧收口。
+  // 分片必须发进本场运行的 peer（第 3 轮修正：此前误发给前一场的 peer，等于没
+  // 发）；第 40 拍兜底击杀传输——"任何会话的流都算"的错误实现下分片会一直续命、
+  // 跑不到停滞门，用例在这里以断言变红而不是挂死。
   fakeNow = 0;
   const foreign = await runScenario({
     peerOptions: {
@@ -5391,7 +5394,8 @@ test("zcode ⑬g: 等待期只有子会话在流——子会话分片算生命�
     stallClock: () => fakeNow,
     onPollTick: () => {
       fakeNow += 30_000;
-      peer.notify(...streamChunk("sess_some_other_session"));
+      foreign.peer.notify(...streamChunk("sess_some_other_session"));
+      if (foreign.peer.polls() >= 40) foreign.child.kill();
     },
   });
   const foreignDone = foreignEvents.at(-1);
@@ -5591,4 +5595,126 @@ test("zcode ⑬j: 通知 B 在通知轮已 stop 之后才到——不得在 B �
     "A 轮与 B 轮的发言都在，最后一段是 B 轮回答",
   );
   child.kill();
+});
+
+test("zcode ⑬k: 确认过有后台活后读不到状态不放行；从没认领过任务才照旧收口（第 3 轮）", async () => {
+  // 正例腿：p2 读到 running（认领），p3 session/read 报错帧——不得放行，继续等；
+  // p4 恢复读到 completed（宽限起点），p5 通知轮回答到位才收口。
+  let fakeNow = 0;
+  const errored = await runScenario({
+    peerOptions: {
+      messages: (n) => {
+        if (n <= 1) return [];
+        if (n <= 4) return bgTurn1();
+        return bgTurn2();
+      },
+      read: (n) => (n === 3 ? null : bgRead([bgJob({ status: n <= 4 ? "running" : "completed" })])),
+    },
+  });
+  const erroredEvents = await collect(errored.handle, {
+    pollInterval: 2,
+    stallClock: () => fakeNow,
+    onPollTick: () => { fakeNow += 30_000; },
+  });
+  assert.equal(erroredEvents.at(-1).reason, "completed", "认领过的任务在读不到的那拍不放行");
+  assert.deepEqual(
+    erroredEvents.filter((e) => e.kind === "message" && e.role === "assistant").map((e) => e.parts[0].text),
+    ["launched in background", "found: limit1 = 7, limit2 = 14"],
+    "不是在报错拍按已有内容提前收口",
+  );
+  assert.equal(errored.peer.framesOf("session/read").length, 4);
+  errored.child.kill();
+
+  // 正例腿 2：读到了但没有 backgroundJobs 数组——同样不放行。
+  fakeNow = 0;
+  const missing = await runScenario({
+    peerOptions: {
+      messages: (n) => (n <= 4 ? (n <= 1 ? [] : bgTurn1()) : bgTurn2()),
+      read: (n) => (n === 3 ? { session: { status: "idle" } } : bgRead([bgJob({ status: n <= 4 ? "running" : "completed" })])),
+    },
+  });
+  const missingEvents = await collect(missing.handle, {
+    pollInterval: 2,
+    stallClock: () => fakeNow,
+    onPollTick: () => { fakeNow += 30_000; },
+  });
+  assert.equal(missingEvents.at(-1).reason, "completed");
+  assert.equal(missing.peer.framesOf("session/read").length, 4);
+  missing.child.kill();
+
+  // 反例腿：session/read 从第一拍起就一直报错、从没认领过任务 → 照旧直接收口
+  //（旧版本兼容；另见 ⑬f 腿 1 的缺 backgroundJobs 形状）。
+  const neverClaimed = await runScenario({
+    peerOptions: {
+      messages: (n) => (n <= 1 ? [] : [userMsg("do the task"), assistantMsg("done text", "stop")]),
+      read: () => null,
+    },
+  });
+  const neverClaimedEvents = await collect(neverClaimed.handle);
+  assert.equal(neverClaimedEvents.at(-1).reason, "completed", "没认领过任何任务：读不到照旧放行");
+  assert.equal(neverClaimed.peer.framesOf("session/read").length, 1, "首个 stop 拍即收口");
+  neverClaimed.child.kill();
+});
+
+test("zcode ⑬l: 只剩 bash 类后台活没动静（如开发服务器）——停滞门到点按已有内容正常收口；还有 subagent 在跑照旧失败", async () => {
+  const devServerPart = toolPart({
+    callId: "call_devsrv_1",
+    tool: "Bash",
+    status: "completed",
+    input: { command: "npm run dev", run_in_background: true },
+    output: "dev server started",
+  });
+  const devTurn = () => [
+    userMsg("do the task"),
+    assistantPartsMsg([devServerPart, { type: "step-finish", reason: "tool-calls" }]),
+    assistantMsg("dev server launched", "stop"),
+  ];
+  // 正例腿：bash 任务一直 running、无任何生命体征 → 停滞门到点（300s floor）按
+  // 已有内容收口 done(completed)，不判失败。
+  let fakeNow = 0;
+  const quiet = await runScenario({
+    peerOptions: {
+      messages: (n) => (n <= 1 ? [] : devTurn()),
+      read: () => bgRead([bgJob({
+        taskId: "exec_devsrv_1",
+        toolCallId: "call_devsrv_1",
+        toolName: "Bash",
+        taskKind: "bash",
+        childSessionId: undefined,
+      })]),
+    },
+  });
+  const quietEvents = await collect(quiet.handle, {
+    pollInterval: 2,
+    stallClock: () => fakeNow,
+    onPollTick: () => { fakeNow += 30_000; },
+  });
+  const quietDone = quietEvents.at(-1);
+  assert.equal(quietDone.reason, "completed", "worker 留下的没动静的后台命令不把做完的运行判失败");
+  assert.ok(!JSON.stringify(quietEvents).includes("turn stalled"), "不走停滞失败文案");
+  assert.deepEqual(
+    quietEvents.filter((e) => e.kind === "message" && e.role === "assistant").map((e) => e.parts[0].text),
+    ["dev server launched"],
+    "按已有内容收口",
+  );
+  assert.equal(quiet.peer.polls(), 12, "停滞门到点（300s floor）才收口——不是提前放行");
+  quiet.child.kill();
+
+  // 反例腿：还有 subagent 任务在跑 → 不适用，照旧停滞失败。
+  fakeNow = 0;
+  const subagent = await runScenario({
+    peerOptions: {
+      messages: (n) => (n <= 1 ? [] : bgTurn1()),
+      read: () => bgRead([bgJob({ status: "running", childSessionId: "sess_sub_child_1" })]),
+    },
+  });
+  const subagentEvents = await collect(subagent.handle, {
+    pollInterval: 2,
+    stallClock: () => fakeNow,
+    onPollTick: () => { fakeNow += 30_000; },
+  });
+  const subagentDone = subagentEvents.at(-1);
+  assert.equal(subagentDone.reason, "failed", "还有 subagent 在跑：bash 类豁免不适用");
+  assert.match(subagentDone.error, /turn stalled/);
+  subagent.child.kill();
 });
