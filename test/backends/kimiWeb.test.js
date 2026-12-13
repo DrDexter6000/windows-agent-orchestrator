@@ -2615,7 +2615,11 @@ function attestedScriptServer(sessionId, { script, detailMode = "active" }) {
     if (url === `http://127.0.0.1:4310/api/v1/sessions/${sessionId}`) {
       // 提交前（F3 静默门）恒 idle——active/throw 证词只在提交后的预算复核出现。
       if (!submitted) return detailEnvelope(sessionId, false, false, null);
-      detailCalls += 1;
+      // 第 285 批：收口决策也会读一次详情（busy 投影）。这个计数器语义是"停滞门取
+      // 证词的读数"（断言拿它对 serve_active 计数）——收口读发生在服务中的这一拍
+      // 已无在跑轮（最终轮 ended）的时候，不计入。
+      const entry = script[Math.min(Math.max(inner.polls(), 1) - 1, script.length - 1)];
+      if (!Array.isArray(entry) || entry.some((turn) => turn?.status === "running")) detailCalls += 1;
       if (detailMode === "active") return detailEnvelope(sessionId, false, true, null);
       // TD-362：2.7.2 实录的 activity:"turn" 详情（投影后 = 双 true，同样算活）。
       if (detailMode === "activity-turn") return replay272("t1-tools-session-running.json");
@@ -4184,6 +4188,282 @@ test("kimi 2.7.2 实测·t8: 两次叙述与最终回答 → 三条 assistant me
   // 跨后端约定（§2.2）：读取端只取最后一条 assistant message——会审最终文本投影取到 VERDICT。
   const finalText = extractFinalAssistantText(events.map((e) => ({ type: "run.event", ...e })));
   assert.equal(finalText, "VERDICT: OK\nOutputs: one, two");
+});
+
+// ===== 第 285 批（kimi 2.9.1，2026-12-13 实测）：主轮结束后的后台活与通知轮 =====
+// 实测：worker 后台起一个 60 秒命令后立刻结束发言——轮 0 当场 status ended/completed、
+// 会话 activity:"background"；约 57 秒后命令结束，serve 自己开轮 1（无 user_message，
+// 首个条目是 type "notification"），里面才是真正结果。WAO 此前当场收口把这一轮整个丢
+// 掉；现在完成条件成立时先读会话详情，busy 真就先等（有界），通知轮照常归属。
+
+/** 通知轮（2.9.1 实测形状）：无 user_message，首个条目是 notification；ended 时带工具与回答。 */
+function notificationTurn({ turnId = "t_bg", ordinal = 1, status = "ended", answer = null, usage: turnUsage = undefined } = {}) {
+  const items = [{
+    type: "notification",
+    item_id: "task:bash-q03o39ar:completed",
+    status: "ended",
+    outcome: "completed",
+    created_at: "2026-12-13T07:16:51.861Z",
+    notification_id: "task:bash-q03o39ar:completed",
+    title: "Background process completed",
+    body: "Wall time: 60.097 sec",
+  }];
+  const turn = { turn_id: turnId, ordinal, kind: "agent", status, steps: [], items };
+  if (status === "ended") {
+    turn.outcome = "completed";
+    items.push(toolCallItem({ item_id: "tc_bg", input: { command: "sleep 60" }, output: "done" }));
+    if (answer !== null) items.push(assistantItem(answer));
+    if (turnUsage !== undefined) turn.usage = turnUsage;
+  }
+  return turn;
+}
+
+/**
+ * turnScriptServer + 按拍可控的会话详情与纠偏回执（后台活等待测试用）：
+ *   - detailByTick(tick) 给提交后第 tick 拍详情的 busy 值（提交前静默门照旧 idle 放行）；
+ *   - corrections/steers 同 correctionServer 的队列（缺省无纠偏）；
+ *   - prompts 原样透传 turnScriptServer（按拍函数或常量）。
+ */
+function backgroundScriptServer(sessionId, { script, detailByTick, prompts = null, preTurns = [], corrections = [], steers = [] }) {
+  const inner = turnScriptServer(sessionId, { script, prompts, preTurns });
+  let submitted = false;
+  let tick = 0;
+  let detailCount = 0;
+  const correctionQueue = [...corrections];
+  const steerQueue = [...steers];
+  const handler = (url, init = {}) => {
+    const method = init.method ?? "GET";
+    if (method === "POST" && url.endsWith(`/api/v1/sessions/${sessionId}/prompts`)) {
+      if (!submitted) {
+        submitted = true;
+        return inner.handler(url, init);
+      }
+      return correctionQueue.shift();
+    }
+    if (method === "POST" && url.endsWith("/prompts:steer")) return steerQueue.shift();
+    if (method === "GET" && url.endsWith("/prompts")) tick += 1;
+    if (method === "GET" && url.endsWith(`/api/v1/sessions/${sessionId}`)) {
+      if (!submitted) return inner.handler(url, init);
+      detailCount += 1;
+      return detailEnvelope(sessionId, detailByTick(Math.max(tick, 1)), false, null);
+    }
+    return inner.handler(url, init);
+  };
+  return { handler, markSpawned: inner.markSpawned, polls: inner.polls, ticks: () => tick, detailReads: () => detailCount };
+}
+
+test("kimi-web 285①: 主轮结束后后台还在跑 → 不收口（busy 真就等，停滞门沉默）；通知轮出现并结束 → 收口，答案与工具证据取通知轮、用量两轮求和", async () => {
+  const mainTurn = kimiTurn({
+    turn_id: "t_main", ordinal: 0,
+    items: [userMessageItem(["msg_q1"], "hi"), toolCallItem({ item_id: "tc_main", input: { command: "sleep 60" }, output: "" })], // 主轮没说话：也等
+  });
+  const script = [
+    [mainTurn], // 拍 1：主轮已 completed 结束——但后台还在跑
+    [mainTurn], // 拍 2：仍在跑 → 继续等
+    [mainTurn, notificationTurn({ status: "running" })], // 拍 3：通知轮开了、在跑
+    [mainTurn, notificationTurn({
+      answer: "background job finished, exit 0",
+      usage: { input_other: 30, output: 4, input_cache_read: 20, input_cache_creation: 2 },
+    })], // 拍 4：通知轮结束，再看一拍收口
+  ];
+  const { handler, markSpawned, polls, detailReads } = backgroundScriptServer("session_bg1", {
+    script,
+    detailByTick: (tick) => tick < 4, // 拍 1..3 busy（后台在跑），拍 4 idle（通知轮已结束）
+  });
+  let fakeNow = 0;
+  const { fetchImpl } = kimiServer((url, init = {}) => {
+    if ((init.method ?? "GET") === "GET" && url.endsWith("/prompts")) fakeNow += 310_000;
+    return handler(url, init);
+  });
+  const backend = new KimiWebBackend({ fetchImpl, timeout: 5000, retries: 0 });
+  const handle = await backend.spawn(makeAgent(), { prompt: "hi" });
+  markSpawned();
+  const events = await collect(handle, { pollInterval: 1, stallClock: () => fakeNow });
+  assert.deepEqual(events.map((e) => e.kind), [
+    "command", "tool_result", // 拍 1：等待期就落主轮的命令证据
+    "runtime_activity", // 拍 3：通知轮开跑（在途呈现，不是 serve_active）
+    "command", "tool_result", // 拍 4：收口补齐通知轮的工具证据
+    "message", "message", "metrics", "done",
+  ]);
+  assert.deepEqual(events.filter((e) => e.kind === "command").map((e) => e.command), ["sleep 60", "sleep 60"], "主轮与通知轮的命令证据都在");
+  assert.equal(events.find((e) => e.kind === "message" && e.role === "user").parts[0].text, "hi", "回显仍取第一个归属轮（主轮）的开场消息");
+  assert.equal(events.find((e) => e.kind === "message" && e.role === "assistant").parts[0].text, "background job finished, exit 0", "答案取通知轮");
+  assert.deepEqual(events.find((e) => e.kind === "metrics").tokens, { input: 130, output: 11, cacheRead: 30, cacheWrite: 5 }, "用量 = 主轮 + 通知轮");
+  assert.equal(events.at(-1).reason, "completed");
+  assert.equal(polls(), 5, "不忙之后再多看一拍");
+  assert.equal(detailReads(), 4);
+  assert.equal(events.filter((e) => e.kind === "runtime_activity" && e.status === "serve_active").length, 0,
+    "等待期间停滞门不参与（310s/拍若被误触发必有 serve_active 留痕）");
+  assert.ok(!JSON.stringify(events).includes("turn stalled"));
+});
+
+test("kimi-web 285②: 后台活一直不停 → 同一最终轮等满 30 分钟上限，按原轮内容 completed 收口（不是失败）", async () => {
+  const mainTurn = kimiTurn({ turn_id: "t_main", ordinal: 0, answer: "main answer only" });
+  const { handler, markSpawned, polls, detailReads } = backgroundScriptServer("session_bg2", {
+    script: [[mainTurn]],
+    detailByTick: () => true, // 后台永不结束（比如一个没关的开发服务器）
+  });
+  let fakeSettle = 0;
+  const { fetchImpl } = kimiServer((url, init = {}) => {
+    if ((init.method ?? "GET") === "GET" && url.endsWith("/prompts")) fakeSettle += 600_000; // 每拍 10 分钟
+    return handler(url, init);
+  });
+  const backend = new KimiWebBackend({ fetchImpl, timeout: 5000, retries: 0 });
+  const handle = await backend.spawn(makeAgent(), { prompt: "hi" });
+  markSpawned();
+  const events = await collect(handle, { pollInterval: 1, stallClock: () => fakeSettle });
+  assert.equal(events.at(-1).reason, "completed", "到上限按已有内容正常收口，不是失败");
+  assert.deepEqual(
+    events.filter((e) => e.kind === "message").map((e) => `${e.role}:${e.parts[0].text}`),
+    ["user:hi", "assistant:main answer only"],
+    "按原轮内容收口",
+  );
+  assert.equal(polls(), 4, "拍 1..3 等待（0/10/20 分钟），拍 4 等满 30 分钟收口");
+  assert.equal(detailReads(), 4);
+  assert.ok(!JSON.stringify(events).includes("turn stalled"));
+});
+
+test("kimi-web 285③: 没有后台活 → 首拍即收口（只多一次详情读取）；详情取不到 → 按现状收口", async () => {
+  {
+    const { handler, markSpawned, polls, detailReads } = backgroundScriptServer("session_bg3", {
+      script: [[kimiTurn({ answer: "fast done" })]],
+      detailByTick: () => false,
+    });
+    const { fetchImpl } = kimiServer(handler);
+    const backend = new KimiWebBackend({ fetchImpl, timeout: 5000, retries: 0 });
+    const handle = await backend.spawn(makeAgent(), { prompt: "hi" });
+    markSpawned();
+    const events = await collect(handle, { pollInterval: 5 });
+    assert.equal(events.at(-1).reason, "completed");
+    assert.deepEqual(
+      events.filter((e) => e.kind === "message").map((e) => `${e.role}:${e.parts[0].text}`),
+      ["user:hi", "assistant:fast done"],
+    );
+    assert.equal(polls(), 1, "没有后台活：不等待");
+    assert.equal(detailReads(), 1, "只多一次详情读取");
+  }
+  {
+    // 详情请求失败：收口不被拖住（取不到详情按现状收口）。
+    let submitted = false;
+    const { handler, markSpawned, polls } = turnScriptServer("session_bg3b", { script: [[kimiTurn({ answer: "done anyway" })]] });
+    const { fetchImpl } = kimiServer((url, init = {}) => {
+      if ((init.method ?? "GET") === "GET" && url.endsWith("/api/v1/sessions/session_bg3b")) {
+        if (!submitted) return handler(url, init);
+        throw new Error("detail probe failed");
+      }
+      if ((init.method ?? "GET") === "POST" && url.endsWith("/prompts")) submitted = true;
+      return handler(url, init);
+    });
+    const backend = new KimiWebBackend({ fetchImpl, timeout: 5000, retries: 0 });
+    const handle = await backend.spawn(makeAgent(), { prompt: "hi" });
+    markSpawned();
+    const events = await collect(handle, { pollInterval: 5 });
+    assert.equal(events.at(-1).reason, "completed");
+    assert.equal(polls(), 1);
+  }
+});
+
+test("kimi-web 285④: 等待不打进停滞门的计时——等待之后纠偏接管，停滞门从等待结束重新看起（不因等待期的静默误杀）", async () => {
+  // 假钟每拍 +40s（低于 60s floor）。拍 1..4 走正常尾部路径（签名建档、静默累计）；
+  // 拍 5 主轮结束、列表清空、后台还在跑 → 等待拍（清静默段）；拍 6 纠偏投递打破完成
+  // 条件 → 尾部停滞门：若等待期的静默没被清掉，这里累计 120s ≥ 60s floor 且详情说
+  // idle → 会被误杀；清掉了就只有 40s，照常存活到纠偏轮结束收口。
+  const mainRunning = runningTurn({ turn_id: "t_main", ordinal: 0 });
+  const mainEnded = kimiTurn({ turn_id: "t_main", ordinal: 0, answer: "main done" });
+  const correctionRunning = runningTurn({ turn_id: "t_c", ordinal: 1, promptIds: ["msg_c"], prompt: "fix" });
+  const correctionEnded = kimiTurn({ turn_id: "t_c", ordinal: 1, promptIds: ["msg_c"], prompt: "fix", answer: "corrected answer" });
+  const script = [
+    [mainRunning], [mainRunning], [mainEnded], [mainEnded],
+    [mainEnded], // 拍 5：等待拍（busy 真就等）
+    [mainEnded], // 拍 6：纠偏投递（onPollTick），等待被 pending 打破 → 尾部停滞门
+    [mainEnded, correctionRunning],
+    [mainEnded, correctionEnded],
+  ];
+  const { handler, markSpawned, polls } = backgroundScriptServer("session_bg4", {
+    script,
+    prompts: (poll) => (poll <= 4 ? { active: "msg_q1", queued: [] } : { active: null, queued: [] }),
+    detailByTick: (tick) => tick === 5, // 拍 5 后台在跑；拍 6 起后台已停
+    corrections: [correctionReceipt("msg_c")],
+    steers: [envelope({ steered: true, prompt_ids: ["msg_c"] })],
+  });
+  let fakeNow = 0;
+  const { fetchImpl } = kimiServer((url, init = {}) => {
+    if ((init.method ?? "GET") === "GET" && url.endsWith("/prompts")) fakeNow += 40_000;
+    return handler(url, init);
+  });
+  const backend = new KimiWebBackend({ fetchImpl, timeout: 5000, retries: 0 });
+  const handle = await backend.spawn(makeAgent(), { prompt: "hi" });
+  markSpawned();
+  let ticksSeen = 0;
+  const events = await collect(handle, {
+    pollInterval: 1,
+    stallClock: () => fakeNow,
+    onPollTick: async () => {
+      ticksSeen += 1;
+      if (ticksSeen === 6) await handle.sendCorrection("fix");
+    },
+  });
+  assert.equal(events.at(-1).reason, "completed", "等待期的静默不打进停滞门——运行在纠偏轮收口");
+  assert.equal(events.find((e) => e.kind === "message" && e.role === "assistant").parts[0].text, "corrected answer");
+  assert.ok(!JSON.stringify(events).includes("turn stalled"));
+  assert.equal(polls(), 9);
+});
+
+test("kimi-web 285⑤: 归属边界——带别人 prompt 的轮、第一个归属轮之前的通知轮、首个条目不是 notification 的无主轮、通知条目在前但带别人 user_message 的轮，都不归本运行", async () => {
+  const ours = (ordinal = 0) => kimiTurn({ turn_id: "t_ours", ordinal, answer: "our answer" });
+  const withForeignUserMessage = () => {
+    const turn = notificationTurn({ turnId: "t_bgf", ordinal: 1 });
+    turn.items.splice(1, 0, userMessageItem(["msg_FOREIGN"], "someone else's steering"));
+    turn.items.push(assistantItem("sneaky answer"));
+    return turn;
+  };
+  const oddFirstItem = {
+    turn_id: "t_odd", ordinal: 1, kind: "agent", status: "ended", outcome: "completed", steps: [],
+    items: [{ type: "reasoning", item_id: "r", step_index: 1, text: "(only reasoning)" }, assistantItem("stray answer")],
+  };
+  const legs = [
+    {
+      name: "带别人 prompt 的轮",
+      script: [[ours(), kimiTurn({ turn_id: "t_foreign", ordinal: 1, promptIds: ["msg_FOREIGN"], prompt: "someone else's question", answer: "foreign answer" })]],
+      forbidden: "foreign answer",
+    },
+    {
+      name: "第一个归属轮之前的通知轮",
+      preTurns: [notificationTurn({ turnId: "t_bg_old", ordinal: 0 })],
+      script: [[ours(1)]],
+      forbidden: "Background process completed",
+    },
+    {
+      name: "首个条目不是 notification 的无主轮",
+      script: [[ours(), oddFirstItem]],
+      forbidden: "stray answer",
+    },
+    {
+      name: "通知条目在前但带别人 user_message 的轮",
+      script: [[ours(), withForeignUserMessage()]],
+      forbidden: "sneaky answer",
+    },
+  ];
+  for (const leg of legs) {
+    const { handler, markSpawned, polls } = backgroundScriptServer("session_bg5", {
+      script: leg.script,
+      ...(leg.preTurns ? { preTurns: leg.preTurns } : {}),
+      detailByTick: () => false,
+    });
+    const { fetchImpl } = kimiServer(handler);
+    const backend = new KimiWebBackend({ fetchImpl, timeout: 5000, retries: 0 });
+    const handle = await backend.spawn(makeAgent(), { prompt: "hi" });
+    markSpawned();
+    const events = await collect(handle, { pollInterval: 5 });
+    assert.equal(events.at(-1).reason, "completed", leg.name);
+    assert.deepEqual(
+      events.filter((e) => e.kind === "message" && e.role === "assistant").map((e) => e.parts[0].text),
+      ["our answer"],
+      `${leg.name}: 只在本轮收口`,
+    );
+    assert.ok(!JSON.stringify(events).includes(leg.forbidden), `${leg.name}: 别人的内容不发射`);
+    assert.equal(polls(), 1, leg.name);
+  }
 });
 
 // ===== 收尾：kimi 2.6.3 实测目录覆盖（须是本文件最后一个测试——前面的测试先读完）=====

@@ -71,10 +71,11 @@
 //
 // 一次运行 = 一个提示集合（spawn 建、sendCorrection 与事件流共用）：派发的 prompt
 // + 每条被 POST prompts 接纳的纠偏（"已接纳"），其中 steer 回 steered:true 的另记
-// "已转入"。某轮的 user_message.prompt_ids 含集合里的 id，该轮归本运行；最终轮 =
-// 归属轮里 ordinal 最大的。每个 id 都结算了（出现在归属轮里，或 prompts 列表报
-// blocked/failed，或仅接纳的纠偏到界未出现按"未执行"），最终轮 ended，且集合里
-// 没有 id 还在 active/queued，才按 outcome 收口。细则见 streamEvents。
+// "已转入"。某轮的 user_message.prompt_ids 含集合里的 id，该轮归本运行；其后 serve
+// 为后台活结束自己开的通知轮也归（attributedTurns）；最终轮 = 归属轮里 ordinal 最大
+// 的。每个 id 都结算了（出现在归属轮里，或 prompts 列表报 blocked/failed，或仅接纳的
+// 纠偏到界未出现按"未执行"），最终轮 ended，集合里没有 id 还在 active/queued，且会话
+// 没有后台活在跑，才按 outcome 收口。细则见 streamEvents。
 //
 // 答案分段：2.6.3 起回答是独立的 assistant_message 条目（各有 item_id），不再是可能
 // 重复下发的流式文本帧——旧帧流的"相邻重复文本帧"去重启发式及其 system 说明已删除。
@@ -952,8 +953,8 @@ export class KimiWebBackend {
    * onPollTick（纠偏投递钩子，best-effort——抛错绝不杀流），再读 GET prompts、再翻
    * turns（先看队列再看轮：prompt 从队列走进轮，这个次序不会两头都错过它）。
    *
-   *   - 归属：轮的任一 user_message.prompt_ids 含运行提示集合里的 id；最终轮 = 归属
-   *     轮里 ordinal 最大的。
+   *   - 归属：轮的任一 user_message.prompt_ids 含运行提示集合里的 id，或其后的通知轮
+   *     （attributedTurns）；最终轮 = 归属轮里 ordinal 最大的。
    *   - 结算（每个 id）：出现在归属轮里 = 已结算；prompts 列表报 blocked/failed ⇒
    *     done(failed) 写明哪条、什么状态。其余各按自己的计时原点等，上界 =
    *     silentTimeout（缺席时连续 SHAPE_DRIFT_POLL_LIMIT 拍）：
@@ -975,7 +976,9 @@ export class KimiWebBackend {
    *         也不在 active/queued 时计；到界 ⇒ 按"未执行"结算并发一条 system 消息，
    *         之后若出现在某轮里照常归属。
    *   - 收口：全部结算、最终轮 status "ended"、集合里没有 id 还在 active/queued ⇒
-   *     按 outcome：completed → 最终轮的 assistant_message 按发言分段各发一个
+   *     outcome 为 completed 时先读会话详情：busy 就等后台活（同一最终轮最多
+   *     LIVENESS_ATTESTED_SILENT_CAP_MS，到限照常收口；详情取不到不等），不忙了再多看
+   *     一拍。然后按 outcome：completed → 最终轮的 assistant_message 按发言分段各发一个
    *     assistant message 事件（全部为空 ⇒ failed，绝不伪造完成），先补齐全部归属轮的
    *     工具证据，再发 user echo（第一个归属轮的开场 user_message）、各段发言（按发生
    *     先后，最后一段即回答）、metrics（各归属轮 usage 之和）、done(completed)；
@@ -998,6 +1001,7 @@ export class KimiWebBackend {
     // 结算计时（steeredAt/heldAt/到界/按住上限）的 epoch ms 时钟；settleClock 为测试注入缝
     // （与 stallClock 同款），缺省 Date.now——原值与 sendCorrection 写下的 steeredAt 同一域。
     const settleNow = typeof settleClock === "function" ? settleClock : Date.now;
+    const observeNow = typeof stallClock === "function" ? stallClock : Date.now;
     // 直调防御形状（没有 spawn 建的集合）：派发记在永不匹配的键下，由有界出口收口。
     const run = runPrompts ?? createRunPrompts();
     // 响应体里的文字（error、end_reason、状态值）走的是 HTTP 200 成功路径，不经
@@ -1031,6 +1035,8 @@ export class KimiWebBackend {
     let lastProgressEmitAt = -Infinity;
     // 闭集外 status/outcome 的连续拍数（最终轮回到闭集内或不在场即清零；增长不清零）。
     let unsupportedStatePolls = 0;
+    // 正在等后台活的最终轮与起点（{turnId, since}）。
+    let backgroundWait = null;
     // 决定 0071：工具调用证据的台账（item_id → 已落的部分），跨最终轮切换保留。
     const toolLedger = new Map();
     while (!signal?.aborted) {
@@ -1046,7 +1052,7 @@ export class KimiWebBackend {
         yield doneEvent("failed", errorText(error));
         return;
       }
-      const attributed = turns.filter((turn) => turnPromptIds(turn).some((id) => run.prompts.has(id)));
+      const attributed = attributedTurns(turns, run);
       const seen = new Set(attributed.flatMap(turnPromptIds));
       const anyRunning = attributed.some((turn) => turn.status === "running");
       const now = settleNow();
@@ -1144,6 +1150,23 @@ export class KimiWebBackend {
         if (final.outcome !== "completed") {
           yield doneEvent("failed", redact(turnFailureText(final)));
           return;
+        }
+        // 主轮结束不等于活干完：后台命令还在跑时（busy），serve 会在它结束后自己开一轮
+        // 报结果（kimi 2.9.1 实测）。有上界，因为后台可能是个没关的开发服务器。
+        let busy = false;
+        try {
+          busy = (await this.sessionDetail(agent, sessionId))?.busy === true;
+        } catch { /* 取不到详情：不等 */ }
+        if (busy && backgroundWait?.turnId !== final.turn_id) {
+          backgroundWait = { turnId: final.turn_id, since: observeNow() };
+        }
+        // 刚不忙的那一拍也不收口：通知轮可能正好在读轮与读详情之间开出来。
+        if (backgroundWait && (!busy || observeNow() - backgroundWait.since < LIVENESS_ATTESTED_SILENT_CAP_MS)) {
+          if (!busy) backgroundWait = null;
+          stallTracker.resetSilent();
+          for (const ev of projectKimiToolCalls(attributed, toolLedger)) yield ev;
+          await sleep(interval);
+          continue;
         }
         const segments = answerOfTurn(final);
         if (segments.length === 0) {
@@ -1472,7 +1495,7 @@ function latestOrdinal(page) {
   return arrayOf(page?.turns).reduce((max, turn) => Math.max(max, turn.ordinal), -1);
 }
 
-// 轮的全部 user_message.prompt_ids（归属的唯一依据）。
+// 轮的全部 user_message.prompt_ids（prompt 归属的依据）。
 function turnPromptIds(turn) {
   const ids = [];
   for (const item of arrayOf(turn?.items)) {
@@ -1482,6 +1505,16 @@ function turnPromptIds(turn) {
     }
   }
   return ids;
+}
+
+// 本运行的归属轮：带集合里 prompt id 的轮，加上第一个归属轮之后 serve 自己开的后台活
+// 通知轮（首个条目是 notification、没有 user_message）。按 ordinal 升序。
+function attributedTurns(turns, run) {
+  const ours = (turn) => turnPromptIds(turn).some((id) => run.prompts.has(id));
+  const first = turns.find(ours);
+  return turns.filter((turn) => ours(turn) || (first !== undefined && turn.ordinal > first.ordinal
+    && turn.items?.[0]?.type === "notification"
+    && !turn.items.some((item) => item?.type === "user_message")));
 }
 
 // 用户回显：轮的开场 user_message 的 text（没有 placement 字段时取第一条 user_message）。
