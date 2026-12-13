@@ -1565,11 +1565,11 @@ button.seat:hover { background: var(--accent-soft); }
   to { opacity: 1; }
 }
 
-/* ===== 242b — "the past 24 hours": the card at the top of History ===== */
-/* The day is the publication's own (workers.js buildDay), drawn by workersview.js in the `.wk-day` slot after the
-   page title and above the search and the filters. It is the prototype C's small chip card and keeps its tricks:
-   wide it is as wide as its content, narrow it fills the row; narrow, the errors count sits at the right of the
-   title's line and the other four split the row under it. */
+/* ===== 242b — the usage card: the window's counts at the top of History ===== */
+/* The card is the window the fragment names (/api/period, parsed by workers.js buildPeriod), drawn by
+   workersview.js in the `.wk-day` slot after the page title and above the search and the filters. It keeps
+   the prototype's tricks: wide it is as wide as its content, narrow it fills the row; narrow, the errors
+   count sits at the right of the title's line and the other four split the row under it. */
 
 /* The past 24 hours (242b, prototype C): a small card as wide as its content — the title in the gold TEXT, then
    one cell per count (a number and a word), split by hairlines. */
@@ -1607,6 +1607,44 @@ button.seat:hover { background: var(--accent-soft); }
 /* The card's slot at the top of History: the page's 12px under the top bar, the card a stretchable item of it, and
    the container its narrow drawing measures. */
 .wk-day { display: flex; flex-direction: column; margin-top: 12px; container-type: inline-size; }
+
+/* The window dropdown that opens where the title's text used to sit (the filter triggers' own menu
+   classes do the floating; the trigger only dresses like the title it replaces). */
+.day-chips .pd-t { display: inline-flex; align-items: baseline; gap: 6px; }
+.day-chips .pd-t span { font: inherit; color: inherit; }
+.day-chips .pd-t .chev { flex: none; width: 5px; height: 5px; margin-bottom: 3px; border-width: 0 1.5px 1.5px 0; border-color: currentColor; transform: rotate(45deg); }
+.day-chips .pd-t[aria-expanded="true"] .chev { margin-bottom: -2px; transform: rotate(225deg); }
+
+/* ===== the usage card: the window's tokens, under the counts ===== */
+/* The Owner's prototype: the folded line is one full-width button that reads as the counts' continuation
+   (its top border gone), the total on the right with its cache share and the arrow; open, the three
+   views, the rows — each a name and total over a two-segment bar (fresh in the accent, cached grey,
+   one row's width measured against the biggest) — then the legend and the note. Bar widths are CSSOM
+   writes; nothing here sizes from data. */
+.tk { display: block; width: 100%; box-sizing: border-box; background: var(--surf); border: 1.5px solid var(--line2); border-top: 0; }
+.tk-head { display: flex; align-items: baseline; gap: 8px; width: 100%; box-sizing: border-box; min-height: 40px; padding: 8px 12px; }
+.tk-head .k { font: 400 12px/18px var(--font); color: var(--mute); }
+.tk-head b { margin-left: auto; font: 600 17px/22px var(--font); font-variant-numeric: tabular-nums; }
+.tk-head small { font: 400 12px/18px var(--font); color: var(--mute); }
+.tk-head .chev { flex: none; align-self: center; margin-left: 4px; }
+.tk-body { display: flex; flex-direction: column; gap: 9px; padding: 10px 12px 12px; border-top: 1px solid var(--line2); }
+.tk-seg { display: flex; flex-wrap: wrap; gap: 6px; }
+.tk-seg button { font: 400 12px/18px var(--font); color: var(--mute); background: none; border: 1px solid var(--line2); padding: 4px 10px; }
+.tk-seg button[aria-pressed="true"] { color: var(--accent); border-color: var(--accent); }
+.tk-seg .sp { flex: 1; }
+.tk-r { display: grid; grid-template-columns: minmax(0, 1fr) auto; row-gap: 4px; font: 400 12.5px/18px var(--font); }
+.tk-r .n { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.tk-r .n.pj { color: var(--fg); }
+.tk-r strong { font-weight: 600; font-variant-numeric: tabular-nums; }
+.tk-r strong small { font-weight: 400; font-size: 12px; color: var(--mute); margin-left: 8px; }
+.tk-bar { grid-column: 1 / -1; height: 5px; display: flex; background: var(--line2); }
+.tk-bar u { background: var(--accent); }
+.tk-bar i { background: var(--fg); opacity: 0.45; }
+.tk-foot { display: flex; flex-wrap: wrap; gap: 4px 14px; font: 400 12px/17px var(--font); color: var(--mute); }
+.tk-foot span::before { content: ""; display: inline-block; width: 8px; height: 8px; margin-right: 6px; }
+.tk-foot .a::before { background: var(--accent); }
+.tk-foot .b::before { background: var(--fg); opacity: 0.45; }
+.tk-foot p { margin: 0; flex-basis: 100%; }
 
 /* ===== 237 — the platform map (全景): five stations, one track per live task ===== */
 /* After the Owner's prototype. Every live task is one track; its square sits at the station it has reached. The

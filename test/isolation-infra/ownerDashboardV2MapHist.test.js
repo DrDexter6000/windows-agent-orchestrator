@@ -204,7 +204,8 @@ class FakeNode {
   constructor(tag) {
     this.tag = tag; this.children = []; this.attrs = new Map(); this.listeners = new Map();
     this.parent = null; this.className = ""; this.ownText = null; this.nodeType = 1; this.value = "";
-    this.rect = null; this.rects = null;
+    // The usage bars' widths are CSSOM writes (the page's one allowed way); the fake records them here.
+    this.style = {}; this.rect = null; this.rects = null;
   }
   // Measured only where the P6/P7 tests lay a box out (the fake DOM has no layout engine).
   getBoundingClientRect() {
@@ -284,12 +285,17 @@ const recorder = () => {
   const rec = (name) => (...args) => { calls.push([name, ...args]); };
   return {
     calls,
-    ...Object.fromEntries(["navigate", "setFilter", "setQuery", "setLang", "setTheme", "openRun", "toggleLegacy", "copyRef", "closeRun", "setTab", "toggleFiles", "toggleImage", "copyWorkerRef", "toggleMenu", "toggleCardFold", "toggleStarting", "toggleDropdown", "closeDropdown", "togglePano", "togglePanoRest", "copyOpenFailures", "toggleMore"].map((n) => [n, rec(n)])),
+    ...Object.fromEntries(["navigate", "setFilter", "setQuery", "setLang", "setTheme", "openRun", "toggleLegacy", "copyRef", "closeRun", "setTab", "toggleFiles", "toggleImage", "copyWorkerRef", "toggleMenu", "toggleCardFold", "toggleStarting", "toggleDropdown", "closeDropdown", "togglePano", "togglePanoRest", "copyOpenFailures", "toggleMore", "setPeriod", "toggleTkBy"].map((n) => [n, rec(n)])),
   };
 };
 const SUI = (over = {}) => ({ tab: null, filesOpen: false, imageOpen: null, copy: null, ...over });
 const UI0 = (over = {}) => ({ selected: null, legacyOpen: { wait: false }, resolvedOpen: false, copy: null, startingOpen: false, folds: {}, pick: null, brands: {}, ...over });
-const pageOf = (vm, lang = "en", actions = recorder(), openKey = null) => { const root = region(); renderWorkersPage(root, vm, lang, actions, openKey); return { root, actions }; };
+/** `tk` is the usage card's own state, the app's: the window, whether the route has answered, the fold, the picked view. */
+const pageOf = (vm, lang = "en", actions = recorder(), openKey = null, tk = null) => {
+  const root = region();
+  renderWorkersPage(root, vm, lang, actions, openKey, null, {}, tk);
+  return { root, actions };
+};
 
 // =====================================================================
 // A) wide: an open detail never hides the list column
@@ -822,19 +828,43 @@ test("H4 the waiting filter: 等拍板 finds the runs whose delivery waits for t
 });
 
 // =====================================================================
-// P) the past 24 hours — at the TOP of the History page (242b round 4)
+// P) the usage card — at the TOP of the History page (the window the fragment names)
 // =====================================================================
 
-/** The card's fixture: two dispatched runs, one completed, one failed → 2 · 0 · 1 · 0 · 1. */
+/** The list's fixture: two dispatched runs, one completed, one failed (the rows below the card). */
 const dayBodies = () => chain(snapshotOf({ runs: [
   snapRun("run_ok", { startedAt: ago(2 * HOUR), terminalAt: ago(HOUR) }),
   snapRun("run_bad", { state: "failed", startedAt: ago(2 * HOUR), terminalAt: ago(HOUR), failure: { category: "provider_error", code: "backend_error" } }),
 ] }));
 
-/** The History page's vm the app builds (workersPage carries the publication's day card), and its drawn page. */
-const histDayVmOf = async (view = null, bodies = null) => workers.workersPage(await mainOf("hist", bodies ?? await dayBodies()), view ?? workers.emptyView());
-const histDayOf = async (lang = "en", view = null, bodies = null) => pageOf(await histDayVmOf(view, bodies), lang);
+/**
+ * The /api/period answer the card draws: the contract's own shape. The counts [2 · 0 · 1 · 0 · 1] and
+ * the tokens (24.20 亿, 95% of it cached) are made-up figures — public-code numbers, like the lanes'.
+ */
+const periodBody = (over = {}) => ({
+  status: "ready",
+  generatedAt: GEN,
+  days: 1,
+  counts: { dispatched: 2, planReview: 0, planDone: 1, deliveryReview: 0, errors: 1 },
+  usage: { runs: 190, unrecorded: 18, fresh: 131700000, cached: 2288000000 },
+  subscriptions: [],
+  ...over,
+});
+/** `count` lanes of made-up usage, the first the biggest; two subscriptions beside them. */
+const laneUsage = (count) => Array.from({ length: count }, (_, i) => ({ lane: `lane${i + 1}`, fresh: 90 - i * 10, cached: 5 }));
+const subUsage = [
+  { brand: "glm", lanes: ["glm-flash"], since: "2026-12-11T14:34:00.000Z", usedPercent: 58, fresh: 37500000, cached: 350400000, unrecorded: 30 },
+  { brand: null, lanes: ["deepseek-flash"], since: null, usedPercent: null, fresh: 0, cached: 0, unrecorded: 317 },
+  { brand: "codex", lanes: ["sol"], since: null, usedPercent: null, fresh: 0, cached: 0, unrecorded: 0 },
+];
+/** The card's own state the app holds: the window, whether the route answered, the fold, the picked view. */
+const TK = (over = {}) => ({ days: "1", present: true, open: false, by: "lane", ...over });
+
+/** The History page's vm the app builds (workersPage carries the window's period answer), and its drawn page. */
+const histDayVmOf = async (view = null, bodies = null, period = periodBody()) => workers.workersPage(await mainOf("hist", bodies ?? await dayBodies()), view ?? workers.emptyView(), false, period);
+const histDayOf = async (lang = "en", view = null, period = periodBody(), tk = TK(), openKey = null) => pageOf(await histDayVmOf(view, null, period), lang, undefined, openKey, tk);
 const cardOf = (root) => byClass(root, "pz-day")[0];
+const usageOf = (root) => byClass(root, "tk")[0];
 
 /** The card's own `@container (max-width: 859px)` block: the narrow drawing (the map's selected-task query uses the same width, later in the sheet). */
 const narrowBlock = () => {
@@ -848,33 +878,35 @@ const narrowRule = (selector) => {
   return new RegExp(`${escaped}\\s*\\{([^}]*)\\}`).exec(narrowBlock())?.[1] ?? "";
 };
 
-test("P1 (242b round 4) the card is the History page's own top: under the page title, above the search and the filters — appearance unchanged (content width left, the title in the gold text, one cell per count, errors last)", async () => {
+test("P1 the card is the History page's own top: under the page title, above the search and the filters — the window dropdown where the title's text sat, the clock beside it, one cell per count, the errors last", async () => {
   const { root } = await histDayOf("en");
   const frame = byClass(root, "wk-page")[0];
   assert.equal(frame.children[0].tag, "h1", "the page title");
   assert.ok(frame.children[1].className.split(" ").includes("wk-day"), "the card's slot right under it");
   assert.ok(frame.children[2].className.split(" ").includes("wk-top"), "the search and the filters follow the card");
-  // The slot is the card's own layout context: a column with the card a stretchable item, and the container its
-  // narrow drawing measures.
-  assert.match(cssRule(".wk-day"), /display:\s*flex/);
-  assert.match(cssRule(".wk-day"), /flex-direction:\s*column/);
-  assert.match(cssRule(".wk-day"), /container-type:\s*inline-size/);
-  assert.match(cssRule(".wk-day"), /margin-top:\s*12px/, "the card starts the page's 12px under the top bar");
   const card = cardOf(frame.children[1]);
   assert.ok(card && card.className.split(" ").includes("day-chips"), "the prototype's chip card");
-  // Appearance unchanged: title + clock, five cells, the errors last (the narrow copy lives in the title's cell).
-  const cells = card.children;
-  assert.equal(cells.length, 6, "the title's cell, then the five counts");
-  const label = cells[0];
+  // The title's cell: the window dropdown (the filter triggers' own wrapper), the clock, the errors copy.
+  const label = card.children[0];
+  const dropdown = byClass(label, "pd")[0];
+  assert.ok(dropdown, "the window dropdown sits in the title's cell");
+  const trigger = byTag(dropdown, "button")[0];
+  assert.equal(byTag(trigger, "span")[0].textContent, "Past 24h", "the window's own word");
   assert.match(byTag(label, "small")[0].textContent, /^as of \d\d:\d\d$/, "the clock beside the title");
-  assert.equal(label.children[0].textContent.trim(), "Past 24h", "the title's own words");
-  assert.deepEqual(cells.slice(1).map((cell) => byTag(cell, "b")[0].textContent), ["2", "0", "1", "0", "1"]);
-  assert.deepEqual(cells.slice(1).map((cell) => byTag(cell, "span")[0].textContent), ["Dispatched", "Plan reviews", "Work done", "Work reviews", "Errors"], "派发 › 方案会审 › 方案执行 › 交付会审 › 出错");
-  assert.deepEqual(cells.slice(1).map((cell) => cell.className), ["", "", "", "", "day-err-cell"], "the errors' cell is marked only for the narrow row (no failure class)");
-  // CSS: content width and left (wide); the title is the gold TEXT; no gold band, no five-column grid, no failure colour.
+  // The counts: four cells + the errors, each a number and its word, straight from the answer.
+  const cells = card.children.slice(1);
+  assert.equal(cells.length, 5, "the four counts, then the errors");
+  assert.deepEqual(cells.map((cell) => byTag(cell, "b")[0].textContent), ["2", "0", "1", "0", "1"]);
+  assert.deepEqual(cells.map((cell) => byTag(cell, "span")[0].textContent), ["Dispatched", "Plan reviews", "Work done", "Work reviews", "Errors"], "派发 › 方案会审 › 方案执行 › 交付会审 › 出错");
+  assert.deepEqual(cells.map((cell) => cell.className), ["", "", "", "", "day-err-cell"], "the errors' cell is marked only for the narrow row (no failure class)");
+  assert.deepEqual(cells.slice(0, -1).every((cell) => cell.children.length === 2), true, "a number and a word, nothing else");
+  // The window is the page fragment's own choice, so the menu's items answer to it (the menu itself P8 draws).
+  assert.equal(trigger.getAttribute("aria-haspopup"), "menu");
+  assert.equal(trigger.getAttribute("aria-expanded"), "false", "closed: the menu is the app's open key, not the card's");
+  assert.equal(card.getAttribute("aria-label"), "Past 24h", "the section reads as the window it is");
+  // CSS: content width and left (wide); the title is the gold TEXT; no gold band, no failure colour.
   assert.match(cssRule(".day-chips"), /display:\s*inline-flex/);
   assert.match(cssRule(".day-chips"), /align-self:\s*flex-start/, "left, as wide as its content");
-  assert.match(cssRule(".day-chips"), /max-width:\s*100%/);
   assert.match(cssRule(".day-chips .lbl"), /color:\s*var\(--accent\)/);
   assert.doesNotMatch(cssRule(".day-chips .lbl"), /background/, "no gold band");
   assert.doesNotMatch(cssSource, /\.day-chips \.bad\b/, "no rule paints the errors in the failure colour");
@@ -882,28 +914,30 @@ test("P1 (242b round 4) the card is the History page's own top: under the page t
   // Chinese.
   const zh = await histDayOf("zh");
   const zhCard = cardOf(zh.root);
-  assert.match(byTag(zhCard, "small")[0].textContent, /^截至 \d\d:\d\d$/);
+  assert.equal(byTag(byClass(zhCard.children[0], "pd")[0], "span")[0].textContent, "过去 24 小时");
+  assert.match(byTag(zhCard.children[0], "small")[0].textContent, /^截至 \d\d:\d\d$/);
   assert.deepEqual(zhCard.children.slice(1).map((cell) => byTag(cell, "span")[0].textContent), ["派发", "方案会审", "方案执行", "交付会审", "出错"]);
 });
 
-test("P2 (242b round 4) the card carries the publication's GLOBAL day, never the filtered list: a project filter, a search or a lane filter that hide rows leave its counts and clock alone", async () => {
+test("P2 the card carries the WINDOW's own counts, never the filtered list: a project filter, a search or a lane filter that hide rows leave the card alone; the title names the window the fragment chose", async () => {
   const bodies = await dayBodies();
-  const all = await histDayOf("en", null, bodies);
+  const period7 = periodBody({ days: 7, counts: { dispatched: 83, planReview: 9, planDone: 51, deliveryReview: 23, errors: 4 }, usage: { runs: 1099, unrecorded: 454, fresh: 131700000, cached: 2288000000 } });
+  const all = await histDayOf("en", null, period7, TK({ days: "7" }));
   const text = (root) => cardOf(root).textContent;
-  assert.deepEqual(cardOf(all.root).children.slice(1).map((cell) => byTag(cell, "b")[0].textContent), ["2", "0", "1", "0", "1"], "the whole publication's day");
+  assert.deepEqual(cardOf(all.root).children.slice(1).map((cell) => byTag(cell, "b")[0].textContent), ["83", "9", "51", "23", "4"], "the answer's own counts");
+  assert.equal(byTag(cardOf(all.root), "button")[0].textContent, "Past 7 days", "the title is the window's own word");
   // A project filter and a search that hide every row.
-  const filtered = await histDayOf("en", { ...workers.emptyView("other-site"), q: "no-such-run" }, bodies);
+  const filtered = await histDayOf("en", { ...workers.emptyView("other-site"), q: "no-such-run" }, period7, TK({ days: "7" }));
   assert.equal(byClass(filtered.root, "row").length, 0, "fixture: the filter hides every row");
-  assert.equal(text(filtered.root), text(all.root), "the same counts and clock under the filter");
+  assert.equal(text(filtered.root), text(all.root), "the same counts under the filter");
   // A lane filter too.
-  const lane = await histDayOf("en", { ...workers.emptyView(), lane: "opus" }, bodies);
+  const lane = await histDayOf("en", { ...workers.emptyView(), lane: "opus" }, period7, TK({ days: "7" }));
   assert.equal(text(lane.root), text(all.root));
-  // Capped list: the card says the numbers are a lower bound (its own words, unchanged).
-  const cut = { ...bodies, workers: { ...bodies.workers, truncated: true } };
-  const capped = await histDayOf("en", null, cut);
-  assert.match(byTag(cardOf(capped.root), "small")[0].textContent, /^at least · as of \d\d:\d\d$/);
-  const cappedZh = await histDayOf("zh", null, cut);
-  assert.match(byTag(cardOf(cappedZh.root), "small")[0].textContent, /^至少 · 截至 \d\d:\d\d$/);
+  // The lower-bound word is gone with the page's own counting: the window is the server's sum, not the listed rows'.
+  for (const table of [i18n.STRINGS.en, i18n.STRINGS.zh]) {
+    assert.equal(table["pz.atLeast"], undefined, "no 'at least' any more");
+    assert.equal(table["pz.day"], undefined, "no fixed 'past 24 hours' title either");
+  }
 });
 
 // ----- the card's colours, by the sheet's own cascade (moved from the Map's test with the card) -----
@@ -996,7 +1030,7 @@ test("P3 (242b round 4) the errors count is painted like the dispatch count — 
   assert.doesNotMatch(`${cssRule(".day-chips .day-err")} ${narrowRule(".day-chips .day-err")}`, /font-size|font:/, "the errors count keeps the counts' own type");
   for (const [node, drawing] of [[number(rowErrors), "wide"], [word(rowErrors), "wide"], [number(titleErrors), "narrow"], [word(titleErrors), "narrow"]]) assert.doesNotMatch(colour(node, drawing), /--bad/);
   // A zero is painted by the same rules.
-  const calm = await histDayOf("en", null, await chain(snapshotOf({ runs: [snapRun("run_fine", { startedAt: ago(2 * HOUR), terminalAt: ago(HOUR) })] })));
+  const calm = await histDayOf("en", null, periodBody({ counts: { dispatched: 1, planReview: 0, planDone: 1, deliveryReview: 0, errors: 0 } }));
   const calmCard = cardOf(calm.root);
   assert.equal(colour(byTag(calmCard.children.at(-1), "b")[0], "wide"), "var(--fg)");
   assert.equal(colour(byTag(byClass(calmCard.children[0], "day-err")[0], "b")[0], "narrow"), "var(--fg)");
@@ -1263,6 +1297,157 @@ test("P8 (242b round 6) from 860px of container the wide drawing is back: the fi
   assert.match(cssSource, /@container \(min-width: 860px\)/, "the map's wide drawing");
   assert.match(cssSource, /@container \(max-width: 859px\)/, "the card's narrow drawing: the same 860 boundary");
   assert.doesNotMatch(cssSource, /@container \(max-width: 520px\)/, "the old 520 boundary is gone");
+});
+
+test("P9 the window dropdown: the filter triggers' own menu, Esc and a click outside close it (the app's one open key), the items mark the chosen window, a pick writes it", async () => {
+  const { root, actions } = await histDayOf("en", null, periodBody(), TK({ days: "7" }), "days");
+  const dropdown = byClass(cardOf(root).children[0], "pd")[0];
+  assert.ok(byClass(dropdown, "wk-ddm")[0], "the menu is open while the app's key says so");
+  const trigger = byTag(dropdown, "button")[0];
+  assert.equal(trigger.getAttribute("aria-expanded"), "true");
+  assert.equal(trigger.getAttribute("data-fk"), "dd:days", "the app's open key, so Esc / outside clicks close it");
+  const items = byClass(dropdown, "wk-ddm")[0].children;
+  assert.deepEqual(items.map((item) => item.getAttribute("data-fk")), ["ddi:days:1", "ddi:days:7", "ddi:days:30"], "the three windows, in order");
+  assert.deepEqual(items.map((item) => item.getAttribute("aria-checked")), ["false", "true", "false"], "the fragment's window is marked");
+  assert.deepEqual(items.map((item) => item.textContent), ["Past 24h", "Past 7 days", "Past 30 days"]);
+  // A pick writes the window through the ONE action, exactly like a filter pick.
+  items[2].click();
+  assert.deepEqual(actions.calls.filter(([name]) => name === "setPeriod"), [["setPeriod", "30"]]);
+  // The arrow keys walk the items (the shared menu behaviour).
+  fakeDocument.activeElement = null;
+  byClass(dropdown, "wk-ddm")[0].fire("keydown", { key: "ArrowDown", preventDefault: () => {} });
+  assert.equal(fakeDocument.activeElement, items[0], "arrow down from the menu goes to its first item");
+  // Closed: the trigger alone, no menu.
+  const shut = await histDayOf("en", null, periodBody(), TK(), null);
+  assert.equal(byClass(cardOf(shut.root).children[0], "wk-ddm").length, 0);
+  assert.equal(byTag(cardOf(shut.root).children[0], "button")[0].getAttribute("aria-expanded"), "false");
+});
+
+test("P10 switching windows never shows one window's numbers under another's title: before the answer arrives the card keeps its place with dashes — the old window's numbers are nowhere", async () => {
+  // days=7 chosen, the days-1 answer the only one on hand: the page passes NO period body for the 7.
+  const { root } = await histDayOf("en", null, null, TK({ days: "7" }));
+  const card = cardOf(root);
+  assert.ok(card, "the card stays drawn (the route has answered before)");
+  assert.equal(byTag(card.children[0], "button")[0].textContent, "Past 7 days", "the new title at once");
+  assert.deepEqual(card.children.slice(1).map((cell) => byTag(cell, "b")[0].textContent), ["—", "—", "—", "—", "—"], "dashes, never the old window's numbers");
+  assert.deepEqual(card.children.slice(1).map((cell) => byTag(cell, "span")[0].textContent), ["Dispatched", "Plan reviews", "Work done", "Work reviews", "Errors"], "the words stay");
+  assert.equal(byTag(card.children[0], "small").length, 0, "no clock: this window has no answer to be as of");
+  assert.equal(byClass(usageOf(root), "tk-head")[0].textContent.includes("—"), true, "the token line waits the same way");
+  // And when the answer lands, the numbers are the new window's own.
+  const arrived = await histDayOf("en", null, periodBody({ days: 7, counts: { dispatched: 83, planReview: 9, planDone: 51, deliveryReview: 23, errors: 4 } }), TK({ days: "7" }));
+  assert.deepEqual(cardOf(arrived.root).children.slice(1).map((cell) => byTag(cell, "b")[0].textContent), ["83", "9", "51", "23", "4"]);
+});
+
+test("P11 the route absent (or never answered): no card at all — the list, the search and the filters draw as usual", async () => {
+  const { root } = await histDayOf("en", null, periodBody(), TK({ present: false }));
+  assert.equal(cardOf(root), undefined, "no counts card");
+  assert.equal(usageOf(root), undefined, "no token line");
+  assert.equal(byClass(root, "wk-search").length, 1, "the search box as usual");
+  assert.equal(byClass(root, "wk-dd").length, 4, "the four filter triggers as usual (the window menu is not one of them now)");
+  assert.equal(byClass(root, "row").length, 2, "the rows as usual");
+});
+
+test("P12 the token line, folded by default: the word, the window's total with its cache share and the arrow; nothing counted reads 'no records', never a bare 0; the fold is the page's own", async () => {
+  const { root, actions } = await histDayOf("en");
+  const head = byClass(usageOf(root), "tk-head")[0];
+  assert.ok(head, "the folded line under the counts");
+  assert.equal(head.getAttribute("aria-expanded"), "false");
+  assert.equal(head.getAttribute("data-fk"), "tk:head");
+  assert.equal(byClass(head, "k")[0].textContent, "token usage");
+  assert.deepEqual([byTag(head, "b")[0].textContent, byTag(head, "b")[0].getAttribute("aria-label")], ["2.4B", "2.4 billion"], "the compact figure on screen, the complete word for the reader");
+  assert.equal(byTag(head, "small")[0].textContent, "whereof cached 95%");
+  assert.equal(byClass(usageOf(root), "tk-body").length, 0, "folded: no body");
+  head.click();
+  assert.deepEqual(actions.calls.filter(([name]) => name === "toggleCardFold"), [["toggleCardFold", "tk"]], "the page's own fold mechanism");
+  // Open: the body joins it (the fold the app kept is what the card draws).
+  const open = await histDayOf("en", null, periodBody({ usage: { ...periodBody().usage, lanes: laneUsage(2), projects: [] } }), TK({ open: true }));
+  assert.equal(byClass(open.root, "tk-body").length, 1);
+  assert.equal(byClass(usageOf(open.root), "tk-head")[0].getAttribute("aria-expanded"), "true");
+  // Chinese: the same line, its own words and its own rounding.
+  const zh = await histDayOf("zh");
+  const zhHead = byClass(usageOf(zh.root), "tk-head")[0];
+  assert.deepEqual([byTag(zhHead, "b")[0].textContent, byTag(zhHead, "b")[0].getAttribute("aria-label")], ["24.20 亿", "24.20 亿"]);
+  assert.equal(byTag(zhHead, "small")[0].textContent, "其中缓存 95%");
+  // Nothing counted: "no records", and no cache share to speak of.
+  const none = await histDayOf("en", null, periodBody({ usage: { runs: 5, unrecorded: 5, fresh: 0, cached: 0 } }));
+  const noneHead = byClass(usageOf(none.root), "tk-head")[0];
+  assert.equal(byTag(noneHead, "b")[0].textContent, "no records");
+  assert.equal(byTag(noneHead, "small").length, 0);
+  // This window's answer still on the wire: a dash, not another window's total.
+  const waiting = await histDayOf("en", null, null, TK({ days: "7" }));
+  assert.equal(byTag(byClass(usageOf(waiting.root), "tk-head")[0], "b")[0].textContent, "—");
+});
+
+test("P13 the opened card's three views: lanes (the logos' own nodes), projects (name, or the slug, or the unassigned word), subscriptions (the brand's own title and its small word); a radio group, one always on", async () => {
+  const period = periodBody({ usage: { ...periodBody().usage, lanes: laneUsage(3), projects: [
+    { slug: "shop-api-1a2b3c4d", name: "shop-api", fresh: 10, cached: 5 },
+    { slug: "beta", name: null, fresh: 3, cached: 0 },
+    { slug: null, name: null, fresh: 1, cached: 0 },
+  ] }, subscriptions: subUsage });
+  const base = { period, tk: TK({ open: true }) };
+  // The lane view (the default): the brand-logo lane nodes, the totals, the two-segment bars against the biggest row.
+  const lane = await histDayOf("en", null, base.period, base.tk);
+  const laneRows = byClass(lane.root, "tk-r");
+  assert.deepEqual(laneRows.map((row) => byClass(row, "lane-name")[0].textContent), ["lane1", "lane2", "lane3"]);
+  const barWidths = (row) => {
+    const bar = byClass(row, "tk-bar")[0];
+    return [bar.children[0].style.width, bar.children[1].style.width];
+  };
+  assert.ok(Math.abs(parseFloat(barWidths(laneRows[0])[0]) - (90 / 95) * 100) < 0.01, "the fresh share against the biggest row");
+  assert.ok(Math.abs(parseFloat(barWidths(laneRows[0])[1]) - (5 / 95) * 100) < 0.01, "the cached share beside it");
+  assert.equal(barWidths(laneRows[1])[0], `${(80 / 95) * 100}%`, "every row measured against the same biggest");
+  // The segments are a radio group; the lanes view is on.
+  const segments = byClass(lane.root, "tk-seg")[0].children.filter((child) => child.tag === "button");
+  assert.deepEqual(segments.map((seg) => [seg.getAttribute("data-fk"), seg.getAttribute("aria-pressed")]), [["tk:lane", "true"], ["tk:proj", "false"], ["tk:sub", "false"]]);
+  segments[1].click();
+  assert.deepEqual(lane.actions.calls.filter(([name]) => name === "toggleTkBy"), [["toggleTkBy", "proj"]]);
+  // The project view: the name, the slug when no name, the unassigned word when neither.
+  const proj = await histDayOf("en", null, base.period, TK({ open: true, by: "proj" }));
+  assert.deepEqual(byClass(proj.root, "tk-r").map((row) => byClass(row, "n")[0].textContent), ["shop-api", "beta", "Unassigned"]);
+  assert.ok(byClass(proj.root, "tk-r").every((row) => byClass(row, "n")[0].className.split(" ").includes("pj")), "projects are plain text, not lane nodes");
+  // The subscription view: /api/quota's own order; the brand's name speaks, the brand-less one its first lane.
+  const sub = await histDayOf("en", null, base.period, TK({ open: true, by: "sub" }));
+  const subRows = byClass(sub.root, "tk-r");
+  assert.deepEqual(subRows.map((row) => byClass(row, "lane-name")[0].textContent), ["GLM", "deepseek-flash"], "the silent subscription is not listed");
+  assert.deepEqual(subRows.map((row) => byTag(row, "small")[0].textContent), ["quota 58% used", "past 7 days"], "the weekly window's share, or the word for having none");
+  assert.equal(byTag(subRows[1], "b")[0].textContent, "no records", "nothing counted, something unrecorded");
+  assert.ok(parseFloat(barWidths(subRows[0])[0]) < 12, "a subscription's bar against its own biggest");
+  // Chinese: the same three views, their own words.
+  const zhSub = await histDayOf("zh", null, base.period, TK({ open: true, by: "sub" }));
+  assert.deepEqual(byClass(zhSub.root, "tk-r").map((row) => byTag(row, "small")[0].textContent), ["额度用掉 58%", "过去 7 天"]);
+  assert.equal(byTag(byClass(zhSub.root, "tk-r")[1], "b")[0].textContent, "没有记录");
+  const zhProj = await histDayOf("zh", null, base.period, TK({ open: true, by: "proj" }));
+  assert.equal(byClass(zhProj.root, "tk-r").at(-1).textContent.includes("未归属"), true);
+});
+
+test("P14 more than eight rows: the first seven stand, then one row carries the rest's sum (其他 N 条 / 其他 N 个); the note counts the runs left out, and only then; the legend names the two segments", async () => {
+  const period = periodBody({ usage: { ...periodBody().usage, lanes: laneUsage(9), projects: [] } });
+  const lane = await histDayOf("en", null, period, TK({ open: true }));
+  const rows = byClass(lane.root, "tk-r");
+  assert.equal(rows.length, 8, "seven rows + the rest");
+  assert.deepEqual(rows.slice(0, 7).map((row) => byClass(row, "lane-name")[0].textContent), ["lane1", "lane2", "lane3", "lane4", "lane5", "lane6", "lane7"]);
+  const rest = rows.at(-1);
+  assert.equal(rest.textContent.includes("Other 2"), true, "the rest's own count");
+  assert.equal(byTag(rest, "b")[0].textContent, "40", "the rest's sum (30 fresh + 10 cached)");
+  assert.ok(Math.abs(parseFloat(byClass(rest, "tk-bar")[0].children[0].style.width) - (30 / 95) * 100) < 0.01, "the rest's bar measured against the same biggest");
+  // The lane view's note: how many runs were left out, and only when some were.
+  const note = (root) => byClass(root, "tk-foot")[0].children.find((child) => child.tag === "p");
+  assert.match(note(lane.root).textContent, /^18 of 190 runs had no usage record and were left out\.$/);
+  const allCounted = await histDayOf("en", null, periodBody({ usage: { ...periodBody().usage, unrecorded: 0, lanes: laneUsage(2) } }), TK({ open: true }));
+  assert.equal(note(allCounted.root), undefined, "nothing left out: no note");
+  // The projects' rest row has its own counter word.
+  const proj = await histDayOf("en", null, periodBody({ usage: { ...periodBody().usage, projects: laneUsage(9).map((row, i) => ({ slug: `p${i + 1}`, name: null, fresh: row.fresh, cached: row.cached })) } }), TK({ open: true, by: "proj" }));
+  assert.equal(byClass(proj.root, "tk-r").length, 8);
+  assert.equal(byClass(proj.root, "tk-r").at(-1).textContent.includes("Other 2"), true);
+  // The subscriptions' note always speaks (it says what the numbers do not count).
+  const sub = await histDayOf("en", null, periodBody({ subscriptions: subUsage }), TK({ open: true, by: "sub" }));
+  assert.match(note(sub.root).textContent, /^Counted from each subscription's last weekly reset/);
+  const zhSub = await histDayOf("zh", null, periodBody({ subscriptions: subUsage }), TK({ open: true, by: "sub" }));
+  assert.match(note(zhSub.root).textContent, /^从各自上次每周重置算起/);
+  // The legend, every view: the fresh share in the accent, the cached grey beside it.
+  const legend = (root) => byClass(root, "tk-foot")[0].children.filter((child) => child.tag === "span").map((span) => [span.className, span.textContent]);
+  assert.deepEqual(legend(lane.root), [["a", "Fresh read + write"], ["b", "Cached"]]);
+  assert.deepEqual(legend(zhSub.root), [["a", "新读写"], ["b", "缓存"]]);
 });
 
 // =====================================================================
@@ -1773,7 +1958,7 @@ test("W1 the words: no Attention / anomalies / liveness / unsettled / settle on 
   }
   // Chinese text is Chinese: no English UI words. Placeholders ({ago}) and data words (the verdicts,
   // the product names) are the allowed exceptions, listed here — a new English word needs a line here.
-  const allowed = new Set(["EN", "WAO", "wao", "dashboard", "restart", "Git", "FIX_FIRST", "Ctrl", "Worker", "runs", "lineage", "close"]); // Worker: the Owner's own title for the lanes section (240b); the copy prompt quotes the close command (273)
+  const allowed = new Set(["EN", "WAO", "wao", "dashboard", "restart", "Git", "FIX_FIRST", "Ctrl", "Worker", "runs", "lineage", "close", "token"]); // Worker: the Owner's own title for the lanes section (240b); the copy prompt quotes the close command (273); token: the usage line's own word, the Owner's prototype writes it verbatim
   for (const [key, value] of Object.entries(i18n.STRINGS.zh)) {
     const stripped = value.replace(/\{[a-z]+\}/g, " ");
     for (const word of stripped.matchAll(/[A-Za-z][A-Za-z0-9_]+/g)) {

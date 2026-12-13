@@ -14,7 +14,7 @@
 import {
   TASK_TYPES, STATUS_VALUES, HEALTH_VALUES, SEARCH_MAX, cleanQuery, handlingOf, msOf, shortCommit, trackFromRow,
   buildAttention, isValidProject, projectNamesOf, parseHash, formatHash, emptyPageState,
-  NO_ATTACHMENT, attachmentsOf, deliveryFactsOfRow, groupStatusOf, phaseOf, refOf, runStatusOf, DAY_MS, LEGACY_AFTER_MS, TRACK_STAGES,
+  NO_ATTACHMENT, attachmentsOf, deliveryFactsOfRow, groupStatusOf, phaseOf, refOf, runStatusOf, LEGACY_AFTER_MS, TRACK_STAGES,
 } from "./model.js";
 import { BRANDS } from "./brands.js";
 
@@ -791,55 +791,115 @@ export function buildWorkers({ overview, workers, attention }, { refMs, view, st
   };
 }
 
-// ===== the past 24 hours, and the Map page: the platform map (batch 237) =====
+// ===== the usage window (/api/period), and the Map page: the platform map (batch 237) =====
+
+/** The five counts of the usage card, in their drawn order (the words are i18n's pz.day.*). */
+export const PERIOD_CELLS = Object.freeze(["dispatched", "planReview", "planDone", "deliveryReview", "errors"]);
+
+/** A non-negative integer off the wire; anything else is not a count. */
+const countOf = (value) => (Number.isInteger(value) && value >= 0 ? value : null);
+
+/** A lane's usage row: the wire's own key, nothing made up. Lists only what was counted (fresh + cached > 0). */
+const laneUsageRows = (list) => (Array.isArray(list) ? list : []).flatMap((raw) => {
+  if (raw === null || typeof raw !== "object" || typeof raw.lane !== "string" || raw.lane === "") return [];
+  const fresh = countOf(raw.fresh);
+  const cached = countOf(raw.cached);
+  if (fresh === null || cached === null) return [];
+  const row = { key: raw.lane, lane: raw.lane, fresh, cached, total: fresh + cached };
+  return row.total > 0 ? [row] : [];
+});
+
+/**
+ * A project's usage row: name falls back to the slug in the view; both unreadable draws as the
+ * unassigned row (the interface's own word), so the row survives with a null name and sorts by "".
+ */
+const projectUsageRows = (list) => (Array.isArray(list) ? list : []).flatMap((raw) => {
+  if (raw === null || typeof raw !== "object") return [];
+  const slug = typeof raw.slug === "string" && raw.slug !== "" ? raw.slug : null;
+  const name = typeof raw.name === "string" && raw.name !== "" ? raw.name : null;
+  const fresh = countOf(raw.fresh);
+  const cached = countOf(raw.cached);
+  if (fresh === null || cached === null) return [];
+  const row = { key: slug ?? "", slug, name, fresh, cached, total: fresh + cached };
+  return row.total > 0 ? [row] : [];
+});
+
+/** The biggest total first; a tie reads by the row's key (the wire id, the slug — "" for the unassigned). */
+const byUsage = (a, b) => b.total - a.total || byText(a.key, b.key);
+
+/** A subscription's usage row: /api/quota's own order. `title` is the brand's name, else the first lane. */
+const subscriptionUsageRows = (list) => (Array.isArray(list) ? list : []).flatMap((raw) => {
+  if (raw === null || typeof raw !== "object") return [];
+  const lanes = (Array.isArray(raw.lanes) ? raw.lanes : []).filter((lane) => typeof lane === "string" && lane !== "");
+  const brand = typeof raw.brand === "string" && Object.hasOwn(BRANDS, raw.brand) ? raw.brand : null;
+  if (brand === null && lanes.length === 0) return [];
+  const fresh = countOf(raw.fresh);
+  const cached = countOf(raw.cached);
+  const unrecorded = countOf(raw.unrecorded);
+  if (fresh === null || cached === null || unrecorded === null) return [];
+  const usedPercent = countOf(raw.usedPercent);
+  const row = {
+    brand,
+    lanes,
+    title: brand !== null ? BRANDS[brand].name : lanes[0],
+    fresh,
+    cached,
+    total: fresh + cached,
+    unrecorded,
+    usedPercent: usedPercent !== null && usedPercent <= 100 ? usedPercent : null,
+  };
+  // No usage of its own: the row speaks only when something ran unrecorded on it.
+  return row.total > 0 || row.unrecorded > 0 ? [row] : [];
+});
+
+/** The drawn rows of a usage list: at most eight — the first seven, then one row carrying the rest's sum. */
+const USAGE_TOP_ROWS = 7;
+const topUsageRows = (rows) => (rows.length <= USAGE_TOP_ROWS + 1 ? { rows, rest: null } : {
+  rows: rows.slice(0, USAGE_TOP_ROWS),
+  rest: {
+    n: rows.length - USAGE_TOP_ROWS,
+    fresh: rows.slice(USAGE_TOP_ROWS).reduce((sum, row) => sum + row.fresh, 0),
+    cached: rows.slice(USAGE_TOP_ROWS).reduce((sum, row) => sum + row.cached, 0),
+  },
+});
+
+/**
+ * The /api/period answer, normalized — the History usage card's whole view model (the words are the
+ * views'). A body that is not a ready answer, or that does not carry the five counts and the four
+ * usage numbers as plain non-negative integers, is not a card: null (the card is not drawn). The
+ * lists drop their malformed entries, never repair them. `counts` has the /api/workers day card's
+ * own semantics over the window; `usage` counts runs by their END time (fresh = new reads, writes
+ * and output; cached = cache reads; a continued round counts its own share only); `subscriptions`
+ * answers in /api/quota's own order.
+ */
+export function buildPeriod(body) {
+  if (body === null || typeof body !== "object" || body.status !== "ready") return null;
+  const days = body.days === 1 || body.days === 7 || body.days === 30 ? body.days : null;
+  const counts = body.counts !== null && typeof body.counts === "object"
+    ? PERIOD_CELLS.map((id) => countOf(body.counts[id]))
+    : null;
+  if (days === null || counts === null || counts.some((n) => n === null)) return null;
+  const usageIn = body.usage !== null && typeof body.usage === "object" ? body.usage : {};
+  const [runs, unrecorded, fresh, cached] = [countOf(usageIn.runs), countOf(usageIn.unrecorded), countOf(usageIn.fresh), countOf(usageIn.cached)];
+  if (runs === null || unrecorded === null || fresh === null || cached === null) return null;
+  return {
+    days,
+    refMs: msOf(body.generatedAt),
+    cells: PERIOD_CELLS.map((id, index) => ({ id, n: counts[index] })),
+    usage: {
+      runs,
+      unrecorded,
+      total: fresh + cached,
+      cachedPct: fresh + cached > 0 ? Math.round((cached / (fresh + cached)) * 100) : null,
+      lanes: topUsageRows(laneUsageRows(usageIn.lanes).sort(byUsage)),
+      projects: topUsageRows(projectUsageRows(usageIn.projects).sort(byUsage)),
+      subscriptions: subscriptionUsageRows(body.subscriptions),
+    },
+  };
+}
 
 /** The publication's worker rows, malformed entries dropped — the same set for every page. */
 const listedRows = (workers) => (Array.isArray(workers?.workers) ? workers.workers : []).filter((row) => isObject(row) && typeof row.runId === "string");
-
-/**
- * "The past 24 hours" (the card at the top of History, after 242b round 4): five counts out of the /api/workers
- * rows alone, by thing rather than by run — the reviewers of one review session are ONE thing. The list holds the
- * runs that ended in the last 24 hours plus the ones not settled, which is what these counts need; when the server
- * cut it (`truncated`) the numbers are a lower bound and the card says so. It is the publication's whole day: the
- * page's filters and search never reach it.
- *   dispatched     things that started within 24 h (a run, or a whole review session)
- *   planReview     plan review sessions that ended within 24 h (every reviewer in)
- *   planDone       runs that ended COMPLETED within 24 h (writing code, research, images …; not reviewers)
- *   deliveryReview delivery review sessions that ended within 24 h
- *   errors         runs that ended in failure within 24 h (a failed reviewer counts too)
- */
-export const DAY_CELLS = Object.freeze(["dispatched", "planReview", "planDone", "deliveryReview", "errors"]);
-
-export function buildDay(rows, { refMs, truncated = false }) {
-  const from = refMs - DAY_MS;
-  const within = (ms) => ms !== null && ms >= from;
-  const counts = { dispatched: 0, planReview: 0, planDone: 0, deliveryReview: 0, errors: 0 };
-  const sessions = new Map();
-  for (const row of rows) {
-    const consult = consultOfRow(row);
-    const endedMs = msOf(row.terminalAt);
-    const failed = row.state === "failed" || row.state === "timed_out";
-    if (failed && within(endedMs)) counts.errors += 1;
-    if (consult === null) {
-      if (within(msOf(row.startedAt))) counts.dispatched += 1;
-      if (row.state === "completed" && within(endedMs)) counts.planDone += 1;
-      continue;
-    }
-    const session = sessions.get(consult.groupId);
-    if (session === undefined) sessions.set(consult.groupId, { seats: [row], finished: consult.finished });
-    else session.seats.push(row);
-  }
-  for (const { seats, finished } of sessions.values()) {
-    const started = earliest(seats.map((seat) => msOf(seat.startedAt)));
-    if (within(started)) counts.dispatched += 1;
-    const ended = latest(seats.map((seat) => msOf(seat.terminalAt)));
-    // Whether the session is over is the server's fact about the whole group; the listed seats only decide when it is absent.
-    const over = typeof finished === "boolean" ? finished : seats.every((seat) => TERMINAL.has(seat.state));
-    if (!over || !within(ended)) continue;
-    counts[seats.some((seat) => seat.taskType === "delivery_review") ? "deliveryReview" : "planReview"] += 1;
-  }
-  return { cells: DAY_CELLS.map((id) => ({ id, n: counts[id] })), truncated, refMs };
-}
 
 /** The five stations of a task, left to right (the stage track's own cells). */
 export const STATIONS = TRACK_STAGES;
@@ -1154,16 +1214,18 @@ export function askOfTask(attention, rows, runId, title = null) {
 }
 
 /**
- * The page vm of buildMain's Workers result plus the view state, and the publication's own past-24-hours card
- * (242b round 4: it sits at the top of History, the History data it always was). The day is computed from ALL of
- * the publication's rows, never the filtered view: a project filter or a search leaves the card alone.
+ * The page vm of buildMain's Workers result plus the view state, and the usage card of the window the
+ * fragment names (`periodBody`: the page's own /api/period answer for that window; null while it has
+ * not arrived — the card then draws its dashes, or not at all when the route never answered). The
+ * window is the page's whole business, never the filtered list's: a project filter or a search leaves
+ * it alone.
  */
-export function workersPage(main, view, startingOpen = false) {
+export function workersPage(main, view, startingOpen = false, periodBody = null) {
   const { bodies, refMs, ...rest } = main;
   return {
     ...rest,
     ...buildWorkers(bodies, { refMs, view, startingOpen }),
-    day: buildDay(listedRows(bodies?.workers), { refMs, truncated: bodies?.workers?.truncated === true }),
+    period: buildPeriod(periodBody),
   };
 }
 

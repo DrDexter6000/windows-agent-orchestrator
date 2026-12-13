@@ -206,9 +206,9 @@ const nowVmOf = async (over = {}) => {
 test("R1 the fragment grammar: #now / #map / #hist, default #now, run= on all three, project only on now/hist; section= is no state any more (236b)", () => {
   assert.deepEqual([...model.PAGES], ["now", "map", "hist"]);
   assert.equal(model.DEFAULT_PAGE, "now");
-  assert.deepEqual(model.parseHash("#now"), { page: "now", project: null, run: null, lane: null, type: null, status: null, health: null, q: "" });
-  assert.deepEqual(model.parseHash("#map"), { page: "map", project: null, run: null, lane: null, type: null, status: null, health: null, q: "" });
-  assert.deepEqual(model.parseHash("#hist"), { page: "hist", project: null, run: null, lane: null, type: null, status: null, health: null, q: "" });
+  assert.deepEqual(model.parseHash("#now"), { page: "now", project: null, run: null, lane: null, type: null, status: null, health: null, q: "", days: null });
+  assert.deepEqual(model.parseHash("#map"), { page: "map", project: null, run: null, lane: null, type: null, status: null, health: null, q: "", days: null });
+  assert.deepEqual(model.parseHash("#hist"), { page: "hist", project: null, run: null, lane: null, type: null, status: null, health: null, q: "", days: null });
   assert.deepEqual(model.parseHash(""), model.parseHash("#now"), "no fragment is the Now page");
   assert.deepEqual(model.parseHash("#nope"), model.parseHash("#now"));
   // run= on all three pages.

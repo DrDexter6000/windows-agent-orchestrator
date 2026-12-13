@@ -1175,36 +1175,6 @@ const PANO_MODE_CLASS = Object.freeze({ run: "st-run", wait: "st-wait", fresh: "
 /** The legend's words per look. */
 const PANO_MODE_WORD = Object.freeze({ run: "pz.lg.run", wait: "pz.lg.wait", fresh: "pz.lg.fresh", quiet: "pz.lg.quiet", bad: "pz.lg.bad", handling: "wk.handling" });
 
-/**
- * "Past 24h" (242b): a small card of its own width — the title in the gold text, one cell per count. It sits
- * at the top of the History page, drawn by workersview.js from the publication's whole day (242b round 4).
- */
-export function dayCard(day, lang) {
-  const stamp = [day.truncated ? t(lang, "pz.atLeast") : null, t(lang, "pz.asOf", { time: formatClock(day.refMs) })].filter((part) => part !== null).join(" · ");
-  // One count's two words (its number, its name) — the same pair wherever the count is drawn.
-  const countWords = (cell) => [h("b", { text: String(cell.n) }), h("span", { text: t(lang, `pz.day.${cell.id}`) })];
-  // 242b round 2: the errors count is a day's tally, not a thing to handle now — it wears the counts' own colours.
-  // Narrow, it moves to the right of the title's cell and the row's last cell gives way, so the count is drawn
-  // once and read once (the other copy is display:none — see the day card's rules in styles.css).
-  const errors = day.cells.find((cell) => cell.id === "errors") ?? null;
-  return h(
-    "section",
-    { class: "pz-day day-chips", "aria-label": t(lang, "pz.day") },
-    h(
-      "div",
-      { class: "lbl" },
-      `${t(lang, "pz.day")} `,
-      h("small", { text: stamp }),
-      errors === null ? null : h("span", { class: "day-err" }, countWords(errors)),
-    ),
-    day.cells.map((cell) => h(
-      "div",
-      { class: cell.id === "errors" ? "day-err-cell" : null },
-      countWords(cell),
-    )),
-  );
-}
-
 /** The station names with their counts, and the line that runs back from the Lead's turn to dispatch, its title in the middle. */
 function stationHead(stations, lang) {
   return h(

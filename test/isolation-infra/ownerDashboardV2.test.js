@@ -340,7 +340,7 @@ test("P1 string table: EN and 中 have exactly the same keys, non-empty values, 
 });
 
 test("P2 data never goes through the table: no placeholder for run numbers, hashes, event codes, titles or refs", () => {
-  const allowed = new Set(["n", "d", "m", "h", "ago", "counts", "time", "lane", "name", "in", "total", "state", "kind", "t"]);
+  const allowed = new Set(["n", "d", "m", "h", "ago", "counts", "time", "lane", "name", "in", "total", "state", "kind", "t", "p", "runs"]); // p / runs: the usage card's shares and tallies (numbers, not data names)
   for (const lang of i18n.LANGS) {
     for (const [key, value] of Object.entries(i18n.STRINGS[lang])) {
       for (const name of placeholdersOf(value)) assert.ok(allowed.has(name), `${lang}.${key} uses {${name}}`);
@@ -464,7 +464,7 @@ test("P9 request(): closed route set, no credential on the wire, outcomes withou
     await assert.rejects(() => api.request(path), /not one of the dashboard routes/, path);
   }
   assert.equal(calls.length, before, "a refused path never reaches the network");
-  assert.deepEqual([...api.API_PATHS], ["/api/overview", "/api/workers", "/api/attention", "/api/worker", "/api/artifact", "/api/worker/activity", "/api/worker/event", "/api/worker/stream", "/api/quota"]);
+  assert.deepEqual([...api.API_PATHS], ["/api/overview", "/api/workers", "/api/attention", "/api/period", "/api/worker", "/api/artifact", "/api/worker/activity", "/api/worker/event", "/api/worker/stream", "/api/quota"]);
   // 241: the retired exchange route is not even in the set.
   assert.equal(api.API_PATHS.includes("/api/session"), false, "the exchange route is gone");
   // Batch 143b: the two Activity routes are now part of the set and go through the same request function.
@@ -475,9 +475,10 @@ test("P9 request(): closed route set, no credential on the wire, outcomes withou
 });
 
 test("P10 page fragment: three pages, default Now, old links land, project only on Now/History, run= everywhere", () => {
-  assert.deepEqual(model.parseHash("#now"), { page: "now", project: null, run: null, lane: null, type: null, status: null, health: null, q: "" });
-  assert.deepEqual(model.parseHash("#map"), { page: "map", project: null, run: null, lane: null, type: null, status: null, health: null, q: "" });
-  assert.deepEqual(model.parseHash("#hist"), { page: "hist", project: null, run: null, lane: null, type: null, status: null, health: null, q: "" });
+  const empty = (page) => ({ page, project: null, run: null, lane: null, type: null, status: null, health: null, q: "", days: null });
+  assert.deepEqual(model.parseHash("#now"), empty("now"));
+  assert.deepEqual(model.parseHash("#map"), empty("map"));
+  assert.deepEqual(model.parseHash("#hist"), empty("hist"));
   assert.deepEqual(model.parseHash("#hist?project=shop-api").project, "shop-api");
   assert.deepEqual(model.parseHash("#now?project=docs.site_2").project, "docs.site_2");
   // Old links land on their new page; the filters and the open run survive.
@@ -492,8 +493,21 @@ test("P10 page fragment: three pages, default Now, old links land, project only 
   for (const bad of ["#hist?project=", "#hist?project=-x", "#hist?project=a/b", "#hist?project=a b", `#hist?project=${"a".repeat(129)}`]) {
     assert.equal(model.parseHash(bad).project, null, bad);
   }
+  // The usage card's window: History only, 7 / 30 kept, the default 24h reads back as nothing, and a
+  // window the card does not know is not state. It is not a filter: no other page carries it.
+  assert.equal(model.parseHash("#hist?days=7").days, "7");
+  assert.equal(model.parseHash("#hist?days=30").days, "30");
+  assert.equal(model.parseHash("#hist?days=1").days, null, "the default 24 hours is never state");
+  assert.equal(model.parseHash("#hist?days=9").days, null);
+  assert.equal(model.parseHash("#now?days=7").days, null);
+  assert.equal(model.parseHash("#map?days=7").days, null);
   assert.equal(model.formatHash({ page: "now" }), "#now");
   assert.equal(model.formatHash({ page: "hist", project: "shop-api" }), "#hist?project=shop-api");
+  assert.equal(model.formatHash({ page: "hist", days: "7" }), "#hist?days=7", "the window is the page's own choice, written only off the default");
+  assert.equal(model.formatHash({ page: "hist", days: "1" }), "#hist", "the default writes nothing");
+  assert.equal(model.formatHash({ page: "hist", days: "9" }), "#hist", "a window the card does not know is dropped");
+  assert.equal(model.formatHash({ page: "now", days: "7" }), "#now", "no other page carries the window");
+  assert.equal(model.formatHash(model.parseHash("#hist?days=7&status=expired")), "#hist?status=expired&days=7", "round trip");
   // 第 270 批：地图上的"N 件未收尾"点开的就是这个地址（历史页 + 该项目 + 现有 status=expired 筛选）。
   assert.equal(model.formatHash({ page: "hist", project: "shop-api", status: "expired" }), "#hist?project=shop-api&status=expired");
   assert.deepEqual(model.parseHash("#hist?project=shop-api&status=expired").status, "expired", "筛选值仍叫 expired（只是说法改成未收尾）");
@@ -2193,11 +2207,11 @@ const codeOf = (name) => sourceOf(name).replace(/\/\*[\s\S]*?\*\//g, "").replace
 test("G1 the page may read ONLY /api/overview, /api/workers, /api/attention, /api/worker, /api/artifact, /api/worker/activity, /api/worker/event, /api/worker/stream, /api/quota", () => {
   const found = new Set();
   for (const [, text] of allJs()) for (const m of text.matchAll(/\/api\/([A-Za-z0-9_-]+)(\/[A-Za-z0-9_-]+)?/g)) found.add(m[1] + (m[2] ?? ""));
-  assert.deepEqual([...found].sort(), ["artifact", "attention", "overview", "quota", "worker", "worker/activity", "worker/event", "worker/stream", "workers"], "no other endpoint anywhere in the v2 code (241: /api/session is gone)");
+  assert.deepEqual([...found].sort(), ["artifact", "attention", "overview", "period", "quota", "worker", "worker/activity", "worker/event", "worker/stream", "workers"], "no other endpoint anywhere in the v2 code (241: /api/session is gone)");
   // No query string is spelled out in code: the only queries are the ones api.js builds for its own closed key sets.
   assert.ok(!/\/api\/[A-Za-z]+\?/.test(allJs().map(([name]) => codeOf(name)).join("\n")), "no query string literal on a data route");
   assert.doesNotMatch(readV2("index.html"), /\/api\//);
-  assert.deepEqual([...api.API_PATHS].sort(), ["/api/artifact", "/api/attention", "/api/overview", "/api/quota", "/api/worker", "/api/worker/activity", "/api/worker/event", "/api/worker/stream", "/api/workers"]);
+  assert.deepEqual([...api.API_PATHS].sort(), ["/api/artifact", "/api/attention", "/api/overview", "/api/period", "/api/quota", "/api/worker", "/api/worker/activity", "/api/worker/event", "/api/worker/stream", "/api/workers"]);
   // The pages ask for no route outside the set.
   for (const page of model.PAGES) for (const path of [...model.endpointsFor(page), ...model.endpointsFor(page, "shop-api")]) assert.ok(api.isDataPath(path), `${page}: ${path}`);
 });
@@ -2661,7 +2675,7 @@ test("G15b (273) the map's fold line and the copy buttons are wired: the fold st
   // The ONE copy action: the ONE quote, the clipboard, then "Copied" or the whole text selected under the button.
   assert.match(app, /async copyOpenFailures\(key, quote\) \{[\s\S]*?writeText\(openFailuresQuote\(quote, state\.lang\)\);[\s\S]*?copy: \{ key, result \} \};[\s\S]*?copiedForAWhile\(\);\s*else selectRefText\(mainEl, `copy-lead:\$\{key\}`\);/);
   // History is drawn with the same result (its button shows the check, or the refused text stands under it).
-  assert.match(app, /renderWorkersPage\(mainEl, vm, state\.lang, actions, state\.ui\.dd, state\.ui\.copy, brands\)/);
+  assert.match(app, /renderWorkersPage\(mainEl, vm, state\.lang, actions, state\.ui\.dd, state\.ui\.copy, brands, tkState\(\)\)/);
   // The text comes from the ONE pure function; both surfaces call the ONE action.
   assert.match(codeOf("views.js"), /export function openFailuresQuote\(/);
   assert.match(codeOf("views.js"), /actions\.copyOpenFailures\(key, quote\)/);
@@ -2681,7 +2695,7 @@ test("G17 the page switch is wired end to end: a tab writes the whole state (the
   const app = codeOf("app.js");
   assert.match(app, /formatHash\(\{ \.\.\.emptyPageState\(page\), \.\.\.memo, page, run: null \}\)/, "a page switch writes the whole state");
   assert.match(app, /remember\(baseState\(\)\)/, "the page being left is remembered");
-  assert.match(app, /\["page", "project", "run", "lane", "type", "status", "health", "q"\][\s\S]{0,120}\.some/, "landing elsewhere counts as a change");
+  assert.match(app, /\["page", "project", "run", "lane", "type", "status", "health", "q", "days"\][\s\S]{0,120}\.some/, "landing elsewhere counts as a change");
   assert.match(app, /if \(pageChanged \|\| projectChanged\) state\.ui = freshUi\(\)/, "a page or filter change starts a fresh selection");
   assert.match(app, /openUnresolved\(slug\)\s*\{[^}]*emptyPageState\("hist"\)[^}]*project:\s*slug[^}]*status:\s*"expired"/, "the map's unresolved count opens History on that project's filter");
   assert.doesNotMatch(app, /landing|focusSection|data-section-title/, "no Need-you landing is left in the app");
@@ -2713,8 +2727,9 @@ test("G19 freshness is derived from the clock at every redraw (never frozen in t
   const m = codeOf("model.js");
   assert.match(m, /export const STALE_AFTER_MS = 3 \* 60_000/);
   assert.match(m, /nowMs - generatedMs > STALE_AFTER_MS/);
-  // A switch to another page fetches that page at once (a cached page older than the newest publication is Stale until then).
-  assert.match(app, /if \(pageChanged \|\| projectChanged\) pollSoon\(\);/);
+  // A switch to another page fetches that page at once (a cached page older than the newest publication is Stale until then);
+  // another usage window asks for its own /api/period answer at once, the same way.
+  assert.match(app, /if \(pageChanged \|\| projectChanged \|\| daysChanged\) pollSoon\(\);/);
   assert.match(app, /if \(polling\) pollAgain = true;/, "a switch during a round is not lost: the next round starts right after it");
 });
 // ----- theme switch (style E: dark default, light only after the Owner switches) -----
