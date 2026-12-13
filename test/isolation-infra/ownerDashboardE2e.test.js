@@ -34,6 +34,7 @@ import {
   DASHBOARD_LAUNCH_DEADLINE_MS,
   DASHBOARD_STOP_BUDGET_MS,
 } from "../../src/application/dashboardPaths.js";
+import { probeProcessIdentity } from "../../src/application/dashboardWinFacts.js";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const ROOT = join(HERE, "..", "..");
@@ -62,7 +63,8 @@ function runDashboard(args, { timeoutMs = 60_000 } = {}) {
   });
 }
 
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+/** 读到过的实例与候选：pid → 创建时间。忙机器上 Windows 很快复用 pid，判活要连它一起看。 */
+const createdAtOf = new Map();
 
 /** 读出状态目录里所有 candidate-*.json 的 pid（含未发布的输家）。 */
 function collectCandidatePids(stateDir) {
@@ -72,7 +74,10 @@ function collectCandidatePids(stateDir) {
       if (!/^candidate-[0-9a-f]{16}.json$/.test(name)) continue;
       try {
         const value = JSON.parse(readFileSync(join(stateDir, name), "utf8"));
-        if (Number.isInteger(value?.pid) && value.pid > 0) out.push(value.pid);
+        if (Number.isInteger(value?.pid) && value.pid > 0) {
+          out.push(value.pid);
+          createdAtOf.set(value.pid, value.processCreatedAt);
+        }
       } catch { /* 半写/坏文件跳过 */ }
     }
   } catch { /* 目录不在 */ }
@@ -82,7 +87,9 @@ function collectCandidatePids(stateDir) {
 /** 读状态目录里的 instance.json（缺失给 null）。 */
 function readInstance(stateDir) {
   try {
-    return JSON.parse(readFileSync(join(stateDir, "instance.json"), "utf8"));
+    const record = JSON.parse(readFileSync(join(stateDir, "instance.json"), "utf8"));
+    createdAtOf.set(record.pid, record.processCreatedAt);
+    return record;
   } catch {
     return null;
   }
@@ -95,8 +102,14 @@ async function fetchJson(url, headers = {}) {
   return { status: response.status, body };
 }
 
-function pidAlive(pid) {
-  try { process.kill(pid, 0); return true; } catch { return false; }
+async function pidAlive(pid) {
+  return await probeProcessIdentity(pid, createdAtOf.get(pid)) !== "gone";
+}
+
+async function aliveOf(pids) {
+  const alive = [];
+  for (const pid of pids) if (await pidAlive(pid)) alive.push(pid);
+  return alive;
 }
 
 /** 这个测试文件自己起过的实例 pid（收尾兜底用）。 */
@@ -109,10 +122,10 @@ const SELF_EXIT_GRACE_MS = DASHBOARD_LAUNCH_DEADLINE_MS + DASHBOARD_STOP_BUDGET_
 /** 在有界时间内等这些 pid 自己退出；返回到时仍活着的。 */
 async function stillAliveAfterGrace(pids) {
   const deadline = Date.now() + SELF_EXIT_GRACE_MS;
-  let alive = pids.filter((pid) => pidAlive(pid));
+  let alive = await aliveOf(pids);
   while (alive.length > 0 && Date.now() < deadline) {
     await new Promise((r) => setTimeout(r, 250));
-    alive = alive.filter((pid) => pidAlive(pid));
+    alive = await aliveOf(alive);
   }
   return alive;
 }
@@ -164,7 +177,7 @@ test("E2E-1 WMI 拉起 + 命令进程退出后仍在服务；E2E-2 复用同一�
   assert.notEqual(record, null, "instance.json published");
   assert.equal(record.protocol, 3);
   startedPids.add(record.pid);
-  assert.ok(pidAlive(record.pid), "the serve process is alive after the launcher exited");
+  assert.ok(await pidAlive(record.pid), "the serve process is alive after the launcher exited");
   // 修正二 #3/#8：启动器用完就删自己的锁、发布后删掉消费过的候选——运行中的状态目录里只有
   // 实例记录、实例日志与上次端口。
   assert.deepEqual(
@@ -209,14 +222,9 @@ test("E2E-3 (145b-fix) 冷启动争锁：空状态目录并行两个 wao dashboa
   assert.deepEqual([...new Set(urls)], [record.port], "both URLs point at the ONE instance port");
   const candidatePids = collectCandidatePids(stateDir2);
   for (const pid of candidatePids) startedPids.add(pid);
-  if (candidatePids.filter((x) => x !== record.pid).length > 0) {
-    const deadline = Date.now() + 40_000;
-    while (Date.now() < deadline) {
-      if (candidatePids.filter((x) => x !== record.pid && pidAlive(x)).length === 0) break;
-      await sleep(1000);
-    }
-    const leftover = candidatePids.filter((x) => x !== record.pid && pidAlive(x));
-    assert.deepEqual(leftover, [], "the unpublished candidate exited by itself after its deadline");
+  const losers = candidatePids.filter((x) => x !== record.pid);
+  if (losers.length > 0) {
+    assert.deepEqual(await stillAliveAfterGrace(losers), [], "the unpublished candidate exited by itself after its deadline");
   }
   const stop = await runDashboard(["stop", ...dash2]);
   assert.equal(stop.code, 0, `stop after the cold race (stdout: ${stop.stdout})`);
@@ -235,7 +243,7 @@ test("E2E-5 status 如实；stop 优雅退出且 instance.json 被删，上次�
   const stop = await runDashboard(["stop", ...DASH]);
   assert.equal(stop.code, 0, `stop exits 0 (stdout: ${stop.stdout}\nstderr: ${stop.stderr})`);
   assert.ok(!existsSync(join(STATE_DIR, "instance.json")), "instance.json removed by the instance itself");
-  assert.equal(pidAlive(record.pid), false, "the serve process exited gracefully");
+  assert.equal(await pidAlive(record.pid), false, "the serve process exited gracefully");
   // 一次拉起加 stop 之后，状态目录只剩实例日志与上次端口（锁不再常驻）。
   assert.deepEqual(readdirSync(STATE_DIR).sort(), ["instance.log", "last-port.json"], "no lock/candidate/result/stop/stale residue");
 });
@@ -264,7 +272,7 @@ test("E2E-6 restart 换新的 pid 与 nonce", async (t) => {
   startedPids.add(fresh.pid);
   assert.notEqual(fresh.pid, old.pid, "a new process");
   assert.notEqual(fresh.nonce, old.nonce, "a fresh nonce");
-  assert.equal(pidAlive(old.pid), false, "the old generation exited before the new one started");
+  assert.equal(await pidAlive(old.pid), false, "the old generation exited before the new one started");
 
   // 重启之后，本机浏览器照常直接读。
   const overview = await fetchJson(`http://127.0.0.1:${fresh.port}/api/overview`);
@@ -299,7 +307,7 @@ test("E2E-7 (145b-fix + sol 可选 3) 旧协议实例：拒绝启动；status �
   startedPids.add(fresh.pid);
   assert.equal(fresh.protocol, 3, "the new generation speaks the current protocol");
   assert.notEqual(fresh.pid, live.pid, "a new process");
-  assert.equal(pidAlive(live.pid), false, "the old protocol's process is gone");
+  assert.equal(await pidAlive(live.pid), false, "the old protocol's process is gone");
   const restartedUrl = urlOf(restarted);
   assert.notEqual(restartedUrl, null, "the dashboard URL is printed after the restart");
   assert.equal((await fetchJson(`http://127.0.0.1:${fresh.port}/api/overview`)).status, 200, "the new dashboard reads");
@@ -354,7 +362,7 @@ test("E2E-4 固定端口被占：立即报 port_in_use，不动占用者", async
   assert.notEqual(refused.code, 0, "non-zero exit");
   assert.ok(refused.stdout.includes("端口已被占用") || refused.stderr.includes("端口已被占用"),
     `the fixed port_in_use text is printed (stdout: ${refused.stdout}\nstderr: ${refused.stderr})`);
-  assert.ok(pidAlive(squatterPid), "the port squatter was neither killed nor adopted");
+  assert.ok(await pidAlive(squatterPid), "the port squatter was neither killed nor adopted");
   assert.equal(readInstance(STATE_DIR), null, "no instance.json was published");
   // 修正一 #5：启动器读到 result-<g>.json 后即删（读后即清），这里不再断言它残留；
   // 语义由 dashboardControl 单测钉住（removeResult 被调用）。
@@ -365,7 +373,7 @@ test("E2E 收尾：没有实例残留（含候选进程；强杀兜底即失败�
   const stopped = await stopEverything(STATE_DIR, STATE_ROOT);
   assert.equal(readInstance(STATE_DIR), null, "no instance record left behind");
   for (const pid of startedPids) {
-    assert.equal(pidAlive(pid), false, `pid ${pid} (started by this test) is gone`);
+    assert.equal(await pidAlive(pid), false, `pid ${pid} (started by this test) is gone`);
   }
   rmSync(RUN_DIR, { recursive: true, force: true });
   rmSync(STATE_BASE, { recursive: true, force: true });
