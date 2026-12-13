@@ -1533,8 +1533,8 @@ button.seat:hover { background: var(--accent-soft); }
   white-space: nowrap;
   cursor: pointer;
 }
-.wk-ddt .chev { width: 5px; height: 5px; margin-bottom: 3px; border-width: 0 1.5px 1.5px 0; border-color: currentColor; transform: rotate(45deg); }
-.wk-ddt[aria-expanded="true"] .chev { margin-bottom: -2px; transform: rotate(225deg); }
+:is(.wk-ddt, .pd-t) .chev { flex: none; width: 5px; height: 5px; margin-bottom: 3px; border-width: 0 1.5px 1.5px 0; border-color: currentColor; transform: rotate(45deg); }
+:is(.wk-ddt, .pd-t)[aria-expanded="true"] .chev { margin-bottom: -2px; transform: rotate(225deg); }
 .wk-dd[data-set="true"] .wk-ddt { border-color: var(--accent-line); color: var(--accent); }
 .wk-ddm {
   position: absolute;
@@ -1610,10 +1610,8 @@ button.seat:hover { background: var(--accent-soft); }
 
 /* The window dropdown that opens where the title's text used to sit (the filter triggers' own menu
    classes do the floating; the trigger only dresses like the title it replaces). */
-.day-chips .pd-t { display: inline-flex; align-items: baseline; gap: 6px; }
+.day-chips .pd-t { display: inline-flex; align-items: center; gap: 8px; }
 .day-chips .pd-t span { font: inherit; color: inherit; }
-.day-chips .pd-t .chev { flex: none; width: 5px; height: 5px; margin-bottom: 3px; border-width: 0 1.5px 1.5px 0; border-color: currentColor; transform: rotate(45deg); }
-.day-chips .pd-t[aria-expanded="true"] .chev { margin-bottom: -2px; transform: rotate(225deg); }
 
 /* ===== the usage card: the window's tokens, under the counts ===== */
 /* The Owner's prototype: the folded line is one full-width button that reads as the counts' continuation

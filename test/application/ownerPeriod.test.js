@@ -244,7 +244,8 @@ test("USAGE: fresh/cached 单边为 null 的行加总按 0 进另一边，两全
 // subscriptions：一一对应、同序；每周窗口与 7 天用量
 // =====================================================================
 
-const weeklyWindow = (resetsAt) => ({ windowMins: 10080, leftPercent: 42, resetsAt: iso(resetsAt), regen: false });
+// The quota board gives one decimal; the period answer is a whole percent.
+const weeklyWindow = (resetsAt) => ({ windowMins: 10080, leftPercent: 42.3, resetsAt: iso(resetsAt), regen: false });
 const shortWindow = (resetsAt) => ({ windowMins: 300, leftPercent: 10, resetsAt: iso(resetsAt), regen: false });
 const regenWindow = (resetsAt) => ({ windowMins: 10080, leftPercent: 1, resetsAt: iso(resetsAt), regen: true });
 

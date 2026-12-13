@@ -258,10 +258,11 @@ function usageBody(tk, usage, lang, actions, brands) {
         : h("b", { text: t(lang, "tk.none") });
       rows.push(h("div", { class: "tk-r" }, h("span", { class: "n" }, name), h("strong", {}, total, subDetail(row, lang)), max > 0 && row.total > 0 ? usageBar(row, max) : null));
     }
-    note = t(lang, "tk.note.sub");
+    note = t(lang, rows.length === 0 ? "q.read.never" : "tk.note.sub");
   } else {
     const view = tk.by === "proj" ? usage.projects : usage.lanes;
-    const max = view.rows.reduce((big, row) => Math.max(big, row.total), 0);
+    // The rest together can be more than the biggest single row.
+    const max = Math.max(view.rows[0]?.total ?? 0, view.rest === null ? 0 : view.rest.fresh + view.rest.cached);
     for (const row of view.rows) {
       const name = tk.by === "proj" ? row.name ?? row.slug ?? t(lang, "tk.unassigned") : laneNameNode(row.lane, brands);
       rows.push(usageRowNode(name, row, max, lang, tk.by === "proj" ? "n pj" : "n"));

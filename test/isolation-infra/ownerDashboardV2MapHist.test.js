@@ -1355,7 +1355,7 @@ test("P12 the token line, folded by default: the word, the window's total with i
   assert.equal(head.getAttribute("data-fk"), "tk:head");
   assert.equal(byClass(head, "k")[0].textContent, "token usage");
   assert.deepEqual([byTag(head, "b")[0].textContent, byTag(head, "b")[0].getAttribute("aria-label")], ["2.4B", "2.4 billion"], "the compact figure on screen, the complete word for the reader");
-  assert.equal(byTag(head, "small")[0].textContent, "whereof cached 95%");
+  assert.equal(byTag(head, "small")[0].textContent, "95% cached");
   assert.equal(byClass(usageOf(root), "tk-body").length, 0, "folded: no body");
   head.click();
   assert.deepEqual(actions.calls.filter(([name]) => name === "toggleCardFold"), [["toggleCardFold", "tk"]], "the page's own fold mechanism");
@@ -1427,7 +1427,7 @@ test("P14 more than eight rows: the first seven stand, then one row carries the 
   assert.equal(rows.length, 8, "seven rows + the rest");
   assert.deepEqual(rows.slice(0, 7).map((row) => byClass(row, "lane-name")[0].textContent), ["lane1", "lane2", "lane3", "lane4", "lane5", "lane6", "lane7"]);
   const rest = rows.at(-1);
-  assert.equal(rest.textContent.includes("Other 2"), true, "the rest's own count");
+  assert.equal(rest.textContent.includes("2 others"), true, "the rest's own count");
   assert.equal(byTag(rest, "b")[0].textContent, "40", "the rest's sum (30 fresh + 10 cached)");
   assert.ok(Math.abs(parseFloat(byClass(rest, "tk-bar")[0].children[0].style.width) - (30 / 95) * 100) < 0.01, "the rest's bar measured against the same biggest");
   // The lane view's note: how many runs were left out, and only when some were.
@@ -1438,7 +1438,14 @@ test("P14 more than eight rows: the first seven stand, then one row carries the 
   // The projects' rest row has its own counter word.
   const proj = await histDayOf("en", null, periodBody({ usage: { ...periodBody().usage, projects: laneUsage(9).map((row, i) => ({ slug: `p${i + 1}`, name: null, fresh: row.fresh, cached: row.cached })) } }), TK({ open: true, by: "proj" }));
   assert.equal(byClass(proj.root, "tk-r").length, 8);
-  assert.equal(byClass(proj.root, "tk-r").at(-1).textContent.includes("Other 2"), true);
+  assert.equal(byClass(proj.root, "tk-r").at(-1).textContent.includes("2 others"), true);
+  // Many small lanes can outweigh the biggest one together: the bars are measured against the rest, none runs out of its track.
+  const flat = Array.from({ length: 20 }, (_, i) => ({ lane: `l${i}`, fresh: 1, cached: 9 }));
+  const even = await histDayOf("en", null, periodBody({ usage: { ...periodBody().usage, lanes: flat } }), TK({ open: true }));
+  assert.deepEqual(byClass(even.root, "tk-bar").map((bar) => parseFloat(bar.children[1].style.width)).filter((w) => w > 90), []);
+  // No quota read yet: say so, not a note about numbers that are not there.
+  const unread = await histDayOf("en", null, periodBody({ subscriptions: [] }), TK({ open: true, by: "sub" }));
+  assert.equal(note(unread.root).textContent, "Not read yet");
   // The subscriptions' note always speaks (it says what the numbers do not count).
   const sub = await histDayOf("en", null, periodBody({ subscriptions: subUsage }), TK({ open: true, by: "sub" }));
   assert.match(note(sub.root).textContent, /^Counted from each subscription's last weekly reset/);
@@ -1446,7 +1453,7 @@ test("P14 more than eight rows: the first seven stand, then one row carries the 
   assert.match(note(zhSub.root).textContent, /^从各自上次每周重置算起/);
   // The legend, every view: the fresh share in the accent, the cached grey beside it.
   const legend = (root) => byClass(root, "tk-foot")[0].children.filter((child) => child.tag === "span").map((span) => [span.className, span.textContent]);
-  assert.deepEqual(legend(lane.root), [["a", "Fresh read + write"], ["b", "Cached"]]);
+  assert.deepEqual(legend(lane.root), [["a", "New"], ["b", "Cached"]]);
   assert.deepEqual(legend(zhSub.root), [["a", "新读写"], ["b", "缓存"]]);
 });
 

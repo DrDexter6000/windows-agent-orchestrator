@@ -147,7 +147,7 @@ function periodSubscriptions(rows, subscriptions, now) {
     return {
       brand, lanes,
       since: since === null ? null : new Date(since).toJSON(),
-      usedPercent: weekly === undefined ? null : Math.round((100 - weekly.leftPercent) * 10) / 10,
+      usedPercent: weekly === undefined ? null : Math.round(100 - weekly.leftPercent),
       fresh, cached, unrecorded,
     };
   });
