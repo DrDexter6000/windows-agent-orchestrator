@@ -724,7 +724,7 @@ test("b194: 被扣住的每个 result 的 metrics 都照发，done 只出现在�
     + '"usage":{"input_tokens":30,"output_tokens":3}}\n',
   );
   const metrics = events.filter((e) => e.kind === "metrics");
-  assert.deepEqual(metrics.map((m) => m.tokens.input), [10, 20, 30]);
+  assert.deepEqual(metrics.map((m) => m.tokens.input), [10, 30, 60], "每条是截至该帧的本运行合计");
   assert.equal(metrics[0].costUsd, 0.01);
   assert.deepEqual(events.filter((e) => e.kind === "done").map((e) => e.reason), ["completed"]);
   assert.equal(events.at(-1).kind, "done");
