@@ -218,7 +218,12 @@ test("M12-14: env 变更不进 argv —— native 路径 argv 逐字节符合既
   const { spawnFn, captures } = makeCapturingSpawn();
   const backend = makeClaudeBackend({ spawnFn });
   await spawnAndCapture(backend, nativeAgent(), { prompt: "do" });
-  assert.deepEqual(captures[0].args, [
+  const { args } = captures[0];
+  const { investigator, ...others } = JSON.parse(args.at(-1));
+  assert.deepEqual(others, {}, "只给一种子代理");
+  assert.deepEqual(investigator.tools, ["Read", "Grep", "Glob"], "只读由工具清单保证");
+  assert.equal(captures[0].opts.env.CLAUDE_CODE_FORK_SUBAGENT, "0", "fork 关闭");
+  assert.deepEqual(args.slice(0, -1), [
     "-p",
     "--output-format", "stream-json",
     "--verbose",
@@ -226,6 +231,7 @@ test("M12-14: env 变更不进 argv —— native 路径 argv 逐字节符合既
     "--exclude-dynamic-system-prompt-sections",
     "--no-session-persistence",
     "--strict-mcp-config",
+    "--agents",
   ], "native 路径 argv（2026-10-05 修订）：bare 与 OAuth 互斥（CLI 官方语义〔OAuth and keychain are never read〕），纯净改由 CLAUDE_CONFIG_DIR 隔离目录承载（env 钉见下），strict-mcp 保留");
 });
 

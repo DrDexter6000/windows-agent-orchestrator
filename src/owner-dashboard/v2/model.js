@@ -33,8 +33,9 @@ export const LEGACY_AFTER_MS = 7 * DAY_MS;
 export const VISIT_WINDOW_MS = DAY_MS;
 /** An item row lists at most this many workers; the rest is a "+N more" count. */
 export const WORKER_LIST_MAX = 5;
-/** A publication older than this (by its own generatedAt) reads as stale, even while the server keeps answering. */
-export const STALE_AFTER_MS = 30_000;
+/** A publication older than this (by its own generatedAt) reads as stale, even while the server keeps answering.
+ * Long, because one round on a busy or just-started machine can take over a minute; failures are reported separately. */
+export const STALE_AFTER_MS = 3 * 60_000;
 /** A commit is shown as its first this-many hex digits. */
 export const COMMIT_SHORT_LENGTH = 8;
 

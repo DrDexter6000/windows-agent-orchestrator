@@ -21,6 +21,19 @@ import { inheritedEnvNames, CLAUDE_OAUTH_TOKEN_ENV } from "../envPolicy.js";
 // 或 runtime-name 分支；buildChildEnv 合并序保证它压过同名 agent.env。
 const DISABLE_AUTO_MEMORY_ENV = "CLAUDE_CODE_DISABLE_AUTO_MEMORY";
 
+// worker 唯一可用的子代理：工具只给读和搜，由 CLI 强制（实测 2.1.337 写文件、再派一层都做不到）。
+// 内置类型（含带命令行的 Explore）与 fork 由 runtimeEnv 关掉。何时用写在 description，角色合同不提。
+const SUBAGENTS_JSON = JSON.stringify({
+  investigator: {
+    description: "Read-only code investigation in a fresh context: reads and searches files, cannot run commands or edit. "
+      + "Use it when answering one question means reading many files you will not need afterwards; read a few known files yourself. "
+      + "State the question and where to look, ask for file:line evidence, and check what it reports before relying on it.",
+    prompt: "Answer the question you are given by reading and searching the code. "
+      + "Report conclusions with file:line evidence, say what you could not determine, and keep it short.",
+    tools: ["Read", "Grep", "Glob"],
+  },
+});
+
 // 2026-10-05（auditor_claude 席位设立批）：native OAuth 通道的纯净模式实现切换。
 // CLI 官方语义（2.1.289 --help）：--bare 下 "OAuth and keychain are never read"
 // ——OAuth 订阅凭据与 bare 纯净在架构上互斥（三连差分实测：bare+凭据文件在场仍
@@ -329,6 +342,7 @@ export class ClaudeCodeBackend extends ProcessBackend {
         // --strict-mcp-config 跳过一切配置来源的 MCP（MCP 面与配置目录正交，
         // 双保险）。角色合同经上方显式注入不受影响。
         args.push("--strict-mcp-config");
+        args.push("--agents", SUBAGENTS_JSON);
         // model/reasoning 直接翻译成 CLI flags。
         if (agent.model?.id) args.push("--model", agent.model.id);
         if (agent.reasoning?.effort) args.push("--effort", agent.reasoning.effort);
@@ -342,6 +356,7 @@ export class ClaudeCodeBackend extends ProcessBackend {
       credentialEnvNames: (agent) => inheritedEnvNames(agent),
       runtimeEnv: (_agent, task) => ({
         CLAUDE_AGENT_SDK_DISABLE_BUILTIN_AGENTS: "1",
+        CLAUDE_CODE_FORK_SUBAGENT: "0",
         // M12-14: auto-memory 必须对每个 supervised claude 子进程关闭（见顶部常量注释）。
         [DISABLE_AUTO_MEMORY_ENV]: "1",
         ...(task.deliveryMode ? { CLAUDE_CODE_DISABLE_GIT_INSTRUCTIONS: "1" } : {}),
