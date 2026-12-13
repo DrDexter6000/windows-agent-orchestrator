@@ -193,6 +193,9 @@ test("W1 错误：unknown_lane/unknown_role/unknown_agent——码+received 回�
   assert.equal(lane.code, "unknown_lane");
   assert.equal(lane.received.lane, "glm-flsh");
   assert.deepEqual(lane.choices.lanes, LIVE.lanes.map((l) => l.id).sort(), "合法 lane 全集（不截断冒充全集）");
+  const own = R({ lane: "my-lane", role: "researcher", registryAgents: { ...REG, "my-lane": { backend: "codex" } } });
+  assert.equal(own.code, "unknown_lane");
+  assert.match(own.message, /只按 agentId 派/, "私有注册表的车道给出正确派法");
   const role = R({ lane: "glm-flash", role: "reviewer" });
   assert.equal(role.code, "unknown_role");
   assert.deepEqual(role.choices.roles, ["auditor", "coder", "researcher", "tester"], "0046 步⑤：合并后角色库");
