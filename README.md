@@ -28,10 +28,10 @@ SaaS is built for people. WAO is built for your Lead agent, so I made an agent i
 Experience Officer. It uses WAO to build WAO: when something gets in its way, it files a
 complaint, dispatches workers to fix it, and goes back to work with a better tool.
 
-Six months of using it and improving it along the way have cut the toolset from 23 to 17. The
-rules the agent once had to memorize are now defaults, or error messages that say what to do
-next. Your agent starts where mine left off. A human still sets the direction and decides what
-ships.
+WAO has been improving through daily use since June 2026. The toolset has shrunk from 23 to 17,
+and the rules the agent once had to memorize are now defaults, or error messages that say what
+to do next. Your agent starts where mine left off. A human still sets the direction and decides
+what ships.
 
 ### Every model in its own harness
 
