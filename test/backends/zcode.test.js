@@ -1589,7 +1589,7 @@ test("zcode ⑥h: 没有流分片、子进程也不动 → 观察窗满即判停
   child.kill();
 });
 
-test("zcode ⑥h: 快照命令瞬时失败不收口——下一拍重取；连续三次失败才按取不到收口", async () => {
+test("zcode ⑥h: 快照命令瞬时失败不收口——下一拍重取；一直读不出，静默满 600 秒才收口", async () => {
   // 前两次取样抛错（n=13、n=14），第三次起正常：n=15 取到基线、n=16 比对续命。
   let fakeNow = 0;
   let probes = 0;
@@ -1628,8 +1628,7 @@ test("zcode ⑥h: 快照命令瞬时失败不收口——下一拍重取；连�
     stallClock: () => fakeNow,
     onPollTick: () => { fakeNow += 30_000; },
   });
-  assert.match(closed.at(-1).error, /process activity unavailable \(3 consecutive snapshot failures\); silent stretch 390000ms/);
-  assert.equal(broken.peer.polls(), 16, "n=13、14、15 三次失败，n=16 再看一拍后收口");
+  assert.match(closed.at(-1).error, /process activity unavailable \(11 consecutive snapshot failures\); silent stretch 630000ms/);
   broken.child.kill();
 });
 
@@ -2158,11 +2157,12 @@ test("zcode ⑥k: attach 失败/超时不挡派发，落带失败码与 Win32 �
 // 已挂作业时，作业读数一时不可用与整次快照抛错**共用同一个连续失败计数**
 // （上限 3）：先 pending 重读，连续达到上限才降级（快照抛错 → 走树+工作树+作业全
 // 不可用；仅作业读数不可用 → 只降级作业证词，走树照常），读到有效读数清零。
+// 停滞门遇到整次快照抛错不看这个上限：一直重取到静默满 600 秒。
 
-test("zcode ⑥k: 合并快照连续抛错 → pending 两拍、第 3 次降级收口，文案两类读数都在", async () => {
+test("zcode ⑥k: 合并快照一直抛错 → 静默满 600 秒才收口，文案写明两类读数都读不出", async () => {
   let fakeNow = 0;
   let probes = 0;
-  const { handle, child, peer } = await runScenario({
+  const { handle, child } = await runScenario({
     backendOptions: {
       processJobAttach: attachOk,
       deliverableProbe: async () => "fp-constant",
@@ -2181,12 +2181,72 @@ test("zcode ⑥k: 合并快照连续抛错 → pending 两拍、第 3 次降级�
   const done = events.at(-1);
   assert.equal(done.reason, "failed");
   assert.equal(events.filter((e) => e.kind === "runtime_activity").length, 0);
-  // n=13、14 两次抛错 pending；n=15 第三次（3）降级取基线；n=16 窗满再抛（4）降级
-  // 比对落 closeEvidence；n=17 再看一拍后收口——文案如实写第 4 次。
-  assert.match(done.error, /process activity unavailable \(4 consecutive snapshot failures\)/);
-  assert.match(done.error, /process job unavailable \(4 consecutive snapshot failures\)/);
-  assert.equal(peer.polls(), 17);
-  assert.equal(probes, 4);
+  // 静默 600 秒那拍放弃重取、取工作树基线，下一窗比对，再看一拍后收口。
+  assert.match(done.error, /process activity unavailable \(12 consecutive snapshot failures\)/);
+  assert.match(done.error, /process job unavailable \(12 consecutive snapshot failures\)/);
+  assert.match(done.error, /silent stretch 660000ms/);
+  assert.equal(probes, 12);
+  child.kill();
+});
+
+test("zcode ⑥k: 超过三次抛错后快照读出来了 → 回到正常判断，凭作业活动续命到完成", async () => {
+  let fakeNow = 0;
+  let probes = 0;
+  const { handle, child } = await runScenario({
+    backendOptions: {
+      processJobAttach: attachOk,
+      // 前四次抛错；之后读得出，作业 CPU 每窗 +5000ms。
+      runProcessProbe: async () => {
+        probes += 1;
+        if (probes <= 4) throw new Error("snapshot timed out");
+        return jobSnap(treeSnapshot(1200), hostSnap(800, 50_000), jobWindowRow(800 + probes * 5000, 50_000, 5, 5));
+      },
+    },
+    peerOptions: {
+      messages: (n) => {
+        if (n <= 2) return [];
+        if (n < 25) return [userMsg("do the task"), stepStartMsg()];
+        return [userMsg("do the task"), stepStartMsg(), assistantMsg("done text", "stop")];
+      },
+    },
+  });
+  const events = await collect(handle, {
+    pollInterval: 2,
+    stallClock: () => fakeNow,
+    onPollTick: () => { fakeNow += 30_000; },
+  });
+  assert.equal(events.at(-1).reason, "completed");
+  assert.ok(!JSON.stringify(events).includes("turn stalled"));
+  assert.deepEqual(
+    events.filter((e) => e.kind === "runtime_activity").map((e) => e.status),
+    ["process_active"],
+  );
+  child.kill();
+});
+
+test("zcode ⑥k: 零 part 门照旧——快照连续三次抛错就收口", async () => {
+  let fakeNow = 0;
+  let probes = 0;
+  const { handle, child } = await runScenario({
+    backendOptions: {
+      processJobAttach: attachOk,
+      runProcessProbe: async () => {
+        probes += 1;
+        throw new Error("snapshot timed out");
+      },
+    },
+    peerOptions: { messages: (n) => (n <= 1 ? [] : null) },
+  });
+  const events = await collect(handle, {
+    pollInterval: 2,
+    stallClock: () => fakeNow,
+    onPollTick: () => { fakeNow += 30_000; },
+  });
+  const done = events.at(-1);
+  assert.equal(done.reason, "failed");
+  assert.ok(done.error.startsWith("zcode thinking budget exceeded ("));
+  assert.match(done.error, /process activity unavailable \(3 consecutive snapshot failures\)/);
+  assert.equal(probes, 3);
   child.kill();
 });
 

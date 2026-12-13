@@ -47,6 +47,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { join, resolve } from "node:path";
 import { mkdir, readFile, readdir, rename, rm, writeFile } from "node:fs/promises";
 
+import { withTransientRetryAsync } from "../atomicWriteSync.js";
 import { readTranscript, findState, TERMINAL_STATES, extractCanonicalAgentId, transcriptPathFor } from "../transcript.js";
 import { resolveTranscriptPath } from "../projectBuckets.js";
 // 第 163 批（TD-371）：会审席默认续接自己上一轮的 provider 会话。路由/认领/克隆
@@ -746,7 +747,7 @@ export async function runConsult({
   readFileFn = readFile,
   readdirFn = readdir,
   writeFileFn = writeFile,
-  renameFn = rename,
+  renameFn = (from, to) => withTransientRetryAsync(() => rename(from, to)),
   rmFn = rm,
   mkdirFn = mkdir,
   nowFn = Date.now,
@@ -1382,8 +1383,8 @@ export async function runConsult({
 
   // 持久写组记录（替换扇出时落的那一份；绝不写 runs/、不写认证台账、零 delivery 事件）。
   // 扇出之后这份文件随时可能被 show / wait / MCP 读取模式读到，所以不就地覆盖（就地
-  // 写会先把文件截空）：写到同目录的临时文件再改名换上去。改名被读者占住时退回就地
-  // 覆盖——读的一侧对半截内容有重试。
+  // 写会先把文件截空）：写到同目录的临时文件再改名换上去。改名限时重试仍失败
+  // 才退回就地覆盖——读的一侧对半截内容有重试。
   const finalJson = JSON.stringify(record, null, 2);
   const tempPath = `${recordPath}.${randomUUID()}.tmp`;
   await writeFileFn(tempPath, finalJson, "utf8");

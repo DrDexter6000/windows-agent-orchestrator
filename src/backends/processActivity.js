@@ -41,7 +41,8 @@ import { createHash } from "node:crypto";
 import { stat } from "node:fs/promises";
 import { join } from "node:path";
 
-const SNAPSHOT_TIMEOUT_MS = 10_000;
+// 降频满载的机器上 PowerShell 起进程本身可超 10s。
+const SNAPSHOT_TIMEOUT_MS = 30_000;
 
 // 每行：pid,ppid,CPU 时间(100ns),I/O 字节(读+写+其他)
 const SNAPSHOT_COMMAND = "Get-CimInstance Win32_Process -Property ProcessId,ParentProcessId,KernelModeTime,UserModeTime,ReadTransferCount,WriteTransferCount,OtherTransferCount | "

@@ -279,7 +279,8 @@ const NO_PROGRESS_CEILING_MS = 600_000;
 // "没有活动"后**不当拍收口**，先记下事实，下一拍照常轮询一遍（看快照、看流
 // 计数），仍无进展才执行。两项证词都不适用（非 Windows 且非 git 目录）时没有
 // 取样发生，立即收口，与此前一致；进程快照瞬时失败则下一拍重取，连续
-// PROCESS_PROBE_MAX_FAILURES 次才按取不到处理。
+// PROCESS_PROBE_MAX_FAILURES 次才按取不到处理；停滞门还要等静默满 NO_PROGRESS_CEILING_MS
+// （读不出不等于没有活动，慢机器上快照会连续超时）。
 //
 // 只放宽、永不收紧：证词只在"原本要杀"的那一刻参与；上游改名/改形状/不再推送
 // ⇒ 识别不到分片 ⇒ 行为退回只看进度与本机读数。流分片是上游内部遥测通道，形状
@@ -1996,8 +1997,9 @@ export class ZcodeBackend {
     // 上限才降级——快照抛错降级走树+工作树+作业全不可用；仅作业读数不可用只
     // 降级作业证词（走树与工作树照常），收口文案照旧带
     // `process job unavailable (<原因>)`，绝不当"无活动"。读到有效作业读数时
-    // 计数清零；无界重试不存在（每拍至多一次取样）。
-    const observeWindow = async () => {
+    // 计数清零；无界重试不存在（每拍至多一次取样）。waitForReadable：快照
+    // 抛错时不按上限降级，一直重取。
+    const observeWindow = async (waitForReadable) => {
       if (windowBaseline !== null && stallNow() - windowBaseline.at < PROCESS_ACTIVITY_WINDOW_MS) return "pending";
       let tree = null;
       let hostRow = null;
@@ -2031,7 +2033,7 @@ export class ZcodeBackend {
       }
       if (snapshotThrew || jobUnreadable) {
         probeFailures = failuresAtRead + 1;
-        if (probeFailures < PROCESS_PROBE_MAX_FAILURES) return "pending";
+        if (probeFailures < PROCESS_PROBE_MAX_FAILURES || (snapshotThrew && waitForReadable)) return "pending";
         if (snapshotThrew) {
           tree = null;
           hostRow = null;
@@ -2387,7 +2389,9 @@ export class ZcodeBackend {
           // 流也没来——执行收口。
           outcome = closeEvidence;
         } else {
-          const observed = await observeWindow();
+          const observed = await observeWindow(
+            closeGate === "stalled" && stallTracker.stallMs() < NO_PROGRESS_CEILING_MS,
+          );
           if (observed === null) {
             outcome = "process activity unavailable";
           } else if (observed === "alive" || observed === "pending") {

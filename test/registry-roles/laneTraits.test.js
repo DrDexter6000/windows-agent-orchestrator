@@ -149,6 +149,14 @@ test("0087 ①：lane-traits 结构——schemaVersion 2、键⊆车道键、七
   }
 });
 
+// readLaneTraits 把写得不合格式的车道整条剔除、只记 issue，别处不会变红。
+test("283 守卫：在役 config/lane-traits.json 经 readLaneTraits 读取 state ok、invalidIds 与 issues 为空", () => {
+  const traits = readLaneTraits();
+  assert.equal(traits.state, "ok", `读取状态是 ${traits.state}，issues: ${JSON.stringify(traits.issues)}`);
+  assert.deepEqual(traits.invalidIds, [], `被静默剔除的车道 ${JSON.stringify(traits.invalidIds)}，issues: ${JSON.stringify(traits.issues)}`);
+  assert.deepEqual(traits.issues, [], `形状校验 issues: ${JSON.stringify(traits.issues)}`);
+});
+
 // ── 0087：隔离守卫（纯函数化——walk 逻辑可被夹具反例复用）──────────────────────
 
 /** 收集 (repo 相对 posix 路径, 文件内容) 清单：真实 src/ 或合成夹具树。 */
@@ -349,7 +357,7 @@ test("0087 隔离钉反例（夹具合成清单——不触 src/）：白名单�
 
 // ── 第 275 批：个人设定住私有注册表（ownerRules / lanePolicy） ─────────────────
 
-import { registryFromDoc, validateRegistryBlocks, validOwnerRules } from "../../src/registry.js";
+import { registryFromDoc, validateRegistryBlocks, validOwnerRules, readLaneTraits } from "../../src/registry.js";
 import { lanesDocFromRaw } from "../../src/dispatchResolution.js";
 import { buildLaneRules, RULES_EMPTY_HINT, RULES_UNAVAILABLE_REASON } from "../../src/application/laneRules.js";
 

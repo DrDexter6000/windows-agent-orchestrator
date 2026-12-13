@@ -27,7 +27,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { mkdtempSync, rmSync, writeFileSync, readFileSync, mkdirSync, readdirSync } from "node:fs";
-import { readFile, rename } from "node:fs/promises";
+import { readFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, basename, resolve } from "node:path";
 import { registryFromDoc, makeLaneFactsHandle, readRegistryAttempt } from "../../src/registry.js";
@@ -48,7 +48,6 @@ import {
 } from "../../src/application/consultService.js";
 // 决定 0096：CLI consult 的 nextStep 模板（480 上限与超长回退在这里钉住）。
 import { buildNextStep } from "../../src/application/runNextStep.js";
-import { withTransientRetryAsync } from "../../src/atomicWriteSync.js";
 // 208 批：规则行只剩一行指针（条数 + 全文去向）——夹具与断言共用同一固定句。
 import { RULES_HINT } from "../../src/application/laneRules.js";
 
@@ -542,7 +541,6 @@ test("FLOW-3: 组记录落 consultsDir 单 JSON（席位-runId 映射 + fieldDif
       idFn: () => fixedId,
       writeFileFn: async (p, data) => { writePaths.push(p); mkdirSync(consultsDir, { recursive: true }); writeFileSync(p, data, "utf8"); },
       mkdirFn: async () => {},
-      renameFn: (from, to) => withTransientRetryAsync(() => rename(from, to)), // %TEMP% 的改名偶尔被杀毒软件占住；这里测的不是就地覆盖的兜底
     }));
     // 组记录写两次、同一个文件：扇出后先落席位-runId 映射，收集结束再覆盖成完整观察。
     assert.equal(writePaths.length, 2);
