@@ -2877,6 +2877,27 @@ test("kimi-web 0071①: 命令在输入就绪时落、结果在条目 ended 时�
   assert.equal(events.find((e) => e.kind === "file_written").toolCallId, "tc_w", "TD-361：在途见过意图的写入，确认带同一个 item_id");
 });
 
+test("kimi-web：发言说完一段就落一条，先于它后面的工具；末尾还在写的一段等说完，收口不重复；失败的轮留下已说完的", async () => {
+  const bashReady = toolCallItem({ item_id: "tc_b", status: "running", input: { command: "npm test" }, outcome: undefined, output: undefined });
+  const bashDone = { ...bashReady, status: "ended", outcome: "completed", output: "ok" };
+  const first = assistantItem("running the tests", 0);
+  const said = (events) => events.filter((e) => e.kind === "message" && e.role === "assistant").map((e) => e.parts[0].text);
+  const completed = await collect0071("session_speech_a", [
+    running0071([assistantItem("running", 0)]),
+    running0071([first, bashReady]),
+    running0071([first, bashDone, assistantItem("all", 0)]),
+    ended0071([first, bashDone, assistantItem("all done", 0)]),
+  ]);
+  assert.deepEqual(said(completed), ["running the tests", "all done"]);
+  assert.deepEqual(completed.map((e) => e.kind), ["message", "message", "command", "tool_result", "message", "metrics", "done"]);
+  const failed = await collect0071("session_speech_b", [
+    running0071([first, bashReady]),
+    ended0071([first, bashDone], { outcome: "failed", error: "upstream exploded" }),
+  ]);
+  assert.deepEqual(said(failed), ["running the tests"]);
+  assert.equal(failed.at(-1).reason, "failed");
+});
+
 test("kimi-web 0071②: 失败路径不补发——只留在途时已看到的命令；写文件证据仍只在带回答完成时落（N1 不变）", async () => {
   const bashReady = toolCallItem({ item_id: "tc_b", status: "running", input: { command: "npm test" }, outcome: undefined, output: undefined });
   const bashDone = { ...bashReady, status: "ended", outcome: "completed", output: "# fail 1" };

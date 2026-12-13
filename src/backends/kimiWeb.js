@@ -985,10 +985,9 @@ export class KimiWebBackend {
    *   - 收口：全部结算、最终轮 status "ended"、集合里没有 id 还在 active/queued ⇒
    *     outcome 为 completed 时先读会话详情：busy 就等后台活（同一最终轮最多
    *     LIVENESS_ATTESTED_SILENT_CAP_MS，到限照常收口；详情取不到不等），不忙了再多看
-   *     一拍。然后按 outcome：completed → 各归属轮的 assistant_message 按发言分段各发一个
-   *     assistant message 事件（最终轮全部为空 ⇒ failed，绝不伪造完成），先补齐全部归属轮的
-   *     工具证据，再发 user echo（第一个归属轮的开场 user_message）、各段发言（按发生
-   *     先后，最后一段即回答）、metrics（各归属轮 usage 之和）、done(completed)；
+   *     一拍。然后按 outcome：completed → 最终轮没有发言 ⇒ failed（绝不伪造完成）；
+   *     否则补齐全部归属轮的工具证据与还没发过的发言（发言在途说完一段发一段，第一段之前
+   *     发 user echo，最后一段即回答），再发 metrics（各归属轮 usage 之和）、done(completed)；
    *     interrupted ⇒ failed（end_reason）；failed ⇒ failed（error）。来自响应体的
    *     诊断文字一律过 redactToken。
    *   - 闭集外的 status / outcome ⇒ 一律非终态，最终轮连续 SHAPE_DRIFT_POLL_LIMIT 拍
@@ -1046,6 +1045,18 @@ export class KimiWebBackend {
     let backgroundWait = null;
     // 决定 0071：工具调用证据的台账（item_id → 已落的部分），跨最终轮切换保留。
     const toolLedger = new Map();
+    // 发言边说边落：说完一段发一条 assistant message（约定见 docs/02-architecture.md §2.2），
+    // 最后一条就是运行的回答。用户回显在第一段之前。
+    let spoken = 0;
+    const newMessages = (turns) => {
+      const segments = turns.flatMap(spokenSegments).slice(spoken);
+      const echo = spoken === 0 && segments.length > 0 ? openerText(turns[0]) : null;
+      spoken += segments.length;
+      return [
+        ...(echo === null ? [] : [messageEvent("user", [{ type: "text", text: echo }])]),
+        ...segments.map((text) => messageEvent("assistant", [{ type: "text", text }])),
+      ];
+    };
     while (!signal?.aborted) {
       if (typeof onPollTick === "function") {
         try { await onPollTick(); } catch { /* best-effort: never kill the event stream */ }
@@ -1172,6 +1183,7 @@ export class KimiWebBackend {
           && (busy ? observeNow() - backgroundWait.since < LIVENESS_ATTESTED_SILENT_CAP_MS : busy === false && backgroundWait.recheck)) {
           if (!busy) backgroundWait.recheck = false;
           stallTracker.resetSilent();
+          for (const ev of newMessages(attributed)) yield ev;
           for (const ev of projectKimiToolCalls(attributed, toolLedger)) yield ev;
           await sleep(interval);
           continue;
@@ -1190,18 +1202,13 @@ export class KimiWebBackend {
         for (const ev of projectKimiToolCalls(attributed, toolLedger, { final: true })) yield ev;
         // TD-361：收口快照里找不到的写意图在 done 之前收口。
         for (const ev of closeKimiOpenWriteIntents(toolLedger)) yield ev;
-        const echo = openerText(attributed[0]);
-        if (echo !== null) yield messageEvent("user", [{ type: "text", text: echo }]);
-        // 每段发言一个 assistant message 事件（约定见 docs/02-architecture.md §2.2），
-        // 按发生先后发——最后一条就是运行的回答。
-        for (const segment of attributed.flatMap(answerOfTurn)) {
-          yield messageEvent("assistant", [{ type: "text", text: segment }]);
-        }
+        for (const ev of newMessages(attributed)) yield ev;
         const metrics = metricsEventFromTurns(attributed);
         if (metrics !== null) yield metrics;
         yield doneEvent("completed");
         return;
       }
+      for (const ev of newMessages(attributed)) yield ev;
       // 决定 0071：在途的工具调用就绪即落证据（命令 / 工具调用在输入就绪时，结果在
       // 条目 ended 时）；写文件类只预告路径（决定 0072）。
       for (const ev of projectKimiToolCalls(attributed, toolLedger)) yield ev;
@@ -1531,17 +1538,20 @@ function openerText(turn) {
   return typeof opener?.text === "string" && opener.text.length > 0 ? opener.text : null;
 }
 
-// 发言分段：轮的 assistant_message 条目按出现顺序切成发言列表——同一 step_index 的
-// 首尾相接是一段，不同步各是一段，空段（含纯空白）丢掉。模型在两次工具调用之间说的
+// 发言分段：轮的 assistant_message 条目按出现顺序切成发言列表——同一 step_index 且
+// 紧挨着的是一段，不同步各是一段，空段（含纯空白）丢掉。模型在两次工具调用之间说的
 // 话和最后的答案是分开说的，每段各发一个 assistant message 事件（约定见
 // docs/02-architecture.md §2.2，最后一条即回答）后，旧"整轮粘成一条"把行首 `Q1:`
 // 这类锚点挤到上一句句尾的问题自然消失。reasoning 不进发言。
 function answerOfTurn(turn) {
   const segments = [];
-  let step;
+  let step = null;
   for (const item of arrayOf(turn?.items)) {
-    if (item?.type !== "assistant_message" || typeof item.text !== "string") continue;
-    if (segments.length > 0 && item.step_index === step) {
+    if (item?.type !== "assistant_message" || typeof item.text !== "string") {
+      step = null;
+      continue;
+    }
+    if (step !== null && item.step_index === step) {
       segments[segments.length - 1] += item.text;
     } else {
       segments.push(item.text);
@@ -1550,6 +1560,15 @@ function answerOfTurn(turn) {
   }
   return segments.filter((segment) => segment.trim().length > 0);
 }
+
+// 已经说完的发言段：轮还在跑时，末尾那几条发言后面还没有别的条目，可能还在往下写，先不算。
+function spokenSegments(turn) {
+  const items = arrayOf(turn?.items);
+  let end = items.length;
+  if (turn?.status === "running") while (items[end - 1]?.type === "assistant_message") end -= 1;
+  return answerOfTurn({ items: items.slice(0, end) });
+}
+
 
 // 工具调用证据的增量投影（决定 0071）：轮的 items 里 type "tool_call" 的条目，按台账
 // （item_id → 已落的部分）只发射还没落过的部分。规则：

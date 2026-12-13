@@ -1116,7 +1116,7 @@ test("projectWorkerDetail（纯投影）：被取代给 superseded、判不了�
   assert.equal(live.delivery.branchPresent, true, "只有转录之外的事实（分支是否还在）沿用快照");
 });
 
-test("第 262 批：交付轴认谱系关线——关线管到这一轮就不再等裁决；关线之后才开的轮次、时间读不到时照旧", async () => {
+test("第 262 批：交付轴认谱系关线——关线就不再等裁决；没关线、时间读不出时照旧", async () => {
   // 这一次读到的转录：已请求交付、已终态、验证通过（收口、待裁决）；settledAt = T0 + 7000。
   const events = deliveredRun("run_axis_lineage", W, W.ctx).events;
   const row = (over = {}) => ({
@@ -1131,24 +1131,7 @@ test("第 262 批：交付轴认谱系关线——关线管到这一轮就不再
     run: row(over), snapshot: { generatedAt: iso(NOW), consults: [], runs: [] }, runsById: new Map(), events, now: NOW, env: {},
   })).delivery;
   // 谱系的根转录里有关线事件（快照贴给谱系里每一轮）：主控已经关掉这条线，不再等裁决。
-  assert.equal((await axis({ lineageClosedAt: iso(T0 + 60_000) })).awaitingDecision, false, "关线时间晚于本轮开始：不再等裁决");
-  // 关线之前就有的轮次照旧等（关线结束的是关线时已经在的事）。
-  assert.equal(
-    (await axis({ startedAt: iso(T0 + 120_000), lineageClosedAt: iso(T0 + 60_000) })).awaitingDecision,
-    true,
-    "关线之后才开的轮次照旧等裁决",
-  );
-  // 本轮开始时间读不到：退回这一轮事项自己的开始时间（settledAt，与 ownerAttention 同一份退路）。
-  assert.equal(
-    (await axis({ startedAt: null, lineageClosedAt: iso(T0 + 60_000) })).awaitingDecision,
-    false,
-    "开始时间读不到：settledAt 早于关线 → 关线管到这一轮",
-  );
-  assert.equal(
-    (await axis({ startedAt: null, lineageClosedAt: iso(T0 + 5000) })).awaitingDecision,
-    true,
-    "开始时间读不到：settledAt 晚于关线 → 照旧等裁决",
-  );
+  assert.equal((await axis({ lineageClosedAt: iso(T0 + 60_000) })).awaitingDecision, false, "谱系已关线：不再等裁决");
   // 关线时间读不到（没有关线 / 读不出）：不下结论，照旧等裁决。
   assert.equal((await axis({})).awaitingDecision, true, "没有关线时间：照旧等裁决");
   assert.equal((await axis({ lineageClosedAt: "not-a-time" })).awaitingDecision, true, "关线时间读不出：照旧等裁决");
@@ -1176,15 +1159,12 @@ test("第 262 批：父谱系关线后，子运行的轮次链不再说上一轮
     run: child, snapshot: { generatedAt: iso(NOW), consults: [], runs: [parentRow, child] },
     runsById: new Map([[parentRow.runId, parentRow], [child.runId, child]]), events, now: NOW, env: {},
   })).delivery.round;
-  // 父谱系已关线（关线时间晚于父轮次开始）：父轮次不再等裁决，子运行的链也不说 pending。
+  // 父谱系已关线：父轮次不再等裁决，子运行的链也不说 pending。
   const closed = row("run_parent_round", { delivery: parentDelivery, lineageClosedAt: iso(T0 + 60_000) });
   assert.equal((await roundOf(closed)).continuesDecision, null, "关线后父轮次不再是 pending");
   // 对照：同一条链、父谱系没关线 → 父轮次照旧等主控处理。
   const open = row("run_parent_round", { delivery: parentDelivery });
   assert.equal((await roundOf(open)).continuesDecision, "pending", "没关线：父轮次照旧等裁决");
-  // 对照：关线之后才开的父轮次不归这次关线管 → 照旧等。
-  const after = row("run_parent_round", { delivery: parentDelivery, startedAt: iso(T0 + 120_000), lineageClosedAt: iso(T0 + 60_000) });
-  assert.equal((await roundOf(after)).continuesDecision, "pending", "关线之后才开的父轮次照旧等裁决");
 });
 
 // ===== 4. 会审 =====

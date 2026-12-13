@@ -560,7 +560,7 @@ test("ACP 分段②: agent_thought_chunk 与 usage_update 不切断一段发言�
 
 test("ACP 分段③: 被切在两个 chunk 之间的密钥整段脱敏（按片脱敏漏掉的形状）", async () => {
   const SECRET = "dsh-acp-test-secret-0123456789";
-  const { events } = await runAcpScenario({
+  const { events, handle } = await runAcpScenario({
     task: { prompt: "do the task", resolvedCredentials: { DEEPSEEK_API_KEY: SECRET } },
     drive: ({ peer, promptRequest }) => {
       peer.notify({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "the key is dsh-acp-test-" } });
@@ -570,9 +570,24 @@ test("ACP 分段③: 被切在两个 chunk 之间的密钥整段脱敏（按片�
   });
   const assistant = events.filter((e) => e.kind === "message" && e.role === "assistant");
   assert.equal(assistant.length, 1);
-  const text = assistant[0].parts[0].text;
+  const text = handle.redact(assistant[0]).parts[0].text; // Run 落盘前的那一次
   assert.ok(!text.includes(SECRET), "整段脱敏：密钥完整值绝不出现（两片单独都不含完整值，按片脱敏会漏）");
   assert.equal(text, "the key is [REDACTED:DEEPSEEK_API_KEY] and done");
+});
+
+test("ACP：写意图给控制面的是原始路径（隔离判定用原文），脱敏留给落盘前那一次", async () => {
+  const SECRET = "dsh-acp-test-secret-0123456789";
+  const path = `src/${SECRET}.js`;
+  const { events, handle } = await runAcpScenario({
+    task: { prompt: "do the task", resolvedCredentials: { DEEPSEEK_API_KEY: SECRET } },
+    drive: ({ peer, promptRequest }) => {
+      peer.notify({ sessionUpdate: "tool_call", toolCallId: "call_raw", title: "write", rawInput: { file_path: path } });
+      peer.respond(promptRequest().id, { stopReason: "end_turn", usage: null });
+    },
+  });
+  const intent = events.find((e) => e.kind === "write_intent");
+  assert.equal(intent.path, path);
+  assert.equal(handle.redact(intent).path, "src/[REDACTED:DEEPSEEK_API_KEY].js");
 });
 
 test("ACP 分段④: 纯空白段丢弃——最终读取的最后一条非空白（第 130 批会审必改②复现）", async () => {

@@ -1746,65 +1746,6 @@ test("第 244 批（从转录事件出发）：根 → 续修各轮 → 一轮�
   }
 });
 
-test("第 244 批续修（从转录事件出发）：关线之后才开的一轮不按 lineage_closed 了结——快照仍贴着根上的关线时间，但它的等待事项照常待主控；关线前的轮次照旧了结", async () => {
-  const s = makeStore();
-  try {
-    const HOUR_MS = 60 * 60 * 1000;
-    const repo = join(s.base, "repo-lineage-close-after");
-    mkdirSync(join(repo, ".git"), { recursive: true });
-    const alpha = { ...ALPHA, key: repo };
-    s.writeProject(alpha);
-    const put = (runId, events) => s.write(s.bucket(alpha.slug), runId, events);
-
-    const ROOT = "run_ca_root";
-    const OLD = "run_ca_old";
-    const LATE = "run_ca_late";
-    // 关线在 NOW 前 14 小时；关线 10 小时后才开的一轮（NOW 前 4 小时，极短窗口里挤进来的那种）。
-    const CLOSED_AT = T0 - 12 * HOUR_MS;
-    const LATE_AT = CLOSED_AT + 10 * HOUR_MS;
-    const root = lineageRound(ROOT, { project: alpha, at: T0 - 18 * HOUR_MS });
-    root.clock(CLOSED_AT).add("run.lineage_closed", { rootRunId: ROOT, reason: "lead closed", reasonSha256: "b".repeat(64) });
-    put(ROOT, root.events);
-    // 关线前就开的一轮：交付在关线前近 3 小时就收口。
-    put(OLD, lineageRound(OLD, { project: alpha, root: ROOT, parent: ROOT, at: T0 - 15 * HOUR_MS }).events);
-    // 关线之后才开的一轮：读模型仍把根上的关线时间原样贴给它。
-    put(LATE, lineageRound(LATE, { project: alpha, root: ROOT, parent: OLD, at: LATE_AT }).events);
-
-    const waoRefs = [ROOT, OLD, LATE].map((id) => `refs/heads/wao/${id}`).join("\n");
-    const MAIN = "a".repeat(40);
-    const execGit = (args) => {
-      if (args[0] === "for-each-ref" && args.includes("refs/heads/wao/")) return waoRefs;
-      if (args[0] === "for-each-ref") return `refs/heads/main\u0000${MAIN}\u0000\n`;
-      if (args[0] === "merge-base" && args[1] === "--is-ancestor") throw Object.assign(new Error("not an ancestor"), { code: 1 });
-      throw new Error(`unexpected git call: ${args.join(" ")}`);
-    };
-    const { io } = countingIo({ execGit });
-    const model = createOwnerReadModel({ runDir: s.runDir, io, nowFn: () => NOW });
-    await model.refresh();
-    const snap = model.snapshot({ now: NOW });
-
-    // 夹具前提：快照确实把根上的关线时间贴给了关线之后才开的那一轮，且它的开始时间在关线之后。
-    const isoClosed = iso(CLOSED_AT);
-    assert.equal(runOf(snap, LATE).lineageClosedAt, isoClosed, "读模型不区分开线先后，照贴关线时间");
-    assert.equal(runOf(snap, LATE).startedAt, iso(LATE_AT + 1000), "这一轮是关线之后才开始的（run.started 在派发头后 1 秒）");
-
-    const attention = deriveOwnerAttention(snap, { now: NOW });
-    const pending = [...attention.decide, ...attention.anomalies];
-    assert.deepEqual(pending.map((item) => [item.id, item.state]), [["awaiting_decision:run_ca_late", "open"]],
-      "关线之后才开的一轮：等待事项照常在待处理栏，不被当成已关线了结");
-    const resolved = new Map(attention.resolved.map((item) => [item.id, item]));
-    assert.equal(resolved.get(`awaiting_decision:${LATE}`), undefined, "不了结，也不进已了结栏");
-    for (const runId of [ROOT, OLD]) {
-      const item = resolved.get(`awaiting_decision:${runId}`);
-      assert.ok(item, `${runId} 是关线前就有的轮次：照旧了结`);
-      assert.equal(item.resolution, "lineage_closed");
-      assert.equal(item.resolvedAt, isoClosed);
-    }
-  } finally {
-    s.cleanup();
-  }
-});
-
 // ===== 5. 分支 =====
 
 function git(args, cwd) {

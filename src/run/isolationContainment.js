@@ -624,9 +624,7 @@ export function describeIsolationOutsideWrite({
 // The relaxation is only for ONE provable ordinary file write: the file_written
 // report must be byte-identical to the intent's raw report, the ENOENT must come
 // from the target (not the worktree root), and the path must not be a Win32
-// device/ADS/trailing-dot/trailing-space shape. Prefixes and redaction markers
-// disable it too (DeepSeek redacts the whole event before enqueueing it, so the
-// classified path may no longer be the real one).
+// device/ADS/trailing-dot/trailing-space shape. Prefixes disable it too.
 const WIN32_RESERVED_DEVICE_RE =
   /^(?:CON|PRN|AUX|NUL|COM[0-9\u00B9\u00B2\u00B3]|LPT[0-9\u00B9\u00B2\u00B3]|CONIN\$|CONOUT\$)$/i;
 
@@ -688,7 +686,6 @@ export function isTd372RelaxableConfirmation({
   if (typeof intentPath !== "string" || typeof fileWrittenPath !== "string") return false;
   if (intentPath !== fileWrittenPath) return false;
   if (_hasParentTraversalSegment(fileWrittenPath)) return false;
-  if (fileWrittenPath.includes("[REDACTED")) return false;
   if (_hasUnsupportedPrefix(fileWrittenPath)) return false;
   if (process.platform === "win32" && hasNonCanonicalWindowsSegment(fileWrittenPath)) return false;
   return true;
