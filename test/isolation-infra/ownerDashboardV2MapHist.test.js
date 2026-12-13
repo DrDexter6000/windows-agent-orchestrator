@@ -1354,7 +1354,7 @@ test("P12 the token line, folded by default: the word, the window's total with i
   assert.equal(head.getAttribute("aria-expanded"), "false");
   assert.equal(head.getAttribute("data-fk"), "tk:head");
   assert.equal(byClass(head, "k")[0].textContent, "token usage");
-  assert.deepEqual([byTag(head, "b")[0].textContent, byTag(head, "b")[0].getAttribute("aria-label")], ["2.4B", "2.4 billion"], "the compact figure on screen, the complete word for the reader");
+  assert.deepEqual([byTag(head, "b")[0].textContent, byTag(head, "b")[0].getAttribute("aria-label")], ["2.42B", "2.42 billion"], "the compact figure on screen, the complete word for the reader");
   assert.equal(byTag(head, "small")[0].textContent, "95% cached");
   assert.equal(byClass(usageOf(root), "tk-body").length, 0, "folded: no body");
   head.click();
@@ -1443,6 +1443,11 @@ test("P14 more than eight rows: the first seven stand, then one row carries the 
   const flat = Array.from({ length: 20 }, (_, i) => ({ lane: `l${i}`, fresh: 1, cached: 9 }));
   const even = await histDayOf("en", null, periodBody({ usage: { ...periodBody().usage, lanes: flat } }), TK({ open: true }));
   assert.deepEqual(byClass(even.root, "tk-bar").map((bar) => parseFloat(bar.children[1].style.width)).filter((w) => w > 90), []);
+  // One list, one unit — the biggest row's; a count too small for it says so instead of reading 0.
+  const mixed = periodBody({ usage: { ...periodBody().usage, lanes: [4.85e8, 4424e4, 3e5].map((fresh, i) => ({ lane: `l${i}`, fresh, cached: 0 })) } });
+  const figures = (view) => byClass(view.root, "tk-r").map((row) => byTag(row, "b")[0].textContent);
+  assert.deepEqual(figures(await histDayOf("zh", null, mixed, TK({ open: true }))), ["4.85 亿", "0.44 亿", "<0.01 亿"]);
+  assert.deepEqual(figures(await histDayOf("en", null, mixed, TK({ open: true }))), ["485.0M", "44.2M", "0.3M"]);
   // No quota read yet: say so, not a note about numbers that are not there.
   const unread = await histDayOf("en", null, periodBody({ subscriptions: [] }), TK({ open: true, by: "sub" }));
   assert.equal(note(unread.root).textContent, "Not read yet");

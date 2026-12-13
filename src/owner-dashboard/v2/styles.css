@@ -1620,11 +1620,11 @@ button.seat:hover { background: var(--accent-soft); }
    one row's width measured against the biggest) — then the legend and the note. Bar widths are CSSOM
    writes; nothing here sizes from data. */
 .tk { display: block; width: 100%; box-sizing: border-box; background: var(--surf); border: 1.5px solid var(--line2); border-top: 0; }
-.tk-head { display: flex; align-items: baseline; gap: 8px; width: 100%; box-sizing: border-box; min-height: 40px; padding: 8px 12px; }
+.tk-head { display: flex; align-items: center; gap: 8px; width: 100%; box-sizing: border-box; min-height: 40px; padding: 8px 12px; }
 .tk-head .k { font: 400 12px/18px var(--font); color: var(--mute); }
-.tk-head b { margin-left: auto; font: 600 17px/22px var(--font); font-variant-numeric: tabular-nums; }
+.tk-head b { margin-left: auto; font: 600 12px/18px var(--font); font-variant-numeric: tabular-nums; }
 .tk-head small { font: 400 12px/18px var(--font); color: var(--mute); }
-.tk-head .chev { flex: none; align-self: center; margin-left: 4px; }
+.tk-head .chev { flex: none; margin-left: 4px; }
 .tk-body { display: flex; flex-direction: column; gap: 9px; padding: 10px 12px 12px; border-top: 1px solid var(--line2); }
 .tk-seg { display: flex; flex-wrap: wrap; gap: 6px; }
 .tk-seg button { font: 400 12px/18px var(--font); color: var(--mute); background: none; border: 1px solid var(--line2); padding: 4px 10px; }

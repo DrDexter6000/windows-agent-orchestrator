@@ -1252,29 +1252,24 @@ export function formatAgo(lang, ms) {
 /** Group an integer with commas ("131700000" -> "131,700,000"); no locale data, the same everywhere. */
 export const groupedNumber = (n) => String(n).replace(/\B(?=(\d{3})+(?!\d))/g, ",");
 
-/** One decimal, its ".0" gone: 372.0 -> "372", 62.35 -> "62.4". */
-const oneDecimal = (value) => {
-  const text = value.toFixed(1);
-  return text.endsWith(".0") ? text.slice(0, -2) : text;
+/** A token count's units, biggest first: size, decimals, the figure's suffix, the spoken one. */
+const TOKEN_UNITS = {
+  zh: [[1e8, 2, " 亿", " 亿"], [1e4, 0, " 万", " 万"], [1, 0, "", ""]],
+  en: [[1e9, 2, "B", " billion"], [1e6, 1, "M", " million"], [1e3, 0, "K", " thousand"], [1, 0, "", ""]],
 };
 
 /**
- * A token count as the usage card draws it: Chinese rounds to 亿 from 1e8 up (two decimals) and to
- * 万 from 1e4 up (a grouped number), anything smaller stays the grouped raw number; English rounds
- * to B / M / K. The screen reader always gets the complete word (label): the English abbreviation
- * never stands alone, the Chinese 亿 / 万 are words already. Unreadable -> a dash.
+ * A token count as the usage card draws it, and the complete words for a screen reader (label). `of` is
+ * the count that picks the unit: a list passes its biggest row, so one list reads in one unit. A count
+ * too small for that unit says so instead of reading 0. Unreadable -> a dash.
  */
-export function formatTokens(lang, n) {
+export function formatTokens(lang, n, of = n) {
   if (typeof n !== "number" || !Number.isFinite(n) || n < 0) return { text: "—", label: "—" };
-  if (resolveLang(lang) === "zh") {
-    if (n >= 1e8) return { text: `${(n / 1e8).toFixed(2)} 亿`, label: `${(n / 1e8).toFixed(2)} 亿` };
-    if (n >= 1e4) return { text: `${groupedNumber(Math.round(n / 1e4))} 万`, label: `${groupedNumber(Math.round(n / 1e4))} 万` };
-    return { text: groupedNumber(n), label: groupedNumber(n) };
-  }
-  if (n >= 1e9) return { text: `${oneDecimal(n / 1e9)}B`, label: `${oneDecimal(n / 1e9)} billion` };
-  if (n >= 1e6) return { text: `${oneDecimal(n / 1e6)}M`, label: `${oneDecimal(n / 1e6)} million` };
-  if (n >= 1e3) return { text: `${groupedNumber(Math.round(n / 1e3))}K`, label: `${groupedNumber(Math.round(n / 1e3))} thousand` };
-  return { text: groupedNumber(n), label: groupedNumber(n) };
+  const units = TOKEN_UNITS[resolveLang(lang)];
+  const [size, digits, suffix, spoken] = units.find(([from]) => of >= from) ?? units.at(-1);
+  const least = 10 ** -digits;
+  const figure = n > 0 && n / size < least ? `<${least}` : groupedNumber((n / size).toFixed(digits));
+  return { text: figure + suffix, label: figure + spoken };
 }
 
 /** Local wall-clock HH:MM of an epoch-ms value; unreadable -> "--:--". Same in both languages. */

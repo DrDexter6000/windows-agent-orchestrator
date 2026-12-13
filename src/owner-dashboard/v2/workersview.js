@@ -202,9 +202,9 @@ function periodHead(tk, period, lang, actions, menuOpen) {
 }
 
 /** A token count's node: the compact figure on screen, the complete word as its accessible name. */
-const tokenWords = (lang, n, tag, extraClass = null) => {
-  const words = formatTokens(lang, n);
-  return h(tag, { class: extraClass, "aria-label": words.label, text: words.text });
+const tokenWords = (lang, n, tag, of = n) => {
+  const words = formatTokens(lang, n, of);
+  return h(tag, { "aria-label": words.label, text: words.text });
 };
 
 /** A usage row's bar: the fresh share in the accent, the cached share beside it — one row's width against the biggest row's total. Widths are CSSOM writes (the CSP refuses style attributes). */
@@ -221,7 +221,7 @@ function usageRowNode(name, row, max, lang, nameClass = "n") {
     "div",
     { class: "tk-r" },
     h("span", { class: nameClass }, name),
-    h("strong", {}, tokenWords(lang, row.total, "b")),
+    h("strong", {}, tokenWords(lang, row.total, "b", max)),
     max > 0 ? usageBar(row, max) : null,
   );
 }
@@ -254,7 +254,7 @@ function usageBody(tk, usage, lang, actions, brands) {
     for (const row of usage.subscriptions) {
       const name = h("span", { class: "lane-name", title: row.title ?? "" }, brandMarkNode(row.brand), row.title ?? "");
       const total = row.total > 0
-        ? tokenWords(lang, row.total, "b")
+        ? tokenWords(lang, row.total, "b", max)
         : h("b", { text: t(lang, "tk.none") });
       rows.push(h("div", { class: "tk-r" }, h("span", { class: "n" }, name), h("strong", {}, total, subDetail(row, lang)), max > 0 && row.total > 0 ? usageBar(row, max) : null));
     }
