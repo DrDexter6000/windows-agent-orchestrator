@@ -30,9 +30,8 @@ import { homedir } from "node:os";
 import path from "node:path";
 import { createInterface } from "node:readline";
 
-import { buildChildEnv, forbiddenAgentEnvKey } from "./processBackend.js";
+import { childEnvValue, endChild, quotaProcessEnv } from "./cliQuota.js";
 import { QUOTA_READ_TIMEOUT_MS, quotaReadingFailed } from "./quotaRead.js";
-import { assessWorkerReadiness, createEnvResolver } from "../application/credentialReadiness.js";
 import { WAO_VERSION } from "../version.js";
 
 /** 额度读数的来源标签。 */
@@ -51,8 +50,6 @@ const CLIENT_INFO = Object.freeze({ name: "wao", version: WAO_VERSION });
 const CODEX_HOME_ENV = "CODEX_HOME";
 // limitId / limitName 来自网络、会进终端与 JSON：给个长度上界。
 const LABEL_MAX_CHARS = 120;
-// 树杀后等子进程退出的上限；到点仍活着就直接杀进程本身。
-const END_GRACE_MS = 5_000;
 
 function isPlainObject(value) {
   return value !== null && typeof value === "object" && !Array.isArray(value);
@@ -157,28 +154,7 @@ export function projectRateLimits(result, observedAt) {
   };
 }
 
-// ── 登录作用域与子进程环境（额度读取进程共用的起法，cliQuota.js 一并消费）──────
-
-/**
- * 子进程实际会收到的某个环境变量的值（名字大小写不敏感）。
- *
- * Windows：Node 把 env 交给子进程时按名字排序后构造环境块，同名不同大小写只有
- * 排序最前的那一个到达子进程（真子进程实测；测试用假 app-server 观察钉住这一点）。
- * 所以这里按码元序取最小的那个键——缓存键与子进程看到的值因此同源。
- * 其余平台：同名键按插入序后者胜出（与旧行为一致）。
- *
- * @param {Record<string,string>} env 子进程环境
- * @param {string} name 变量名（大写）
- * @param {string} platform
- * @returns {string|undefined}
- */
-function childEnvValue(env, name, platform) {
-  const wanted = name.toUpperCase();
-  const keys = Object.keys(env ?? {}).filter((key) => key.toUpperCase() === wanted);
-  if (keys.length === 0) return undefined;
-  const key = platform === "win32" ? [...keys].sort()[0] : keys[keys.length - 1];
-  return env[key];
-}
+// ── 登录作用域 ────────────────────────────────────────────────────────────────
 
 /**
  * 登录作用域键：子进程实际收到的 CODEX_HOME 的规范化绝对路径。没设时用默认值
@@ -206,45 +182,6 @@ export function quotaScopeKey(childEnv, {
 }
 
 /**
- * 一次额度读取进程的环境与工作目录（codex 与命令行来源共用的起法）：继承名单、
- * 可选变量（CODEX_HOME 等）、凭据解析、构建序都与真实派发同一套（派发前 RunManager
- * 做的是同一件事；含 backend 自己的 runtimeEnv 段，它改变子进程实际使用的登录面
- * ——如 antigravity 的 USERPROFILE/HOME）。读取器按能力把它交给缓存层，缓存键与
- * 真正 spawn 用的环境因此同源。不发 WAO_* 控制变量：这不是 worker 运行。
- *
- * 凭据面：车道 env 里写凭据形状的键时，派发会拒绝（processBackend.spawn 的同一道
- * 检查，forbiddenAgentEnvKey），额度读取也拒绝且不起子进程（credential_rejected）。
- *
- * @param {object} backend ProcessBackend 实例（提供 credentialEnvNames / runtimeEnv）
- * @param {object} agent 生效条目（normalize 后）
- * @param {object} [opts] { resolver } 本次命令的环境解析器（用户环境桥按名字只读一次）
- * @returns {Promise<{ok:true, childEnv:Record<string,string>, cwd:string}
- *   | {ok:false, reasonCode:"spawn_failed"|"credential_rejected"}>}
- */
-export async function quotaProcessEnv(backend, agent, { resolver } = {}) {
-  if (forbiddenAgentEnvKey(agent?.env) !== null) {
-    // 与派发同一道检查：凭据不得写进车道 agent.env（那里的值原样进子进程环境）。
-    return { ok: false, reasonCode: "credential_rejected" };
-  }
-  try {
-    const inheritedNames = backend.credentialEnvNames(agent);
-    const { resolvedEnv } = await assessWorkerReadiness({
-      agent,
-      resolver: resolver ?? createEnvResolver(),
-      names: inheritedNames,
-    });
-    let runtimeEnv = {};
-    try { runtimeEnv = backend.runtimeEnv?.(agent, {}) ?? {}; } catch { runtimeEnv = {}; }
-    const childEnv = buildChildEnv(inheritedNames, agent?.env ?? {}, runtimeEnv, resolvedEnv);
-    const cwd = typeof agent?.cwd === "string" && agent.cwd.length > 0 ? agent.cwd : process.cwd();
-    return { ok: true, childEnv, cwd };
-  } catch {
-    // 车道 env 触发拒收（如向下派发豁免标记）或环境解析失败：读取进程起不来。
-    return { ok: false, reasonCode: "spawn_failed" };
-  }
-}
-
-/**
  * codex 登录作用域版：环境 + cwd + CODEX_HOME 登录作用域键（作用域键从**即将交给
  * 子进程的同一份 env 与 cwd** 派生，相对路径按子进程 cwd 解析，缓存层因此不可能与
  * 真正 spawn 用的环境不同源）。
@@ -261,30 +198,6 @@ export async function quotaContextFor(backend, agent, opts = {}) {
 }
 
 // ── 一次性会话 ────────────────────────────────────────────────────────────────
-
-/**
- * 结束一次额度读取的子进程：树杀 + 有界等待退出 + SIGKILL 兜底。导出给
- * cliQuota.js——命令行来源的结束办法与这里共用一份，不抄第二份。
- */
-export async function endChild(child, killFn, spawnedOk) {
-  // 没起来（ENOENT 等）或已经退出：没有可结束的进程。
-  if (!spawnedOk || child.exitCode !== null || child.signalCode !== null) return;
-  let timer = null;
-  const exited = new Promise((resolve) => {
-    child.once("exit", resolve);
-    timer = setTimeout(resolve, END_GRACE_MS);
-  });
-  try {
-    killFn(child);
-  } catch {
-    // 树杀没发出去：下面按"仍活着"兜底。
-  }
-  await exited;
-  clearTimeout(timer);
-  if (child.exitCode === null && child.signalCode === null) {
-    try { child.kill("SIGKILL"); } catch { /* 已退出 */ }
-  }
-}
 
 /**
  * 起一次 codex app-server，握手后读一次额度，然后结束子进程。

@@ -22,9 +22,7 @@
 //     展示。画像加载器经 lanesView.js 的 re-export 取得（0087 守卫边：
 //     本文件不准直接引用 laneProfile.js）。
 // 220 批（TD-408 第一刀）：--quota——显式带开关才读各车道的额度剩余与重置时间
-//   （不跑模型、不花 token；WAO 只发 initialize / initialized /
-//   account/rateLimits/read，不发写请求——codex 需要刷新登录时可能自行刷新并写回
-//   它自己的凭据文件，与 codex 平时的行为相同。读取与缓存在
+//   （各家怎么读见 src/backends/ 的 *Quota.js；读取与缓存在
 //   application/laneQuota.js，按后端能力取数据源）。每条车道多一行"额度"，--json
 //   每条车道多一个 quota 字段；读失败不改变其余输出与退出码；不带开关时行为逐字节
 //   不变。lanesView 不碰额度（保持纯函数）：额度在这里读好后随行注入。

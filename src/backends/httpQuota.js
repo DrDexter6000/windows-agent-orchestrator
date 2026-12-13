@@ -6,7 +6,7 @@
 import { createHash } from "node:crypto";
 
 import { forbiddenAgentEnvKey } from "./processBackend.js";
-import { QUOTA_READ_TIMEOUT_MS, quotaReadingFailed, quotaReadingOk, quotaWindow } from "./quotaRead.js";
+import { QUOTA_READ_TIMEOUT_MS, quotaReadingFailed, quotaReadingOk, quotaWindow, strictNumber } from "./quotaRead.js";
 import { createEnvResolver } from "../application/credentialReadiness.js";
 
 export const QUOTA_SOURCE = "provider-quota-api";
@@ -20,7 +20,9 @@ const minimaxSource = (host) => ({
   accepted: (body) => body.base_resp.status_code === 0,
   project: ({ model_remains: rows }) => {
     const row = rows.find(({ model_name: name }) => name === "general");
-    const windowOf = (start, end, remaining) => quotaWindow(Math.round((end - start) / 60_000), 100 - remaining, end);
+    const windowOf = (start, end, remaining) => quotaWindow(
+      Math.round((strictNumber(end) - strictNumber(start)) / 60_000), 100 - strictNumber(remaining), end,
+    );
     return oneLimit([
       windowOf(row.start_time, row.end_time, row.current_interval_remaining_percent),
       windowOf(row.weekly_start_time, row.weekly_end_time, row.current_weekly_remaining_percent),
@@ -34,7 +36,7 @@ const SOURCES = Object.freeze({
     project: (body) => ({
       ordinaryUsageAllowed: body.is_available,
       balances: body.balance_infos.map(({ currency, total_balance: total }) => ({
-        currency, total: Number.parseFloat(total) || 0, // -0 记 0
+        currency, total: Number.parseFloat(total) + 0, // -0 记 0
       })),
     }),
   },
@@ -42,7 +44,7 @@ const SOURCES = Object.freeze({
   // 实测不随用量变化，不取。
   synthetic: {
     url: "https://api.synthetic.new/v2/quotas",
-    project: ({ planWeeklyLimit: week }) => oneLimit([quotaWindow(WEEK, 100 - week.percentRemaining, null, {
+    project: ({ planWeeklyLimit: week }) => oneLimit([quotaWindow(WEEK, 100 - strictNumber(week.percentRemaining), null, {
       percent: week.nextRegenPercent, at: Math.floor(Date.parse(week.nextRegenAt) / 1000),
     })]),
   },
@@ -62,29 +64,32 @@ const SOURCES = Object.freeze({
   "kimi-serve": {
     accepted: (body) => body.code === 0,
     project: ({ data: { quota: { usages } } }) => oneLimit([[5 * HOUR, usages.limit5h], [WEEK, usages.limit7d]]
-      .map(([mins, used]) => quotaWindow(mins, used.usedRatio * 100, Date.parse(used.resetAt)))),
+      .map(([mins, used]) => quotaWindow(mins, strictNumber(used.usedRatio) * 100, Date.parse(used.resetAt)))),
   },
 });
 
 const digest = (text) => createHash("sha256").update(text).digest("hex");
 
-/** 读取上下文：未知来源为 null；凭据面与派发同一道检查；作用域键不含 key 原文。 */
-export async function httpQuotaContext(agent, source, keyEnv, { resolver = createEnvResolver() } = {}) {
+/**
+ * 读取上下文：未知来源为 null；凭据面与派发同一道检查；作用域键不含 key 与地址原文。
+ * key 取 keyEnv 这个环境变量；已经有值（kimi 的令牌文件）或地址因车道而异时由 extra 给。
+ */
+export async function httpQuotaContext(agent, source, keyEnv, { resolver = createEnvResolver() } = {}, extra = {}) {
   if (!Object.hasOwn(SOURCES, source ?? "")) return null;
   if (forbiddenAgentEnvKey(agent.env) !== null) return { ok: false, reasonCode: "credential_rejected" };
-  const key = keyEnv ? (await resolver.resolve(keyEnv)).value : undefined;
+  const key = extra.key ?? (keyEnv ? (await resolver.resolve(keyEnv)).value : undefined);
   if (!key) return { ok: false, reasonCode: "credential_missing" };
-  return { ok: true, source, key, scopeKey: `${source}:${digest(key)}` };
+  return { ok: true, source, key, url: extra.url, scopeKey: `${source}:${digest(`${extra.url}\n${key}`)}` };
 }
 
 /** 读一次额度。从不抛出：失败都是闭集原因码的读数。context 由 quotaContext 给出。 */
 export async function readHttpQuota({ context, timeoutMs = QUOTA_READ_TIMEOUT_MS, now = Date.now, fetchImpl = fetch }) {
   const failed = (reasonCode) => quotaReadingFailed(reasonCode, new Date(now()).toISOString(), QUOTA_SOURCE);
-  const { url = context.url, authorization = (key) => `Bearer ${key}`, accepted = () => true, project } = SOURCES[context.source];
+  const { url, authorization = (key) => `Bearer ${key}`, accepted = () => true, project } = SOURCES[context.source];
   const signal = AbortSignal.timeout(timeoutMs);
   let text;
   try {
-    const response = await fetchImpl(url, {
+    const response = await fetchImpl(context.url ?? url, {
       headers: { authorization: authorization(context.key) }, redirect: "error", signal,
     });
     if (!response.ok) return failed("http_error");

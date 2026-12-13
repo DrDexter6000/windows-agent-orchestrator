@@ -5,6 +5,7 @@ import { ProcessBackend, isProcessPlaceholderSessionId, SAFE_INHERITED_ENV } fro
 import { QUOTA_SOURCE, httpQuotaContext, readHttpQuota } from "./httpQuota.js";
 import { MinimaxCodeParser } from "./parsers/minimaxCode.js";
 import { inheritedEnvNames } from "../envPolicy.js";
+import { createEnvResolver } from "../application/credentialReadiness.js";
 
 // MiniMax Code（MiniMax 官方 CLI，npm 包 `@minimax-ai/code`，bin `cli.js` / `mcode`）
 // 的 backend。接线事实全部来自 2026-12-09 在本机 0.8.7 上的只读实测
@@ -230,8 +231,9 @@ export class MinimaxCodeBackend extends ProcessBackend {
   quotaSource = QUOTA_SOURCE;
 
   async quotaContext(agent, opts = {}) {
-    const domestic = (agent.env?.MCODE_REGION ?? "cn") === "cn";
-    return httpQuotaContext(agent, domestic ? "minimaxi.com" : "minimax.io", agent.credentialEnv, opts);
+    const region = agent.env?.[MINIMAX_REGION_ENV]
+      ?? (await (opts.resolver ?? createEnvResolver()).resolve(MINIMAX_REGION_ENV)).value ?? "cn";
+    return httpQuotaContext(agent, region === "cn" ? "minimaxi.com" : "minimax.io", agent.credentialEnv, opts);
   }
 
   async readQuota(_agent, opts) {

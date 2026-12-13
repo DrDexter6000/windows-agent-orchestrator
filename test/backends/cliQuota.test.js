@@ -56,7 +56,7 @@ test("claude：最小 haiku 调用，不读用户设置，一次性配置目录�
   t.after(() => { if (saved === undefined) delete process.env.CLAUDE_CODE_OAUTH_TOKEN; else process.env.CLAUDE_CODE_OAUTH_TOKEN = saved; });
   const { reading, context, args, opts } = await read(new ClaudeCodeBackend(), print(rateLimit()));
   assert.ok(args.includes("haiku") && args.includes("--setting-sources="));
-  assert.match(opts.env.CLAUDE_CONFIG_DIR, /wao-claude-quota-/);
+  assert.match(opts.env.CLAUDE_CONFIG_DIR, /wao-claude-oauth-/);
   assert.equal(existsSync(opts.env.CLAUDE_CONFIG_DIR), false);
   assert.ok(!context.scopeKey.includes(SENTINEL) && !JSON.stringify(reading).includes(SENTINEL));
   assert.deepEqual([reading.status, reading.source, reading.ordinaryUsageAllowed, reading.limits],
@@ -83,6 +83,8 @@ test("投影：按模型另计的周额度单列并带名字；rejected = 现在
       { limitId: null, limitName: "seven_day_opus", windows: [win(10080, 20, null)] },
     ],
   });
+  const unknown = projectClaudeRateLimit(rateLimit({ status: "new-word", unifiedWindows: { seven_day_opus: { utilization: 0.2 } } }));
+  assert.deepEqual([unknown.ordinaryUsageAllowed, unknown.limits.map((l) => l.limitName)], [null, ["seven_day_opus"]], "不认识的状态不猜；没有主窗口就不留空项");
   assert.throws(() => projectClaudeRateLimit('{"type":"result"}'));
   assert.equal(projectAntigravityUsage(JSON.stringify(USAGE)).limits[0].windows.length, 2, "Claude / GPT 的额度不算");
 });

@@ -99,7 +99,7 @@ export class CodexBackend extends ProcessBackend {
 
   // 第 220 批（TD-408 第一刀）：额度读取能力。可选能力，不是认证能力轴（不进
   // BACKEND_CAPABILITY_AXES）——共享层经 factory 的 quotaReaderFor 按能力查询拿到
-  // quotaContext / readQuota，不按运行时名分支；其余后端不实现，结果即无数据源。
+  // quotaContext / readQuota，不按运行时名分支。
   // 协议、环境与投影都在 ./codexQuota.js；读数形状在 ./quotaRead.js。
   quotaSource = QUOTA_SOURCE;
 

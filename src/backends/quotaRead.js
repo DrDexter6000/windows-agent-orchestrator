@@ -55,11 +55,14 @@ export function quotaReadingOk(facts, observedAt, source) {
   return !empty && isQuotaReading(reading) ? reading : quotaReadingFailed("unexpected_shape", observedAt, source);
 }
 
+/** 来源给的数不是有限数字就变成 NaN——免得 null 参与运算后成了 0，把坏数据显示成"已用 0%"。 */
+export const strictNumber = (value) => (Number.isFinite(value) ? value : NaN);
+
 /** 一个窗口：已用百分比留一位小数；重置时刻收毫秒、存 Unix 秒，来源没给就是 null。 */
 export function quotaWindow(windowMins, usedPercent, resetMs = null, nextRegen = null) {
   return {
-    windowMins, usedPercent: Math.round(usedPercent * 10) / 10,
-    resetsAt: resetMs === null ? null : Math.floor(resetMs / 1000), nextRegen,
+    windowMins, usedPercent: Math.round(strictNumber(usedPercent) * 10) / 10,
+    resetsAt: resetMs === null ? null : Math.floor(strictNumber(resetMs) / 1000), nextRegen,
   };
 }
 
@@ -87,7 +90,8 @@ const isNextRegen = (nextRegen) => nextRegen === null
 
 function isQuotaWindow(window) {
   return isPlainObject(window) && hasOnlyKeys(window, WINDOW_KEYS)
-    && isNullableInteger(window.windowMins) && isNullableInteger(window.resetsAt)
+    && (window.windowMins === null || (Number.isInteger(window.windowMins) && window.windowMins > 0))
+    && isNullableInteger(window.resetsAt)
     && isNextRegen(window.nextRegen)
     && typeof window.usedPercent === "number" && Number.isFinite(window.usedPercent);
 }

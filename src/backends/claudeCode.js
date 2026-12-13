@@ -11,9 +11,8 @@ import {
 } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { ProcessBackend } from "./processBackend.js";
-import { quotaProcessEnv } from "./codexQuota.js";
-import { readCliQuota } from "./cliQuota.js";
-import { quotaWindow } from "./quotaRead.js";
+import { childEnvValue, quotaProcessEnv, readCliQuota } from "./cliQuota.js";
+import { quotaWindow, strictNumber } from "./quotaRead.js";
 import { ClaudeStreamParser } from "./parsers/claudeCode.js";
 import { inheritedEnvNames, CLAUDE_OAUTH_TOKEN_ENV } from "../envPolicy.js";
 
@@ -171,14 +170,16 @@ const QUOTA_ARGS = [
 export function projectClaudeRateLimit(text) {
   const { status, unifiedWindows } = text.split("\n").filter((line) => line.startsWith("{"))
     .map((line) => JSON.parse(line)).find((frame) => frame.type === "rate_limit_event").rate_limit_info;
-  const limits = [{ limitId: null, limitName: null, windows: [] }];
+  const windows = [];
+  const named = [];
   for (const [key, used] of Object.entries(unifiedWindows)) {
     const mins = key === "five_hour" ? 300 : key.startsWith("seven_day") ? 10080 : null;
-    const window = quotaWindow(mins, used.utilization * 100, used.resetsAt ? used.resetsAt * 1000 : null);
-    if (key === "five_hour" || key === "seven_day") limits[0].windows.push(window);
-    else limits.push({ limitId: null, limitName: key.slice(0, 120), windows: [window] });
+    const window = quotaWindow(mins, strictNumber(used.utilization) * 100, used.resetsAt ? used.resetsAt * 1000 : null);
+    if (key === "five_hour" || key === "seven_day") windows.push(window);
+    else named.push({ limitId: null, limitName: key.slice(0, 120), windows: [window] });
   }
-  return { limits, ordinaryUsageAllowed: status !== "rejected" };
+  const limits = windows.length > 0 ? [{ limitId: null, limitName: null, windows }, ...named] : named;
+  return { limits, ordinaryUsageAllowed: { allowed: true, allowed_warning: true, rejected: false }[status] ?? null };
 }
 
 /**
@@ -502,14 +503,15 @@ export class ClaudeCodeBackend extends ProcessBackend {
   async quotaContext(agent, opts = {}) {
     const base = await quotaProcessEnv(this, agent, opts);
     if (!base.ok) return base;
-    const token = base.childEnv[CLAUDE_OAUTH_TOKEN_ENV];
+    const token = childEnvValue(base.childEnv, CLAUDE_OAUTH_TOKEN_ENV);
     return token
       ? { ...base, scopeKey: `claude:${createHash("sha256").update(token).digest("hex")}` }
       : { ok: false, reasonCode: "credential_missing" };
   }
 
   async readQuota(agent, opts) {
-    const configDir = mkdtempSync(join(tmpdir(), "wao-claude-quota-"));
+    // 与派发同款的空配置目录；带标记，万一没删掉由 wao sweep-claude-config 清。
+    const configDir = prepareClaudeOauthConfigDir({ oauthToken: "env" });
     try {
       return await readCliQuota(this, agent, opts, {
         source: this.quotaSource, args: QUOTA_ARGS, input: "ok",

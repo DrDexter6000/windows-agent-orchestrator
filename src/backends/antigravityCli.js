@@ -7,9 +7,8 @@ import { basename, dirname, isAbsolute, join, resolve, sep } from "node:path";
 
 import { messageEvent, doneEvent } from "../runEvent.js";
 import { isProcessPlaceholderSessionId, ProcessBackend, RESUMED_INSTRUCTIONS_HEADER } from "./processBackend.js";
-import { quotaProcessEnv } from "./codexQuota.js";
-import { readCliQuota } from "./cliQuota.js";
-import { quotaWindow } from "./quotaRead.js";
+import { quotaProcessEnv, readCliQuota } from "./cliQuota.js";
+import { quotaWindow, strictNumber } from "./quotaRead.js";
 import { AntigravityCliParser, ANTIGRAVITY_PERMISSION_MODE, normalizeWorkspacePath } from "./parsers/antigravityCli.js";
 
 // Google Antigravity 官方命令行（`agy` 1.5.27，单个 exe）的 backend。接线事实全部来自
@@ -443,7 +442,7 @@ export function projectAntigravityUsage(text) {
     .flatMap((group) => group.buckets)
     .filter((bucket) => bucket.id.startsWith("gemini-"))
     .map((bucket) => quotaWindow({ "5h": 300, weekly: 10080 }[bucket.window] ?? null,
-      (1 - bucket.remaining_fraction) * 100, bucket.reset_time ? Date.parse(bucket.reset_time) : null));
+      (1 - strictNumber(bucket.remaining_fraction)) * 100, bucket.reset_time ? Date.parse(bucket.reset_time) : null));
   return { limits: [{ limitId: null, limitName: null, windows }] };
 }
 

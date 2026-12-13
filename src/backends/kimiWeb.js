@@ -112,7 +112,7 @@ import {
 } from "../runEvent.js";
 import { readFileSync } from "node:fs";
 import { isProcessPlaceholderSessionId } from "./processBackend.js";
-import { QUOTA_SOURCE, readHttpQuota } from "./httpQuota.js";
+import { QUOTA_SOURCE, httpQuotaContext, readHttpQuota } from "./httpQuota.js";
 import { kimiServerTokenFile, isValidKimiHome, isValidServeWorkspaceDir } from "../envPolicy.js";
 import { ensureServeRunning } from "./kimiServeStart.js";
 import { IDLE_WATCH_IDLE_THRESHOLD_MS, startServeIdleWatch } from "./kimiServeIdleWatch.js";
@@ -450,13 +450,13 @@ export class KimiWebBackend {
   // （空闲自己退出）。拉不起来时由下面的请求如实失败。
   quotaSource = QUOTA_SOURCE;
 
-  async quotaContext(agent) {
-    try {
-      const url = `${trimSlash(agent.serveUrl)}/api/v1/oauth/usage`;
-      return { ok: true, source: "kimi-serve", key: resolveBearerToken(agent), url, scopeKey: url };
-    } catch {
-      return { ok: false, reasonCode: "credential_missing" };
+  async quotaContext(agent, opts = {}) {
+    let key;
+    if (kimiServerTokenFile(agent) !== null) {
+      try { key = resolveBearerToken(agent); } catch { /* 令牌文件还没有：下面归 credential_missing */ }
     }
+    return httpQuotaContext(agent, "kimi-serve", agent.tokenEnv, opts,
+      { key, url: `${trimSlash(agent.serveUrl)}/api/v1/oauth/usage` });
   }
 
   async readQuota(agent, opts) {
