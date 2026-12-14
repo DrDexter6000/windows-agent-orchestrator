@@ -55,11 +55,13 @@ import { createHash, randomBytes } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import { readdirSync, realpathSync } from "node:fs";
 import { mkdir, readFile, rename, unlink, readdir, writeFile } from "node:fs/promises";
-import { dirname, join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 
+import { gitProbeEnv } from "../delivery.js";
 import { TERMINAL_STATES, readTranscript, findState } from "../transcript.js";
 import { resolveTranscriptPath, listTranscriptsDeep } from "../projectBuckets.js";
 import { isValidCanonicalAgentId } from "../canonicalAgentId.js";
+import { resolveCommonGitDir } from "../gitLocalExclude.js";
 import { createReadOnlyClone, removeReadOnlyClone, findTreeLinkHazard, pathPresent } from "../isolation.js";
 import { withTransientRetryAsync } from "../atomicWriteSync.js";
 import {
@@ -203,6 +205,21 @@ export function deriveConsultLineageOpaqueUuid(input) {
 /** 槽位文件名：第 1 代 uuid 的 sha256（跨代数稳定）。 */
 export function deriveConsultLineageKeyHash(input) {
   return createHash("sha256").update(deriveConsultLineageOpaqueUuid({ ...input, branch: 1 }), "utf8").digest("hex");
+}
+/**
+ * 第 304 批：谱系键、槽记录与克隆 origin 认**仓库主检出**，不认发起的那棵工作树——同一仓库
+ * 换树续接不再换键。由证明过的源工作区问 `--git-common-dir`（gitProbeEnv + --no-optional-locks，
+ * 同 runContinue 的 sameRepositoryRoot），公共目录名是 `.git` 时取它的上一级；其余形状（子模块、
+ * 裸库、--separate-git-dir）与读不出时照旧返回该根。目标 SHA 与派发 cwd 仍取自调用方的工作目录。
+ */
+export function consultLineageSourceRoot(sourceRoot) {
+  try {
+    const probe = (args, opts) => execFileSync("git", ["--no-optional-locks", ...args], { ...opts, env: gitProbeEnv() });
+    const commonDir = realpathSync(resolveCommonGitDir(sourceRoot, probe));
+    return basename(commonDir) !== ".git" ? sourceRoot : realpathSync(dirname(commonDir)).replace(/\\/g, "/");
+  } catch {
+    return sourceRoot;
+  }
 }
 
 /** 谱系克隆的稳定路径与分支：只由 runDir + 槽键 + 代数推导。 */
