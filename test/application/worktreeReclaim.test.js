@@ -2937,7 +2937,7 @@ test("TD-404 第二步：树/分支/谱系克隆的只读 git 核对——串行
     git(["branch", `wao/${id}`], s.repo);
     s.seed(id, [{ type: "run.state_change", from: null, to: "completed", reason: "done" }]);
   }
-  // 2 个会审谱系克隆：一个可回收、一个 24h 内用过（保留），覆盖克隆核对的并发面
+  // 2 个会审谱系克隆：一个可回收、一个 3 天内用过（保留），覆盖克隆核对的并发面
   const cloneReclaim = await seedLineageClone(s, { agentId: "seat_a", runId: "run_cc_lineage_a" });
   s.seed("run_cc_lineage_a", lineageSeatEvents(fixedNow() - CONSULT_LINEAGE_REUSE_MAX_AGE_MS - 1000));
   await seedLineageClone(s, { agentId: "seat_b", runId: "run_cc_lineage_b" });

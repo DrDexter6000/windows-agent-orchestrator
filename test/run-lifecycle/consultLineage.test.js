@@ -5,7 +5,7 @@
 //   - 克隆：路径只由推导得出、归属证明（链接/联接点/origin）、不写源仓 Git 元数据、
 //     精确 fetch + 切分支 + 复核 HEAD（真实 Git 仓）；
 //   - 会话关系投影（后端确认才有 resumedFrom）；
-//   - 回收：24 小时从最后一次使用结束算、停止核验、锁内核对+标退役+删除、联接点拒删；
+//   - 回收：3 天从最后一次使用结束算、停止核验、锁内核对+标退役+删除、联接点拒删；
 //     孤儿克隆与认领同一把锁、槽没列全不判孤儿、HEAD 被动过走备份、单一 origin；
 //   - 槽锁（Windows 命名管道独占锁）：跨进程互斥、持有者被杀立即可取、同流重入立即报错。
 // IO 全部落在测试框架给的临时目录；不派发、不调用付费运行时。
@@ -786,7 +786,7 @@ const applyOf = (s, item, extra = {}) => applyConsultLineageReclaim({
   runDir: s.runDir, item, now: () => NOW, readTranscriptFn: s.readTranscriptFn, inspectCloneFn: inspectLineageClone, ...extra,
 });
 
-test("CL-16: 回收计划：24 小时从最后一次使用【结束】算；在跑/停止未核验/读不出都保留；克隆根是联接点整面保留；只给 runDir（不依赖任何源仓）", async () => {
+test("CL-16: 回收计划：3 天从最后一次使用【结束】算；在跑/停止未核验/读不出都保留；克隆根是联接点整面保留；只给 runDir（不依赖任何源仓）", async () => {
   const s = await seatWithClone();
   try {
     const plan = await planOf(s);
@@ -797,7 +797,7 @@ test("CL-16: 回收计划：24 小时从最后一次使用【结束】算；在�
     assert.equal(plan.items[0].dirty, false);
     const recent = await planOf(s, { now: () => Date.parse(IDLE_TS) + 1000 });
     assert.deepEqual([recent.items[0].action, recent.items[0].reason], ["keep", "recently_used"],
-      "认领时间早、最后使用结束时间晚 → 不到 24h");
+      "认领时间早、最后使用结束时间晚 → 不到 3 天");
     const noStop = await planOf(s, {
       readTranscriptFn: transcripts(new Map([["run_idle", runEvents("run_idle", { stopVerified: false, ts: IDLE_TS })]])),
     });
@@ -902,7 +902,7 @@ test("CL-17: apply 在同一把槽锁内：重核 → 标退役 → 删目录 �
     });
     assert.deepEqual([claim.kind, claim.resumeOff?.reason], ["fresh", "generation_retired"], "删除失败留下的克隆不能被重新认领");
     await releaseConsultSeatClaim({ runDir: s.runDir, claim: claim.claim });
-    // 重试：retired 无需再等 24h，真删。
+    // 重试：retired 无需再等 3 天，真删。
     assert.deepEqual(await applyOf(s, item, { now: () => 1, readTranscriptFn: transcripts(new Map()) }), { outcome: "deleted" });
     assert.equal(existsSync(s.clonePath), false);
     assert.equal((await store.readEntry(s.keyHash)).clone, null);
@@ -910,7 +910,7 @@ test("CL-17: apply 在同一把槽锁内：重核 → 标退役 → 删目录 �
   } finally { s.cleanup(); }
 });
 
-test("CL-18: apply 重新核对：24h 内 / 席位在跑 / 停止未核验 / 这一代不在槽里 / 槽读不出 → skipped，目录不动；目录已不在 → already_gone；删净后槽写失败如实报告", async () => {
+test("CL-18: apply 重新核对：3 天 内 / 席位在跑 / 停止未核验 / 这一代不在槽里 / 槽读不出 → skipped，目录不动；目录已不在 → already_gone；删净后槽写失败如实报告", async () => {
   const s = await seatWithClone();
   try {
     const item = { keyHash: s.keyHash, branch: 1, cloneName: s.name };
@@ -953,7 +953,7 @@ test("CL-18: apply 重新核对：24h 内 / 席位在跑 / 停止未核验 / 这
   } finally { s.cleanup(); }
 });
 
-test("CL-19: 删除前核对克隆身份：被切到别的分支且有未跟踪文件 → 24 小时后也保留；联接点/树里目录链接 → 拒删，外部目录完好", async () => {
+test("CL-19: 删除前核对克隆身份：被切到别的分支且有未跟踪文件 → 3 天后也保留；联接点/树里目录链接 → 拒删，外部目录完好", async () => {
   const outside = tmp("outside");
   writeFileSync(join(outside, "precious.txt"), "keep me\n");
   const s = await seatWithClone();

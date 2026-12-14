@@ -100,7 +100,7 @@ export { LEAD_WORKSPACE_STORE_DIR, isLeadWorkspaceCloneName };
 /** 只读复用轮的键材料执行树标记（sessionReuse 的 tree 维；非只读复用轮不传）。 */
 export const LEAD_WORKSPACE_CLONE_TREE = "lead_workspace_clone";
 
-/** 回收门槛：最后一次使用结束超过 24 小时（与会审谱系克隆同一门槛）。 */
+/** 回收门槛：最后一次使用结束超过 24 小时。 */
 export const LEAD_WORKSPACE_CLONE_REUSE_MAX_AGE_MS = 24 * 60 * 60 * 1000;
 
 /** 换代时往后找空代数路径的上限（已存在的目录不碰）。 */

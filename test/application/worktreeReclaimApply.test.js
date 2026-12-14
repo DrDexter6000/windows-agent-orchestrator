@@ -2437,13 +2437,13 @@ test("apply：批准后树目录被外部删除（登记残留）→ 那棵树�
 // 第 163 批（TD-371）：会审谱系克隆的 apply 面
 //   - 计划里的 reclaim 项在 apply 时：同一把槽锁下重核 → 核对克隆身份 → 脏则先备份 → 槽标
 //     retired → 删目录；身份不符（被切到别的分支）保留；
-//   - 24h 内的 keep 项原样保留（零删除）。
+//   - 3 天内的 keep 项原样保留（零删除）。
 // ============================================================================
 
 import { CONSULT_LINEAGE_REUSE_MAX_AGE_MS } from "../../src/application/consultLineage.js";
 import { lineageSeatEvents, seedLineageClone } from "../_worktreeReclaimHarness.mjs";
 
-test("第 163 批：apply 在槽锁内先退役再删谱系克隆目录（以整个目标是否还在判定）；24h 内的克隆保持原样", async () => {
+test("第 163 批：apply 在槽锁内先退役再删谱系克隆目录（以整个目标是否还在判定）；3 天内的克隆保持原样", async () => {
   const s = await scenario();
   const old = await seedLineageClone(s, { agentId: "seat_a", runId: "run_lineage_old" });
   const recent = await seedLineageClone(s, { agentId: "seat_b", runId: "run_lineage_recent" });
@@ -2452,7 +2452,7 @@ test("第 163 批：apply 在槽锁内先退役再删谱系克隆目录（以整
   const { result, outPath } = await s.planAndApply();
   const plan = JSON.parse(readFileSync(outPath, "utf8"));
   const planOf = (name) => plan.lineageClones.find((i) => i.cloneName === name);
-  assert.equal(planOf(old.name).action, "reclaim", "用完超过 24h 且停止已核验 → 回收项");
+  assert.equal(planOf(old.name).action, "reclaim", "用完超过 3 天 且停止已核验 → 回收项");
   assert.equal(planOf(old.name).reason, "idle");
   assert.equal(planOf(recent.name).action, "keep");
   assert.equal(planOf(recent.name).reason, "recently_used");
@@ -2463,8 +2463,8 @@ test("第 163 批：apply 在槽锁内先退役再删谱系克隆目录（以整
   const slot = JSON.parse(readFileSync(join(s.runDir, ".consult-lineage", `${old.keyHash}.json`), "utf8"));
   assert.equal(slot.state, "retired", "先标退役再删目录；退役代不可再被认领");
   assert.equal(slot.clone, null, "删净后清掉克隆记录");
-  assert.ok(result.results.some((r) => r.action === "keep_lineage_clone"), "24h 内的进 keep 项");
-  assert.equal(existsSync(recent.clonePath), true, "24h 内的谱系克隆不删");
+  assert.ok(result.results.some((r) => r.action === "keep_lineage_clone"), "3 天内的进 keep 项");
+  assert.equal(existsSync(recent.clonePath), true, "3 天内的谱系克隆不删");
 });
 
 test("第 163 批：脏谱系克隆先按 TD-374 的做法备份进记录的 dirty/ 再删；身份不符（被切到别的分支）的整棵保留", async () => {

@@ -1375,7 +1375,7 @@ export async function planWorktreeReclaim({
   // 第 163 批（TD-371）：会审谱系克隆的回收计划。克隆放在 WAO 自己的目录
   // （<runDir>/.consult-lineage/clones/），不在任何源仓的 .wao-worktrees 下，所以这里直接扫
   // 那个目录——覆盖所有源根（主检出还是链接工作树都一样），与本次计划的源仓无关；最后使用
-  // 结束 > 24h 且席位终态、停止已核验才进回收项，apply 在同一把槽锁内重核并删除。
+  // 结束 > 3 天且席位终态、停止已核验才进回收项，apply 在同一把槽锁内重核并删除。
   // 克隆的只读 git 核对（归属证明 + 判脏/索引清点）在 consultLineage 里按同一上限并发。
   const lineagePlan = await planConsultLineageReclaim({
     runDir: runDirAbs,

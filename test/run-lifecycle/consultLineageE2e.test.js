@@ -331,9 +331,9 @@ test("E2E-4: 退役删除在槽锁内完成；删除失败的退役代不可再�
     const later = lastTs + CONSULT_LINEAGE_REUSE_MAX_AGE_MS + 1000;
     const inspectCloneFn = inspectLineageClone;
     const plan = await planConsultLineageReclaim({ runDir: ctx.runDir, now: () => lastTs + 60_000, inspectCloneFn });
-    assert.deepEqual(plan.items.map((i) => [i.action, i.reason]), [["keep", "recently_used"]], "刚用完不到 24 小时");
+    assert.deepEqual(plan.items.map((i) => [i.action, i.reason]), [["keep", "recently_used"]], "刚用完不到 3 天");
     const due = await planConsultLineageReclaim({ runDir: ctx.runDir, now: () => later, inspectCloneFn });
-    assert.deepEqual(due.items.map((i) => [i.action, i.reason]), [["reclaim", "idle"]], "停止已核验、用完超过 24 小时");
+    assert.deepEqual(due.items.map((i) => [i.action, i.reason]), [["reclaim", "idle"]], "停止已核验、用完超过 3 天");
     const keyHash = due.items[0].keyHash;
     const lockName = consultSlotLockName(createConsultLineageStore(ctx.runDir), keyHash);
     const entryPath = join(ctx.runDir, ".consult-lineage", `${keyHash}.json`);
@@ -360,7 +360,7 @@ test("E2E-4: 退役删除在槽锁内完成；删除失败的退役代不可再�
     assert.equal(second.task.sessionReuse.turn, "first");
     assert.match(second.cwd.replace(/\\/g, "/"), /-b2$/);
 
-    // 重试：退役代无需再等 24 小时，真删；旧代记录随之清空。
+    // 重试：退役代无需再等 3 天，真删；旧代记录随之清空。
     const deleted = await applyConsultLineageReclaim({
       runDir: ctx.runDir, item: due.items[0], now: () => later, inspectCloneFn,
     });
