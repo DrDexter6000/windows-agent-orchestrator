@@ -1,42 +1,42 @@
 {
-  "drill": "TD-184 phase6 session-reuse association (real dispatch, codex)",
+  "drill": "codex session-reuse association (real dispatch, codex)",
   "format": "phase6-session-reuse-self-contained-v1",
-  "date": "2026-11-20T23:54:03.031Z",
+  "date": "2026-12-14T23:17:06.495Z",
   "node": "v22.23.1",
   "backend": "codex",
   "runtimeIdentity": {
     "distribution": "codex",
-    "version": "codex-cli 0.171.0",
+    "version": "codex-cli 0.177.4",
     "binaryPath": "C:\\Users\\17865\\AppData\\Roaming\\npm\\codex.cmd",
-    "fingerprint": "v1-0b00af3d3105d66c",
+    "fingerprint": "v1-13ef0bcf8a965940",
     "verified": true,
     "reason": null
   },
   "agentId": "codex_reuse_probe",
   "leadSession": "<fixed drill lead (simulates the MCP server's stable injection)>",
-  "marker": "WAO_REUSE_P6_MWPMY49Z_HFM2LP",
+  "marker": "WAO_REUSE_P6_MXNW7232_1QUDIP",
   "entry": "dispatchRun (the shared background dispatch service used by CLI run --background and MCP run_dispatch); the detached runner / RunManager / backend / CLI / model chain is real",
   "registrySource": "D:\\projects\\windows-agent-orchestrator-poc\\config\\agents.json",
   "scratchLane": {
     "agentId": "codex_reuse_probe",
+    "sourceLane": "astra",
     "backend": "codex",
-    "cwd": ".",
     "model": {
-      "id": "gpt-6-astra"
+      "id": "gpt-6.3-astra"
     },
     "reasoning": {
-      "effort": "low"
+      "effort": "medium"
     },
     "sessionReuse": "lead_workspace"
   },
-  "runDir": "D:\\projects\\windows-agent-orchestrator-poc\\.wao\\runs\\session-reuse-drill\\phase6-reuse-runs-codex",
+  "runDir": "D:\\projects\\windows-agent-orchestrator-poc\\.dev\\wt\\b308\\.wao\\runs\\session-reuse-drill\\phase6-reuse-runs-codex",
   "steps": {
     "run1": {
-      "runId": "run_20261120235403033ctm2f6",
+      "runId": "run_202612142317064976io38p",
       "accepted": true,
       "providerSessionRouting": "first_turn_requested",
       "state": "completed",
-      "backendSessionId": "01a1fb61-b506-7f13-9379-ded58a6aaccf",
+      "backendSessionId": "01a276d8-8656-7202-bfa8-411b33bf16c0",
       "runSessionReuseTurn": "first",
       "assistantEcho": "MARKER_STORED",
       "toolEventCount": 0,
@@ -48,13 +48,13 @@
       }
     },
     "run2": {
-      "runId": "run_20261120235415409u073jo",
+      "runId": "run_20261214231716327m8vb00",
       "accepted": true,
       "providerSessionRouting": "resume_requested",
       "state": "completed",
-      "backendSessionId": "01a1fb61-b506-7f13-9379-ded58a6aaccf",
+      "backendSessionId": "01a276d8-8656-7202-bfa8-411b33bf16c0",
       "runSessionReuseTurn": "resume",
-      "assistantEcho": "WAO_REUSE_P6_MWPMY49Z_HFM2LP",
+      "assistantEcho": "WAO_REUSE_P6_MXNW7232_1QUDIP",
       "evidenceRefs": {
         "sessionCreated": "run2-session-created",
         "sessionReuse": "run2-session-reuse",
@@ -64,13 +64,13 @@
       "toolEventCount": 0
     },
     "run3": {
-      "runId": "run_202611202354288927chx63",
+      "runId": "run_20261214231725618mahan8",
       "accepted": true,
       "providerSessionRouting": "resume_requested",
       "state": "completed",
-      "backendSessionId": "01a1fb61-b506-7f13-9379-ded58a6aaccf",
+      "backendSessionId": "01a276d8-8656-7202-bfa8-411b33bf16c0",
       "runSessionReuseTurn": "resume",
-      "assistantEcho": "WAO_REUSE_P6_MWPMY49Z_HFM2LP",
+      "assistantEcho": "WAO_REUSE_P6_MXNW7232_1QUDIP",
       "evidenceRefs": {
         "sessionCreated": "run3-session-created",
         "sessionReuse": "run3-session-reuse",
@@ -80,19 +80,19 @@
       "toolEventCount": 0
     },
     "negD_fresh_control": {
-      "runId": "run_202611202354422607ey6rw",
+      "runId": "run_202612142317368753veulr",
       "accepted": true,
       "providerSessionRouting": "first_turn_requested"
     },
     "negC_dispatch": {
-      "runId": "run_20261120235458886hjfrhz",
+      "runId": "run_20261214231749478exijyy",
       "accepted": true,
       "providerSessionRouting": "resume_requested"
     }
   },
   "routingEntryAfterRun2": {
-    "keyFile": "05a5dd7cd54de08aea2c3e775c5d861c2a81d79664418b2c5f19eb100cf57f5a.json",
-    "runId": "run_20261120235415409u073jo"
+    "keyFile": "72882e1ad872760b0dcf1656c9c54c444271e627be4d28f7d72c020aa4ae0481.json",
+    "runId": "run_20261214231716327m8vb00"
   },
   "positive": {
     "pass": true,
@@ -108,12 +108,12 @@
   },
   "negativeD": {
     "evidenceRef": "negativeD",
-    "runId": "run_202611202354422607ey6rw",
+    "runId": "run_202612142317368753veulr",
     "control": "distinct leadSession, same lane/workspace/prompt as run2 — fresh provider conversation must NOT be able to echo the marker",
     "state": "completed",
     "runSessionReuseTurn": "first",
     "markerEchoed": false,
-    "assistantEcho": "I don’t have the earlier marker string in the available context.",
+    "assistantEcho": "I don’t have the earlier marker string.",
     "evidenceRefs": {
       "sessionReuse": "negd-session-reuse",
       "assistant": "negd-assistant",
@@ -124,7 +124,7 @@
   },
   "negativeA": {
     "evidenceRef": "negativeA",
-    "tamper": "prior transcript session.created.backendSessionId (all bound lines incl. the LAST-bound native line) -> empty string",
+    "tamper": "prior transcript: run.provider_session_bound line removed and session.created.backendSessionId -> empty string (no addressable provider session id left)",
     "refused": true,
     "message": "sessionReuse: prior run has a bound session.created but no addressable provider session id (backendSessionId missing/empty/non-string) — refusing resume instead of silently starting a fresh provider conversation",
     "addedTranscripts": [],
@@ -140,9 +140,9 @@
   },
   "negativeC": {
     "evidenceRef": "negativeC",
-    "tamper": "prior transcript session.created.backendSessionId -> well-formed nonexistent id (11111111-2222-4333-8444-555555555555)",
+    "tamper": "prior transcript run.provider_session_bound.providerSessionId -> well-formed nonexistent id (11111111-2222-4333-8444-555555555555); spawn placeholder line untouched",
     "state": "failed",
-    "spawnError": "process exited with code 1; stderr: Error:thread/resume: thread/resume failed: no rollout found for thread id 11111111-2222-4333-8444-555555555555 (code -32600)",
+    "spawnError": "process exited with code 1; stderr: Error: thread/resume: thread/resume failed: no rollout found for thread id 11111111-2222-4333-8444-555555555555 (code -32600)",
     "nativeSessionIdObserved": false,
     "providerSessionBoundEvents": 0,
     "pass": true
@@ -150,48 +150,48 @@
   "embeddedEvidence": {
     "format": "phase6-session-reuse-self-contained-v1",
     "backend": "codex",
-    "marker": "WAO_REUSE_P6_MWPMY49Z_HFM2LP",
+    "marker": "WAO_REUSE_P6_MXNW7232_1QUDIP",
     "positiveInputs": {
       "run1": {
-        "runId": "run_20261120235403033ctm2f6",
+        "runId": "run_202612142317064976io38p",
         "providerSessionRouting": "first_turn_requested",
-        "prompt": "Remember this marker string for later: WAO_REUSE_P6_MWPMY49Z_HFM2LP\nDo not use any tools. Do not read or write any files. Do not run any commands.\nReply with exactly one line: MARKER_STORED"
+        "prompt": "Remember this marker string for later: WAO_REUSE_P6_MXNW7232_1QUDIP\nDo not use any tools. Do not read or write any files. Do not run any commands.\nReply with exactly one line: MARKER_STORED"
       },
       "run2": {
-        "runId": "run_20261120235415409u073jo",
+        "runId": "run_20261214231716327m8vb00",
         "providerSessionRouting": "resume_requested",
-        "prompt": "Reply with exactly the marker string you were asked to remember earlier, and nothing else."
+        "prompt": "Reply with exactly the marker string you were asked to remember earlier, and nothing else. Do not use any tools."
       },
       "run3": {
-        "runId": "run_202611202354288927chx63",
+        "runId": "run_20261214231725618mahan8",
         "providerSessionRouting": "resume_requested",
-        "prompt": "Reply with exactly the marker string you were asked to remember earlier, and nothing else."
+        "prompt": "Reply with exactly the marker string you were asked to remember earlier, and nothing else. Do not use any tools."
       },
       "freshControl": {
-        "runId": "run_202611202354422607ey6rw",
+        "runId": "run_202612142317368753veulr",
         "providerSessionRouting": "first_turn_requested",
-        "prompt": "Reply with exactly the marker string you were asked to remember earlier, and nothing else."
+        "prompt": "Reply with exactly the marker string you were asked to remember earlier, and nothing else. Do not use any tools."
       }
     },
     "evidenceLines": [
       {
         "id": "run1-session-created",
         "source": "run transcript excerpt",
-        "runId": "run_20261120235403033ctm2f6",
-        "type": "session.created",
-        "backendSessionId": "01a1fb61-b506-7f13-9379-ded58a6aaccf"
+        "runId": "run_202612142317064976io38p",
+        "type": "run.provider_session_bound",
+        "providerSessionId": "01a276d8-8656-7202-bfa8-411b33bf16c0"
       },
       {
         "id": "run1-session-reuse",
         "source": "run transcript excerpt",
-        "runId": "run_20261120235403033ctm2f6",
+        "runId": "run_202612142317064976io38p",
         "type": "run.session_reuse",
         "turn": "first"
       },
       {
         "id": "run1-assistant",
         "source": "run transcript excerpt",
-        "runId": "run_20261120235403033ctm2f6",
+        "runId": "run_202612142317064976io38p",
         "type": "run.event",
         "kind": "message",
         "role": "assistant",
@@ -200,90 +200,90 @@
       {
         "id": "run1-terminal",
         "source": "run transcript excerpt",
-        "runId": "run_20261120235403033ctm2f6",
+        "runId": "run_202612142317064976io38p",
         "type": "run.completed",
         "state": "completed"
       },
       {
         "id": "run2-session-created",
         "source": "run transcript excerpt",
-        "runId": "run_20261120235415409u073jo",
-        "type": "session.created",
-        "backendSessionId": "01a1fb61-b506-7f13-9379-ded58a6aaccf"
+        "runId": "run_20261214231716327m8vb00",
+        "type": "run.provider_session_bound",
+        "providerSessionId": "01a276d8-8656-7202-bfa8-411b33bf16c0"
       },
       {
         "id": "run2-session-reuse",
         "source": "run transcript excerpt",
-        "runId": "run_20261120235415409u073jo",
+        "runId": "run_20261214231716327m8vb00",
         "type": "run.session_reuse",
         "turn": "resume"
       },
       {
         "id": "run2-assistant",
         "source": "run transcript excerpt",
-        "runId": "run_20261120235415409u073jo",
+        "runId": "run_20261214231716327m8vb00",
         "type": "run.event",
         "kind": "message",
         "role": "assistant",
-        "text": "WAO_REUSE_P6_MWPMY49Z_HFM2LP"
+        "text": "WAO_REUSE_P6_MXNW7232_1QUDIP"
       },
       {
         "id": "run2-terminal",
         "source": "run transcript excerpt",
-        "runId": "run_20261120235415409u073jo",
+        "runId": "run_20261214231716327m8vb00",
         "type": "run.completed",
         "state": "completed"
       },
       {
         "id": "run3-session-created",
         "source": "run transcript excerpt",
-        "runId": "run_202611202354288927chx63",
-        "type": "session.created",
-        "backendSessionId": "01a1fb61-b506-7f13-9379-ded58a6aaccf"
+        "runId": "run_20261214231725618mahan8",
+        "type": "run.provider_session_bound",
+        "providerSessionId": "01a276d8-8656-7202-bfa8-411b33bf16c0"
       },
       {
         "id": "run3-session-reuse",
         "source": "run transcript excerpt",
-        "runId": "run_202611202354288927chx63",
+        "runId": "run_20261214231725618mahan8",
         "type": "run.session_reuse",
         "turn": "resume"
       },
       {
         "id": "run3-assistant",
         "source": "run transcript excerpt",
-        "runId": "run_202611202354288927chx63",
+        "runId": "run_20261214231725618mahan8",
         "type": "run.event",
         "kind": "message",
         "role": "assistant",
-        "text": "WAO_REUSE_P6_MWPMY49Z_HFM2LP"
+        "text": "WAO_REUSE_P6_MXNW7232_1QUDIP"
       },
       {
         "id": "run3-terminal",
         "source": "run transcript excerpt",
-        "runId": "run_202611202354288927chx63",
+        "runId": "run_20261214231725618mahan8",
         "type": "run.completed",
         "state": "completed"
       },
       {
         "id": "negd-session-reuse",
         "source": "run transcript excerpt",
-        "runId": "run_202611202354422607ey6rw",
+        "runId": "run_202612142317368753veulr",
         "type": "run.session_reuse",
         "turn": "first"
       },
       {
         "id": "negd-assistant",
         "source": "run transcript excerpt",
-        "runId": "run_202611202354422607ey6rw",
+        "runId": "run_202612142317368753veulr",
         "type": "run.event",
         "kind": "message",
         "role": "assistant",
-        "text": "I don’t have the earlier marker string in the available context."
+        "text": "I don’t have the earlier marker string."
       },
       {
         "id": "negd-terminal",
         "source": "run transcript excerpt",
-        "runId": "run_202611202354422607ey6rw",
+        "runId": "run_202612142317368753veulr",
         "type": "run.completed",
         "state": "completed"
       }
@@ -293,7 +293,7 @@
         "id": "negativeA",
         "input": {
           "kind": "prior-transcript-session-id",
-          "runId": "run_202611202354288927chx63",
+          "runId": "run_20261214231725618mahan8",
           "backendSessionId": ""
         },
         "refusal": {
@@ -321,16 +321,16 @@
         "id": "negativeC",
         "input": {
           "kind": "prior-transcript-session-id",
-          "runId": "run_202611202354288927chx63",
-          "backendSessionId": "11111111-2222-4333-8444-555555555555"
+          "runId": "run_20261214231725618mahan8",
+          "providerSessionId": "11111111-2222-4333-8444-555555555555"
         },
         "refusal": {
           "kind": "resume_rejected",
-          "runId": "run_20261120235458886hjfrhz",
+          "runId": "run_20261214231749478exijyy",
           "dispatchAccepted": true,
           "providerSessionRouting": "resume_requested",
           "terminalState": "failed",
-          "errorMessage": "process exited with code 1; stderr: Error:thread/resume: thread/resume failed: no rollout found for thread id 11111111-2222-4333-8444-555555555555 (code -32600)",
+          "errorMessage": "process exited with code 1; stderr: Error: thread/resume: thread/resume failed: no rollout found for thread id 11111111-2222-4333-8444-555555555555 (code -32600)",
           "nativeSessionIdObserved": false,
           "providerSessionBoundEvents": 0
         }
@@ -339,9 +339,9 @@
         "id": "negativeD",
         "input": {
           "kind": "fresh-lead-differential",
-          "runId": "run_202611202354422607ey6rw",
+          "runId": "run_202612142317368753veulr",
           "leadSession": "distinct-fresh-lead",
-          "prompt": "Reply with exactly the marker string you were asked to remember earlier, and nothing else."
+          "prompt": "Reply with exactly the marker string you were asked to remember earlier, and nothing else. Do not use any tools."
         },
         "control": {
           "kind": "fresh_session_control",

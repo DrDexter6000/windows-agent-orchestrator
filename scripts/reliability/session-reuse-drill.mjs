@@ -266,7 +266,7 @@ if (evidence.steps.run1.runSessionReuseTurn !== "first") fail("run1 run.session_
 if (run1ToolEvents !== 0) fail(`run1 used ${run1ToolEvents} tool/command events — marker may have leaked outside the conversation (differential control invalid)`);
 
 // ── 正向 run 2：同 lane 同身份再派发 → resume 且复述 marker ──
-const run2Prompt = "Reply with exactly the marker string you were asked to remember earlier, and nothing else.";
+const run2Prompt = "Reply with exactly the marker string you were asked to remember earlier, and nothing else. Do not use any tools.";
 if (run2Prompt.includes(MARKER)) fail("internal: run2 prompt leaked the marker");
 const r2 = await dispatch(run2Prompt, "run2");
 if (!r2.accepted) fail("run2 not accepted");
