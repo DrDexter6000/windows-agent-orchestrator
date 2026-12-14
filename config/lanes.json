@@ -55,7 +55,7 @@
       "id": "astra",
       "backend": "codex",
       "model": {
-        "id": "gpt-6.2-astra"
+        "id": "gpt-6.3-astra"
       },
       "reasoning": {
         "effort": "medium"
