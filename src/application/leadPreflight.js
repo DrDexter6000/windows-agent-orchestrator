@@ -992,7 +992,7 @@ export async function aggregateLeadPreflight({
     if (observations.length < 64) observations.push(line);
   };
   try {
-    if (lanePersonalContext != null) {
+    if (lanePersonalContext !== null) {
       observeLaneOmission(lanePersonalContext === undefined ? "lane profiles could not be read — use wao lanes" : "lane profiles are not shown in a worker context");
     } else {
       const fn = laneProfilesFn

@@ -1816,7 +1816,10 @@ test("字节上限：14 车道满额画像夹具的 lead_preflight 回包 ≤ 12
   } finally { cleanupDir(dir); }
 });
 
-test("worker 上下文：workers[] 不带成本档与用途（其余字段照常），整段回包无用途句", async () => {
+for (const [label, workerContextFn, observed] of [
+  ["worker 上下文", () => ({ reason: "env-marker", detail: "fixture" }), "lane profiles are not shown in a worker context"],
+  ["判定抛错", () => { throw new Error("fixture"); }, "lane profiles could not be read — use wao lanes"],
+]) test(`${label}：画像为 null、workers[] 不带成本档与用途（其余字段照常），整段回包无用途句`, async () => {
   const { createWaoMcpServer } = await import("../../src/mcp/server.js");
   const dir = mkdtempSync(join(tmpdir(), "wao-m118-worker-usage-"));
   try {
@@ -1832,7 +1835,7 @@ test("worker 上下文：workers[] 不带成本档与用途（其余字段照常
     const server = createWaoMcpServer({
       registryPath: regPath, runDir: join(dir, "runs"), userEnvReader: noopReader,
       loadLanesConfigFn: () => lanesDoc,
-      workerContextFn: () => ({ reason: "env-marker", detail: "fixture" }),
+      workerContextFn,
     });
     const client = await buildClient(server);
     try {
@@ -1840,7 +1843,8 @@ test("worker 上下文：workers[] 不带成本档与用途（其余字段照常
       assert.ok(!res.isError, "回包合法");
       const text = res.content.find((b) => b.type === "text").text;
       const parsed = JSON.parse(text);
-      assert.equal(parsed.lanes, null, "worker 上下文画像为 null（既有口径）");
+      assert.equal(parsed.lanes, null, "画像为 null（既有口径）");
+      assert.ok(parsed.observations.includes(observed), "说明画像为什么不在");
       const w = parsed.workers[0];
       assert.equal(w.id, "w", "名单条目在场");
       assert.equal("costTier" in w, false, "成本档不带");
