@@ -276,7 +276,8 @@ const ANTIGRAVITY_PERMISSION_DENIED_PREFIX =
   "antigravity-cli: headless mode auto-denied the action and ended the turn";
 const PERMISSION_DENIED_ACTIONS_MAX = 5;
 const PERMISSION_DENIED_ACTION_RE = /([A-Za-z0-9_.-]{1,64})(?:\s*\([^()]*\))?/g;
-const PERMISSION_DENIED_TARGET_RE = /permission check failed for [^\s"]+ "([^"\r\n]*)"/;
+// 只认文件动作的目标：命令被拒时引号里是整条命令行，显示清理只懂单条路径，拦不住夹在中间的主目录。
+const PERMISSION_DENIED_TARGET_RE = /permission check failed for (?:read|write|edit)_file "([^"\r\n]*)"/;
 // 与 4.4 槽同一句：有通过的证据审计时补的「有产出」事实。
 const EVIDENCE_PASSED_AUDIT_FACT = "有产出（证据审计通过），需人工确认";
 

@@ -881,10 +881,11 @@ function pendingVerificationGateLine(gate) {
  * @returns {Promise<string|null>}
  */
 async function deliveryOpenFailuresReminder({ hostDeps, runDir, runId }) {
+  const reader = createProjectOpenFailures({ runDir });
   try {
     const openFailures = typeof hostDeps?.openFailuresFn === "function"
       ? hostDeps.openFailuresFn
-      : ({ runDir: dir, root }) => createProjectOpenFailures({ runDir: dir }).list(root);
+      : ({ root }) => reader.list(root);
     const events = await readTranscript(resolveTranscriptPath(runDir, runId));
     const cwd = findRunWorkspaceOwnership(events, runId)?.cwd ?? null;
     if (typeof cwd !== "string" || cwd.length === 0) return null;
@@ -892,6 +893,8 @@ async function deliveryOpenFailuresReminder({ hostDeps, runDir, runId }) {
     return openFailuresReminderLine({ items: result?.items, complete: result?.complete });
   } catch {
     return null;
+  } finally {
+    reader.close();
   }
 }
 

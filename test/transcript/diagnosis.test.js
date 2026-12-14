@@ -3387,6 +3387,16 @@ test("b299: 旧形状（分号后没有原话）→ permission_denied，只写�
   assert.ok(!/denied target/.test(d.evidence[0].fact), "没有原话就没有目标");
 });
 
+test("b299: 被拒的是整条命令 → 只写动作名，命令行（里面的主目录）不进事实", () => {
+  const d = permissionDiagnosis(permissionDeniedError({
+    actions: "command (Bash)",
+    denial: "permission check failed for unsandboxed \"dir C:/Users/somebody -Force; echo ok\": user denied",
+  }));
+  assert.equal(d.category, "permission_denied");
+  assert.match(d.evidence[0].fact, /command/);
+  assert.ok(!/somebody|denied target/.test(d.evidence[0].fact), d.evidence[0].fact);
+});
+
 test("b299: 一次拒绝多个动作 → 动作名全部写出", () => {
   const d = permissionDiagnosis(permissionDeniedError({
     actions: "command (Bash), mcp (McpTool), write_file (Edit)",

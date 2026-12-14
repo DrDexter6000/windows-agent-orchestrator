@@ -245,9 +245,8 @@ test("S-09: selector matrix — representative facts map to the expected ids", a
   assert.deepEqual(ids("run_delivery", { deliveryAvailable: false, deliveryRequested: true }), ["delivery.waiting"]);
 
   // run_diagnose — one note per current closed-set category
-  for (const cat of ["provider_auth", "config_conflict", "timeout", "budget", "scorecard_fail",
-    "evidence_passed_backend_failed", "provider_disconnect", "no_effect", "crash", "aborted_manual",
-    "workdir_escape", "delivery_packaging_failed", "unknown", "none"]) {
+  const { DIAGNOSIS_CATEGORIES } = await import("../../src/diagnosis.js");
+  for (const cat of DIAGNOSIS_CATEGORIES) {
     assert.deepEqual(ids("run_diagnose", { category: cat }), [`diagnosis.${cat}`], `diagnosis category ${cat}`);
   }
 });

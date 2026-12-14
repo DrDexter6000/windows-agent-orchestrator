@@ -219,7 +219,7 @@ export async function pruneBlockedRunIdsForRunDir({ runDir, nowFn = Date.now, cr
  * @param {object} [input.projectIo] — 项目身份的生产 io（缺省 productionProjectIo()）
  * @param {Function} [input.identifyProjectFn] — (root, io) => identity 注入缝
  * @param {Function} [input.createReadModelFn] — createOwnerReadModel 注入缝
- * @returns {{list: (root: string) => Promise<{projectSlug: string, items: object[], complete: boolean}|null>}}
+ * @returns {{list: (root: string) => Promise<{projectSlug: string, items: object[], complete: boolean}|null>, close: () => void}}
  *   root 判不出项目（非项目、索引里没有这个桶）→ null；索引读不出则抛出（由调用方说明，不伪装成
  *   "没有这个项目"）。complete = 这次读没有读不出的转录。
  */
@@ -280,5 +280,10 @@ export function createProjectOpenFailures({
     return call;
   }
 
-  return { list };
+  /** 一次性调用方（CLI）用完即关：不让后台的分支判定拖住进程退出。 */
+  function close() {
+    for (const { model } of states.values()) model.close?.();
+  }
+
+  return { list, close };
 }
