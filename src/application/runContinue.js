@@ -176,7 +176,9 @@ function continuationCleanupFacts(events, runId) {
  */
 function sameRepositoryRoot(a, b) {
   try {
-    const gitExec = (args, opts) => execFileSync("git", ["--no-optional-locks", ...args], { ...opts, env: gitProbeEnv() });
+    const gitExec = (args, opts) => execFileSync("git", ["--no-optional-locks", ...args], {
+      ...opts, env: gitProbeEnv(), stdio: ["ignore", "pipe", "ignore"], windowsHide: true,
+    });
     return sameRealPathIdentity(resolveCommonGitDir(a, gitExec), resolveCommonGitDir(b, gitExec));
   } catch {
     return null;

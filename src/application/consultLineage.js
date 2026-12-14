@@ -30,8 +30,8 @@
 // （与槽记录同处，不在被审仓里：不依赖源仓的 `.wao-worktrees`、不让源仓多出未跟踪目录、
 // 回收不受源根形态——主检出还是链接工作树——影响），跑完不删。续接前、在槽锁内逐步：
 // 证明归属（runDir 下各段是真目录且无链接、git 顶层就是推导路径、当前分支就是推导出的
-// WAO 分支、origin 恰一条且是源仓、HEAD 等于槽里记的上次检出 SHA）→ 干净 → 按 SHA 精确
-// fetch → checkout -B WAO 分支 → 复核 HEAD。任一步失败：保留原目录，调用方换新代（新路径）
+// WAO 分支、origin 恰一条且是源仓、HEAD 等于槽里记的上次检出 SHA）→ 干净 → 没有目标
+// 提交才按 SHA 精确 fetch → checkout -B WAO 分支 → 复核 HEAD。任一步失败：保留原目录，调用方换新代（新路径）
 // 按首轮派发，回执写原因。
 //
 // 槽锁 = 按键命名的 Windows 命名管道独占锁（exclusiveLock.js）：进程退出即释放，没有锁文件。
@@ -214,7 +214,9 @@ export function deriveConsultLineageKeyHash(input) {
  */
 export function consultLineageSourceRoot(sourceRoot) {
   try {
-    const probe = (args, opts) => execFileSync("git", ["--no-optional-locks", ...args], { ...opts, env: gitProbeEnv() });
+    const probe = (args, opts) => execFileSync("git", ["--no-optional-locks", ...args], {
+      ...opts, env: gitProbeEnv(), stdio: ["ignore", "pipe", "ignore"], windowsHide: true,
+    });
     const commonDir = realpathSync(resolveCommonGitDir(sourceRoot, probe));
     return basename(commonDir) !== ".git" ? sourceRoot : realpathSync(dirname(commonDir)).replace(/\\/g, "/");
   } catch {
@@ -691,7 +693,7 @@ export async function ensureConsultLineageClone({
  *      HEAD 等于槽里记的上次检出 SHA——不等 = 克隆被动过，不 reset，由调用方换代）
  *                                                         not_owned / missing_clone
  *   2. 工作区干净（含未跟踪）                               dirty
- *   3. 按 SHA 精确 fetch（失败不再拉 HEAD）                 object_missing / fetch_failed
+ *   3. 没有目标提交才按 SHA 精确 fetch（失败不再拉 HEAD）   object_missing / fetch_failed
  *   4. checkout -B WAO 分支到 SHA（不留 detached HEAD）     checkout_failed
  *   5. 复核实际 HEAD 与分支                                 head_mismatch
  * 判据本体在 privateClone.js 的 alignPrivateClone（与 lead_workspace 克隆共用）。

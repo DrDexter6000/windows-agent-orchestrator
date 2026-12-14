@@ -617,7 +617,7 @@ test("CL-13b: 克隆缺目标提交（普通 clone 的对象快照，不借源�
   } finally { e.cleanup(); }
 });
 
-test("CL-32: 谱系源根认主检出：主检出与两棵链接工作树推到同一个根；--separate-git-dir 与读不出公共目录照旧返回该根", () => {
+test("CL-34: 谱系源根认主检出：主检出与两棵链接工作树推到同一个根；--separate-git-dir 与读不出公共目录照旧返回该根", () => {
   const e = makeRepo("cl-src-root");
   const baseA = tmp("cl-wta");
   const baseB = tmp("cl-wtb");
