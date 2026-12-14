@@ -380,10 +380,12 @@ test("TD-111-R3: AGENT_ENTRY/lead_preflight 的 certificationReasonCode enum 派
   );
 
   // 2. AGENT_ENTRY 声明 certificationReasonCode：enum 由 SSOT 常量展开派生。
+  // 瘦身：null（已认证/无记录/legacy 的常态）时投影省略键，schema
+  // 改 nullish（可选+可空）；enum 仍由 SSOT 常量展开派生，闭集纪律不变。
   assert.match(
     src,
-    /certificationReasonCode:\s*z\.enum\(\[\.\.\.CERTIFICATION_REASON_CODES\]\)\.nullable\(\)/,
-    "AGENT_ENTRY 的 certificationReasonCode 必须是 z.enum([...CERTIFICATION_REASON_CODES]).nullable()",
+    /certificationReasonCode:\s*z\.enum\(\[\.\.\.CERTIFICATION_REASON_CODES\]\)\.nullish\(\)/,
+    "AGENT_ENTRY 的 certificationReasonCode 必须是 z.enum([...CERTIFICATION_REASON_CODES]).nullish()",
   );
 
   // 3. certificationLastHealthyAt：bounded nullable 字符串。

@@ -191,8 +191,14 @@ test("M9-1-03: lead_preflight workers calls injected service exactly once and re
     assert.equal(parsed.workers.length, 2, "two workers returned");
     assert.equal(parsed.workers[0].id, "coder_low");
     // 决定 0129：workers 条目与原 registry_list 的 AGENT_ENTRY 同形。
-    for (const key of ["cwd", "sessionReuse", "missingCredentialEnvNames", "dispatchHold"]) {
+    // 瘦身（默认值不写）：恒在场的是事实键 + costTier；null/空表的
+    // 默认值键（sessionReuse/missingCredentialEnvNames/dispatchHold——本夹具都没
+    // 设）不再出现（cwd 是绝对临时目录，也在场）。
+    for (const key of ["id", "backend", "model", "certification", "certificationLastHealthyAt", "cwd", "credentialAvailability", "costTier"]) {
       assert.ok(key in parsed.workers[0], `workers entry carries ${key} (AGENT_ENTRY shape)`);
+    }
+    for (const key of ["sessionReuse", "missingCredentialEnvNames", "dispatchHold"]) {
+      assert.ok(!(key in parsed.workers[0]), `default-valued ${key} omitted (第 307 批瘦身)`);
     }
 
     // structuredContent mirrors content (if SDK supports it in this env)
@@ -382,12 +388,20 @@ test("M9-1-07: real stdio result matches direct getRegistryInventory() semantics
         liveCheckStatus: "not_checked",
         credentialAvailability: rest.credentialAvailability,
       }, "前提：直接服务输出的是规范未探测形状");
-      return rest;
+      // 瘦身（默认值不写）：预检对 null/空表/"." 的默认值键做同一
+      // 省略——直接服务输出按同一规则投影后与 wire 逐字段相等（CLI json 形状不动）。
+      const slimmed = { ...rest };
+      if (slimmed.certificationReasonCode == null) delete slimmed.certificationReasonCode;
+      if (slimmed.sessionReuse == null) delete slimmed.sessionReuse;
+      if (slimmed.dispatchHold == null) delete slimmed.dispatchHold;
+      if (Array.isArray(slimmed.missingCredentialEnvNames) && slimmed.missingCredentialEnvNames.length === 0) delete slimmed.missingCredentialEnvNames;
+      if (slimmed.cwd === ".") delete slimmed.cwd;
+      return slimmed;
     });
     assert.deepEqual(
       parsed.workers,
       expected,
-      "MCP workers array equals direct getRegistryInventory() output minus the canonical no-probe providerReadiness",
+      "MCP workers array equals direct getRegistryInventory() output minus the canonical no-probe providerReadiness and default-valued keys (第 307 批瘦身)",
     );
   } finally {
     if (client) await client.close();
@@ -1632,11 +1646,12 @@ test("TD-283: lead_preflight workers passes dispatchHold through the output sche
     const held = parsed.workers.find((a) => a.id === "held-lane");
     const plain = parsed.workers.find((a) => a.id === "plain-lane");
     assert.equal(held.dispatchHold, "夹具：暂停说明", "wire carries the Owner note verbatim");
-    assert.equal(plain.dispatchHold, null, "lane without a hold projects null");
+    // 瘦身：无暂停（常态）不带该键。
+    assert.equal("dispatchHold" in plain, false, "lane without a hold omits the key (default not written)");
 
     const res2 = await client.callTool({ name: "lead_preflight", arguments: {} });
     const parsed2 = JSON.parse(res2.content.find((b) => b.type === "text").text);
-    assert.equal(parsed2.workers[0].dispatchHold, null, "legacy service shape (no field) defaults to null, tool still succeeds");
+    assert.equal("dispatchHold" in parsed2.workers[0], false, "legacy service shape (no field) omits the key, tool still succeeds");
   } finally {
     await client.close();
     await server.close();

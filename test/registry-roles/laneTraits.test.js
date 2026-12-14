@@ -357,7 +357,7 @@ test("0087 隔离钉反例（夹具合成清单——不触 src/）：白名单�
 
 // ── 第 275 批：个人设定住私有注册表（ownerRules / lanePolicy） ─────────────────
 
-import { registryFromDoc, validateRegistryBlocks, validOwnerRules, readLaneTraits } from "../../src/registry.js";
+import { registryFromDoc, validateRegistryBlocks, validOwnerRules, readLaneTraits, validUse, USE_MAX_CHARS } from "../../src/registry.js";
 import { lanesDocFromRaw } from "../../src/dispatchResolution.js";
 import { buildLaneRules, RULES_EMPTY_HINT, RULES_UNAVAILABLE_REASON } from "../../src/application/laneRules.js";
 
@@ -489,6 +489,61 @@ test("275 私有层 lanePolicy：不进执行条目；未启用车道也能有 l
   assert.deepEqual(disabled.dispatchHolds(), { sol: "未启用也暂停" }, "启用与否只看 laneOverrides，暂停照给");
   assert.equal(disabled.laneById("sol").enabled, false);
   assert.equal(disabled.laneById("sol").dispatchHold, "未启用也暂停");
+});
+
+test("lanePolicy.use 合法：去首尾空白后原样进车道视图行与 laneUsages()；不进执行条目", () => {
+  const handle = registryFromDoc({
+    laneOverrides: { sol: { cwd: "." } },
+    lanePolicy: { sol: { use: "  只做会审  " } },
+  }, PERSONAL_LANES, { laneTraits: EMPTY_TRAITS });
+  assert.equal(handle.laneById("sol").use, "只做会审", "存的是去首尾空白后的值");
+  assert.deepEqual(handle.laneUsages(), { sol: { use: "只做会审" } }, "名册 join 面（laneUsages()）同一份");
+  for (const a of handle.listAgents()) {
+    assert.equal("use" in a, false, "use 不进生效/运行条目（不进派发解析与运行记录）");
+  }
+  // 没设 use 的车道：视图行 null，laneUsages() 无条目。
+  const absent = registryFromDoc({ laneOverrides: { sol: { cwd: "." } } }, PERSONAL_LANES, { laneTraits: EMPTY_TRAITS });
+  assert.equal(absent.laneById("sol").use, null, "没设=null（投影面不写占位）");
+  assert.deepEqual(absent.laneUsages(), {});
+  // validUse 纯函数（上限 SSOT 直测）。
+  assert.equal(validUse(" 只做会审 "), "只做会审");
+  assert.equal(validUse("x".repeat(USE_MAX_CHARS)), "x".repeat(USE_MAX_CHARS), "恰好上限合法");
+  assert.equal(validUse("x".repeat(USE_MAX_CHARS + 1)), null, "超上限非法");
+  assert.equal(validUse("a\u0007b"), null, "控制字符非法");
+  assert.equal(validUse("   "), null, "空白非法");
+  assert.equal(validUse(42), null, "非字符串非法");
+});
+
+test("lanePolicy.use 坏值：只降级那一处 + 观察与 validate 点名位置；同车道其他字段不连累", () => {
+  const handle = registryFromDoc({
+    laneOverrides: { sol: { cwd: "." } },
+    lanePolicy: { sol: { use: "x".repeat(USE_MAX_CHARS + 1), dispatchHold: "暂停不受连累" } },
+  }, PERSONAL_LANES, { laneTraits: EMPTY_TRAITS });
+  assert.deepEqual(handle.laneUsages(), {}, "坏 use 按未给处理");
+  assert.equal(handle.dispatchHolds().sol, "暂停不受连累", "同车道 dispatchHold 不连累");
+  assert.ok(handle.laneProfiles().observations.some((o) => o.includes('lanePolicy["sol"].use 不合法')),
+    "观察点名车道与字段");
+  const v = validateRegistryBlocks({ lanePolicy: { sol: { use: "" } } }, PERSONAL_LANES);
+  assert.ok(v.issues.some((s) => s.includes('lanePolicy["sol"].use 不合法')), "validate 报 issue（空串）");
+  const vCtrl = validateRegistryBlocks({ lanePolicy: { sol: { use: "a\u0007b" } } }, PERSONAL_LANES);
+  assert.ok(vCtrl.issues.some((s) => s.includes('lanePolicy["sol"].use 不合法')), "validate 报 issue（控制字符）");
+});
+
+test("lanePolicy.use 未启用车道也能写（启用与否只看 laneOverrides）", () => {
+  const disabled = registryFromDoc({
+    laneOverrides: {},
+    lanePolicy: { sol: { use: "只做会审" } },
+  }, PERSONAL_LANES, { laneTraits: EMPTY_TRAITS });
+  assert.deepEqual(disabled.laneUsages(), { sol: { use: "只做会审" } }, "未启用车道的 use 照给");
+  assert.equal(disabled.laneById("sol").enabled, false);
+  assert.equal(disabled.laneById("sol").use, "只做会审");
+});
+
+test("lanePolicy.use 误写进 laneOverrides：配置错误即拒，validate 点名正确位置", () => {
+  const doc = { laneOverrides: { sol: { cwd: ".", use: "x" } } };
+  assert.throws(() => registryFromDoc(doc, PERSONAL_LANES), /私有注册表/, "use 误入覆盖即拒（注册表合成抛错）");
+  const v = validateRegistryBlocks(doc, PERSONAL_LANES);
+  assert.ok(v.issues.some((s) => s.includes('"use"') && s.includes("私有注册表")), "validate 同报 issue");
 });
 
 // ── 第 277 批：Owner 评分（私有评分）住 lanePolicy.ratings ─────────────────────

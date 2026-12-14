@@ -7,7 +7,7 @@ Rendered from the live `tools/list` of a real `createWaoMcpServer` over an SDK I
 
 ## lead_preflight
 
-Advisory single-call preflight: workspace binding, full worker entries (backend, model, certification, credentials, dispatchHold), active runs, lane profiles (per-dimension star ratings, not routing rules; wao lanes has full profiles). Optional detail=certificationEvidence adds per-seat evidence rows (advisory, never a gate); optional recentRuns (limit 1..100, default 50; activeOnly keeps proven-active runs, filter first then truncate) lists runs — activityStatus unresolved (non-terminal, no fresh heartbeat) is never inferred failed/dead/stopped. Optional expectedWorkspaceRoot proves that project on the spot and scopes ONLY this call (source call_target; no shared session state); when omitted the default binding falls back to MCP roots / server config. A failed proof returns its fixed refusal text with NO project content. ADVISORY ONLY — not a gate: warnings are facts, never an auto-stop; sections settle independently, re-verify via manualChecks. `open item:` observation lines list what awaits Lead closeout.
+Advisory single-call preflight. lanes comes first: lanes.ownerRules is the Owner's lane-selection rules — read before choosing a lane; workers[] carries backend/model/credentials, certification (reliability evidence, not a recommendation order), costTier, use; active runs; lane profiles (star ratings, not routing rules; wao lanes has full profiles). detail=certificationEvidence adds per-seat evidence rows (advisory, never a gate); optional recentRuns (limit ≤100, default 50; activeOnly = proven-active only) lists runs — activityStatus unresolved (non-terminal, no fresh heartbeat) is never inferred failed/dead/stopped. expectedWorkspaceRoot proves that project on the spot, scopes ONLY this call (call_target); omitted → MCP roots / server config default. A failed proof returns its fixed refusal, no project content. ADVISORY ONLY — not a gate: warnings are facts, never an auto-stop; sections settle independently, re-verify via manualChecks. `open item:` observation lines list what awaits Lead closeout.
 
 Annotations: readOnlyHint=true, destructiveHint=false, idempotentHint=true, openWorldHint=false
 
@@ -23,6 +23,7 @@ Output:
 
 | name | type | required | notes |
 | --- | --- | --- | --- |
+| lanes | object\|null | yes |  |
 | workspace | object\|null | yes |  |
 | workers | array<object>\|null | yes |  |
 | registryIssues | array<object> | yes |  |
@@ -33,7 +34,6 @@ Output:
 | activeRunsTruncated | boolean | yes |  |
 | unresolvedRunCount | integer\|null | yes |  |
 | recentRuns | object\|null | no |  |
-| lanes | object\|null | yes |  |
 | now | object\|null | yes |  |
 | observations | array<string> | yes |  |
 | warnings | array<string> | yes |  |

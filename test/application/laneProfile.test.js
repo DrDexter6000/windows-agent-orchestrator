@@ -718,11 +718,13 @@ test("MCP lead_preflight：合法投影过整份出参 schema（形状即 LEAD_P
       assert.equal(lanes.detail, LANE_DETAIL_POINTER, "208 批：顶层 detail 指针指向完整画像出口");
       // 222 批：共用额度固定说明（同一 SSOT 常量；上限也取常量长度——同句入 schema）。
       assert.equal(lanes.quotaPoolNote, QUOTA_POOL_NOTE, "lanes 子对象带共用额度固定说明");
+      // 瘦身（默认值不写）：常态 ratingsState/reviewReasons/caveatCount 不带键；
+      // dispatchHold 移出预检行（名单 workers[] 已带）。
       assert.deepEqual(Object.keys(row).sort(),
-        ["caveatCount", "contextWindowTokens", "costTier", "dispatchHold", "family", "id", "imageInput", "quotaPool", "ratings", "ratingsState", "reviewReasons", "videoInput"]);
+        ["contextWindowTokens", "costTier", "family", "id", "imageInput", "quotaPool", "ratings", "videoInput"]);
       assert.deepEqual(Object.keys(row.ratings), ["research"], "只含已评维度（夹具只评了 research）");
       assert.deepEqual(Object.keys(row.ratings.research).sort(), ["basis", "stars"], "208 批：每格只留 stars/basis");
-      assert.equal(row.ratingsState, "current");
+      assert.equal("ratingsState" in row, false, "常态 current 不带键");
     } finally { await client.close(); await server.close(); }
   } finally { cleanupDir(dir); }
 });
@@ -981,12 +983,17 @@ test("208 批 preflight lanes：行只带精简事实（caveatCount + detail 指
   assert.equal(result.lanes.detail, LANE_DETAIL_POINTER, "顶层 detail 指向完整画像出口");
   assert.deepEqual(result.lanes.ownerRules, ["规则甲", "规则乙"], "规则全文仍在预检一处给全");
   const row = result.lanes.rows[0];
+  // 瘦身（默认值不写）：dispatchHold 移出预检行（名单已带）；
+  // ratingsState current / reviewReasons 空表是常态，不带键。
   assert.deepEqual(Object.keys(row).sort(), [
-    "caveatCount", "contextWindowTokens", "costTier", "dispatchHold", "family", "id",
-    "imageInput", "quotaPool", "ratings", "ratingsState", "reviewReasons", "videoInput",
-  ], "预检行键集（没有 caveats/cost）");
+    "caveatCount", "contextWindowTokens", "costTier", "family", "id",
+    "imageInput", "quotaPool", "ratings", "videoInput",
+  ], "预检行键集（没有 caveats/cost/dispatchHold；常态 ratingsState/reviewReasons 不带）");
   assert.equal("caveats" in row, false, "注意事项原文移出预检");
   assert.equal("cost" in row, false, "成本原文移出预检");
+  assert.equal("dispatchHold" in row, false, "暂停说明移出预检行（名单 workers[] 已带）");
+  assert.equal("ratingsState" in row, false, "常态 current 不带键");
+  assert.equal("reviewReasons" in row, false, "空表不带键");
   assert.equal(row.caveatCount, 2, "条数如实（整数）");
   assert.deepEqual(Object.keys(row.ratings.research).sort(), ["basis", "stars"], "每格只留 stars/basis");
   assert.equal("note" in row.ratings.research, false, "note 移出预检");
@@ -995,7 +1002,7 @@ test("208 批 preflight lanes：行只带精简事实（caveatCount + detail 指
   assert.ok(!JSON.stringify(result.lanes).includes("注意一"), "注意事项原文不出现在预检任何字段");
   assert.ok(!JSON.stringify(result.lanes).includes("单价原文"), "成本原文不出现在预检任何字段");
 
-  // 无注意事项也写 0（空表是事实）。
+  // 注意事项 0 条（常态）连 caveatCount 也不带（默认值不写）。
   const zeroProjection = projectLaneProfiles({
     lanesDoc: laneDoc([LANE_A]),
     traitsResult: {
@@ -1011,7 +1018,8 @@ test("208 批 preflight lanes：行只带精简事实（caveatCount + detail 指
     workerContextFn: () => null,
     laneProfilesFn: async () => zeroProjection,
   });
-  assert.equal(zeroResult.lanes.rows[0].caveatCount, 0, "0 也写");
+  assert.equal("caveatCount" in zeroResult.lanes.rows[0], false, "0 条不带键（默认值不写）");
+  assert.ok(!JSON.stringify(zeroResult.lanes.rows[0]).includes("caveatCount"), "整行序列化无 caveatCount");
 });
 
 // ── 0097/275 真实数据：config/lane-traits.json 本身 ─────────────────────────

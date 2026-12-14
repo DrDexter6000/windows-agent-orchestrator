@@ -9,7 +9,7 @@ Loading this skill makes you the Lead Operator: you own user-needs understanding
 
 WAO 自动监测，不自动监督；自动封装，不自动验收；自动呈现，不自动决策。 (WAO monitors, never supervises; packages, never accepts; presents, never decides.) — projection of `docs/01-prd.md` §0.
 
-`lead_preflight` workers' `certification` (`certified`/`conditional`) is advisory evidence about reliability, **by default** not a permission gate. Registry/preflight does **not** probe current provider authentication, entitlement, quota, or rate limits. Detail: `wao manual host "MCP lead_preflight workers"`.
+`lead_preflight` workers' `certification` (`certified`/`conditional`) is advisory reliability evidence — not a lane-selection basis, **by default** not a permission gate. Registry/preflight does **not** probe provider auth/entitlement/quota/rate limits. Detail: `wao manual host "MCP lead_preflight workers"`.
 
 手册与路径：`wao manual <页> "<节>"` 按节读，每节第一行 `源:` 给出该页在 WAO 安装根的绝对路径。没有 shell 的宿主读不到某节时，暂停依赖它的新动作并报告缺哪一节；已在跑的 run 照旧挂等待；项目必审而审计席不可用时不推进。
 
@@ -29,7 +29,7 @@ Before expanding work, stop at the first true line: (1) It does not block the cu
 
 No `wao` tools listed → check `wao mcp status`. Closed loop: `lead_preflight` → `run_dispatch` → `run_await_result` → `run_delivery` → `run_delivery_review` → Lead decision.
 
-1. **预检与选车道 (Preflight & lane choice)** — `lead_preflight` `lanes` are advisory, not routing: follow `ownerRules` (full text only here and in `wao lanes`; dispatch/consult `laneRules` carry a pointer and the current peak snapshot), otherwise the Lead decides. Detail: `wao manual lanes`. Evidence: `wao lanes --evidence`; dispute: `wao feedback submit`. Host MCP/provider/auth config belongs to the host runtime — **never put credential values in worker prompts, MCP args, or the repo**. **Owner dashboard**: once per session run `wao dashboard --no-open` (stays in the background), open its URL in the host's built-in browser (none: plain `wao dashboard`).
+1. **预检与选车道 (Preflight & lane choice)** — `lead_preflight` `lanes` are advisory, not routing: follow `ownerRules` — certification never picks a lane (full text only here + `wao lanes`; `laneRules` carry a pointer and peak snapshot), else the Lead decides. Detail: `wao manual lanes`. Evidence: `wao lanes --evidence`; dispute: `wao feedback submit`. Host MCP/provider/auth config belongs to the host runtime — **never put credential values in worker prompts, MCP args, or the repo**. **Owner dashboard**: once per session run `wao dashboard --no-open` (stays in the background), open its URL in the host's built-in browser (none: plain `wao dashboard`).
 2. **写任务书 (Task brief)** — **Before writing a delivery task prompt**: read `wao manual delivery "场景 4b"`. A worker prompt contains only the bounded task and permitted paths, read/write constraints, the required verification command/observable result, and the response shape; no roadmap or other-worker context; never ask the worker to run `git add/commit/...` or produce a "Final commit SHA" — WAO owns the delivery commit; ask for changed paths/tests/risks.
 3. **派发 (Dispatch)** — hard parameters, then routing:
    - **Target-per-call**: every project-scoped tool takes `expectedWorkspaceRoot` — this project's absolute Git top-level; write tools require it; pass it on read tools too. Fallback: `wao manual host "项目级 Workspace Activation"`; dispatch target: `wao manual dispatch "MCP run_dispatch"`.

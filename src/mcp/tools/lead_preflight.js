@@ -44,6 +44,7 @@ import {
   REVIEW_REASON_MAX_CHARS,
   REVIEW_REASONS_CAP,
   SCALE_MAX_CHARS,
+  USE_MAX_CHARS,
   aggregateLeadPreflight,
 } from "../../application/leadPreflight.js";
 import { RUN_STATES } from "../../transcript.js";
@@ -91,30 +92,31 @@ export const AGENT_ENTRY = z.object({
   // CERTIFICATION_REASON_CODES; blocked > core > strict > ops/obs > missing
   // branch precedence). null when certified / no summary / legacy summary
   // without the field — never fabricated, never free text. The enum derives
-  // from the SSOT import (no second list). .default(null): an injected/legacy
-  // service entry without the field collapses to null (same accept-legacy
-  // philosophy as normalizeInventoryResult) instead of failing the whole tool.
-  certificationReasonCode: z.enum([...CERTIFICATION_REASON_CODES]).nullable().default(null),
+  // from the SSOT import (no second list). 瘦身改 nullish：.default(null) 会把投影省略掉的键补回来。
+  certificationReasonCode: z.enum([...CERTIFICATION_REASON_CODES]).nullish(),
   // TD-111: bounded ISO-8601 UTC timestamp of the worker's most recent
   // all-green case (certification freshness). null when never green / legacy.
   certificationLastHealthyAt: z.string().nullable().default(null),
-  cwd: z.string(),
-  // M11-11C: configured expert-session-reuse mode, nullable. Projects which
-  // experts retain a provider-native conversation across turns for the current
-  // Lead session + the call's target project. Closed set (today: "lead_workspace").
-  sessionReuse: z.enum(["lead_workspace"]).nullable(),
+  cwd: z.string().optional(),
+  // M11-11C: configured expert-session-reuse mode（没配=常态，省略键）。
+  // Projects which experts retain a provider-native conversation across turns
+  // for the current Lead session + the call's target project. Closed set today: "lead_workspace".
+  sessionReuse: z.enum(["lead_workspace"]).nullish(),
   credentialAvailability: z.enum(["available", "missing", "not_required"]),
-  missingCredentialEnvNames: z.array(z.string()).max(32),
+  missingCredentialEnvNames: z.array(z.string()).max(32).optional(),
   // M12-6 FR-02: strict provider readiness truth. 208 批：预检不做实时探测时，
   // 三个状态都是规范值（unknown/unknown/not_checked）的条目省略该字段——
   // credentialAvailability 在顶层已有，预检已有一条 observation 说明未做实时
   // 检查；服务给了非常规/残缺形状时才原样带（闭集校验照旧）。
   providerReadiness: PROVIDER_READINESS.optional(),
   // TD-283: the lane's Owner pause note (dispatchHold in the private registry's
-  // lanePolicy), joined by lane id in the shared inventory service. null when the
-  // lane has no hold or the lane table is unavailable. Bounded to the
-  // DISPATCH_HOLD_MAX_CHARS validation limit; advisory only — informs, never blocks.
-  dispatchHold: z.string().max(DISPATCH_HOLD_MAX_CHARS).nullable().default(null),
+  // lanePolicy), joined by lane id in the shared inventory service. null（没设
+  // 暂停，常态）时投影省略该键——nullish。Bounded to the DISPATCH_HOLD_MAX_CHARS
+  // validation limit; advisory only — informs, never blocks.
+  dispatchHold: z.string().max(DISPATCH_HOLD_MAX_CHARS).nullish(),
+  // lanePolicy 的成本档与用途一句话（worker 上下文不带）——advisory 参考不是门。
+  costTier: z.number().positive().max(COST_TIER_MAX).nullish(),
+  use: z.string().max(USE_MAX_CHARS).optional(),
 });
 
 // Fixed safe text returned when the underlying service fails. Intentionally
@@ -314,18 +316,44 @@ const LANE_RATING_CELL_OUTPUT = z.object({
   basis: z.enum([...RATING_BASES]),
 }).strict();
 export const LANES_PROJECTION_OUTPUT = z.object({
-  scale: z.string().min(1).max(SCALE_MAX_CHARS),
   // 0097: Owner-given relative cost scale note + ordered Owner policy rules
   // (earlier wins; full text lives HERE only). null = missing/degraded at the
   // app layer — reported there as an observation, never faked here.
-  costTierScale: z.string().min(1).max(COST_TIER_SCALE_MAX_CHARS).nullable(),
   ownerRules: z.array(z.string().min(1).max(OWNER_RULE_MAX_CHARS)).max(OWNER_RULES_CAP).nullable(),
-  // 222 批：共用额度的固定说明（同池共用的后果，派发前看得见）——固定句，
-  // 单一文本在 laneProfile SSOT（经聚合器转出），上界取常量长度；lanes 为
-  // null（worker 上下文等）时随子对象一起缺席。
-  quotaPoolNote: z.string().min(1).max(QUOTA_POOL_NOTE.length),
-  // 208 批：细节出口指针（"完整画像…见 wao lanes"）——固定句，上界取常量长度。
-  detail: z.string().min(1).max(LANE_DETAIL_POINTER.length),
+  costTierScale: z.string().min(1).max(COST_TIER_SCALE_MAX_CHARS).nullable(),
+  rows: z.array(z.object({
+    id: z.string().max(64),
+    family: z.string().max(32),
+    costTier: z.number().positive().max(COST_TIER_MAX).nullable(),
+    use: z.string().max(USE_MAX_CHARS).optional(),
+    // 152 批（车道高峰）：声明了合法 peak 的行带"此刻"（北京时间）状态——WAO
+    // 只报世界现状，不算"该派谁"；无 peak 的行不带该键。瘦身：ISO 时刻 until
+    // 移出预检行（wao lanes 有显示值），untilLocal 同一天不带星期、跨天带星期。
+    peakNow: z.object({
+      state: z.enum(["peak", "off_peak"]),
+      untilLocal: z.string().min(1).max(16),
+    }).strict().optional(),
+    ratings: z.object(Object.fromEntries(RATING_DIMENSIONS.map((d) => [
+      d,
+      LANE_RATING_CELL_OUTPUT.optional(),
+    ]))).strict(),
+    // 瘦身：默认值不写——ratingsState current、reviewReasons 空表、caveatCount 0
+    //（常态）时投影省略该键，非常态照旧原样带。
+    ratingsState: z.enum([...RATINGS_STATES]).optional(),
+    reviewReasons: z.array(z.string().max(REVIEW_REASON_MAX_CHARS)).max(REVIEW_REASONS_CAP).optional(),
+    // 208 批：注意事项条数（0 不带）。
+    caveatCount: z.number().int().nonnegative().optional(),
+    // 153 批：额度池名（同名车道共用一份额度——一条限流或用尽时同池车道多半
+    // 也不行）。null = 画像没给，不造默认值；上限 = laneProfile SSOT 同一常量。
+    quotaPool: z.string().min(1).max(QUOTA_POOL_MAX_CHARS).nullable(),
+    contextWindowTokens: z.number().int().positive(),
+    imageInput: z.boolean(),
+    // 0089 §1（2026-10-30 起）：能否原生理解视频（kimi 是唯一 true 车道——
+    // 其他车道要先抽帧截图；决定 0098 同批）。
+    videoInput: z.boolean(),
+    // dispatchHold 不在行内：名单 workers[] 已带（wao lanes 仍显示）。
+  }).strict()).max(PROJECTION_ROWS_CAP),
+  scale: z.string().min(1).max(SCALE_MAX_CHARS),
   dimensionLabels: z.object({
     research: z.string().max(32),
     code: z.string().max(32),
@@ -335,40 +363,23 @@ export const LANES_PROJECTION_OUTPUT = z.object({
     writing: z.string().max(32),
     visual: z.string().max(32),
   }).strict(),
-  rows: z.array(z.object({
-    id: z.string().max(64),
-    family: z.string().max(32),
-    costTier: z.number().positive().max(COST_TIER_MAX).nullable(),
-    // 152 批（车道高峰）：声明了合法 peak 的行带"此刻"（北京时间）状态与下一
-    // 边界——WAO 只报世界现状，不算"该派谁"。untilLocal 同一天不带星期、跨天
-    // 带星期（显示规则单一归宿 laneProfile.peakNowAt）；长度是宽裕的 wire 上限
-    //（值由该函数生成，非磁盘自由文本）。无 peak 的行不带该键。
-    peakNow: z.object({
-      state: z.enum(["peak", "off_peak"]),
-      until: z.string().min(1).max(32),
-      untilLocal: z.string().min(1).max(16),
-    }).strict().optional(),
-    ratings: z.object(Object.fromEntries(RATING_DIMENSIONS.map((d) => [
-      d,
-      LANE_RATING_CELL_OUTPUT.optional(),
-    ]))).strict(),
-    ratingsState: z.enum([...RATINGS_STATES]),
-    reviewReasons: z.array(z.string().max(REVIEW_REASON_MAX_CHARS)).max(REVIEW_REASONS_CAP),
-    // 208 批：注意事项条数（0 也写）；原文只在 wao lanes。
-    caveatCount: z.number().int().nonnegative(),
-    // 153 批：额度池名（同名车道共用一份额度——一条限流或用尽时同池车道多半
-    // 也不行）。null = 画像没给，不造默认值；上限 = laneProfile SSOT 同一常量。
-    quotaPool: z.string().min(1).max(QUOTA_POOL_MAX_CHARS).nullable(),
-    dispatchHold: z.string().max(DISPATCH_HOLD_MAX_CHARS).nullable(),
-    contextWindowTokens: z.number().int().positive(),
-    imageInput: z.boolean(),
-    // 0089 §1（2026-10-30 起）：能否原生理解视频（kimi 是唯一 true 车道——
-    // 其他车道要先抽帧截图；决定 0098 同批）。
-    videoInput: z.boolean(),
-  }).strict()).max(PROJECTION_ROWS_CAP),
+  // 222 批：共用额度的固定说明（同池共用的后果，派发前看得见）——固定句，
+  // 单一文本在 laneProfile SSOT（经聚合器转出），上界取常量长度；lanes 为
+  // null（worker 上下文等）时随子对象一起缺席。
+  quotaPoolNote: z.string().min(1).max(QUOTA_POOL_NOTE.length),
+  // 208 批：细节出口指针（"完整画像…见 wao lanes"）——固定句，上界取常量长度。
+  detail: z.string().min(1).max(LANE_DETAIL_POINTER.length),
 }).strict();
 
 export const LEAD_PREFLIGHT_OUTPUT = z.object({
+  // 键序：lanes 第一、ownerRules 在 lanes 内第一、costTierScale 第二、rows 紧跟
+  // ——Owner 的选车道规则与车道行排在回包最前（序列化以 {"lanes":{"ownerRules":
+  // 开头，测试钉住）。parse() 按此处键序重建对象，序列化顺序随之。
+  // 0087: compact lane-profile projection (per-dimension star ratings with
+  // basis). null in a worker context, when unreadable, or when the independent
+  // sub-schema validation below failed — advisory reference data only, never
+  // part of checkStatus/complete. Bounds = the LANES_PROJECTION_OUTPUT SSOT.
+  lanes: LANES_PROJECTION_OUTPUT.nullable(),
   // workspace is null when the binding could not be resolved (unknown), NOT
   // when known-unbound (that is {bound:false}). source is call_target when the
   // call supplied expectedWorkspaceRoot (proved; scopes ONLY this call), else
@@ -438,11 +449,6 @@ export const LEAD_PREFLIGHT_OUTPUT = z.object({
     truncated: z.boolean(),
     unresolvedCount: z.number().int(),
   }).strict().nullable().optional(),
-  // 0087: compact lane-profile projection (per-dimension star ratings with
-  // basis). null in a worker context, when unreadable, or when the independent
-  // sub-schema validation below failed — advisory reference data only, never
-  // part of checkStatus/complete. Bounds = the LANES_PROJECTION_OUTPUT SSOT.
-  lanes: LANES_PROJECTION_OUTPUT.nullable(),
   // 152 批（车道高峰）：北京"此刻"标签，与 lanes 同一次时钟读数（行内 peakNow
   // 与它同源）；lanes 不可用（worker 上下文/画像读不出）时同样 null。
   // holidaysRecognized 恒 false——法定节假日不识别、按工作日算（Owner 2026-11-26 定）。
@@ -471,23 +477,19 @@ export const LEAD_PREFLIGHT_ANNOTATIONS = {
 
 export const LEAD_PREFLIGHT_DESCRIPTION =
   // 必须保留：advisory + not a gate（M12-10-G 钉）；分节独立沉降、原工具复验。
-  // unboundReason 的语义（闭集恢复事实）只在这里的 workspace 一节陈述。
-  // 决定 0113：open item 观察行一句话（行本体由 leadOpenItems.js 生成）。
-  // 决定 0129：workers 全量条目 + detail/recentRuns 两个可选输入各一句。
-  "Advisory single-call preflight: workspace binding, full worker entries (backend, " +
-  "model, certification, credentials, dispatchHold), active runs, lane profiles " +
-  "(per-dimension star ratings, not routing rules; wao lanes has full profiles). " +
-  "Optional detail=certificationEvidence adds per-seat evidence rows (advisory, never " +
-  "a gate); optional recentRuns (limit 1..100, default 50; activeOnly keeps proven-active " +
-  "runs, filter first then truncate) lists runs — activityStatus " +
-  "unresolved (non-terminal, no fresh heartbeat) is never inferred failed/dead/stopped. " +
-  "Optional expectedWorkspaceRoot proves that project on the spot and " +
-  "scopes ONLY this call (source call_target; no shared session state); when omitted " +
-  "the default binding falls back to MCP roots / server config. A failed proof " +
-  "returns its fixed refusal text with NO project content. ADVISORY ONLY — not a " +
-  "gate: warnings are facts, never an auto-stop; sections settle independently, " +
-  "re-verify via manualChecks. `open item:` observation lines list what awaits " +
-  "Lead closeout.";
+  // 描述先说 ownerRules 派发前先读与 costTier/use；字节未抬（1027→1024B）。
+  "Advisory single-call preflight. lanes comes first: lanes.ownerRules is the Owner's " +
+  "lane-selection rules — read before choosing a lane; workers[] carries backend/model/credentials, " +
+  "certification (reliability evidence, not a recommendation order), costTier, use; active runs; " +
+  "lane profiles (star ratings, not routing rules; wao lanes has full profiles). " +
+  "detail=certificationEvidence adds per-seat evidence rows (advisory, never a gate); " +
+  "optional recentRuns (limit ≤100, default 50; activeOnly = proven-active only) lists runs " +
+  "— activityStatus unresolved (non-terminal, no fresh heartbeat) is never inferred failed/dead/stopped. " +
+  "expectedWorkspaceRoot proves that project on the spot, scopes ONLY this call (call_target); " +
+  "omitted → MCP roots / server config default. A failed proof returns its fixed refusal, " +
+  "no project content. ADVISORY ONLY — not a gate: warnings are facts, never an auto-stop; " +
+  "sections settle independently, re-verify via manualChecks. " +
+  "`open item:` observation lines list what awaits Lead closeout.";
 
 // ===== registerLeadPreflight(ctx)：第 230 批（TD-410）自 src/mcp/server.js 原样搬入的
 // 注册块（纯搬迁，行为不变）；ctx 携带 createWaoMcpServer 的局部接线，server.js
@@ -695,8 +697,10 @@ export function registerLeadPreflight(ctx) {
         payload = LEAD_PREFLIGHT_OUTPUT.parse(payload);
       } catch {
         // Even aggregate failure must NOT block independent tools, and must NOT
-        // fake unknown as known-empty/false. Return null for unreadable sections.
+        // fake unknown as known-empty/false. Return null for unreadable sections
+        // (fallback 键序同上：lanes 在前)。
         const fallback = {
+          lanes: null,
           workspace: null,
           workers: null,
           // M12-25: no partial-inventory issues derivable on aggregate failure.
@@ -707,7 +711,6 @@ export function registerLeadPreflight(ctx) {
           activeRunsTruncated: false,
           unresolvedRunCount: null,
           // 0087: no lane profiles derivable on aggregate failure.
-          lanes: null,
           // 152 批：now 与 lanes 同源——聚合失败同样 null（不单独读时钟）。
           now: null,
           observations: [],

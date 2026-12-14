@@ -1715,7 +1715,8 @@ test("M11-11C MCP-5: lead_preflight workers projects sessionReuse (nullable) for
       const parsed = JSON.parse(res.content.find((b) => b.type === "text").text);
       const byId = Object.fromEntries(parsed.workers.map((a) => [a.id, a]));
       assert.equal(byId.researcher.sessionReuse, "lead_workspace", "researcher projects reuse mode");
-      assert.equal(byId.coder_low.sessionReuse, null, "non-reusable agent projects null");
+      // 瘦身：没配（常态）不带该键——"没配"与"配了"仍可分辨。
+      assert.equal("sessionReuse" in byId.coder_low, false, "non-reusable agent omits the key (default not written)");
     } finally { await client.close(); await server.close(); }
   } finally { cleanupDir(dir); }
 });

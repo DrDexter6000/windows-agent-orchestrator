@@ -73,8 +73,10 @@ export function laneFactsLine(laneId, opts = {}) {
     parts.push(row.costTier == null
       ? "成本档未给"
       : `成本档 ${row.costTier}（Owner 相对档 0.5–5，非价格倍数）`);
-    // 152 批：声明了 peak 的车道带"此刻"段（紧随成本档；peakNow 与 effect 来自
-    // 同一条已校验画像条目——有 peakNow 必有 effect）。
+    // Owner 的用途一句话（lanePolicy.use）——没设不写这段（不占位）。
+    if (row.use) parts.push(`用途：${row.use}`);
+    // 152 批：声明了 peak 的车道带"此刻"段（紧随成本档与用途；peakNow 与 effect
+    // 来自同一条已校验画像条目——有 peakNow 必有 effect）。
     if (row.peakNow != null) {
       const effect = traits?.traits?.[laneId]?.peak?.effect;
       parts.push(row.peakNow.state === "peak"

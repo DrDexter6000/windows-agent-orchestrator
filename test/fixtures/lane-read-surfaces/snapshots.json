@@ -339,7 +339,8 @@
           "liveCheckStatus": "not_checked",
           "credentialAvailability": "not_required"
         },
-        "dispatchHold": null
+        "dispatchHold": null,
+        "costTier": 1
       },
       {
         "id": "paused",
@@ -360,7 +361,8 @@
           "liveCheckStatus": "not_checked",
           "credentialAvailability": "not_required"
         },
-        "dispatchHold": "夹具：暂停派发（Owner 原话）"
+        "dispatchHold": "夹具：暂停派发（Owner 原话）",
+        "costTier": 4
       },
       {
         "id": "free-agent",
@@ -381,7 +383,8 @@
           "liveCheckStatus": "not_checked",
           "credentialAvailability": "not_required"
         },
-        "dispatchHold": null
+        "dispatchHold": null,
+        "costTier": null
       }
     ]
   },
@@ -393,13 +396,9 @@
         "model": "p1/m1",
         "reasoningEffort": "max",
         "certification": "certified",
-        "certificationReasonCode": null,
         "certificationLastHealthyAt": "2026-11-01T00:00:00.000Z",
-        "cwd": ".",
-        "sessionReuse": null,
         "credentialAvailability": "not_required",
-        "missingCredentialEnvNames": [],
-        "dispatchHold": null
+        "costTier": 1
       },
       {
         "id": "paused",
@@ -407,13 +406,10 @@
         "model": "p1/m-paused",
         "reasoningEffort": "high",
         "certification": null,
-        "certificationReasonCode": null,
         "certificationLastHealthyAt": null,
-        "cwd": ".",
-        "sessionReuse": null,
         "credentialAvailability": "not_required",
-        "missingCredentialEnvNames": [],
-        "dispatchHold": "夹具：暂停派发（Owner 原话）"
+        "dispatchHold": "夹具：暂停派发（Owner 原话）",
+        "costTier": 4
       },
       {
         "id": "free-agent",
@@ -421,33 +417,17 @@
         "model": "p1/m-free",
         "reasoningEffort": null,
         "certification": null,
-        "certificationReasonCode": null,
         "certificationLastHealthyAt": null,
-        "cwd": ".",
-        "sessionReuse": null,
         "credentialAvailability": "not_required",
-        "missingCredentialEnvNames": [],
-        "dispatchHold": null
+        "costTier": null
       }
     ],
     "lanes": {
-      "scale": "5 最强；4 强；3 堪用；2 弱；1 不适合；未列出的维度＝未评",
-      "dimensionLabels": {
-        "research": "调研整理",
-        "code": "写代码",
-        "review": "抓 bug/把关",
-        "design": "方案设计",
-        "longHorizon": "长程自主",
-        "writing": "文案",
-        "visual": "视觉设计"
-      },
-      "costTierScale": "成本档：Owner 给的相对档位，0.5–5，数越小越便宜；不是价格倍数",
       "ownerRules": [
         "夹具规则一：非高峰优先派低价车道",
         "夹具规则二：越级要写理由"
       ],
-      "quotaPoolNote": "同一 quotaPool 的车道共用一份额度：派其中一条会消耗同池其它车道的额度，限流或用尽时多半一起受限；不同池互不影响；各池的消耗倍数未测。",
-      "detail": "完整画像（注意事项、成本、评分出处）见 wao lanes",
+      "costTierScale": "成本档：Owner 给的相对档位，0.5–5，数越小越便宜；不是价格倍数",
       "rows": [
         {
           "id": "alpha",
@@ -455,7 +435,6 @@
           "costTier": 1,
           "peakNow": {
             "state": "peak",
-            "until": "2026-11-26T18:00:00+08:00",
             "untilLocal": "18:00"
           },
           "ratings": {
@@ -476,11 +455,8 @@
               "basis": "owner"
             }
           },
-          "ratingsState": "current",
-          "reviewReasons": [],
           "caveatCount": 2,
           "quotaPool": "夹具池甲",
-          "dispatchHold": null,
           "contextWindowTokens": 1000000,
           "imageInput": true,
           "videoInput": false
@@ -491,10 +467,7 @@
           "costTier": 4,
           "ratings": {},
           "ratingsState": "unrated",
-          "reviewReasons": [],
-          "caveatCount": 0,
           "quotaPool": null,
-          "dispatchHold": "夹具：暂停派发（Owner 原话）",
           "contextWindowTokens": 262144,
           "imageInput": false,
           "videoInput": false
@@ -515,12 +488,23 @@
           ],
           "caveatCount": 1,
           "quotaPool": null,
-          "dispatchHold": null,
           "contextWindowTokens": 200000,
           "imageInput": true,
           "videoInput": true
         }
-      ]
+      ],
+      "scale": "5 最强；4 强；3 堪用；2 弱；1 不适合；未列出的维度＝未评",
+      "dimensionLabels": {
+        "research": "调研整理",
+        "code": "写代码",
+        "review": "抓 bug/把关",
+        "design": "方案设计",
+        "longHorizon": "长程自主",
+        "writing": "文案",
+        "visual": "视觉设计"
+      },
+      "quotaPoolNote": "同一 quotaPool 的车道共用一份额度：派其中一条会消耗同池其它车道的额度，限流或用尽时多半一起受限；不同池互不影响；各池的消耗倍数未测。",
+      "detail": "完整画像（注意事项、成本、评分出处）见 wao lanes"
     },
     "now": {
       "beijing": "周四 15:00",

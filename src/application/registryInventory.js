@@ -108,27 +108,27 @@ function effectiveEntriesOf(registry) {
 }
 
 /**
- * 本次请求的暂停映射：句柄是车道信息的唯一合成入口（handle.dispatchHolds()）；
- * 注入的瘦对象没有该视图（只读展示面的测试缝）→ 空映射，不猜。
+ * 句柄的按车道映射视图（dispatchHolds / laneUsages 同形）：句柄是车道信息的唯一
+ * 合成入口；注入的瘦对象没有该视图（只读展示面的测试缝）→ 空映射，不猜。
  * @private
  */
-function dispatchHoldsOf(registry) {
-  if (typeof registry?.dispatchHolds === "function") {
-    const holds = registry.dispatchHolds();
-    return holds && typeof holds === "object" ? holds : {};
+function handleMapView(registry, fn) {
+  if (typeof registry?.[fn] === "function") {
+    const m = registry[fn]();
+    return m && typeof m === "object" ? m : {};
   }
   return {};
 }
 
 /**
- * 某 worker 的暂停说明：只认**自有属性**——车道 id 可能叫 `constructor`/`toString`
- * 这类继承属性名，裸索引会取到原型链上的函数（JSON 里还会丢掉 dispatchHold 字段）。
+ * 某车道在一张按 id 映射里的值：只认**自有属性**——车道 id 可能叫
+ * `constructor`/`toString` 这类继承属性名，裸索引会取到原型链上的函数（JSON 里
+ * 还会丢掉对应字段）。
  * @private
  */
-function dispatchHoldOf(holds, id) {
-  return Object.prototype.hasOwnProperty.call(holds, id) ? holds[id] : null;
+function laneMapValueOf(byId, id) {
+  return byId && Object.prototype.hasOwnProperty.call(byId, id) ? byId[id] : null;
 }
-
 
 /**
  * Resolve the model display label for an agent.
@@ -222,8 +222,9 @@ export async function getRegistryInventory({
   const _readRegistry = readRegistryFn ?? readRegistry;
   const handle = registry ?? await _readRegistry(registryPath, lanesMergeDoc);
   const certMap = await buildCertMap(runDir, readFileFn);
-  // 暂停说明从同一个句柄取（车道信息的唯一合成入口；无第二套 join）。
-  const dispatchHolds = dispatchHoldsOf(handle);
+  // 暂停说明/用途·成本档从同一个句柄取（车道信息的唯一合成入口；无第二套 join）。
+  const dispatchHolds = handleMapView(handle, "dispatchHolds");
+  const usages = handleMapView(handle, "laneUsages");
 
   // M11-7 (operation closeout): ONE operation-scoped resolver shared across all
   // workers, and resolve ONLY the required credential names (preflight workers show
@@ -241,7 +242,8 @@ export async function getRegistryInventory({
       await assessWorkerReadiness({ agent, resolver }),
       readFileFn,
     );
-    results.push(projectInventoryEntry(agent, certMap, readiness, dispatchHoldOf(dispatchHolds, agent.id)));
+    results.push(projectInventoryEntry(agent, certMap, readiness,
+      laneMapValueOf(dispatchHolds, agent.id), laneMapValueOf(usages, agent.id)));
   }
   return results;
 }
@@ -382,8 +384,9 @@ export async function getRegistryInventoryWithIssues({
   const handle = registry ?? await _readRegistry(registryPath, lanesMergeDoc);
   const certMap = await buildCertMap(runDir, readFileFn);
   const resolver = createEnvResolver(userEnvReader);
-  // 暂停映射与名册同源（同一个句柄；车道信息不另读一遍）。
-  const dispatchHolds = dispatchHoldsOf(handle);
+  // 暂停映射/用途·成本档与名册同源（同一个句柄；车道信息不另读一遍）。
+  const dispatchHolds = handleMapView(handle, "dispatchHolds");
+  const usages = handleMapView(handle, "laneUsages");
 
   const agents = [];
   const rawIssues = [];
@@ -398,7 +401,8 @@ export async function getRegistryInventoryWithIssues({
         await assessWorkerReadiness({ agent, resolver }),
         readFileFn,
       );
-      agents.push(projectInventoryEntry(agent, certMap, readiness, dispatchHoldOf(dispatchHolds, agent.id)));
+      agents.push(projectInventoryEntry(agent, certMap, readiness,
+        laneMapValueOf(dispatchHolds, agent.id), laneMapValueOf(usages, agent.id)));
     } catch {
       // One malformed/unsupported entry must NOT abort the list. Record a raw
       // safe issue; the shared projector (single SSOT) bounds + truncates +
@@ -419,8 +423,11 @@ export async function getRegistryInventoryWithIssues({
  * a valid entry is projected identically in both paths (M9-1-07 CLI/MCP parity
  * is preserved — the MCP agents array deep-equals the strict service output for
  * an all-valid registry).
+ *
+ * usage（laneUsages 按车道 id 的 {costTier, use}）与 dispatchHold 同一条句柄
+ * 路径并入；costTier 恒在场，use 设了才带。
  */
-function projectInventoryEntry(agent, certMap, readiness, dispatchHold = null) {
+function projectInventoryEntry(agent, certMap, readiness, dispatchHold = null, usage = null) {
   // TD-111: certification 与两新 advisory 字段共用同一 identity 匹配规则
   // （backend/modelId 不一致 → 认证不可继承，新字段同样不继承）。
   // 0045 R5（W4a）：车道键台账双空间——certMap 含两种键（指纹键记录 + legacy
@@ -460,6 +467,9 @@ function projectInventoryEntry(agent, certMap, readiness, dispatchHold = null) {
     // lane-keyed entries). null when the lane has no hold or the lane table is
     // unavailable — advisory only, never a gate.
     dispatchHold: dispatchHold ?? null,
+    // 成本档/用途已在提取处校验（schema 是最后一道）。
+    costTier: usage?.costTier ?? null,
+    ...(usage?.use ? { use: usage.use } : {}),
   };
 }
 

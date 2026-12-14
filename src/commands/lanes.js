@@ -265,6 +265,7 @@ function renderLane(row, width, dimensionLabels, evidence, quota = null) {
   // TD-283：Owner 的暂停派发说明（私有注册表 lanePolicy 的原话，与接线状态无关）——只写原话；
   // "只告知不拦截"这层意思由 sourceNotes.dispatchHold 说一次（153 批）。
   if (row.dispatchHold) emit("dispatchHold", row.dispatchHold);
+  if (row.use) emit("用途", row.use);
   // 153 批：接线一致是常态不占行；条目无效、未启用照旧写。
   // drift 栏删除——四轴与默认接线只从车道表来，注册表不再有"残留"
   // 可漂移；三态 wired/unwired/invalid 仍是认证与就绪的门（未启用/无效不探测）。

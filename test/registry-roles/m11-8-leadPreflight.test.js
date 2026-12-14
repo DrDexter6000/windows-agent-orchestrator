@@ -29,6 +29,8 @@ import { createOwnerReadModel } from "../../src/application/ownerReadModel.js";
 // 第 270a 批：会审明细（只列 handle 席位）的直接用例。
 import { collectConsultFailureOpenItems } from "../../src/application/consultFailures.js";
 import { LEAD_PREFLIGHT_OUTPUT } from "../../src/mcp/tools/lead_preflight.js";
+// 字节上限夹具经同一投影合成满额画像（与生产同一条投影路径）。
+import { projectLaneProfiles } from "../../src/application/laneProfile.js";
 import { REGISTRY_ISSUES_CAP, REGISTRY_ISSUE_CODES } from "../../src/application/registryInventory.js";
 import { isValidCanonicalAgentId } from "../../src/canonicalAgentId.js";
 
@@ -1689,4 +1691,163 @@ test("第 270a 批：会审明细只给 next === handle 的席位（wait / decid
   } finally {
     cleanupDir(dir);
   }
+});
+
+// ===== lanes 是回包第一个键；14 车道夹具钉回包字节上限 =====
+
+test("307 键序：回包序列化文本以 {\"lanes\":{\"ownerRules\": 开头（MCP 线与聚合器返回同序）", async () => {
+  const { createWaoMcpServer } = await import("../../src/mcp/server.js");
+  const dir = mkdtempSync(join(tmpdir(), "wao-m118-keyorder-"));
+  try {
+    const reg = makeRegistry(dir, { w: { backend: "claude-code", cwd: dir } });
+    const server = createWaoMcpServer({
+      registryPath: reg, runDir: join(dir, "runs"), userEnvReader: noopReader,
+      workerContextFn: () => null,
+    });
+    const client = await buildClient(server);
+    try {
+      const res = await client.callTool({ name: "lead_preflight", arguments: {} });
+      const text = res.content.find((b) => b.type === "text").text;
+      assert.ok(text.startsWith('{"lanes":{"ownerRules":'), "MCP 回包 lanes 在最前、ownerRules 在 lanes 最前");
+      // lanes 内部键序：ownerRules → costTierScale → rows（说明文字在后）。
+      const lanesKeys = Object.keys(JSON.parse(text).lanes);
+      assert.deepEqual(lanesKeys.slice(0, 3), ["ownerRules", "costTierScale", "rows"], "ownerRules 第一、costTierScale 第二、rows 紧跟");
+      // 聚合失败 fallback 同序（lanes 仍是最前键，值为 null）。
+      const failing = await aggregateLeadPreflight({
+        workspaceBinding: { bound: true, source: "call_target", root: dir, gitHead: "a".repeat(40), dirty: false },
+        registryPath: reg, runDir: join(dir, "runs"),
+        getRegistryInventoryFn: async () => { throw new Error("boom"); },
+        listRunsFn: async () => { throw new Error("boom"); },
+        workerContextFn: () => null,
+        laneProfilesFn: async () => { throw new Error("boom"); },
+        serverBuildFactsFn: async () => { throw new Error("boom"); },
+        gateStatusFn: async () => { throw new Error("boom"); },
+        openItemsFn: async () => { throw new Error("boom"); },
+        openFailuresFn: async () => { throw new Error("boom"); },
+        consultFailuresFn: async () => { throw new Error("boom"); },
+        countProjectBucketsFn: async () => { throw new Error("boom"); },
+      });
+      assert.equal(Object.keys(failing)[0], "lanes", "聚合器返回对象 lanes 仍是最前键");
+    } finally { await client.close(); await server.close(); }
+  } finally { cleanupDir(dir); }
+});
+
+// 改前实测值（数字来源）：用 HEAD（瘦身前）代码快照 + 下方同一夹具跑出的
+// lead_preflight 回包文本字节——13.2 KB（13557 B）。任务书口径：真实注册表形状
+// 改前约 15.1 KB。要复现：git archive HEAD src 到系统临时目录、按本夹具起服务器
+// 量 content[0].text 字节即可。
+const BEFORE_BYTES = 13557;
+
+test("字节上限：14 车道满额画像夹具的 lead_preflight 回包 ≤ 12800 B（12.5 KB）", async () => {
+  // 数字来源（任务书）：真实注册表形状改前约 15.1 KB，目标 ≤12.5 KB
+  //（=12800 B）。本夹具按真实表规模造满额画像（14 条车道：评分/待复核原因/
+  // 注意事项/额度池/高峰/ownerRules 满额、成本档与用途齐全），序列化后的 MCP
+  // 回包文本钉上限——只许更小，防止慢慢长回去。
+  const { createWaoMcpServer } = await import("../../src/mcp/server.js");
+  const dir = mkdtempSync(join(tmpdir(), "wao-m118-bytes-"));
+  try {
+    const laneIds = Array.from({ length: 14 }, (_, i) => `lane-${String(i).padStart(2, "0")}`);
+    const dims = ["research", "code", "review", "design", "longHorizon", "writing", "visual"];
+    // 车道键条目：注册表只写 laneOverrides（agents 里不能有与车道表撞名的键——
+    // registry_migration_required）。workers 全部从 laneOverrides 生效条目投影。
+    const agents = {};
+    const overrides = {};
+    const lanePolicy = {};
+    const traits = {};
+    for (const id of laneIds) {
+      overrides[id] = { cwd: "." }; // 与真实注册表同形：cwd 缺省 "."（瘦身后省略）
+      lanePolicy[id] = { costTier: ((laneIds.indexOf(id) % 9) + 1) / 2, use: "满额夹具用途一句" };
+      const ratings = {};
+      for (const [di, d] of dims.entries()) {
+        ratings[d] = di % 3 === 2
+          ? { stars: null, basis: null }
+          : { stars: (di % 5) + 1, basis: di % 2 === 0 ? "measured" : "official",
+              n: 40 + di, note: "夹具备注（详细出处见 wao lanes，预检只留星级与依据）",
+              ...(di % 2 === 0 ? { score: { hits: 30 + di, total: 40 + di, label: "夹具样本" } } : {}) };
+      }
+      traits[id] = {
+        ratings,
+        ratedAgainst: { backend: "claude-code", modelId: "fixture-model", providerID: null, effort: null },
+        cost: "按量计费（单价原文只活在 wao lanes）",
+        quotaPool: `夹具池-${laneIds.indexOf(id) % 4}`,
+        caveats: ["注意事项一：满额夹具的注意事项原文只活在 wao lanes", "注意事项二：第二条注意事项原文同理"],
+        contextWindow: { tokens: 1000000 + laneIds.indexOf(id), source: "official（夹具）" },
+        multimodal: { image: true, video: laneIds.indexOf(id) % 7 === 0, source: "official（夹具）" },
+        peak: laneIds.indexOf(id) % 2 === 0
+          ? { days: "weekdays", hours: ["09:00-12:00", "14:00-18:00"], effect: "满额夹具高峰效果" }
+          : undefined,
+      };
+      // 待复核：每条车道一条有界原因（预检行带 reviewReasons 时才算非常态）。
+    }
+    const registryPath = join(dir, "agents.json");
+    writeFileSync(registryPath, JSON.stringify({ laneOverrides: overrides, agents, lanePolicy }), "utf8");
+    const lanesDoc = {
+      ok: true, path: "fixture", sha256: "ab".repeat(32), issues: [],
+      lanes: laneIds.map((id) => ({ id, backend: "claude-code", model: { id: "fixture-model" }, reasoning: {}, aliases: {} })),
+    };
+    const traitsResult = {
+      state: "ok", path: "t.json", sha256: "cd".repeat(32),
+      scale: { "5": "最强", "4": "强", "3": "堪用", "2": "弱", "1": "不适合" },
+      costTierScale: "成本档：Owner 给的相对档位，0.5–5，数越小越便宜；不是价格倍数（夹具满额说明）",
+      ownerRules: Array.from({ length: 8 }, (_, i) => `夹具规则${i + 1}：满额 ownerRules 的说明文字（合计不超过 1000 字预算）`),
+      traits, invalidIds: [], issues: [], observations: [],
+    };
+    const server = createWaoMcpServer({
+      registryPath, runDir: join(dir, "runs"), userEnvReader: noopReader,
+      workerContextFn: () => null,
+      // 车道表注入夹具（同名缝 loadLanesConfigFn）：14 条车道全走车道键条目，
+      // 名单 join 出 costTier/use——与真实注册表形状同构。
+      loadLanesConfigFn: () => lanesDoc,
+      laneProfilesFn: async () => projectLaneProfiles({ lanesDoc, traitsResult, nowMs: Date.UTC(2026, 11, 14, 7, 0) }),
+    });
+    const client = await buildClient(server);
+    try {
+      const res = await client.callTool({ name: "lead_preflight", arguments: {} });
+      const text = res.content.find((b) => b.type === "text").text;
+      const bytes = Buffer.byteLength(text, "utf8");
+      assert.ok(!res.isError, "满额夹具回包合法");
+      const parsed = JSON.parse(text);
+      assert.equal(parsed.lanes.rows.length, 14, "14 条车道行都在");
+      assert.equal(parsed.workers.length, 14, "14 个 worker 都在");
+      assert.equal(parsed.workers[0].costTier, 0.5, "名单带成本档（夹具同构真实形状）");
+      assert.equal(parsed.workers[0].use, "满额夹具用途一句", "名单带用途");
+      assert.ok(bytes <= 12800, `14 车道满额夹具回包 ≤ 12800 B（实际 ${bytes} B；改前同夹具 ${BEFORE_BYTES} B）`);
+    } finally { await client.close(); await server.close(); }
+  } finally { cleanupDir(dir); }
+});
+
+test("worker 上下文：workers[] 不带成本档与用途（其余字段照常），整段回包无用途句", async () => {
+  const { createWaoMcpServer } = await import("../../src/mcp/server.js");
+  const dir = mkdtempSync(join(tmpdir(), "wao-m118-worker-usage-"));
+  try {
+    const regPath = join(dir, "agents.json");
+    // 车道键条目（夹具车道表注入）+ lanePolicy 带成本档与用途：非 worker 上下文
+    // 会投影，worker 不投影。
+    writeFileSync(regPath, JSON.stringify({
+      laneOverrides: { w: { cwd: "." } },
+      lanePolicy: { w: { costTier: 2.5, use: "满额夹具用途一句" } },
+    }), "utf8");
+    const lanesDoc = { ok: true, path: "fixture", sha256: "ab".repeat(32), issues: [],
+      lanes: [{ id: "w", backend: "claude-code", model: { id: "fixture-model" }, reasoning: {}, aliases: {} }] };
+    const server = createWaoMcpServer({
+      registryPath: regPath, runDir: join(dir, "runs"), userEnvReader: noopReader,
+      loadLanesConfigFn: () => lanesDoc,
+      workerContextFn: () => ({ reason: "env-marker", detail: "fixture" }),
+    });
+    const client = await buildClient(server);
+    try {
+      const res = await client.callTool({ name: "lead_preflight", arguments: {} });
+      assert.ok(!res.isError, "回包合法");
+      const text = res.content.find((b) => b.type === "text").text;
+      const parsed = JSON.parse(text);
+      assert.equal(parsed.lanes, null, "worker 上下文画像为 null（既有口径）");
+      const w = parsed.workers[0];
+      assert.equal(w.id, "w", "名单条目在场");
+      assert.equal("costTier" in w, false, "成本档不带");
+      assert.equal("use" in w, false, "用途不带");
+      assert.equal("dispatchHold" in w, false, "其余瘦身口径不变（没设暂停不带）");
+      assert.ok("certification" in w && "credentialAvailability" in w, "其余字段照常");
+      assert.ok(!text.includes("满额夹具用途一句"), "整段回包文本里找不到那句用途");
+    } finally { await client.close(); await server.close(); }
+  } finally { cleanupDir(dir); }
 });

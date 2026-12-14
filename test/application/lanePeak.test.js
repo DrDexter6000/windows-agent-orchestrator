@@ -316,7 +316,8 @@ test("152 preflight：lanes 行 peakNow 与顶层 now 同源透传；worker 上�
   assert.deepEqual(result.now, { beijing: "周四 22:15", holidaysRecognized: false }, "顶层 now=投影的 now");
   // 周四 22:15 在 GLM 高峰（14:00-18:00）外 → off_peak，至周五 14:00。
   assert.deepEqual(result.lanes.rows[0].peakNow, {
-    state: "off_peak", until: "2026-11-27T14:00:00+08:00", untilLocal: "周五 14:00",
+    // 瘦身：ISO 边界时刻 until 移出预检行（wao lanes 有显示值）。
+    state: "off_peak", untilLocal: "周五 14:00",
   }, "行 peakNow 透传");
   assert.equal("now" in result.lanes, false, "lanes 子对象不带 now（now 在顶层）");
 
@@ -387,7 +388,8 @@ test("152 MCP lead_preflight：peakNow 行与顶层 now 过整份出参 schema�
       assert.deepEqual(res.structuredContent.now, { beijing: "周四 12:30", holidaysRecognized: false });
       const row = res.structuredContent.lanes.rows[0];
       assert.deepEqual(row.peakNow, {
-        state: "off_peak", until: "2026-11-26T14:00:00+08:00", untilLocal: "14:00",
+        // 瘦身：行 peakNow 只含 state/untilLocal。
+        state: "off_peak", untilLocal: "14:00",
       });
       assert.equal(row.quotaPool, "测试额度池", "行带 quotaPool 过 schema（153 批）");
 

@@ -85,7 +85,7 @@ async function registryCommand(args, config) {
     registry,
     runDir,
   });
-  // TD-186: opt-in 只读证据详情（默认路径零改动——简表/JSON 契约保持不变）。
+  // TD-186: opt-in 只读证据详情（默认路径零改动；简表/JSON 另带成本档与用途键）。
   const certEvidence = options.certEvidence === true
     ? await getCertificationEvidenceInventory({
       registry,

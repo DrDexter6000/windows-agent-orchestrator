@@ -753,3 +753,51 @@ test("TD-283-inventory: 句柄的暂停映射跳过形状不合法的说明（fa
     "结构红 → 合成器具名拒绝（调用面拿不到句柄，绝不猜暂停说明）",
   );
 });
+
+// ===== costTier/use 按车道 id 并进名单（与 dispatchHold 同一条句柄路径）=====
+
+test("307-inventory: 名单条目按车道 id 带 costTier 与 use；use 没设不带键；两条服务路径同一 join", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "wao-307-inv-use-"));
+  try {
+    const registryPath = join(dir, "agents.json");
+    writeFileSync(registryPath, JSON.stringify({
+      laneOverrides: { "tiered-lane": { cwd: dir }, "plain-lane": { cwd: dir } },
+      lanePolicy: {
+        "tiered-lane": { costTier: 2.5, use: "  只做会审  " },
+        "plain-lane": { costTier: null },
+      },
+    }), "utf8");
+    const runDir = join(dir, "runs");
+    mkdirSync(runDir, { recursive: true });
+    const lanesDoc = {
+      ok: true, path: "fixture", sha256: "ab".repeat(32), issues: [],
+      lanes: [
+        { id: "tiered-lane", backend: "claude-code", model: { id: "glm-5.2" }, reasoning: {}, aliases: {} },
+        { id: "plain-lane", backend: "claude-code", model: { id: "glm-5.2" }, reasoning: {}, aliases: {} },
+      ],
+    };
+    const result = await getRegistryInventory({ registryPath, runDir, lanesMergeDoc: lanesDoc });
+    const tiered = result.find((a) => a.id === "tiered-lane");
+    const plain = result.find((a) => a.id === "plain-lane");
+    assert.equal(tiered.costTier, 2.5, "成本档按车道 id 透出");
+    assert.equal(tiered.use, "只做会审", "用途去首尾空白后透出");
+    assert.equal(plain.costTier, null, "显式 null → null（恒在场）");
+    assert.equal("use" in plain, false, "没设 use 不带键（无占位）");
+
+    // 部分投影（lead_preflight.workers 的服务路径）同一 join。
+    const partial = await getRegistryInventoryWithIssues({ registryPath, runDir, lanesMergeDoc: lanesDoc });
+    assert.equal(partial.agents.find((a) => a.id === "tiered-lane").costTier, 2.5, "partial 投影同一 costTier");
+    assert.equal(partial.agents.find((a) => a.id === "tiered-lane").use, "只做会审", "partial 投影同一 use");
+    assert.equal("use" in partial.agents.find((a) => a.id === "plain-lane"), false, "partial 同样不带占位");
+
+    // 车道表结构红 → 具名拒绝（与 dispatchHold 同一纪律：不回退、不猜）。
+    await assert.rejects(
+      () => getRegistryInventory({
+        registryPath, runDir, lanesMergeDoc: { ok: false, sha256: "ab".repeat(32), lanes: lanesDoc.lanes, issues: ["结构红"] },
+      }),
+      /lanes_merge_unavailable/,
+    );
+  } finally {
+    cleanupDir(dir);
+  }
+});

@@ -137,6 +137,33 @@ test("回显行：车道键里的控制字符按 TD-318/319 转义（不增殖�
   assert.ok(!/[\u0000-\u001f]/.test(line), "行内无原始控制字节");
 });
 
+// ── 成本档后带"用途：<use>"段（lanePolicy.use，经句柄同一合成）──────────────
+
+test("307 回显行：成本档后带用途段（trim 后原样）；没设不写；次序在维度之前", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "wao-307-facts-use-"));
+  try {
+    // 句柄路径（生产路径）：注册表写 lanePolicy.use，车道表/画像走同一夹具。
+    const registryPath = join(dir, "agents.json");
+    writeFileSync(registryPath, JSON.stringify({
+      agents: {},
+      lanePolicy: { "full-lane": { use: "  只做会审  " } },
+    }), "utf8");
+    const handle = await readRegistry(registryPath, LANES_DOC, { laneTraits: traitsResult });
+    const line = laneFactsLine("full-lane", { handle });
+    assert.ok(typeof line === "string", "回显行在场");
+    assert.ok(line.includes("用途：只做会审"), "用途段带去首尾空白后的原话");
+    const order = ["成本档 1", "用途：只做会审", "调研整理"].map((k) => line.indexOf(k));
+    assert.deepEqual([...order].sort((a, b) => a - b), order, "成本档 → 用途 → 维度");
+    assert.ok(!/[\n\r]/.test(line), "一行无换行");
+    assert.ok(line.length <= LANE_FACTS_LINE_MAX_CHARS, "整行仍在上限内");
+
+    // 没设 use 的车道：不写用途段（无占位）。
+    const bareLine = laneFactsLine("bare-lane", { handle });
+    assert.ok(typeof bareLine === "string");
+    assert.ok(!bareLine.includes("用途"), "没设 use 不写用途段");
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
 test("fail-open：画像读失败/车道不在画像/投影 null → null，不抛", () => {
   assert.equal(laneFactsLine("untouched-lane", { lanesDoc: LANES_DOC, traitsResult }), null,
     "车道表里、画像里没有 → null");

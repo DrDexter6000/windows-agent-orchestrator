@@ -67,6 +67,7 @@ import {
   REVIEW_REASON_MAX_CHARS,
   REVIEW_REASONS_CAP,
   SCALE_MAX_CHARS,
+  USE_MAX_CHARS,
 } from "./laneProfile.js";
 // 0087 §5：MCP 服务处在 worker 上下文时 lanes 置 null（WAO 不向 worker 投影
 // 画像）。判定注入以便测试；缺省读真实 env/cwd。
@@ -109,6 +110,7 @@ export {
   REVIEW_REASON_MAX_CHARS,
   REVIEW_REASONS_CAP,
   SCALE_MAX_CHARS,
+  USE_MAX_CHARS,
 };
 
 /**
@@ -428,6 +430,11 @@ export async function aggregateLeadPreflight({
   const warnings = [];
   const observations = [];
   const checkStatus = {};
+  // worker 上下文判定一次（名单 Section 2 与画像 Section 6 共用）：undefined=判定读不出（画像按"读不出"降级，名单照常但不带车道个人设定）。
+  const lanePersonalContext = (() => {
+    try { return (typeof workerContextFn === "function" ? workerContextFn : nestedDispatchContext)(); }
+    catch { return undefined; } // null=非 worker；非 null=worker
+  })();
   // 本次请求的注册表句柄（名册）与车道事实句柄（画像/暂停）：入口的读取结果
   // 一次给出（laneFacts 在读取失败时是带个人设定的降级句柄）；都没有=直接
   // 应用层调用，Section 6 里现合成。
@@ -590,6 +597,7 @@ export async function aggregateLeadPreflight({
       && pr.authenticationStatus === "unknown"
       && pr.entitlementStatus === "unknown"
       && pr.liveCheckStatus === "not_checked";
+    // 瘦身：默认值不写（只在本投影面；CLI JSON 仍带全部字段含成本档/用途）。
     workers = agents.map((a) => {
       const providerReadiness = a.providerReadiness ?? buildProviderReadiness(a.credentialAvailability);
       return {
@@ -598,23 +606,26 @@ export async function aggregateLeadPreflight({
         model: a.model,
         reasoningEffort: a.reasoningEffort ?? null,
         certification: a.certification,
-        // TD-111: certification advisory context（inventory 服务已闭集/bounded 校验；
-        // ?? null 兜底 service-shaped 注入缺字段的 legacy 形状，同 reasoningEffort 惯例）。
-        certificationReasonCode: a.certificationReasonCode ?? null,
+        // TD-111: certification advisory context（服务侧已闭集校验；常态 null 不带键）。
+        ...(a.certificationReasonCode != null ? { certificationReasonCode: a.certificationReasonCode } : {}),
         certificationLastHealthyAt: a.certificationLastHealthyAt ?? null,
-        cwd: a.cwd,
-        sessionReuse: a.sessionReuse ?? null,
+        ...(a.cwd !== "." ? { cwd: a.cwd } : {}),
+        ...(a.sessionReuse != null ? { sessionReuse: a.sessionReuse } : {}),
         credentialAvailability: a.credentialAvailability,
-        missingCredentialEnvNames: Array.isArray(a.missingCredentialEnvNames)
-          ? a.missingCredentialEnvNames
-          : [],
+        ...(Array.isArray(a.missingCredentialEnvNames) && a.missingCredentialEnvNames.length > 0
+          ? { missingCredentialEnvNames: a.missingCredentialEnvNames }
+          : {}),
         // M12-6 FR-02: strict provider readiness truth. The inventory service
         // provides it; the fallback keeps this aggregator truthful even when a
         // caller supplies a service-shaped inventory without the field (only
         // unknown/not_checked values can be derived here — no probe exists).
         ...(omitsProviderReadiness(providerReadiness) ? {} : { providerReadiness }),
-        // TD-283: Owner 暂停说明，advisory only——告知、从不拦截。
-        dispatchHold: a.dispatchHold ?? null,
+        // TD-283: Owner 暂停说明，advisory only——告知、从不拦截；null 不带。
+        ...(a.dispatchHold != null ? { dispatchHold: a.dispatchHold } : {}),
+        ...(lanePersonalContext === null ? {
+          costTier: a.costTier ?? null,
+          ...(typeof a.use === "string" && a.use.length > 0 ? { use: a.use } : {}),
+        } : {}),
       };
     });
     checkStatus.workers = "observed";
@@ -638,7 +649,7 @@ export async function aggregateLeadPreflight({
       );
     }
     if (missing.length > 0) {
-      observations.push(`${missing.length} worker(s) are missing a required credential — see workers[].missingCredentialEnvNames in this result`);
+      observations.push(`${missing.length} worker(s) are missing a required credential — see workers[].credentialAvailability in this result (env var names, when listed, in workers[].missingCredentialEnvNames)`);
     }
     observations.push(
       "live provider authentication, entitlement, quota, and rate limits were not checked; " +
@@ -981,9 +992,8 @@ export async function aggregateLeadPreflight({
     if (observations.length < 64) observations.push(line);
   };
   try {
-    const contextFn = typeof workerContextFn === "function" ? workerContextFn : nestedDispatchContext;
-    if (contextFn() != null) {
-      observeLaneOmission("lane profiles are not shown in a worker context");
+    if (lanePersonalContext != null) {
+      observeLaneOmission(lanePersonalContext === undefined ? "lane profiles could not be read — use wao lanes" : "lane profiles are not shown in a worker context");
     } else {
       const fn = laneProfilesFn
         ?? (() => laneProfilesFromHandle(requestLaneFacts, lanesMergeDoc, nowMsFn(), registryPath));
@@ -997,15 +1007,15 @@ export async function aggregateLeadPreflight({
         // 瘦身（caveats/cost 原文与每格 n/note/score 移出预检），顶层 detail
         // 指针指向完整画像出口 wao lanes；ownerRules 全文仍只在这里给全。
         lanes = {
+          ownerRules: projection.ownerRules ?? null,
+          costTierScale: projection.costTierScale ?? null,
+          rows: Array.isArray(projection.rows) ? projection.rows.map(compactLaneRow) : [],
           scale: projection.scale,
           dimensionLabels: projection.dimensionLabels,
-          costTierScale: projection.costTierScale ?? null,
-          ownerRules: projection.ownerRules ?? null,
           // 222 批：共用额度的固定说明（laneProfile SSOT 同一句，wao lanes 共用
           // 额度块也用它）；lanes 为 null（worker 上下文等）时本键随子对象一起缺席。
           quotaPoolNote: QUOTA_POOL_NOTE,
           detail: LANE_DETAIL_POINTER,
-          rows: Array.isArray(projection.rows) ? projection.rows.map(compactLaneRow) : [],
         };
         now = projection.now ?? null;
         for (const id of (projection.omittedLaneIds ?? [])) {
@@ -1035,6 +1045,9 @@ export async function aggregateLeadPreflight({
   ];
 
   return {
+    lanes,
+    // 152 批：北京"此刻"标签（与 lanes 同一次时钟读数；lanes 不可用=null）。
+    now,
     workspace,
     workers,
     // M12-25: bounded safe per-entry issues from the partial inventory (empty when
@@ -1048,13 +1061,6 @@ export async function aggregateLeadPreflight({
     // 决定 0129：按需 recentRuns 节（原 runs_list 的承接点）。仅在调用方请求时
     // 存在；未请求时为 undefined（键缺省），读不出/未绑定为 null（unknown）。
     ...(recentRunsRequested ? { recentRuns: recentRunsSection } : {}),
-    // 0087: compact lane-profile projection ({scale, dimensionLabels, rows});
-    // null in a worker context, when the file/lanes table is unreadable, or
-    // (at the MCP boundary) when the sub-schema validation fails. Advisory
-    // reference data only — not part of checkStatus/complete.
-    lanes,
-    // 152 批：北京"此刻"标签（与 lanes 同一次时钟读数；lanes 不可用=null）。
-    now,
     observations,
     warnings,
     manualChecks,

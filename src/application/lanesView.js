@@ -189,6 +189,7 @@ export function buildLanesView({ handle = null, lanesDoc = null, traitsResult = 
       // TD-283：私有注册表 lanePolicy 里的 Owner 暂停派发说明（与接线状态无关；
       // 无该字段=null）。只告知不拦截。
       dispatchHold: laneRow.dispatchHold ?? null,
+      ...(laneRow.use ? { use: laneRow.use } : {}),
     });
   }
 

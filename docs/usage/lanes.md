@@ -67,18 +67,19 @@ read_when: 配置一条车道、写 Owner 的个人设定、kimi / deepseek / mi
 ### Owner 的个人设定
 
 ```jsonc
-"ownerRules": ["选车道的规则，排在前面的优先"], // ≤8 条，合计 ≤1000 字
+"ownerRules": ["选车道规则，前面优先"], // ≤8 条、合计 ≤1000 字
 "lanePolicy": {
   "<车道>": {
-    "costTier": 1.5, // 0.5–5 步长 0.5，越小越便宜
+    "costTier": 1.5, // 0.5–5、步长 0.5
     "dispatchHold": "暂停原话", // ≤200 字
+    "use": "只做会审", // ≤24 字
     "ratings": { "design": { "stars": 4, "note": "可选" } }, // 公开实测优先
-    "ratedAgainst": { "backend": "codex", "modelId": "…", "providerID": null, "effort": "high" } // 评分时的车道，有 ratings 就必填
+    "ratedAgainst": { "backend": "codex", "modelId": "…", "providerID": null, "effort": "high" } // 有 ratings 必填（评分车道）
   }
 }
 ```
 
-都可不写，没启用的车道也能写。不进派发解析与运行记录；`dispatchHold` 在 `wao lanes`、`lead_preflight` 与派发提示里显示，只告知、不拦截，派不派由 Lead 决定（整表认证与看板读额度会跳过它）。值写错只作废那一处，`wao registry validate` 指出位置；写进 `laneOverrides` 则整表报错。
+都可不写（没启用的车道也能写）。不进派发解析/运行记录；`dispatchHold`/`use` 在 `wao lanes`、`lead_preflight`、派发回执提示里显示，只告知不拦截，派不派由 Lead 决定（认证/看板读额度跳过它）。写错只作废那一处，`wao registry validate` 指出位置；写进 `laneOverrides` 整表报错。
 
 ### 旧格式迁移
 

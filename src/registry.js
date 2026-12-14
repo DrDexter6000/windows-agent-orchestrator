@@ -843,7 +843,7 @@ export function pairedDefaultRegistryPath(codeRoot = CODE_ROOT) {
 }
 
 /** lanePolicy.<车道> 的合法键（单一清单：未知键判定与下面的覆盖禁止键共用）。 */
-const LANE_POLICY_KEYS = Object.freeze(["costTier", "dispatchHold", "ratings", "ratedAgainst"]);
+const LANE_POLICY_KEYS = Object.freeze(["costTier", "dispatchHold", "ratings", "ratedAgainst", "use"]);
 
 /** 本机覆盖里禁止出现的键：写进覆盖即配置错误（报错点名正确位置）。 */
 export const LANE_OVERRIDE_FORBIDDEN_KEYS = Object.freeze([
@@ -860,15 +860,15 @@ function laneOverrideKeyHomeText(key) {
 // ===== 个人设定：私有注册表顶层 ownerRules / lanePolicy =====
 //
 //   "ownerRules": ["…"]  （可选；条数 ≤上限、每条非空、无控制字符、合计 ≤总预算）
-//   "lanePolicy": { "<laneId>": { "costTier": 1.5, "dispatchHold": "原话",
+//   "lanePolicy": { "<laneId>": { "costTier": 1.5, "dispatchHold": "原话", "use": "只做会审",
 //                                  "ratings": { "design": { "stars": 4, "note": "…" } },
 //                                  "ratedAgainst": { "backend": "…", "modelId": "…",
 //                                                    "providerID": null, "effort": "high" } } }
 //                        （可选；每条车道每个字段都可缺席）
-// 只进车道视图（laneProfiles/laneView/dispatchHolds）——composeLaneEntry、后端
-// 输入、运行记录、认证指纹都看不到它；车道是否启用仍只看 laneOverrides 的键，
-// 未启用的车道也能有 lanePolicy。坏值只降级那一处 + 一条说清位置的话，不拦派发：
-// 读取面把它当观察，`wao registry validate` 按 issues/infos 分报。
+// 只进车道视图与名册 join——composeLaneEntry、后端输入、运行记录、认证指纹都
+// 看不到它；车道是否启用仍只看 laneOverrides 的键，未启用的车道也能有
+// lanePolicy。坏值只降级那一处 + 一条说清位置的话，不拦派发；validate 按
+// issues/infos 分报。
 // ratings 稀疏（只写要评的维度），依据恒为 owner、不写；须带 ratedAgainst（四键与
 // 公开画像同一判据），缺了或坏了整块不生效，某格坏了只作废那一格。
 
@@ -931,6 +931,12 @@ function personalFromDoc(doc, laneIds = null) {
           const hold = validDispatchHold(rawHold);
           if (hold !== null) policy.dispatchHold = hold;
           else issues.push(`lanePolicy["${shownId}"].dispatchHold 不合法（去首尾空白后非空、≤${DISPATCH_HOLD_MAX_CHARS} 字符、无控制字符或行分隔符），按未给处理`);
+        }
+        const rawUse = entry.use;
+        if (rawUse !== undefined) {
+          const use = validUse(rawUse);
+          if (use !== null) policy.use = use;
+          else issues.push(`lanePolicy["${shownId}"].use 不合法（去首尾空白后 1–${USE_MAX_CHARS} 字、无控制字符），按未给处理`);
         }
         if (entry.ratings !== undefined) {
           const raErrors = ratedAgainstFieldErrors(entry.ratedAgainst);
@@ -1516,6 +1522,8 @@ export const COST_MAX_CHARS = 200;
 export const QUOTA_POOL_MAX_CHARS = 40;
 /** costTier 上限（Owner 相对档 0.5–5、步长 0.5；只有 Owner 改）。 */
 export const COST_TIER_MAX = 5;
+/** use（车道用途一句话，Owner 写在 lanePolicy）的字符数。 */
+export const USE_MAX_CHARS = 24;
 /** costTierScale 说明串的字符数。 */
 export const COST_TIER_SCALE_MAX_CHARS = 160;
 /** ownerRules 的条数上限（有序，排在前面的优先）。 */
@@ -1582,6 +1590,16 @@ const traitHasControlChars = (v) => typeof v === "string" && /[\u0000-\u001f\u00
 export function validCostTier(v) {
   return v === null
     || (Number.isFinite(v) && v > 0 && v <= COST_TIER_MAX && Number.isInteger(v * 2));
+}
+
+/** use 合法形：去首尾空白后 1–USE_MAX_CHARS 字、无控制字符；合法返回去首尾
+ *  空白后的值（存的即展示的），否则 null。 */
+export function validUse(value) {
+  if (typeof value !== "string") return null;
+  const trimmed = value.trim();
+  if (trimmed.length < 1 || trimmed.length > USE_MAX_CHARS) return null;
+  if (traitHasControlChars(trimmed)) return null;
+  return trimmed;
 }
 
 /** "HH:MM" → 当日分钟数；形状不符返回 null（peak 校验与"此刻"计算共用）。 */
@@ -1989,13 +2007,18 @@ function mergePersonalIntoTraits(base, personal) {
 function attachLaneFacts(handle, lanesDoc, overrides, options, personal = null) {
   const traitsReader = makeLaneTraitsReader(options);
   const lanePolicy = isPlainObjectValue(personal?.lanePolicy) ? personal.lanePolicy : null;
-  // 暂停原话按 id 一份（自有属性取，id 可能叫 constructor 这类名字）：车道视图的
-  // 行与 dispatchHolds() 共用同一张 Map。
+  // 暂停原话与"成本档+用途"按 id 各一份（自有属性取）：车道视图的行与两个视图
+  // 共用同一次逐行取值。
   const holdsById = new Map();
+  const usagesById = new Map();
   for (const lane of (Array.isArray(lanesDoc?.lanes) ? lanesDoc.lanes : [])) {
     if (!lane || typeof lane.id !== "string") continue;
-    const hold = lanePolicyEntryOf(lanePolicy, lane.id).dispatchHold ?? null;
-    if (hold !== null) holdsById.set(lane.id, hold);
+    const policyEntry = lanePolicyEntryOf(lanePolicy, lane.id);
+    if (policyEntry.dispatchHold != null) holdsById.set(lane.id, policyEntry.dispatchHold);
+    const usage = {};
+    if (policyEntry.costTier !== undefined) usage.costTier = policyEntry.costTier;
+    if (policyEntry.use != null) usage.use = policyEntry.use;
+    if (usage.costTier !== undefined || usage.use !== undefined) usagesById.set(lane.id, usage);
   }
   // 暂停映射读取面（laneDispatchHold/onboarding/doctor/名册 join）只在车道表可用时
   // 给出条目（表结构坏/缺失=空映射，不猜）。
@@ -2017,7 +2040,7 @@ function attachLaneFacts(handle, lanesDoc, overrides, options, personal = null) 
   };
   const laneViewOf = () => {
     if (laneViewCache === null) {
-      laneViewCache = { lanesDoc, rows: composeLaneView(lanesDoc, laneProfilesOf(), overrides, holdsById) };
+      laneViewCache = { lanesDoc, rows: composeLaneView(lanesDoc, laneProfilesOf(), overrides, holdsById, usagesById) };
     }
     return laneViewCache;
   };
@@ -2054,6 +2077,12 @@ function attachLaneFacts(handle, lanesDoc, overrides, options, personal = null) 
       if (holdsCache === null) holdsCache = lanesUsable ? Object.fromEntries(holdsById) : {};
       return holdsCache;
     },
+    // 按车道的成本档与用途（lanePolicy 子投影，值 {costTier, use} 只带给过的键；
+    // 车道表不可用时为空对象）——名册 join（registryInventory）与 dispatchHolds
+    // 同一条路取。
+    laneUsages() {
+      return lanesUsable ? Object.fromEntries(usagesById) : {};
+    },
   });
 }
 
@@ -2086,7 +2115,7 @@ export function makeLaneFactsHandle(lanesDoc, options = {}) {
  *   - 行序恒=车道表声明序；
  *   - enabled=本机发生效覆盖（laneOverrides 有该键）；wiring=composeLaneEntry 的
  *     生效条目原文（未启用=null）；
- *   - dispatchHold=私有注册表 lanePolicy 的原话，按 id 一份（只告知不拦截）；
+ *   - dispatchHold=私有注册表 lanePolicy 的原话；use=同处的用途一句话。
  *   - traitsState：present（画像在场）/ absent（无该车道键）/ invalid（该条形状
  *     错误——invalidIds 或 issue 点名）/ unreadable（整文件读不出）——不用默认值
  *     冒充观察事实；
@@ -2098,9 +2127,10 @@ export function makeLaneFactsHandle(lanesDoc, options = {}) {
  * @param {Map<string,string>} [holdsById] 按车道的暂停原话（attachLaneFacts 与
  *   dispatchHolds() 共用的同一张 Map）。缺席（测试/嵌入缝，无注册表概念）=各行为
  *   null。
+ * @param {Map<string,object>} [usagesById] 按车道的 {costTier, use}（同 holdsById）。缺席=null。
  * @returns {object[]} 每条车道一行
  */
-export function composeLaneView(lanesDoc, traitsResult, overrides = {}, holdsById = null) {
+export function composeLaneView(lanesDoc, traitsResult, overrides = {}, holdsById = null, usagesById = null) {
   const laneList = Array.isArray(lanesDoc?.lanes) ? lanesDoc.lanes : [];
   const traits = traitsResult && typeof traitsResult === "object" ? traitsResult : EMPTY_LANE_TRAITS;
   const overridesOf = isPlainObjectValue(overrides) ? overrides : {};
@@ -2126,6 +2156,7 @@ export function composeLaneView(lanesDoc, traitsResult, overrides = {}, holdsByI
     // TD-283：Owner 的暂停派发说明（lanePolicy 原话），只告知不拦截；与
     // dispatchHolds() 同一张按 id 的 Map（重复 id 的两行同取一份原话）。
     const dispatchHold = holdsById?.get(id) ?? null;
+    const use = usagesById?.get(id)?.use ?? null;
     rows.push({
       id,
       lane,
@@ -2134,6 +2165,7 @@ export function composeLaneView(lanesDoc, traitsResult, overrides = {}, holdsByI
       // 接线条目（未启用=null）——本机覆盖整键替换后的生效条目原文。
       wiring: enabled ? composeLaneEntry(lane, overridesOf[id]) : null,
       dispatchHold,
+      use,
       traits: entry,
       traitsState,
       ratingsState: rating === null ? null : rating.state,

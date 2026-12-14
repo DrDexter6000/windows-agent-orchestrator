@@ -271,6 +271,7 @@ export function projectLaneProfiles({ handle = null, lanesDoc = null, traitsResu
       id: laneRow.id,
       family: familyOfAxes(laneRow.axes),
       costTier: entry.costTier ?? null,
+      ...(laneRow.use ? { use: laneRow.use } : {}),
       // 152 批：声明了合法 peak 的行带"此刻"状态与下一边界（WAO 只报世界现状，
       // 不算"该派谁"）；没声明的行不带该键。
       ...(entry.peak !== undefined ? { peakNow: peakNowAt(entry.peak, nowMs) } : {}),
@@ -360,11 +361,10 @@ export function projectLaneProfiles({ handle = null, lanesDoc = null, traitsResu
 }
 
 /**
- * lead_preflight 的紧凑行（208 批）：完整投影行 → 预检行。预检每行只留选车道
- * 时点需要的事实——id/族系/成本档/此刻高峰/星级与依据/评分状态与待复核原因/
- * 额度池/暂停说明/上下文窗口/能否看图看视频/注意事项条数。去掉 caveats 与 cost
- * 原文、每格的 n/note/score（注意：未评的维度依旧缺席）——这些细节与 ownerRules
- * 全文由预检顶层 detail 指针指向的 wao lanes 给全。纯函数，不改输入。
+ * lead_preflight 的紧凑行（208 批）：完整投影行 → 预检行，只留选车道时点的
+ * 事实；细节与 ownerRules 全文由顶层 detail 指针指向的 wao lanes 给全。
+ * 瘦身（默认值不写）：dispatchHold 在名单 workers[] 里，行内不重复；常态
+ *（current/空表/0）不带键；peakNow 只留 state/untilLocal。纯函数，不改输入。
  * @param {object} row projectLaneProfiles 的 rows[] 条目
  * @returns {object} 预检行
  */
@@ -375,21 +375,25 @@ export function compactLaneRow(row) {
     if (cell == null) continue;
     ratings[d] = { stars: cell.stars, basis: cell.basis };
   }
-  // 投影行自己的字段（不是车道表原文读取）——解构取值，沿用同一形状。
-  const { dispatchHold } = row ?? {};
+  const state = row?.ratingsState;
+  const reasons = row?.reviewReasons ?? [];
+  const caveats = Array.isArray(row?.caveats) ? row.caveats : [];
   return {
     id: row?.id,
     family: row?.family,
     costTier: row?.costTier,
-    // 152 批：声明了合法 peak 的行带"此刻"状态与下一边界；没声明的行不带该键。
-    ...(row?.peakNow !== undefined ? { peakNow: row.peakNow } : {}),
+    ...(row?.use ? { use: row.use } : {}),
+    // 152 批：声明了合法 peak 的行带"此刻"状态与下一边界（只留显示值 untilLocal
+    //）；没声明的行不带该键。
+    ...(row?.peakNow !== undefined ? {
+      peakNow: { state: row.peakNow.state, untilLocal: row.peakNow.untilLocal },
+    } : {}),
     ratings,
-    ratingsState: row?.ratingsState,
-    reviewReasons: row?.reviewReasons,
-    // 208 批：注意事项原文移出预检，只留条数（0 也写——空表是事实）。
-    caveatCount: Array.isArray(row?.caveats) ? row.caveats.length : 0,
+    ...(state !== "current" && state != null ? { ratingsState: state } : {}),
+    ...(reasons.length > 0 ? { reviewReasons: reasons } : {}),
+    // 208 批：注意事项原文移出预检，只留条数（常态 0 不带键）。
+    ...(caveats.length > 0 ? { caveatCount: caveats.length } : {}),
     quotaPool: row?.quotaPool,
-    dispatchHold,
     contextWindowTokens: row?.contextWindowTokens,
     imageInput: row?.imageInput,
     videoInput: row?.videoInput,
@@ -417,6 +421,7 @@ export {
   SCORE_LABEL_MAX_CHARS,
   PEAK_EFFECT_MAX_CHARS,
   PEAK_HOURS_CAP,
+  USE_MAX_CHARS,
   EMPTY_LANE_TRAITS,
   validateTraitEntry,
   validCostTier,

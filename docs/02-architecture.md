@@ -109,7 +109,7 @@ adapters ──→ application ──→ core ──→ backends ──→ share
   | `run_status` / `run_collect` / `run_diagnose` | 只读 / 非只读非幂等 / 只读安全诊断 | 均委托共享 application service。 |
   | `run_delivery` | 只读查询 | 可选 `waitMs`（`[1000,300000]` ms）触发 bounded readiness wait，返回闭集 `readiness`（`waiting_for_packaging\|waiting_for_verification\|reviewable\|packaging_failed\|isolation_failed\|not_requested\|ambiguous`，规范 §4.9）；CLI 与 MCP 共用 `getRunDeliveryReadiness`，review 的 exact-proof 不因等待放松；省略时 point-in-time 兼容。 |
   | `run_delivery_decide` | destructive | 持久 Lead 决策，first-decision-wins。 |
-  | `lead_preflight` | 只读聚合 | advisory 预检（工作区绑定事实、worker 清单、active runs、车道画像）；workers[] 为完整 `AGENT_ENTRY`（`cwd`/`sessionReuse`/`missingCredentialEnvNames`/`dispatchHold`；默认的 `providerReadiness` 省略），全部有效席位、不设上限；可选 `detail:"certificationEvidence"`（证据服务失败整次 fail-closed）、`recentRuns`（`{limit 1..100,activeOnly}`，`runList.js`，含 `unresolvedCount`）、`expectedWorkspaceRoot` 仅本次调用（`call_target`），不写共享状态。 |
+  | `lead_preflight` | 只读聚合 | advisory 预检（工作区绑定事实、worker 清单、active runs、车道画像）；workers[] 为完整 `AGENT_ENTRY`（含 `costTier`；`use` 设了才带；默认值省略，细则见 `docs/usage/host.md`），全部有效席位不设上限；可选 `detail:"certificationEvidence"`（证据服务失败整次 fail-closed）、`recentRuns`（`{limit≤100,activeOnly}`，`runList.js` 含 `unresolvedCount`）、`expectedWorkspaceRoot` 仅本次调用（`call_target`），不写共享状态。 |
   | `run_stop` | destructive / workspace-bound | 停止失控 worker，委托 `runStop.js`（CLI/MCP 共用）。 |
   | `run_await_result` | 只读 composite | 终态/活性等待 + compact（窗口见 `docs/usage/supervise.md` 的 MCP 等待节；CLI `runs wait` 走 `runWait.js`）。 |
   | `run_delivery_reverify` | 审计式重验证 | 委托 `runDeliveryReverify.js`（CLI `runs delivery reverify` 与 MCP 共用）：同一未变 commit 重跑原始 assertion（逐字节不可改），Lead 只能追加 setup；可重入/崩溃安全，每链至多一条 outcome，每交付至多两条链（第二条须 `attempt: 2` 且第一条以可重验码失败）；永不自动 accept/reject；原始/effective verification 与 reverify 链事实保留。 |
@@ -242,12 +242,12 @@ interface AgentDef {
 }
 ```
 
-`registry.js` 的 `normalizeAgent(id, agent)` 是条目规范化单一真相：校验 id 形状、backend 闭集成员与各 backend 必填字段，错误固定安全、不回显原始 id。`readRegistry` 句柄提供 `listAgents()` / `getAgent(id, overrides)`（遇坏条目即抛）、`effectiveEntries()`（未 normalize，给部分投影），同一次合成还带 `laneView()`/`laneProfiles()`/`laneById()`/`dispatchHolds()`。走 `listAgents()` 的有 CLI `registry list`、`serve`、CLI `run` 与 MCP 按车道+角色派发，坏条目即整体失败；CLI `registry validate` 逐条 normalize、汇总问题，有问题即 exit 1；MCP `lead_preflight` workers 走部分投影（`docs/usage/host.md`）。
+`registry.js` 的 `normalizeAgent(id, agent)` 是条目规范化单一真相：校验 id 形状、backend 闭集成员与各 backend 必填字段，错误固定安全、不回显原始 id。`readRegistry` 句柄提供 `listAgents()`/`getAgent(id, overrides)`（遇坏条目即抛）、`effectiveEntries()`（未 normalize，部分投影），同一次合成还带 `laneView()`/`laneProfiles()`/`laneById()`/`dispatchHolds()`/`laneUses()`/`laneCostTiers()`；走 `listAgents()` 的有 CLI `registry list`/`serve`/CLI `run` 与 MCP 按车道+角色派发，坏条目整体失败；CLI `registry validate` 逐条 normalize、汇总问题，有问题 exit 1；MCP `lead_preflight` workers 走部分投影（`docs/usage/host.md`）。
 
 **生效条目**：任何路径的注册表都与本安装 `config/lanes.json` 合成——车道四轴
 （backend、model.id、model.providerID、reasoning.effort）与默认接线（wiring）来自车道表，
 `laneOverrides[id]` 的顶层键整键替换；`agents` 里的自包含条目永不合并；
-`ownerRules` / `lanePolicy` 只进车道视图（`docs/usage/lanes.md`）。撞车道 id 报 `registry_migration_required`。表不可用即抛
+`ownerRules`/`lanePolicy` 只进车道视图/名册 join（`docs/usage/lanes.md`）。撞车道 id 报 `registry_migration_required`。表不可用即抛
 `lanes_merge_unavailable`，不回退旧值。一次请求只读一次车道表；后台 runner 只认派发方传的
 `--lanes-merge sha256:<hex>`，缺参或表已变就在起跑前拒绝。只读面与执行链（派发/续接/
 纠偏/停止/会审/会话释放）都在入口合成一次句柄往下传；暂停说明来自 `dispatchHolds()`。
@@ -706,7 +706,7 @@ author + committer 身份的比较只有一处（`assertWaoIdentityFields`）：
 
 **能力驱动 fail-closed**：backend 若无法表达所配置的复用策略，detached runner 在 provider spawn 前失败（`backend.supportsSessionReuse !== true` 即抛错），绝不静默开新 provider 会话。初始 background transcript 可记录 startup failure；不得误报成已复用成功。
 
-**有界审计**：仅落盘 `run.session_reuse {mode, turn}`（换代另带 `cloneGenerationSwitch {reason, from, to}`）。MCP 输出不返回 backendSessionId / Lead id / workspace path / prompt / argv / PID / provider payload；`lead_preflight` workers 如实投影复用模式（nullable）；busy 时固定文案（等 terminal，或带 `fresh: true` 并行；克隆仍被占时不提 fresh），不回显 runId 或 opaque uuid。
+**有界审计**：仅落盘 `run.session_reuse {mode, turn}`（换代另带 `cloneGenerationSwitch {reason, from, to}`）。MCP 输出不返回 backendSessionId / Lead id / workspace path / prompt / argv / PID / provider payload；`lead_preflight` workers 如实投影复用模式（没配省略）；busy 时固定文案（等 terminal，或 `fresh: true` 并行；克隆被占不提 fresh），不回显 runId 或 opaque uuid。
 
 **routing-request truth**：`run_dispatch` 输出闭集 `providerSessionRouting`（`not_used|first_turn_requested|resume_requested`），仅由本次选定的 `routing.turn` 派生（first→`first_turn_requested`、resume→`resume_requested`，其余与 `accepted:false` 恒 `not_used`），是**路由请求**真相、**不是** provider 会话成功证明；绝不暴露 routing mode、opaque uuid、Lead id、workspace、argv 或 provider payload，是否真 resume 看后续传输/终态证据。闭集由 `runDispatch.js` 的 `PROVIDER_SESSION_ROUTING` SSOT 派生，MCP `z.enum` 直接引用，越界值折叠为固定 dispatch error。
 
