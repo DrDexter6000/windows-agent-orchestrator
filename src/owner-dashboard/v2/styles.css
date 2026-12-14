@@ -1959,7 +1959,10 @@ button.seat:hover { background: var(--accent-soft); }
 
 /* The sections fold: the whole header line is the toggle, its word and arrow at the right; the oldest wait rides the folded head
    in the warning colour. The state is the page's fold record; the chevron turns like the cards' folds. */
-.q-fold { margin: 0; font: inherit; }
+/* 28px of air above a section's words, 8px below: the heading belongs to what follows it. The 40px button holds 12px of each. */
+.q-fold { margin: 16px 0 -4px; font: inherit; }
+.page-gap + .q-fold { margin-top: 0; }
+.q-fold + .q-fold { margin-top: 8px; }
 .q-fold button {
   width: 100%;
   appearance: none;
