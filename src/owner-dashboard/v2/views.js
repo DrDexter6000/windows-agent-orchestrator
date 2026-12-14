@@ -1265,12 +1265,19 @@ function panoTaskNode(task, lang, ui, actions) {
 }
 
 /**
- * One project: its gold band — number, name, how many are moving, the fold arrow — and nothing else (Owner, batch
- * 274: its unresolved failures belong to the one line under the cards). Behind the band: a density line when
- * folded, the tracks when open. Folded unless the Owner opened it (batch 240).
+ * One project: its gold band — number, name, how many are moving and how many went wrong, the fold arrow — and
+ * nothing else (Owner, batch 274: its unresolved failures belong to the one line under the cards). A zero half is
+ * not shown (batch 299: a project whose every task failed must not read as "in motion"). Behind the band: a
+ * density line when folded, the tracks when open. Folded unless the Owner opened it (batch 240).
  */
 function panoProjectNode(project, index, lang, ui, actions) {
   const open = ui.pzOpen?.[project.key] === true;
+  const wrong = project.tasks.filter((task) => task.mode === "bad").length;
+  const moving = project.tasks.length - wrong;
+  const counts = [
+    moving > 0 ? tn(lang, "pz.moving", moving) : null,
+    wrong > 0 ? tn(lang, "pz.wrong", wrong) : null,
+  ].filter((part) => part !== null).join(" · ");
   return h(
     "section",
     { class: open ? "pz-proj open" : "pz-proj" },
@@ -1279,7 +1286,7 @@ function panoProjectNode(project, index, lang, ui, actions) {
       { type: "button", class: "pz-ph", "aria-expanded": open ? "true" : "false", "data-fk": `pzp:${project.key}`, on: { click: () => actions.togglePano(project.key, open) } },
       h("span", { class: "no", text: String(index + 1).padStart(2, "0") }),
       h("b", { text: project.name }),
-      h("span", { class: "cnt", text: tn(lang, "pz.moving", project.tasks.length) }),
+      h("span", { class: "cnt", text: counts }),
       chevron(open),
     ),
     h("div", { class: "pz-dens", "aria-hidden": "true" }, STATION_IDS.map((_, at) => h("span", {}, project.tasks.filter((task) => task.station === at + 1).map((task) => h("i", { class: PANO_MODE_CLASS[task.mode] }))))),

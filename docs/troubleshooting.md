@@ -68,9 +68,7 @@
 
 ## 1. provider 故障
 
-provider 故障可能发生在三层：provider 认证 / provider 白名单 / provider 模型行为。
-HTTP 车道（kimi-web）的任务由本机 serve 转发给 provider API——serve 进程的
-凭据/环境与交互式 CLI 不一定相同，排障时先分清故障在哪一层。
+provider 故障可能在三层：认证 / 白名单 / 模型行为。kimi-web 的任务由本机 serve 转发给 provider API——serve 的凭据/环境与交互式 CLI 不一定相同，先分清在哪一层。
 
 ### 诊断套路（worker 卡 submitted 时）
 
@@ -79,7 +77,7 @@ HTTP 车道（kimi-web）的任务由本机 serve 转发给 provider API——se
    - 看最后状态：submitted（卡住）/ running（正常）/ timed_out
    - 看 backendSessionId
 
-2. 查最近的 run.event 消息/错误事实（转录即真相：所有 run 都从转录取回）:
+2. 查最近的 run.event 消息/错误事实（转录即真相）:
    npm run cli -- tail <runId> --limit 50
 
 3. 看最后几条事件:
@@ -90,12 +88,13 @@ HTTP 车道（kimi-web）的任务由本机 serve 转发给 provider API——se
 
 ### 1.1 provider 返回 error（401/欠费/限流）
 
-- **症状**：worker 快速 `done(failed)`，error 含 "provider error [401]" / "身份验证失败" / "quota"
-- **根因**：provider API 返回错误，worker runtime 把错误包进失败响应
-- **WAO 行为**：完成判定检测到错误事实即 `done(failed)` 并透传错误，不等超时
-- **修复**：按 statusCode 处理——401 查 key（§1.5 / §7.6 的 doctor 检查），quota/限流 等待或换 provider
-- **判定边界**：`request failed 401` 这种写法要在 `401` 后接冒号或报文结束才算鉴权证据；报文里偶然出现的裸 `401` 不算
-- **kimi-web 服务端故障**：终态 `failed`、本运行最后一条带字符串 `error` 的 `run.error`（`phase: wait`）且文本恰为 `kimi turn failed (…, error: provider.api_error: …)`（或只有码）时，`run_diagnose` 归 `provider_disconnect`；401/429 或产出证据等更具体规则先判。`run_activity` 的 `kind` 为 `"error"`（看板 Activity 的类型码 `ERR`）。
+- **症状**：worker 快速 `done(failed)`，error 含 `401` / 身份验证失败 / `quota`
+- **根因**：provider API 报错，runtime 包进失败响应
+- **WAO 行为**：见错误即 `done(failed)`，不等超时
+- **修复**：按 statusCode：401 查 key（§1.5 / §7.6），quota/限流 等待或换 provider
+- **判定边界**：`request failed 401` 须在 `401` 后接冒号或报文结束才算鉴权证据；裸 `401` 不算
+- **kimi-web 服务端故障**：终态 `failed`、最后一条 `run.error`（`phase: wait`，字符串 `error`）恰为 `kimi turn failed (…, error: provider.api_error: …)`（或只有码）时归 `provider_disconnect`；401/429 或产出证据先判。`run_activity` 的 `kind` 是 `"error"`（看板 `ERR`）。
+- **antigravity-cli 被 harness 拒绝权限**：终态 `failed` 且最后一条 `run.error` 以 `antigravity-cli: headless mode auto-denied the action and ended the turn` 开头时归 `permission_denied`，写出被拒动作（有原话时带目标）；这是 harness 拦截，写入步骤的 DONE 不代表写成。
 
 ### 1.5 派发报 `credential missing: <ENV>`，但变量明明已 setx
 

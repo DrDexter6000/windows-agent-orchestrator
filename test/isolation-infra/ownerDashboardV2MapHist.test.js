@@ -603,7 +603,8 @@ test("M3 the map draws the prototype's cards: a gold band per project, a track p
   assert.equal(blocks.length, 1);
   const head = byClass(blocks[0], "pz-ph")[0];
   assert.equal(byTag(head, "b")[0].textContent, "shop-api");
-  assert.equal(byClass(head, "cnt")[0].textContent, "6 in motion", "the band counts the live tasks");
+  assert.equal(byClass(head, "cnt")[0].textContent, "5 in motion · 1 went wrong",
+    "the band counts the live tasks and the failed one apart (batch 299)");
   const tasks = byClass(blocks[0], "pz-task");
   assert.equal(tasks.length, 6, "a track per live task");
   const track = (id) => find(root, (n) => n.getAttribute("data-fk") === `pz:${id}`)[0];
@@ -640,10 +641,10 @@ test("M4 the map speaks both languages, words only where they belong", async () 
   const vm = await mapVmOf();
   const zh = region();
   renderMain(zh, vm, "zh", UI0(), recorder());
-  assert.match(byClass(zh, "pz-ph")[0].textContent, /6 件在动/, "the band's count reads in Chinese");
+  assert.match(byClass(zh, "pz-ph")[0].textContent, /5 件在动 · 1 件出了状况/, "the band's count reads in Chinese");
   const en = region();
   renderMain(en, vm, "en", UI0(), recorder());
-  assert.match(byClass(en, "pz-ph")[0].textContent, /6 in motion/, "and in English");
+  assert.match(byClass(en, "pz-ph")[0].textContent, /5 in motion · 1 went wrong/, "and in English");
 });
 
 // =====================================================================

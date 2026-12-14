@@ -11,6 +11,11 @@
 // code 是少数诊断类别专属的可空闭集事实码；它永不给处方，也不回显原文。
 //
 // 完整分类（按优先级归类；信号不足归 unknown，不强归类）：
+//   permission_denied           — 第 299 批：本运行最后一条 run.error 是控制面自己写的
+//                                 antigravity-cli headless 拒绝句（harness 权限策略拒绝
+//                                 了动作并收口整轮）。先于 provider/config/capacity 文本
+//                                 规则判：被拒目标的原话是外来文本，路径里可能带
+//                                 "error401" 或 quota 字样；
 //   provider_auth               — 401/身份验证失败/unauthor/auth fail；
 //                                 M12-6 FR-02 起含 entitlement 拒绝（subscription
 //                                 access disabled / org policy denied / API key missing）
@@ -92,6 +97,7 @@ export const DIAGNOSIS_CATEGORIES = Object.freeze([
   "timeout",
   "budget",
   "scorecard_fail",
+  "permission_denied",
   "evidence_passed_backend_failed",
   "provider_disconnect",
   "no_effect",
@@ -262,6 +268,59 @@ function findBoundStartupRefusal(evs) {
   return null;
 }
 
+
+// 第 299 批：antigravity-cli headless 轮被 harness 权限策略拒绝动作时，控制面自己把
+// 整句写进 run.error（src/backends/parsers/antigravityCli.js）。只认这句控制面前缀：
+// 判断对象是"本运行最后一条 run.error"，worker 消息、工具输出、别的运行都不在面上。
+const ANTIGRAVITY_PERMISSION_DENIED_PREFIX =
+  "antigravity-cli: headless mode auto-denied the action and ended the turn";
+const PERMISSION_DENIED_ACTIONS_MAX = 5;
+const PERMISSION_DENIED_ACTION_RE = /([A-Za-z0-9_.-]{1,64})(?:\s*\([^()]*\))?/g;
+const PERMISSION_DENIED_TARGET_RE = /permission check failed for [^\s"]+ "([^"\r\n]*)"/;
+// 与 4.4 槽同一句：有通过的证据审计时补的「有产出」事实。
+const EVIDENCE_PASSED_AUDIT_FACT = "有产出（证据审计通过），需人工确认";
+
+/**
+ * 第 299 批：控制面那句里的被拒动作名（只取 denied_actions 段；生成器把每个动作写成
+ * `<action> (<DisplayName>)`，动作缺失时写 "unknown"）。动作名限制在闭集形状内，最多
+ * 5 个（与生成器上限一致）；形态不认识的动作不编造。
+ * @param {string} text
+ * @returns {string[]}
+ */
+function permissionDeniedActions(text) {
+  const segment = /\(denied_actions: ([^\n]*?)(?:;|\) — this is a harness interception)/.exec(text)?.[1] ?? "";
+  const out = [];
+  for (const match of segment.matchAll(PERMISSION_DENIED_ACTION_RE)) {
+    const action = match[1];
+    if (!out.includes(action)) out.push(action);
+    if (out.length >= PERMISSION_DENIED_ACTIONS_MAX) break;
+  }
+  return out;
+}
+
+/** 第 299 批：控制面那句可选带的被拒目标（工具错误原话里的引号内路径）。 */
+function permissionDeniedTarget(text) {
+  return PERMISSION_DENIED_TARGET_RE.exec(text)?.[1] ?? null;
+}
+
+/**
+ * 第 299 批：permission_denied 的证据事实——写明被拒动作；目标是从工具错误原话里
+ * 截的外来文本，过本文件已有的显示清理（isolationDisplayPath：精确/形状脱敏、主目录
+ * 缩写、用户名段守卫、控制字符转义、限长），清理不出可信值就不写目标。整句原文不回显。
+ * @param {string} text
+ * @param {object} env
+ * @returns {string}
+ */
+function permissionDeniedFact(text, env) {
+  const actions = permissionDeniedActions(text);
+  const target = permissionDeniedTarget(text);
+  const { redactString } = createSecretRedactor(env);
+  const shownTarget = target === null ? null : isolationDisplayPath(target, redactString, _safeHomedir());
+  return "harness denied permission for action(s): " + (actions.length > 0 ? actions.join(", ") : "unknown")
+    + (shownTarget === null ? "" : `; denied target: ${shownTarget}`)
+    + " — this is a harness interception, not work the worker finished"
+    + " (a write step's DONE does not mean the write landed)";
+}
 
 /**
  * Is (category, code) a valid diagnosis-code pair? An exact member of the
@@ -1429,6 +1488,28 @@ function diagnoseFailureInner(events, expectedRunId, options = {}) {
 
   const evidence = [];
 
+  // 0.4) permission_denied（第 299 批）：antigravity-cli headless 轮被 harness 权限策略
+  //      拒绝动作后整轮收口——控制面自己写的整句落在本运行最后一条 run.error。排在
+  //      config/auth/capacity 文本规则之前：被拒目标的原话是外来文本，路径里可能带
+  //      "error401" 或 quota 字样，不能让更宽的文本规则把这句抢成 provider_auth /
+  //      provider_capacity。证据写被拒动作（有原话时写清理过的目标），不回显整句原文；
+  //      与 4.4 同一做法，有通过的证据审计时补「有产出」事实。
+  //      TD-360：终局错误 = 本运行最后一条 run.error（选择时不按 error 类型过滤——不
+  //      跳过其后只有结构化字段的 run.error；它不是字符串时后续文本规则按无文本处理）。
+  let lastErrorEvent = null;
+  for (let i = evs.length - 1; i >= 0; i -= 1) {
+    const e = evs[i];
+    if (e.type === "run.error") { lastErrorEvent = e; break; }
+  }
+  const lastErrorText = typeof lastErrorEvent?.error === "string" ? lastErrorEvent.error : "";
+  if (state === "failed" && lastErrorText.startsWith(ANTIGRAVITY_PERMISSION_DENIED_PREFIX)) {
+    evidence.push({ eventType: "run.error", fact: permissionDeniedFact(lastErrorText, env) });
+    if (evs.some((e) => e.type === "run.evidence_audit" && e.passed === true)) {
+      evidence.push({ eventType: "run.evidence_audit", fact: EVIDENCE_PASSED_AUDIT_FACT });
+    }
+    return { category: "permission_denied", evidence };
+  }
+
   // 0) TD-99 legacy 兼容：旧双终态 transcript（aborted 先 claim 成功，failed 被 race 写入覆盖）。
   //    新世界不会产生双终态（first-terminal-wins），这只出现在历史 transcript。
   //    窄兼容规则（全部满足才按 legacy aborted_manual 解释）：
@@ -1489,17 +1570,9 @@ function diagnoseFailureInner(events, expectedRunId, options = {}) {
   //      门表规则（zcode、kimi-web）同样只认 lastErrorEvent。
   //      通用文本规则（denial/auth/终态额度）一律对 stripUpstreamSummary 之后
   //      的文本匹配——不靠排序防止摘要里的 401 被误抢。
-  //      TD-360：终局错误 = 本运行最后一条 run.error。"不论字段形状"只描述
-  //      「取哪一条」——选择时不按 error 类型过滤，避免跳过其后只有结构化字段的
-  //      run.error、回头去匹配更早一条；它不表示会读取结构化 error 对象的字段。
-  //      终局错误的 error 不是字符串或缺失时，后续文本规则一律按「没有可匹配的
-  //      文本」处理——不读对象字段、不抛错、不匹配，也不得跳回更早一条错误。
-  let lastErrorEvent = null;
-  for (let i = evs.length - 1; i >= 0; i -= 1) {
-    const e = evs[i];
-    if (e.type === "run.error") { lastErrorEvent = e; break; }
-  }
-  const lastErrorText = typeof lastErrorEvent?.error === "string" ? lastErrorEvent.error : "";
+  //      终局错误（lastErrorEvent / lastErrorText 已在 0.4 槽取好）的 error 不是
+  //      字符串或缺失时，后续文本规则一律按「没有可匹配的文本」处理——不读对象
+  //      字段、不抛错、不匹配，也不得跳回更早一条错误。
   const lastUpstream = lastErrorEvent !== null
     && (SILENT_CLOSEOUT_GATES.some((g) => g.re.test(lastErrorText))
       || ZCODE_TURN_FAILED_SIGNAL.test(lastErrorText)
@@ -1612,7 +1685,7 @@ function diagnoseFailureInner(events, expectedRunId, options = {}) {
         fact: `zcode 上游摘要：本轮最后一个主轮请求以 model_request_failed 结束${detail}——限流类信号（rate_limited）；单凭 429 不能断言额度耗尽`,
       });
       if (evidenceAudit) {
-        evidence.push({ eventType: "run.evidence_audit", fact: "有产出（证据审计通过），需人工确认" });
+        evidence.push({ eventType: "run.evidence_audit", fact: EVIDENCE_PASSED_AUDIT_FACT });
       }
       return { category: "provider_capacity", code: "rate_limited", evidence, basisEvent: lastErrorEvent };
     }
@@ -1621,7 +1694,7 @@ function diagnoseFailureInner(events, expectedRunId, options = {}) {
       fact: `zcode 上游摘要：本轮最后一个主轮请求以 model_request_failed 结束${detail}——认证/授权类失败（unauthorized）`,
     });
     if (evidenceAudit) {
-      evidence.push({ eventType: "run.evidence_audit", fact: "有产出（证据审计通过），需人工确认" });
+      evidence.push({ eventType: "run.evidence_audit", fact: EVIDENCE_PASSED_AUDIT_FACT });
     }
     return { category: "provider_auth", code: "unauthorized", evidence };
   }

@@ -293,6 +293,11 @@ const CATALOG = Object.freeze({
     meaning: "The failure category is a scorecard failure.",
     doesNotMean: ["It is a factual category, not a prescription or a fix."],
   }),
+  "diagnosis.permission_denied": Object.freeze({
+    id: "diagnosis.permission_denied",
+    meaning: "The harness's permission policy denied an action and ended the turn; a write step's DONE did not mean the write landed.",
+    doesNotMean: ["It is a factual category, not a prescription or a fix."],
+  }),
   "diagnosis.evidence_passed_backend_failed": Object.freeze({
     id: "diagnosis.evidence_passed_backend_failed",
     meaning: "The failure category is evidence passed but the backend failed.",

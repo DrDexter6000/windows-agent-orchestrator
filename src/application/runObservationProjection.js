@@ -82,7 +82,8 @@ export const TERMINATION_STATES = Object.freeze([
  *   - execution_deadline: WAO's wall-clock deadline timer fired (bound run.timed_out)
  *   - manual            : an owner/operator explicitly stopped it (bound run.aborted/stop_requested)
  *   - provider          : provider-side access denial / stream disconnect
- *   - backend           : backend crash / stream ended / evidence-passed-but-backend-failed
+ *   - backend           : backend crash / stream ended / evidence-passed-but-backend-failed /
+ *                         harness permission denial (this is the worker side, not the control plane)
  *   - control_plane     : WAO gate (budget / scorecard / workdir isolation / delivery / config)
  *   - unknown           : no trustworthy bound signal (fail-closed — never guess)
  *
@@ -213,6 +214,7 @@ function deriveFailedSource(events, runId, diagnose) {
     case "provider_disconnect":
       return "provider";
     case "crash":
+    case "permission_denied":
     case "evidence_passed_backend_failed":
       return "backend";
     case "budget":

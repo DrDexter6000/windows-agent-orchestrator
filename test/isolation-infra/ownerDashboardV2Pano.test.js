@@ -456,7 +456,8 @@ test("J1 (240) a project card: a gold band (number, name, how many are moving, t
   assert.equal(fold.tag, "button");
   assert.deepEqual(fold.children.map((child) => child.className.split(" ")[0]), ["no", "", "cnt", "chev"]);
   assert.equal(byClass(fold, "no")[0].textContent, "02", "the numbering follows the drawn order");
-  assert.equal(byClass(fold, "cnt")[0].textContent, "6 in motion");
+  assert.equal(byClass(fold, "cnt")[0].textContent, "5 in motion · 1 went wrong",
+    "batch 299: the failed task is counted as gone wrong, not as in motion");
   fold.click();
   assert.deepEqual(actions.calls.pop(), ["togglePano", "shop-api", false], "a click on the folded band opens that project");
   assert.equal(band.textContent.includes("unresolved"), false, "the band says nothing about old failures");
@@ -480,6 +481,31 @@ test("J1 (240) a project card: a gold band (number, name, how many are moving, t
   // The Owner's choice wins either way.
   const chosen = await drawMap("en", UI({ pzOpen: { "docs-site": true, "shop-api": false } }), vm);
   assert.deepEqual(byClass(chosen.root, "pz-proj").map((card) => card.className.split(" ").includes("open")), [true, false]);
+});
+
+test("J1b (299) the project band counts what is moving and what went wrong apart — a zero half is not shown, both halves read ' · '; all-bad, all-good and mixed in both languages", async () => {
+  const failed = (runId) => snapRun(runId, {
+    state: "failed", startedAt: ago(50 * MIN), terminalAt: ago(30 * MIN),
+    failure: { category: "provider_error", code: "backend_error" },
+  });
+  const live = (runId) => snapLive(runId, { startedAt: ago(10 * MIN), lastEffectAt: ago(MIN) });
+  const bandCount = async (lang, runs) => {
+    const { root } = await drawMap(lang, UI(), await mapVm(await chain(snapshotOf({ runs }))));
+    const band = byClass(root, "pz-ph")[0];
+    assert.ok(band, `${lang}: the project band is drawn`);
+    return byClass(band, "cnt")[0].textContent;
+  };
+  for (const [lang, worst, moving, mixed] of [
+    ["en", "2 went wrong", "2 in motion", "1 in motion · 1 went wrong"],
+    ["zh", "2 件出了状况", "2 件在动", "1 件在动 · 1 件出了状况"],
+  ]) {
+    assert.equal(await bandCount(lang, [failed("run_b299_bad1"), failed("run_b299_bad2")]), worst,
+      `${lang}: every task failed — the band must not say "in motion"`);
+    assert.equal(await bandCount(lang, [live("run_b299_live1"), live("run_b299_live2")]), moving,
+      `${lang}: nothing failed — only the moving half`);
+    assert.equal(await bandCount(lang, [live("run_b299_live1"), failed("run_b299_bad1")]), mixed,
+      `${lang}: mixed — the two halves, moving first, separated by " · "`);
+  }
 });
 
 test("J2 (273) the old 'No runs going in the other N projects · History ›' foot is gone: run-less projects with nothing unresolved draw nothing, the empty words stay, and the legend is untouched", async () => {

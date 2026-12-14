@@ -3313,3 +3313,133 @@ test("b254: spawn ENOENT 的判读只在 spawn 阶段——phase=wait 的同一�
   assert.ok(!diagnoseFailure(waitExit, runId, { env }).evidence.some((e) => /MSIX/.test(e.fact)),
     "MSIX 判读只挂在 spawn 阶段的启动失败上");
 });
+
+// ---------------------------------------------------------------------------
+// 第 299 批：antigravity-cli headless 轮被 harness 权限策略拒绝动作 → permission_denied。
+//
+// 真实样本（转录最后一条 run.error，phase:wait；src/backends/parsers/antigravityCli.js
+// 生成）：
+//   antigravity-cli: headless mode auto-denied the action and ended the turn
+//   (denied_actions: read_file (ReadFile); permission check failed for read_file
+//   "D:/x/outside.txt": user denied permission for read_file(D:/x/outside.txt)) —
+//   this is a harness interception, not work the worker finished; a write step's DONE
+//   does not mean the write landed（写入步骤的 DONE 不代表写成）
+// 旧运行的分号后可没有原话，只有 `(denied_actions: read_file (ReadFile))`。
+//
+// 契约：
+//   - state=failed 且本运行**最后一条** run.error 以这句控制面前缀开头 → permission_denied，
+//     不带 code；只认控制面整句，不宽泛匹配 "permission denied"；
+//   - 事实写出被拒动作名（可多个）；有原话时写清理过的被拒目标（isolationDisplayPath）；
+//     与 4.4 同一做法，有通过的证据审计时补「有产出」事实；
+//   - 先于 auth/capacity/config 文本规则：被拒目标路径里带 error401 / quota 字样也不改判；
+//   - worker 消息、工具输出、别的运行里的同文都不触发；更早的拒绝句不抢其后真终局错误。
+// ---------------------------------------------------------------------------
+
+const PERMISSION_RUN = "run_b299_permission";
+const PERMISSION_PREFIX = "antigravity-cli: headless mode auto-denied the action and ended the turn";
+
+function permissionDeniedError({ actions = "read_file (ReadFile)", denial = null } = {}) {
+  return `${PERMISSION_PREFIX} (denied_actions: ${actions}`
+    + `${denial === null ? "" : `; ${denial}`}) — this is a harness interception, not work the worker finished; `
+    + "a write step's DONE does not mean the write landed（写入步骤的 DONE 不代表写成）";
+}
+
+function permissionDeniedEvents(error, { extra = [], lastError, runId = PERMISSION_RUN } = {}) {
+  const events = [
+    { type: "run.state_change", to: "running", reason: "start", runId, ts: "2026-12-14T09:00:01.000Z" },
+    ...extra,
+    { type: "run.error", phase: "wait", runId, ts: "2026-12-14T09:10:05.000Z", error },
+  ];
+  if (lastError !== undefined) {
+    events.push({ type: "run.error", phase: "wait", runId, ts: "2026-12-14T09:11:05.000Z", error: lastError });
+  }
+  events.push({
+    type: "run.state_change", to: "failed", reason: "backend_error", runId,
+    ts: lastError !== undefined ? "2026-12-14T09:11:05.000Z" : "2026-12-14T09:10:05.000Z",
+  });
+  return events;
+}
+
+function permissionDiagnosis(error, opts) {
+  return diagnoseFailure(permissionDeniedEvents(error, opts), opts?.runId ?? PERMISSION_RUN);
+}
+
+test("b299: harness 权限拒绝（带原话）→ permission_denied，事实写出动作与清理过的目标", () => {
+  const d = permissionDiagnosis(permissionDeniedError({
+    denial: "permission check failed for read_file \"D:/x/outside.txt\": user denied permission for read_file(D:/x/outside.txt)",
+  }));
+  assert.equal(d.category, "permission_denied");
+  assert.equal(d.code, null, "permission_denied 没有 code");
+  assert.ok(DIAGNOSIS_CATEGORIES.includes("permission_denied"), "类别 ∈ 闭集");
+  assert.equal(d.evidence.length, 1);
+  assert.equal(d.evidence[0].eventType, "run.error");
+  assert.match(d.evidence[0].fact, /read_file/, "事实写出被拒的动作名");
+  assert.match(d.evidence[0].fact, /denied target: D:\/x\/outside\.txt/, "有原话时带被拒目标");
+  assert.ok(!JSON.stringify(d.evidence).includes("user denied permission for read_file("),
+    "整句原文不回显");
+  assert.ok(!JSON.stringify(d.evidence).match(/建议|应该|retry|重派|换\s*worker/), "证据不含处方");
+});
+
+test("b299: 旧形状（分号后没有原话）→ permission_denied，只写动作、不写目标", () => {
+  const d = permissionDiagnosis(permissionDeniedError({ actions: "read_file (ReadFile)" }));
+  assert.equal(d.category, "permission_denied");
+  assert.match(d.evidence[0].fact, /read_file/);
+  assert.ok(!/denied target/.test(d.evidence[0].fact), "没有原话就没有目标");
+});
+
+test("b299: 一次拒绝多个动作 → 动作名全部写出", () => {
+  const d = permissionDiagnosis(permissionDeniedError({
+    actions: "command (Bash), mcp (McpTool), write_file (Edit)",
+    denial: "permission check failed for write_file \"D:/x/outside.txt\": user denied",
+  }));
+  assert.equal(d.category, "permission_denied");
+  const fact = d.evidence[0].fact;
+  for (const action of ["command", "mcp", "write_file"]) assert.match(fact, new RegExp(`\\b${action}\\b`), `动作 ${action}`);
+});
+
+test("b299: 有通过的证据审计 → 仍归 permission_denied，并补「有产出」事实（同 4.4）", () => {
+  const d = permissionDiagnosis(permissionDeniedError(), {
+    extra: [{ type: "run.evidence_audit", passed: true, runId: PERMISSION_RUN, ts: "2026-12-14T09:05:00.000Z" }],
+  });
+  assert.equal(d.category, "permission_denied", "拒绝句比有产出的运行更具体");
+  assert.deepEqual(d.evidence[1], { eventType: "run.evidence_audit", fact: "有产出（证据审计通过），需人工确认" });
+});
+
+test("b299 排序: 被拒目标路径里带 error401 / quota 字样 → 仍是 permission_denied（不被 auth/capacity 抢走）", () => {
+  const d = permissionDiagnosis(permissionDeniedError({
+    denial: "permission check failed for read_file \"D:/x/error401/quota_exhausted.txt\": user denied",
+  }));
+  assert.equal(d.category, "permission_denied", "路径里的字样不是 provider 报文");
+  assert.equal(d.code, null);
+  assert.match(d.evidence[0].fact, /D:\/x\/error401\/quota_exhausted\.txt/);
+});
+
+test("b299 不得误触发: worker 消息里复述这句话、或别的运行写同样的 run.error 都不算", () => {
+  const quoted = permissionDeniedError();
+  const workerMessage = permissionDiagnosis(quoted, {
+    extra: [{ type: "run.event", kind: "message", role: "assistant", parts: [{ type: "text", text: quoted }], runId: PERMISSION_RUN, ts: "2026-12-14T09:05:00.000Z" }],
+    lastError: "process exited with code 1",
+  });
+  assert.notEqual(workerMessage.category, "permission_denied",
+    "worker 复述不是控制面的 run.error——照原路径走（有活动无产出）");
+  const foreign = permissionDiagnosis("process exited with code 1", {
+    extra: [{ type: "run.error", phase: "wait", runId: "run_other", ts: "2026-12-14T09:06:00.000Z", error: quoted }],
+  });
+  assert.equal(foreign.category, "crash", "别的运行的同文在绑定后不参与本运行判定");
+});
+
+test("b299 最后一条: 更早的权限拒绝句不抢其后真终局错误", () => {
+  const d = permissionDiagnosis(permissionDeniedError(), { lastError: "process exited with code 1" });
+  assert.equal(d.category, "crash", "只认本运行最后一条 run.error");
+  assert.ok(!d.evidence.some((e) => /harness denied permission/.test(e.fact)));
+});
+
+test("b299: 没有失败终态时这句不触发（不把 completed 的运行判成权限拒绝）", () => {
+  const runId = "run_b299_permission_completed";
+  const events = [
+    { type: "run.started", runId, agentId: "agy", ts: "2026-12-14T09:00:00.000Z", seq: 1 },
+    { type: "run.error", phase: "wait", runId, error: permissionDeniedError(), ts: "2026-12-14T09:00:02.000Z", seq: 2 },
+    { type: "run.state_change", to: "completed", reason: "done", runId, ts: "2026-12-14T09:00:03.000Z", seq: 3 },
+  ];
+  assert.equal(diagnoseFailure(events, runId).category, "none");
+});

@@ -8,8 +8,14 @@
 import { readFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { createHash } from "node:crypto";
-import { RECOVERY_CANDIDATE_KINDS } from "../transcript.js";
+import { readTranscript, RECOVERY_CANDIDATE_KINDS } from "../transcript.js";
 import { isValidRunId } from "../delivery.js";
+// 第 299 批：CLI 裁决回执的未收尾提醒——被裁决运行所属项目从它自己的转录取
+// （ownership 事实 → 主仓根），清单与短句与 MCP 同源。
+import { resolveTranscriptPath } from "../projectBuckets.js";
+import { findRunWorkspaceOwnership } from "../application/runWorkspaceOwnership.js";
+import { mainWorktreeRoot } from "../projectIdentity.js";
+import { createProjectOpenFailures, openFailuresReminderLine } from "../application/openFailures.js";
 // B92：accept 被 verification_failed 拒的提示路径用 renderErrorText 复刻顶层
 // 报错渲染（提示行接在既有输出之后）。
 import { renderErrorText } from "../safeText.js";
@@ -861,6 +867,34 @@ function pendingVerificationGateLine(gate) {
   return `Verification gate: lease held by ${who}${since}${age} — verifications on this machine run one at a time behind this lease (see: runs gate)`;
 }
 
+/**
+ * 第 299 批：裁决落盘后取一次被裁决运行所属项目的未收尾失败，落成 MCP 同一句提醒。
+ * root 不是命令的 cwd（Lead 常从别处裁决）：从运行自己的转录取 ownership cwd，再经
+ * mainWorktreeRoot 归到主仓根——工作树已被删掉时也能从路径形状回到主仓。判不出项目、
+ * 清单为空、任何读失败都只是没有这一行；冷读可能几秒，裁决已经先落盘并打印，这里
+ * 不加超时（晚到的只是提醒）。注入缝与同文件其它命令的 hostDeps 写法一致。
+ *
+ * @param {object} input
+ * @param {object} [input.hostDeps] — { openFailuresFn } for testing
+ * @param {string} input.runDir
+ * @param {string} input.runId
+ * @returns {Promise<string|null>}
+ */
+async function deliveryOpenFailuresReminder({ hostDeps, runDir, runId }) {
+  try {
+    const openFailures = typeof hostDeps?.openFailuresFn === "function"
+      ? hostDeps.openFailuresFn
+      : ({ runDir: dir, root }) => createProjectOpenFailures({ runDir: dir }).list(root);
+    const events = await readTranscript(resolveTranscriptPath(runDir, runId));
+    const cwd = findRunWorkspaceOwnership(events, runId)?.cwd ?? null;
+    if (typeof cwd !== "string" || cwd.length === 0) return null;
+    const result = await openFailures({ runDir, root: mainWorktreeRoot(cwd) });
+    return openFailuresReminderLine({ items: result?.items, complete: result?.complete });
+  } catch {
+    return null;
+  }
+}
+
 export async function runsDeliveryCommand(args, config, hostDeps) {
   // M11-3C: `runs delivery review` sub-command — must be recognized BEFORE the
   // ordinary query/accept/reject parsing so "review" is not mistaken for a runId.
@@ -1017,6 +1051,12 @@ export async function runsDeliveryCommand(args, config, hostDeps) {
     } else {
       console.log(`Decision not recorded: existing ${result.existing.status} for ${result.existing.deliveryCommit}`);
     }
+  }
+  // 第 299 批：裁决已落盘、结果已照原样打印，才取未收尾清单；没有记上（已有旧裁决）
+  // 或被拒的裁决不提醒。只写 stderr——--format json 的 stdout 逐字节不变。
+  if (result.accepted) {
+    const reminder = await deliveryOpenFailuresReminder({ hostDeps, runDir, runId });
+    if (reminder !== null) console.error(reminder);
   }
 }
 

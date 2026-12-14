@@ -9,9 +9,11 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { mkdtempSync, rmSync, writeFileSync, mkdirSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
-import { execSync } from "node:child_process";
+import { dirname, join, resolve } from "node:path";
+import { execSync, spawnSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
 import { JsonlTranscript, readTranscript, findState } from "../../src/transcript.js";
+import { identifyProjectFromCwd, productionProjectIo, deriveProjectBucketSlug, PROJECT_IDENTITY_RULES_VERSION } from "../../src/projectIdentity.js";
 
 // ===== Helpers =====
 
@@ -50,6 +52,8 @@ async function writeFullDeliveryLifecycle(transcript, overrides = {}) {
   };
 
   await transcript.append("run.started", {
+    // 第 299 批：裁决回执的提醒要从运行自己的转录取项目根；夹具可带上 cwd。
+    ...(overrides.cwd === undefined ? {} : { cwd: overrides.cwd }),
     delivery: {
       mode: "git_commit_v1",
       baseCommit: "b".repeat(40),
@@ -1180,6 +1184,155 @@ test("SUP-CLI-01: 被取代的交付——文本多一行、--format json 带 su
       "非被取代的运行不带该字段（读面形状逐字节不变）");
   } finally {
     await cleanupDir(dir);
+  }
+});
+
+// ===== 第 299 批：CLI 裁决回执的未收尾提醒 =====
+//
+// 真 CLI 子进程 + 临时 runDir（不碰仓库的 runs/）。项目根既不取命令 cwd（客户进程
+// 故意跑在 runDir 里），也不是 tmpdir（避免被认成 scratch 桶）——提醒必须来自被裁决
+// 运行自己的转录：ownership cwd → mainWorktreeRoot → 该项目桶的未收尾清单。
+
+const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..");
+const REMINDER_DECIDED_RUN = "run_b299_decided";
+const REMINDER_FAILED_RUN = "run_b299_failed";
+
+/** 可被 identifyProjectFromCwd 认成 project 的临时目录（避开 os.tmpdir 的 scratch 判定）。 */
+function makeReminderProjectRoot() {
+  mkdirSync(join(REPO_ROOT, ".wao", "runs"), { recursive: true });
+  return mkdtempSync(join(REPO_ROOT, ".wao", "runs", "b299-project-"));
+}
+
+/**
+ * 第 299 批夹具：一个项目桶（.project.json + 索引），可带一件未收尾失败。
+ * listReadFails：桶路径是一个文件，清单读取会抛错——裁决已落盘，提醒应安静。
+ */
+function makeReminderFixture({ withFailure = true, listReadFails = false } = {}) {
+  const runDir = mkdtempSync(join(tmpdir(), "wao-b299-reminder-"));
+  const projectRoot = makeReminderProjectRoot();
+  const identity = identifyProjectFromCwd(projectRoot, productionProjectIo());
+  const slug = deriveProjectBucketSlug(identity);
+  mkdirSync(join(runDir, "projects"), { recursive: true });
+  writeFileSync(join(runDir, "projects", ".index.json"), JSON.stringify({
+    version: 1, updatedAt: new Date().toISOString(), entries: { [identity.key]: slug },
+  }), "utf8");
+  if (listReadFails) {
+    writeFileSync(join(runDir, "projects", slug), "not a directory", "utf8");
+  } else {
+    const bucketDir = join(runDir, "projects", slug);
+    mkdirSync(bucketDir, { recursive: true });
+    writeFileSync(join(bucketDir, ".project.json"), JSON.stringify({
+      key: identity.key,
+      slug,
+      displayName: identity.displayName,
+      rulesVersion: PROJECT_IDENTITY_RULES_VERSION,
+      createdAt: new Date().toISOString(),
+      aliases: [],
+    }), "utf8");
+    if (withFailure) {
+      writeFlatTranscript(bucketDir, REMINDER_FAILED_RUN, [
+        {
+          type: "run.started",
+          backend: "antigravity-cli",
+          cwd: projectRoot,
+          project: { kind: "project", key: identity.key, bucket: slug },
+        },
+        { type: "run.state_change", from: "running", to: "failed", reason: "backend_error" },
+      ]);
+    }
+  }
+  const reasonPath = join(runDir, "reason.txt");
+  writeFileSync(reasonPath, "b299 reminder fixture", "utf8");
+  return { runDir, projectRoot, reasonPath };
+}
+
+async function makeReminderDecidedRun(runDir, projectRoot) {
+  const transcript = new JsonlTranscript(join(runDir, `${REMINDER_DECIDED_RUN}.jsonl`), {
+    runId: REMINDER_DECIDED_RUN,
+    agentId: "test",
+  });
+  await writeFullDeliveryLifecycle(transcript, { cwd: projectRoot });
+}
+
+function runReminderCli(fixture, extraArgs) {
+  return spawnSync(process.execPath, [
+    join(REPO_ROOT, "src", "cli.js"), "runs", "delivery", REMINDER_DECIDED_RUN,
+    ...extraArgs, "--run-dir", fixture.runDir,
+  ], {
+    // 故意不是项目根：Lead 常从别处裁决，提醒的 root 必须来自运行的转录。
+    cwd: fixture.runDir,
+    encoding: "utf8",
+    timeout: 120_000,
+    env: { ...process.env, WAO_SKIP_VERSION_GUARD: "1" },
+  });
+}
+
+async function cleanupReminderFixture(fixture) {
+  await cleanupDir(fixture.runDir);
+  await cleanupDir(fixture.projectRoot);
+}
+
+test("B299-1: CLI accept 提醒同一项目的未收尾失败——stderr 一行，JSON stdout 键不变", async () => {
+  const fixture = makeReminderFixture({ withFailure: true });
+  try {
+    await makeReminderDecidedRun(fixture.runDir, fixture.projectRoot);
+    const run = runReminderCli(fixture, ["--accept", "--reason-file", fixture.reasonPath, "--format", "json"]);
+    assert.equal(run.status, 0, run.stderr);
+    const parsed = JSON.parse(run.stdout);
+    assert.deepEqual(Object.keys(parsed).sort(), ["decisionAccepted", "delivery", "deliveryCommit", "reason"],
+      "裁决回执的键不变");
+    assert.equal(parsed.decisionAccepted, true);
+    assert.ok(!run.stdout.includes("open item:"), "提醒只走 stderr：--format json 的 stdout 一个字节都不变");
+    assert.match(run.stderr, new RegExp(
+      `open item: 1 unresolved failed task\\(s\\); [^\\n]*wao runs diagnose ${REMINDER_FAILED_RUN}`,
+    ));
+  } finally {
+    await cleanupReminderFixture(fixture);
+  }
+});
+
+test("B299-2: 同一项目没有未收尾失败 → stderr 没有提醒", async () => {
+  const fixture = makeReminderFixture({ withFailure: false });
+  try {
+    await makeReminderDecidedRun(fixture.runDir, fixture.projectRoot);
+    const run = runReminderCli(fixture, ["--accept", "--reason-file", fixture.reasonPath, "--format", "json"]);
+    assert.equal(run.status, 0, run.stderr);
+    assert.equal(JSON.parse(run.stdout).decisionAccepted, true);
+    assert.ok(!run.stderr.includes("open item:"), `清单为空不提醒: ${run.stderr}`);
+  } finally {
+    await cleanupReminderFixture(fixture);
+  }
+});
+
+test("B299-3: 重复裁决（已有旧裁决）不取清单、不提醒", async () => {
+  const fixture = makeReminderFixture({ withFailure: true });
+  try {
+    await makeReminderDecidedRun(fixture.runDir, fixture.projectRoot);
+    const first = runReminderCli(fixture, ["--accept", "--reason-file", fixture.reasonPath, "--format", "json"]);
+    assert.equal(first.status, 0, first.stderr);
+    assert.match(first.stderr, /open item: 1 unresolved failed task\(s\)/, "首次裁决照常提醒");
+    const second = runReminderCli(fixture, ["--reject", "--reason-file", fixture.reasonPath, "--format", "json"]);
+    assert.equal(second.status, 0, second.stderr);
+    const parsed = JSON.parse(second.stdout);
+    assert.equal(parsed.decisionAccepted, false, "first decision wins");
+    assert.equal(parsed.existing.status, "accepted");
+    assert.ok(!second.stderr.includes("open item:"), `没有记上裁决就不提醒: ${second.stderr}`);
+  } finally {
+    await cleanupReminderFixture(fixture);
+  }
+});
+
+test("B299-4: 清单读取失败 → 安静，退出码仍为 0，已打印的裁决结果不变", async () => {
+  const fixture = makeReminderFixture({ listReadFails: true });
+  try {
+    await makeReminderDecidedRun(fixture.runDir, fixture.projectRoot);
+    const run = runReminderCli(fixture, ["--accept", "--reason-file", fixture.reasonPath, "--format", "json"]);
+    assert.equal(run.status, 0, `清单读失败不改退出码: ${run.stderr}`);
+    const parsed = JSON.parse(run.stdout);
+    assert.equal(parsed.decisionAccepted, true);
+    assert.ok(!run.stderr.includes("open item:"), `读失败安静: ${run.stderr}`);
+  } finally {
+    await cleanupReminderFixture(fixture);
   }
 });
 
