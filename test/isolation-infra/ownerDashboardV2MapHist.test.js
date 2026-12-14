@@ -1463,6 +1463,9 @@ test("P14 more than eight rows: the first seven stand, then one row carries the 
   // No quota read yet: say so, not a note about numbers that are not there.
   const unread = await histDayOf("en", null, periodBody({ subscriptions: [] }), TK({ open: true, by: "sub" }));
   assert.equal(note(unread.root).textContent, "Not read yet");
+  // One digit is drawn as two, so the column of percentages lines up.
+  const few = await histDayOf("en", null, periodBody({ subscriptions: [{ brand: "claude", lanes: ["opus"], since: null, usedPercent: 5, fresh: 9, cached: 0, unrecorded: 0 }] }), TK({ open: true, by: "sub" }));
+  assert.equal(byTag(byClass(few.root, "tk-r")[0], "small")[0].textContent, "quota 05% used");
   // Read, but nothing ran since the resets: that is not "not read".
   const quiet = await histDayOf("en", null, periodBody({ subscriptions: [{ brand: "claude", lanes: ["opus"], since: null, usedPercent: 18, fresh: 0, cached: 0, unrecorded: 0 }] }), TK({ open: true, by: "sub" }));
   assert.equal(note(quiet.root).textContent, "no records");

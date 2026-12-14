@@ -400,7 +400,7 @@ test("M3 (242b round 11) narrow, at 375px and 320px, each project's LAST row's s
   const rowPad = declOf(cssRule(".pz-task"), "padding")?.split(/\s+/).map((value) => Number(/(-?[\d.]+)px/.exec(value)?.[1] ?? NaN)) ?? [];
   const nodeGap = Number(/(-?[\d.]+)px/.exec(declOf(cssRule(".pz-node"), "gap")?.split(/\s+/)[0] ?? "")?.[1] ?? NaN);
   const titleLine = lineHeightOf(cssRule(".pz-node .ttl"));
-  const secondLine = Math.max(lineHeightOf(cssRule(".pz-tags i")), lineHeightOf(cssRule(".pz-when")));
+  const secondLine = Math.max(lineHeightOf(cssRule(".pz-lane")), lineHeightOf(cssRule(".pz-tags i")), lineHeightOf(cssRule(".pz-when")));
   const trackHeight = pxOf(cssRule(".pz-track"), "height");
   const trackMargin = pxOf(cssRule(".pz-track"), "margin-top");
   const numbers = [rowPad[0], rowPad[2], nodeGap, titleLine, secondLine, trackHeight, trackMargin];
@@ -549,6 +549,7 @@ test("T1 a track: its words on one line (square, title, small labels, time), the
   assert.equal(byClass(going, "pz-mark").length, 1);
   assert.deepEqual(byClass(byClass(going, "pz-tags")[0], "pz-tags").length, 0);
   assert.deepEqual(byTag(byClass(going, "pz-tags")[0], "i").map((tag) => tag.textContent), ["Round 2"]);
+  assert.deepEqual(byClass(going, "pz-lane").map((n) => n.textContent), ["glm-pro"], "its lane, under the title");
   assert.equal(byClass(going, "ttl")[0].textContent, "Fix login timeout");
   assert.match(byClass(going, "pz-when")[0].textContent, /^running /);
   assert.equal(byClass(going, "pz-when")[0].getAttribute("data-dial"), String(GEN_MS - 12 * MIN), "a dial: the app's minute tick keeps it (no seconds on screen, Owner 240e)");
@@ -768,8 +769,9 @@ test("W1 wide: the list column takes the middle AND the right column while the m
   assert.match(container, /\.pz-node \.ttl \{[^}]*white-space:\s*nowrap/s, "the title never wraps inside the node");
   assert.match(container, /\.pz-node \.ttl \{[^}]*text-overflow:\s*ellipsis/s, "the rest is an ellipsis");
   assert.doesNotMatch(container, /-webkit-line-clamp/, "no two-line clamp: it would overlap the labels' row");
-  assert.match(container, /\.pz-tags \{[^}]*grid-row:\s*2/, "the small labels sit on the second row");
-  assert.match(container, /\.pz-when \{[^}]*grid-row:\s*2/, "and the time with them");
+  assert.match(container, /\.pz-lane \{[^}]*grid-column:\s*2 \/ 4/, "the lane has the second row to itself");
+  assert.match(container, /\.pz-tags \{[^}]*grid-row:\s*3/, "the small labels sit on the third row");
+  assert.match(container, /\.pz-when \{[^}]*grid-row:\s*3/, "and the time with them");
   // Narrow drawing: the selected track has its outline only while drawn narrow.
   assert.match(CSS, /@container \(max-width: 859px\) \{\s*\.pz-task\.sel \{ outline: 2px solid var\(--accent\); outline-offset: -2px; \}/);
   // The app tells the stylesheet which page is on (html[data-page]) and whether a run is open (html[data-detail]).
@@ -1136,13 +1138,15 @@ test("R3 (242b round 8) at 375px the narrow task line is TWO rows: the title alo
   assert.ok(line.statusMax >= line.statusText, "375px: the status is complete (the tags leave it enough)");
   // The CSS: the two-row grid is the narrow drawing's (the base rules), the wide block keeps its own node grid.
   assert.match(cssRule(".pz-node"), /display:\s*grid/);
-  assert.match(cssRule(".pz-node"), /grid-template-columns:\s*auto\s+1fr/);
-  assert.match(cssRule(".pz-node .ttl"), /grid-column:\s*1\s*\/\s*3/, "the title spans the row");
+  assert.match(cssRule(".pz-node"), /grid-template-columns:\s*minmax\(0, auto\)\s+auto\s+1fr/);
+  assert.match(cssRule(".pz-node .ttl"), /grid-column:\s*1\s*\/\s*4/, "the title spans the row");
   assert.match(cssRule(".pz-node .ttl"), /grid-row:\s*1/);
-  assert.match(cssRule(".pz-tags"), /grid-column:\s*1/);
+  assert.match(cssRule(".pz-lane"), /grid-column:\s*1; grid-row:\s*2/, "the lane starts the second row, under the title");
+  assert.match(cssRule(".pz-lane"), /text-overflow:\s*ellipsis/);
+  assert.match(cssRule(".pz-tags"), /grid-column:\s*2/);
   assert.match(cssRule(".pz-tags"), /grid-row:\s*2/);
   const status = cssRule(".pz-when");
-  assert.match(status, /grid-column:\s*2/);
+  assert.match(status, /grid-column:\s*3/);
   assert.match(status, /grid-row:\s*2/);
   assert.match(status, /justify-self:\s*end/, "right-aligned on the second row");
   assert.match(status, /min-width:\s*0/, "free to shrink when the words do not fit");
@@ -1160,7 +1164,7 @@ test("R3 (242b round 8) at 375px the narrow task line is TWO rows: the title alo
   assert.match(wide, /\.pz-node \{[^}]*grid-template-columns:\s*auto\s+1fr\s+auto/, "wide: three columns");
   assert.match(wide, /\.pz-when \{[^}]*grid-column:\s*3/, "wide: the status in its own third column");
   assert.match(wide, /\.pz-when \{[^}]*overflow:\s*visible/, "wide: not cut");
-  assert.match(wide, /\.pz-task \{[^}]*min-height:\s*68px/, "wide: its own height");
+  assert.match(wide, /\.pz-task \{[^}]*min-height:\s*88px/, "wide: its own height");
   assert.match(cssRule(".pz-node .ttl"), /white-space:\s*nowrap/, "the title never wraps: one line with an ellipsis");
 });
 

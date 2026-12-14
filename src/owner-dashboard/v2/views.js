@@ -568,7 +568,7 @@ function entryStatus(entry, lang) {
 
 /** The last line of an opened card: the project at the left, when the run started at the right. */
 function runFootNode(card, lang) {
-  const pair = (label, value) => h("div", {}, h("dt", { text: t(lang, label) }), h("dd", { text: value }));
+  const pair = (label, value) => h("div", {}, h("dt", { text: t(lang, label) }), h("dd", { title: value, text: value }));
   return h("dl", { class: "card-foot" },
     pair("at.d.project", card.projectName ?? "—"),
     card.startedMs === null || card.startedMs === undefined ? null : pair("card.started", formatWhen(card.startedMs)));
@@ -1249,6 +1249,8 @@ function panoTaskNode(task, lang, ui, actions) {
       { class: "pz-node" },
       h("i", { class: "sq", "aria-hidden": "true" }),
       h("span", { class: "ttl", text: task.title }),
+      // Several reviewers have no one lane: their own tag ("3 reviewers") says who is on it.
+      task.label?.kind === "lane" ? laneNameNode(task.label.lane, ui.brands ?? {}, "pz-lane") : null,
       h("span", { class: "pz-tags" }, tags.map((tag) => h("i", { text: tag }))),
       panoWhen(task, lang),
     ),

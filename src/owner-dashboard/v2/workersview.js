@@ -240,7 +240,7 @@ function usageRowNode(name, row, max, lang, nameClass = "n") {
 }
 
 /** The subscription row's own small word: how much of this week's quota is gone, or that its window is not weekly. */
-const subDetail = (row, lang) => h("small", { text: row.usedPercent !== null ? t(lang, "tk.used", { p: row.usedPercent }) : t(lang, "tk.sub.pastWeek") });
+const subDetail = (row, lang) => h("small", { text: row.usedPercent !== null ? t(lang, "tk.used", { p: String(row.usedPercent).padStart(2, "0") }) : t(lang, "tk.sub.pastWeek") });
 
 /**
  * The card's opened body: the three views (lanes / projects left, the subscriptions right — a radio

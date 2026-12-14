@@ -698,7 +698,7 @@ button.row:hover { background: var(--accent-soft); }
 .card-foot div { display: flex; gap: 8px; min-width: 0; }
 .card-foot div + div { flex: none; }
 .card-foot dt { flex: none; color: var(--mute); }
-.card-foot dd { margin: 0; min-width: 0; overflow-wrap: anywhere; }
+.card-foot dd { margin: 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 .ref {
   display: inline-block;
@@ -1644,7 +1644,8 @@ button.seat:hover { background: var(--accent-soft); }
 .tk-r .n { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .tk-r .n.pj { color: var(--fg); }
 .tk-r strong { font-weight: 600; font-variant-numeric: tabular-nums; }
-.tk-r strong small { font-weight: 400; font-size: 12px; color: var(--mute); margin-left: 8px; }
+/* One width for the word beside the total, so the totals line up whichever word it is. */
+.tk-r strong small { display: inline-block; min-width: 84px; font-weight: 400; font-size: 12px; text-align: right; color: var(--mute); margin-left: 8px; }
 .tk-bar { grid-column: 1 / -1; height: 5px; display: flex; background: var(--line2); }
 .tk-bar u { background: var(--accent); }
 .tk-bar i { background: var(--fg); opacity: 0.45; }
@@ -1767,15 +1768,17 @@ button.seat:hover { background: var(--accent-soft); }
    plus half the 20px track — not a fixed height (the row grew to two lines, and a fixed 40px fell short). */
 .pz-task:last-child::before { bottom: 17px; height: auto; }
 .pz-task:hover { background: var(--accent-soft); }
-/* Two rows: the title owns the first, the tags and the status share the second (the status at its right). The title
+/* Two rows: the title owns the first; the lane, the tags and the status share the second (the status at its right). The title
    and the status are each cut with an ellipsis when they do not fit — the whole of both stays in the button's name /
    the status's title. Wide, the node is a labelled column of its own and overrides all of this. */
-.pz-node { display: grid; grid-template-columns: auto 1fr; gap: 2px 6px; align-items: baseline; padding-left: 6px; padding-right: 8px; }
+.pz-node { display: grid; grid-template-columns: minmax(0, auto) auto 1fr; gap: 2px 6px; align-items: baseline; padding-left: 6px; padding-right: 8px; }
 .pz-node .sq { display: none; }
-.pz-node .ttl { grid-column: 1 / 3; grid-row: 1; min-width: 0; font: 600 13.5px/20px var(--font); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.pz-tags { grid-column: 1; grid-row: 2; display: inline-flex; gap: 4px; min-width: 0; }
+.pz-node .ttl { grid-column: 1 / 4; grid-row: 1; min-width: 0; font: 600 13.5px/20px var(--font); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pz-lane { grid-column: 1; grid-row: 2; min-width: 0; font: 600 12px/18px var(--font); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pz-tags { grid-column: 2; grid-row: 2; display: inline-flex; gap: 4px; min-width: 0; }
+.ttl + .pz-tags { grid-column: 1 / 3; } /* no one lane: the tags start under the title */
 .pz-tags i { font: 600 10.5px/16px var(--font); font-style: normal; letter-spacing: 0.04em; color: var(--mute); border: 1px solid var(--line2); padding: 0 4px; white-space: nowrap; }
-.pz-when { grid-column: 2; grid-row: 2; justify-self: end; min-width: 0; max-width: 100%; overflow: hidden; text-overflow: ellipsis; font: 400 12px/18px var(--font); color: var(--mute); white-space: nowrap; }
+.pz-when { grid-column: 3; grid-row: 2; justify-self: end; min-width: 0; max-width: 100%; overflow: hidden; text-overflow: ellipsis; font: 400 12px/18px var(--font); color: var(--mute); white-space: nowrap; }
 .pz-when.dur { font-family: var(--font); }
 .st-wait .pz-when, .st-bad .pz-when, .st-quiet .pz-when { color: var(--c); font-weight: 600; }
 .pz-track { display: block; position: relative; height: 20px; margin-top: 2px; }
@@ -1812,7 +1815,7 @@ button.seat:hover { background: var(--accent-soft); }
 /* Wide (the drawing itself is 860px or more): the square grows into a labelled node standing in its column. */
 @container (min-width: 860px) {
   .pz-sg b { font-size: 12px; letter-spacing: 0.1em; }
-  .pz-task { padding: 0; min-height: 68px; }
+  .pz-task { padding: 0; min-height: 88px; }
   .pz-task:hover { background: none; }
   .pz-task:last-child::before { bottom: auto; height: calc(50% + 1px); }
   .pz-track { position: absolute; inset: 0; height: auto; margin: 0; }
@@ -1828,7 +1831,7 @@ button.seat:hover { background: var(--accent-soft); }
     width: calc(20% - 14px);
     display: grid;
     grid-template-columns: auto 1fr auto;
-    grid-template-rows: 1fr auto;
+    grid-template-rows: 1fr auto auto;
     gap: 2px 6px;
     align-items: start;
     padding: 6px 8px;
@@ -1840,9 +1843,11 @@ button.seat:hover { background: var(--accent-soft); }
   .pz-node .sq { display: block; position: relative; width: 8px; height: 8px; margin-top: 5px; background: var(--c); border: 2px solid var(--c); }
   .st-quiet .pz-node .sq { background: none; }
   .pz-node .ttl { grid-column: 2 / 4; font-size: 13px; line-height: 1.3; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .pz-tags { grid-column: 1 / 3; grid-row: 2; align-self: end; min-width: 0; overflow: hidden; }
+  /* The lane has a line of its own here: a fifth of the map cannot hold it beside the status. */
+  .pz-lane { grid-column: 2 / 4; }
+  .pz-tags { grid-column: 1 / 3; grid-row: 3; align-self: end; min-width: 0; overflow: hidden; }
   /* The status keeps its own third column and its whole words (the narrow drawing's cut is undone here). */
-  .pz-when { grid-column: 3; grid-row: 2; align-self: end; justify-self: stretch; min-width: auto; max-width: none; overflow: visible; text-overflow: clip; }
+  .pz-when { grid-column: 3; grid-row: 3; align-self: end; justify-self: stretch; min-width: auto; max-width: none; overflow: visible; text-overflow: clip; }
 }
 
 /* Wide screens: the map takes the middle and the right column; once a task is opened it steps back to the narrow

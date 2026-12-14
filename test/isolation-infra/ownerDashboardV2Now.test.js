@@ -1359,6 +1359,8 @@ test("X4k (240f, narrow review) an opened card's last line names ONE run: the op
   // The opened card's last line belongs to the run the card opens (round 3): its project and its start, nothing else.
   assert.equal(entry.openId, "run_round3");
   assert.deepEqual(byTag(byClass(card, "card-foot")[0], "dd").map((node) => node.textContent), [entry.card.projectName, i18n.formatWhen(entry.card.startedMs)]);
+  assert.match(/\.card-foot dd \{([^}]*)\}/.exec(readV2("styles.css"))[1], /overflow:\s*hidden; text-overflow:\s*ellipsis; white-space:\s*nowrap/, "a long project name is cut, never a second line");
+  assert.equal(byTag(byClass(card, "card-foot")[0], "dd")[0].getAttribute("title"), entry.card.projectName, "the whole name is in its title");
 });
 
 /** 240f (narrow review): a reviewed work round that was ACCEPTED, with one review seat still out (or ended). */
