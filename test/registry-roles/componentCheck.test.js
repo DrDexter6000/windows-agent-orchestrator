@@ -59,7 +59,13 @@ import {
   recordComponentCheck,
   summarizeComponentLedger,
 } from "../../scripts/reliability/componentLedger.mjs";
-import { addedSince, transcriptSnapshot } from "../../scripts/reliability/drillRuns.mjs";
+import {
+  addedSince,
+  addressableProviderSession,
+  retargetProviderSessionId,
+  stripAddressableProviderSession,
+  transcriptSnapshot,
+} from "../../scripts/reliability/drillRuns.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = join(HERE, "..", "..");
@@ -1408,15 +1414,15 @@ function cliEvidenceBase({ backend = "codex", distribution = "codex" } = {}) {
         freshControl: { runId: fresh, providerSessionRouting: "first_turn_requested", prompt: run2Prompt },
       },
       evidenceLines: [
-        lines("run1-session-created", run1, { type: "session.created", backendSessionId: sid }),
+        lines("run1-session-created", run1, { type: "run.provider_session_bound", providerSessionId: sid }),
         lines("run1-session-reuse", run1, { type: "run.session_reuse", turn: "first" }),
         lines("run1-assistant", run1, { type: "run.event", kind: "message", role: "assistant", text: "MARKER_STORED" }),
         lines("run1-terminal", run1, { type: "run.completed", state: "completed" }),
-        lines("run2-session-created", run2, { type: "session.created", backendSessionId: sid }),
+        lines("run2-session-created", run2, { type: "run.provider_session_bound", providerSessionId: sid }),
         lines("run2-session-reuse", run2, { type: "run.session_reuse", turn: "resume" }),
         lines("run2-assistant", run2, { type: "run.event", kind: "message", role: "assistant", text: marker }),
         lines("run2-terminal", run2, { type: "run.completed", state: "completed" }),
-        lines("run3-session-created", run3, { type: "session.created", backendSessionId: sid }),
+        lines("run3-session-created", run3, { type: "run.provider_session_bound", providerSessionId: sid }),
         lines("run3-session-reuse", run3, { type: "run.session_reuse", turn: "resume" }),
         lines("run3-assistant", run3, { type: "run.event", kind: "message", role: "assistant", text: marker }),
         lines("run3-terminal", run3, { type: "run.completed", state: "completed" }),
@@ -1427,7 +1433,7 @@ function cliEvidenceBase({ backend = "codex", distribution = "codex" } = {}) {
       negativeControls: [
         { id: "negativeA", input: { kind: "prior-transcript-session-id", runId: run3, backendSessionId: "" }, refusal: { kind: "dispatch_refused", accepted: false, refused: true, message: msgA, noTranscriptCreated: true } },
         { id: "negativeB", input: { kind: "routing-entry-bytes", rawBytes: "{damaged-not-json" }, refusal: { kind: "dispatch_refused", accepted: false, refused: true, message: msgB } },
-        { id: "negativeC", input: { kind: "prior-transcript-session-id", runId: run3, backendSessionId: "11111111-2222-4333-8444-555555555555" }, refusal: { kind: "resume_rejected", runId: negc, dispatchAccepted: true, providerSessionRouting: "resume_requested", terminalState: "failed", errorMessage: msgC, nativeSessionIdObserved: false, providerSessionBoundEvents: 0 } },
+        { id: "negativeC", input: { kind: "prior-transcript-session-id", runId: run3, providerSessionId: "11111111-2222-4333-8444-555555555555" }, refusal: { kind: "resume_rejected", runId: negc, dispatchAccepted: true, providerSessionRouting: "resume_requested", terminalState: "failed", errorMessage: msgC, nativeSessionIdObserved: false, providerSessionBoundEvents: 0 } },
         { id: "negativeD", input: { kind: "fresh-lead-differential", runId: fresh, leadSession: "distinct-fresh-lead", prompt: run2Prompt }, control: { kind: "fresh_session_control", dispatchAccepted: true, providerSessionRouting: "first_turn_requested", turn: "first", terminalState: "completed", markerEchoed: false } },
       ],
     },
@@ -1479,7 +1485,7 @@ test("kernel: TD-184 CLI 形状验证器——暗号泄漏/占位 id/差分缺�
   const placeholder = clone();
   placeholder.steps.run2.backendSessionId = "proc_12345";
   for (const line of placeholder.embeddedEvidence.evidenceLines) {
-    if (line.id === "run2-session-created") line.backendSessionId = "proc_12345";
+    if (line.id === "run2-session-created") line.providerSessionId = "proc_12345";
   }
   const r2 = sessionReuseEvidenceFromPhase6File(placeholder, { backendName: "codex" });
   assert.equal(r2.accepted, false);
@@ -1576,6 +1582,73 @@ test("kernel: TD-184 验收修——run1 零工具门与 N-D 四方绑定反例"
   }
   const m3d = sessionReuseEvidenceFromPhase6File(notAccepted, { backendName: "codex" });
   assert.equal(m3d.accepted, false);
+});
+
+// 第 308 批：codex 旧形状不留兼容——会话号行写 session.created 却带真实会话号
+//（进程式后端在绑定事实写侧之前的老记法）→ 校验不通过，材料必须重跑 drill。
+test("kernel: 第 308 批——CLI 形状会话号行写 session.created 带真实 id（旧形状）→ 校验不通过", () => {
+  const stale = structuredClone(cliEvidenceBase());
+  for (const line of stale.embeddedEvidence.evidenceLines) {
+    if (line.type === "run.provider_session_bound") {
+      line.type = "session.created";
+      line.backendSessionId = line.providerSessionId;
+      delete line.providerSessionId;
+    }
+  }
+  const r = sessionReuseEvidenceFromPhase6File(stale, { backendName: "codex" });
+  assert.equal(r.accepted, false);
+  assert.match(r.detail, /stale pre-binding drill shape/);
+});
+
+// 第 308 批：drill 取会话号与改写前任转录的共享函数（drillRuns.mjs）——假转录
+// 直跑，零 token；会话号记法再变时这里先红。读取判定必须与生产读取函数一致。
+test("kernel: 第 308 批——drill 会话号取证/前任转录改写函数按生产读取函数判定（假转录）", () => {
+  const runId = "run_p308_fake";
+  const nativeId = "01a276ca-1111-4222-8333-444444444444";
+  const fakeId = "11111111-2222-4333-8444-555555555555";
+  const newShape = [
+    { type: "run.started", seq: 1, runId },
+    { type: "session.created", seq: 2, runId, backend: "process", backendSessionId: "proc_40612" },
+    { type: "run.provider_session_bound", seq: 3, runId, backend: "process", backendSessionId: "proc_40612", providerSessionId: nativeId },
+    { type: "run.completed", seq: 4, runId, backendSessionId: "proc_40612" },
+  ];
+
+  // 新记法：会话号来自绑定事实，来源事件与字段名如实回报。
+  assert.deepEqual(addressableProviderSession(newShape, runId),
+    { id: nativeId, type: "run.provider_session_bound", field: "providerSessionId" });
+
+  // 早夭 run（只有占位，绑定事实从未写）→ 读出占位算没有。
+  const placeholderOnly = [newShape[0], newShape[1], newShape[3]];
+  assert.equal(addressableProviderSession(placeholderOnly, runId), null);
+
+  // deepseek-acp 记法（会话号仍在 session.created）行为不许变。
+  const acpShape = [
+    { type: "run.started", seq: 1, runId },
+    { type: "session.created", seq: 2, runId, backend: "deepseek-acp", backendSessionId: nativeId },
+  ];
+  assert.deepEqual(addressableProviderSession(acpShape, runId),
+    { id: nativeId, type: "session.created", field: "backendSessionId" });
+
+  // 绑定事实损坏（重复且互相冲突）→ 抛错算没有。
+  const damaged = [...newShape,
+    { type: "run.provider_session_bound", seq: 5, runId, backend: "process", backendSessionId: "proc_40612", providerSessionId: fakeId }];
+  assert.equal(addressableProviderSession(damaged, runId), null);
+
+  // 负对照 C 改写：只动绑定事实的 providerSessionId，占位行逐字节不动；假 id 经
+  // 同一个生产读取函数原样读出（= 真达上游的形状）。
+  const retargeted = retargetProviderSessionId(newShape, runId, fakeId);
+  assert.deepEqual(retargeted.find((e) => e.type === "session.created"), newShape[1], "spawn 占位行不动");
+  assert.equal(addressableProviderSession(retargeted, runId)?.id, fakeId);
+  const foreign = [{ type: "run.provider_session_bound", runId: "run_other", providerSessionId: nativeId }];
+  assert.deepEqual(retargetProviderSessionId(foreign, runId, fakeId), foreign, "别的 run 的事件不动");
+
+  // 负对照 A 改写：绑定事实整行移除 + session.created.backendSessionId 改空 →
+  // 生产读取函数也读不出可寻址会话号（派发拒绝文案的来源形状）。
+  const stripped = stripAddressableProviderSession(newShape, runId);
+  assert.equal(stripped.some((e) => e.type === "run.provider_session_bound"), false, "绑定事实整行移除");
+  assert.equal(stripped.find((e) => e.type === "session.created").backendSessionId, "");
+  assert.equal(addressableProviderSession(stripped, runId), null);
+  assert.deepEqual(stripAddressableProviderSession(foreign, runId), foreign, "别的 run 的事件不动");
 });
 
 test("kernel: 配置传递按支持范围——装配带 model → 值必须送达；装配无 model → 注入必须明确拒绝（ADR-0032 §2）", () => {

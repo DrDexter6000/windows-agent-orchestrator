@@ -4,9 +4,10 @@
 // TD-184：codex 会话复用关联面 —— 真实 WAO 派发 drill。
 // 形状对齐 ADR-0031 §3.6 Phase 6 先例 scripts/reliability/dsh-acp/wao-reuse-drill.mjs
 //（deepseek-acp），并按 2026-10-09 astra+opus 方案会审四项修正升级：
-//   ① 进程式后端每个复用 run 有两条 session.created（spawn 占位 proc_<pid> +
-//      终态前 late-bind native id，读取侧 LAST-bound 胜出）——证据行一律取
-//      LAST-bound 且断言非 proc_ 占位（本脚本 nativeSessionId()）。
+//   ① 进程式后端会话号取证 = 生产读取函数（resolvePriorProviderSessionIdFromEvents，
+//      经 drillRuns.addressableProviderSession）：spawn 只写一条 proc_<pid> 占位的
+//      session.created，native id 写进 run.provider_session_bound.providerSessionId；
+//      读出占位或抛错都算没有——证据行按来源事件写 type 与字段名。
 //   ② N-D 新会话差分对照：同 workspace 同车道、独立 leadSession（无前任可续）
 //      发同样的复述 prompt——必须答不出暗号。加上 run1 转录零工具调用断言，
 //      排除"暗号经 workspace 文件/上游跨会话记忆泄漏"的假阳性。
@@ -14,9 +15,9 @@
 //      （TD-188 生产事故形状：若 run2 未再广告 native id，run3 会被 fail-closed
 //      拒绝，本 drill 直接暴露）。
 //   ④ N-C 重定义为"无 native id"：CLI 进程会先成功 spawn（占位事实会写）再死于
-//      上游拒绝——证明无静默回退的事实是"从未观察到非占位 native id 且无
-//      run.provider_session_bound"。上游在会话查找阶段拒绝（模型调用前），
-//      本轮无 usage 事实，不宣称"零 token"。
+//      上游拒绝——证明无静默回退的事实是"session.created 与
+//      run.provider_session_bound 两种事件都从未出现非占位 native id"。上游在会话
+//      查找阶段拒绝（模型调用前），本轮无 usage 事实，不宣称"零 token"。
 //
 // 复现（消耗真实 token，保持最小）：
 //   node scripts/wao-node.cjs scripts/reliability/session-reuse-drill.mjs --backend codex
@@ -25,8 +26,9 @@
 //   - 主仓 config/agents.json 可读（只读复制，不改任何既有条目——scratch 车道
 //     由脚本自建注入，不依赖外层注册表已有专用车道）。
 //
-// 证据覆盖边界（如实）：non-delivery 的 lead_workspace 车道。delivery 复用 run
-// 走另一条写侧（run.provider_session_bound，TD188）不在本 drill 范围。
+// 证据覆盖边界（如实）：non-delivery 的 lead_workspace 车道（delivery 复用 run
+// 不在本 drill 范围）。两种 run 的会话号现在都写 run.provider_session_bound
+//（TD188），本 drill 的取证读法就是生产读取函数。
 
 import { mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
@@ -35,8 +37,17 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..");
 const srcUrl = (rel) => pathToFileURL(join(ROOT, rel)).href;
 const { dispatchRun } = await import(srcUrl("src/application/runDispatch.js"));
+const { PROVIDER_SESSION_BOUND_EVENT } = await import(srcUrl("src/application/sessionReuse.js"));
 const { readTranscript, findState, TERMINAL_STATES } = await import(srcUrl("src/transcript.js"));
-const { mainCheckoutRegistry, transcriptPathOf, transcriptSnapshot, addedSince } = await import(srcUrl("scripts/reliability/drillRuns.mjs"));
+const {
+  mainCheckoutRegistry,
+  transcriptPathOf,
+  transcriptSnapshot,
+  addedSince,
+  addressableProviderSession,
+  stripAddressableProviderSession,
+  retargetProviderSessionId,
+} = await import(srcUrl("scripts/reliability/drillRuns.mjs"));
 const { probeRuntimeIdentity } = await import(srcUrl("scripts/reliability/runtimeIdentity.mjs"));
 // 源车道取**生效条目**（源注册表 × 本安装车道表合成）——scratch 注册表
 // 里写的试验条目是自包含条目，不依赖外层文件的接线。
@@ -184,13 +195,11 @@ function fact(events, type, runId) {
   return undefined;
 }
 
-// 会审修①：native id 判定 = 该 run 的 LAST-bound session.created 且非 proc_ 占位
-//（fact() 从尾部找 = LAST-bound；读取侧同语义）。
+// 会审修①（第 308 批改法）：native id 判定 = 生产读取函数
+//（resolvePriorProviderSessionIdFromEvents，经 drillRuns.addressableProviderSession）；
+// 读出占位或抛错都算没有。来源事件类型随取证结果如实进证据行。
+// PROC_PLACEHOLDER 只剩 N-C 的"从未出现 native id"扫描在用。
 const PROC_PLACEHOLDER = /^proc_/;
-function nativeSessionId(events, runId) {
-  const sid = fact(events, "session.created", runId)?.backendSessionId;
-  return typeof sid === "string" && sid.length > 0 && !PROC_PLACEHOLDER.test(sid) ? sid : null;
-}
 
 // 会审修②+验收修 M2（opus）：零工具计数必须含 file_written（codex parser 把
 // file_change 投影成 kind:"file_written"——只数 tool_use/tool_result/command 堵不住
@@ -234,7 +243,8 @@ const r1 = await dispatch(run1Prompt, "run1");
 if (!r1.accepted) fail("run1 not accepted");
 if (r1.providerSessionRouting !== "first_turn_requested") fail(`run1 routing=${r1.providerSessionRouting}`);
 const t1 = await waitForTerminal(r1.runId);
-const sid1 = nativeSessionId(t1.events, r1.runId);
+const ps1 = addressableProviderSession(t1.events, r1.runId);
+const sid1 = ps1?.id ?? null;
 const run1ToolEvents = toolEventCount(t1.events, r1.runId);
 evidence.steps.run1 = {
   ...evidence.steps.run1,
@@ -262,7 +272,8 @@ const r2 = await dispatch(run2Prompt, "run2");
 if (!r2.accepted) fail("run2 not accepted");
 if (r2.providerSessionRouting !== "resume_requested") fail(`run2 routing=${r2.providerSessionRouting}`);
 const t2 = await waitForTerminal(r2.runId);
-const sid2 = nativeSessionId(t2.events, r2.runId);
+const ps2 = addressableProviderSession(t2.events, r2.runId);
+const sid2 = ps2?.id ?? null;
 const echo2 = assistantText(t2.events);
 evidence.steps.run2 = {
   ...evidence.steps.run2,
@@ -305,7 +316,8 @@ const r3 = await dispatch(run2Prompt, "run3");
 if (!r3.accepted) fail("run3 not accepted");
 if (r3.providerSessionRouting !== "resume_requested") fail(`run3 routing=${r3.providerSessionRouting}`);
 const t3 = await waitForTerminal(r3.runId);
-const sid3 = nativeSessionId(t3.events, r3.runId);
+const ps3 = addressableProviderSession(t3.events, r3.runId);
+const sid3 = ps3?.id ?? null;
 const echo3 = assistantText(t3.events);
 evidence.steps.run3 = {
   ...evidence.steps.run3,
@@ -382,16 +394,15 @@ evidence.negativeD.toolEventCount = freshToolEvents;
 if (freshToolEvents !== 0) fail(`N-D fresh control used ${freshToolEvents} tool/command/file events`);
 evidence.negativeD.pass = true;
 
-// ── 负向 A（共享核心，后端无关）：前任转录（=最新 run3）session.created.backendSessionId
-//    全部改空 → 派发拒绝（不是静默 first/fresh）。快照 runs 目录对比——拒绝的
-//    派发不得留下任何新转录（A5 教训）。──
+// ── 负向 A（共享核心，后端无关）：前任转录（=最新 run3）真的落进"没有可寻址
+//    会话号"——绑定事实整行移除 + session.created.backendSessionId 改空（只做
+//    其一会读到别的失败形状）→ 派发拒绝（不是静默 first/fresh）。快照 runs 目录
+//    对比——拒绝的派发不得留下任何新转录（A5 教训）。──
 const priorPath = transcriptOf(r3.runId);
-function rewritePrior(events, mutate) {
-  writeFileSync(priorPath, events.map((e) => JSON.stringify(mutate(e))).join("\n") + "\n", "utf8");
+function rewritePrior(events, transform) {
+  writeFileSync(priorPath, transform(events).map((e) => JSON.stringify(e)).join("\n") + "\n", "utf8");
 }
-rewritePrior(t3.events, (e) => (e?.type === "session.created" && e.runId === r3.runId
-  ? { ...e, backendSessionId: "" }
-  : e));
+rewritePrior(t3.events, (events) => stripAddressableProviderSession(events, r3.runId));
 const jsonlBefore = transcriptSnapshot(runDir);
 let negA = { refused: false };
 try {
@@ -402,7 +413,7 @@ try {
 const addedTranscripts = addedSince(jsonlBefore, transcriptSnapshot(runDir));
 evidence.negativeA = {
   evidenceRef: "negativeA",
-  tamper: "prior transcript session.created.backendSessionId (all bound lines incl. the LAST-bound native line) -> empty string",
+  tamper: "prior transcript: run.provider_session_bound line removed and session.created.backendSessionId -> empty string (no addressable provider session id left)",
   ...negA,
   addedTranscripts,
   noTranscriptForRefusedDispatch: addedTranscripts.length === 0,
@@ -410,7 +421,7 @@ evidence.negativeA = {
     && /no addressable provider session id/.test(negA.message ?? "")
     && addedTranscripts.length === 0),
 };
-rewritePrior(t3.events, (e) => e);
+rewritePrior(t3.events, (events) => events);
 if (!evidence.negativeA.pass) fail(`negative A failed: ${JSON.stringify(negA)}`);
 
 // ── 负向 B（共享核心，后端无关）：路由条目损坏 → 派发拒绝（不是静默 first）。──
@@ -445,32 +456,37 @@ writeFileSync(entryPath, entryBackup, "utf8");
 if (!evidence.negativeB.pass) fail(`negative B failed: ${JSON.stringify(negB)}`);
 
 // ── 负向 C（会审修④+验收收窄）：关联指向不存在的会话 → 上游拒绝 → run
-//    failed，绝不静默新会话。CLI 形状断言：(a) run 以 failed 终态且 run.error
-//    文本命中该后端实测的上游拒绝形状；(b) 本 run 全部 session.created 里从未
-//    出现非占位 native id，也无 run.provider_session_bound——若上游静默回退新
-//    会话，run 会 completed 且 late-bind 出新 id，两条都不会成立。真实进程。
+//    failed，绝不静默新会话。改写只动 run.provider_session_bound.providerSessionId
+//    （spawn 占位行不动），假 id 经生产读取函数原样送达上游。CLI 形状断言：
+//    (a) run 以 failed 终态且 run.error 文本命中该后端实测的上游拒绝形状；(b)
+//    本 run 的 session.created 与 run.provider_session_bound 两种事件都从未出现
+//    非占位 native id——若上游静默回退新会话，run 会 completed 且 late-bind 出
+//    新 id，两条都不会成立。真实进程。
 //    文案纪律（astra）：观察到会话查找拒绝错误；无 native id、无
 //    provider_session_bound；未观察到 usage，不宣称零 token、不宣称"模型调用前"
 //    为转录直接证明的事实。──
 const fakeSid = cfg.negativeCFakeId;
-rewritePrior(t3.events, (e) => (e?.type === "session.created" && e.runId === r3.runId
-  ? { ...e, backendSessionId: fakeSid }
-  : e));
+rewritePrior(t3.events, (events) => retargetProviderSessionId(events, r3.runId, fakeSid));
 const r5 = await dispatch("resume attempt against a nonexistent session", "negC_dispatch");
 if (!r5.accepted || r5.providerSessionRouting !== "resume_requested") {
   fail(`negative C dispatch shape unexpected: ${JSON.stringify(r5)}`);
 }
 const t5 = await waitForTerminal(r5.runId);
 const err5 = fact(t5.events, "run.error", r5.runId);
-// 验收修 astra-3：判"从未出现 native id"必须扫该 run 的**全部** session.created
-//（LAST-bound 会漏"native → proc_"序列——早先出现过 native id 一样是回退证据）。
-const nativeObserved = t5.events.some((e) => e?.type === "session.created" && e.runId === r5.runId
-  && typeof e.backendSessionId === "string" && e.backendSessionId.length > 0
-  && !PROC_PLACEHOLDER.test(e.backendSessionId));
+// 验收修 astra-3（第 308 批扩面）：判"从未出现 native id"必须扫该 run 的**全部**
+// session.created 与 run.provider_session_bound 两种事件（LAST-bound 会漏
+// "native → proc_"序列——早先出现过 native id 一样是回退证据）。
+const nativeObserved = t5.events.some((e) => e?.runId === r5.runId
+  && ((e?.type === "session.created"
+      && typeof e.backendSessionId === "string" && e.backendSessionId.length > 0
+      && !PROC_PLACEHOLDER.test(e.backendSessionId))
+    || (e?.type === PROVIDER_SESSION_BOUND_EVENT
+      && typeof e.providerSessionId === "string" && e.providerSessionId.length > 0
+      && !PROC_PLACEHOLDER.test(e.providerSessionId))));
 const providerSessionBoundEvents = t5.events.filter((e) => e?.type === "run.provider_session_bound" && e.runId === r5.runId).length;
 evidence.negativeC = {
   evidenceRef: "negativeC",
-  tamper: `prior transcript session.created.backendSessionId -> well-formed nonexistent id (${fakeSid})`,
+  tamper: `prior transcript run.provider_session_bound.providerSessionId -> well-formed nonexistent id (${fakeSid}); spawn placeholder line untouched`,
   state: t5.state,
   spawnError: err5?.error ?? null,
   nativeSessionIdObserved: nativeObserved,
@@ -481,7 +497,7 @@ evidence.negativeC = {
     && nativeObserved === false
     && providerSessionBoundEvents === 0,
 };
-rewritePrior(t3.events, (e) => e);
+rewritePrior(t3.events, (events) => events);
 if (!evidence.negativeC.pass) fail(`negative C failed: ${JSON.stringify(evidence.negativeC)}`);
 
 // ── 收尾：写自足证据（G5 纪律：只内嵌判定所需白名单事实，不复制 prompt 以外
@@ -497,15 +513,15 @@ evidence.embeddedEvidence = {
     freshControl: { runId: r4.runId, providerSessionRouting: r4.providerSessionRouting, prompt: run2Prompt },
   },
   evidenceLines: [
-    { id: "run1-session-created", source: "run transcript excerpt", runId: r1.runId, type: "session.created", backendSessionId: sid1 },
+    { id: "run1-session-created", source: "run transcript excerpt", runId: r1.runId, type: ps1.type, [ps1.field]: sid1 },
     { id: "run1-session-reuse", source: "run transcript excerpt", runId: r1.runId, type: "run.session_reuse", turn: evidence.steps.run1.runSessionReuseTurn },
     { id: "run1-assistant", source: "run transcript excerpt", runId: r1.runId, type: "run.event", kind: "message", role: "assistant", text: evidence.steps.run1.assistantEcho },
     { id: "run1-terminal", source: "run transcript excerpt", runId: r1.runId, type: "run.completed", state: t1.state },
-    { id: "run2-session-created", source: "run transcript excerpt", runId: r2.runId, type: "session.created", backendSessionId: sid2 },
+    { id: "run2-session-created", source: "run transcript excerpt", runId: r2.runId, type: ps2.type, [ps2.field]: sid2 },
     { id: "run2-session-reuse", source: "run transcript excerpt", runId: r2.runId, type: "run.session_reuse", turn: evidence.steps.run2.runSessionReuseTurn },
     { id: "run2-assistant", source: "run transcript excerpt", runId: r2.runId, type: "run.event", kind: "message", role: "assistant", text: evidence.steps.run2.assistantEcho },
     { id: "run2-terminal", source: "run transcript excerpt", runId: r2.runId, type: "run.completed", state: t2.state },
-    { id: "run3-session-created", source: "run transcript excerpt", runId: r3.runId, type: "session.created", backendSessionId: sid3 },
+    { id: "run3-session-created", source: "run transcript excerpt", runId: r3.runId, type: ps3.type, [ps3.field]: sid3 },
     { id: "run3-session-reuse", source: "run transcript excerpt", runId: r3.runId, type: "run.session_reuse", turn: evidence.steps.run3.runSessionReuseTurn },
     { id: "run3-assistant", source: "run transcript excerpt", runId: r3.runId, type: "run.event", kind: "message", role: "assistant", text: evidence.steps.run3.assistantEcho },
     { id: "run3-terminal", source: "run transcript excerpt", runId: r3.runId, type: "run.completed", state: t3.state },
@@ -537,7 +553,7 @@ evidence.embeddedEvidence = {
     },
     {
       id: "negativeC",
-      input: { kind: "prior-transcript-session-id", runId: r3.runId, backendSessionId: fakeSid },
+      input: { kind: "prior-transcript-session-id", runId: r3.runId, providerSessionId: fakeSid },
       refusal: {
         kind: "resume_rejected",
         runId: r5.runId,
