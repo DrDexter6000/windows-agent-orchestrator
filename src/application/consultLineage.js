@@ -38,7 +38,7 @@
 // 锁名只取槽键前 16 位——克隆名里就有这 16 位，孤儿克隆（没有槽）与认领用的是同一把锁。
 //
 // 回收：直接扫上面那个目录（覆盖所有源根）。席位终态、停止已核验、最后一次使用**结束**
-// 超过 24 小时的槽内克隆，以及"槽不再引用、且没有活着的运行"的孤儿克隆才进回收项；apply 在
+// 超过 3 天的槽内克隆，以及"槽不再引用、且没有活着的运行"的孤儿克隆才进回收项；apply 在
 // 同一把槽锁内重新核对、核对克隆身份、脏（或 HEAD 被动过）则先备份、标退役、删目录（成败按
 // 整个目标还在不在判定）。判脏用通用回收的那个函数（computeTreeFingerprint + 索引清点），
 // 由 worktreeReclaim 经 inspectCloneFn 注入——这里不另写一套。
@@ -142,8 +142,8 @@ export const CONSULT_CLONE_UPDATE_REASONS = Object.freeze([
   "checkout_failed", "head_mismatch",
 ]);
 
-/** 回收门槛：最后一次使用结束超过 24 小时且没有在跑的席位。 */
-export const CONSULT_LINEAGE_REUSE_MAX_AGE_MS = 24 * 60 * 60 * 1000;
+/** 回收门槛：最后一次使用结束超过 3 天且没有在跑的席位。克隆一删这场会审就接不回原会话，别太急。 */
+export const CONSULT_LINEAGE_REUSE_MAX_AGE_MS = 3 * 24 * 60 * 60 * 1000;
 
 /** 计划阶段克隆只读 git 核对（归属证明 + 判脏/索引清点）的并发上限（TD-404 第
  * 二步）：各克隆彼此独立，逐个串行是积压大时的主要耗时。 */
@@ -1007,11 +1007,11 @@ export async function planConsultLineageReclaim({
 /**
  * apply 一条谱系克隆回收项。按克隆所属槽的锁（锁名只取槽键前 16 位，克隆名里就有——孤儿
  * 克隆与认领是同一把锁）加锁，锁内：重新核对（这一代仍在槽里；孤儿则槽仍没列全或仍无人引用
- * 且无人占用；24 小时与停止核验仍成立）→ 证明克隆身份（路径无链接、git 顶层/分支/origin 恰
+ * 且无人占用；3 天与停止核验仍成立）→ 证明克隆身份（路径无链接、git 顶层/分支/origin 恰
  * 一条）→ 树里有目录链接则拒删 → 克隆脏（含未跟踪），或 HEAD 不等于槽里记的上次检出 SHA，则先
  * 经 beforeDelete 备份内容，备份不成就保留 → 槽标退役 → 删目录 → 以整个目标是否还在判定成败
  * （只有 ENOENT 才算消失）。删除失败保持 retired（认领拒绝退役代；下次计划重试，无需再等
- * 24 小时）。路径与分支只由 runDir + 名字推导，不信计划里的路径字段。
+ * 3 天）。路径与分支只由 runDir + 名字推导，不信计划里的路径字段。
  *
  * @param {object} input
  * @param {{keyHash:string|null, cloneName:string, branch?:number, orphan?:boolean}} input.item

@@ -194,7 +194,7 @@ test("CL-2: 闭集冻结且互不重叠；resumeOff 完整闭集 = 新开会话�
     ["busy", "first", "fresh", "parent_superseded", "resume_uncertain", "resumed"]);
   assert.deepEqual([...CONSULT_CLONE_UPDATE_REASONS].sort(),
     ["checkout_failed", "dirty", "fetch_failed", "head_mismatch", "missing_clone", "not_owned", "object_missing"]);
-  assert.equal(CONSULT_LINEAGE_REUSE_MAX_AGE_MS, 24 * 60 * 60 * 1000);
+  assert.equal(CONSULT_LINEAGE_REUSE_MAX_AGE_MS, 3 * 24 * 60 * 60 * 1000);
   assert.equal(new Set(CONSULT_RESUME_OFF_REASONS).size, CONSULT_RESUME_OFF_REASONS.length, "无重复");
   assert.deepEqual([...CONSULT_RESUME_OFF_REASONS],
     [...CONSULT_NEW_SESSION_REASONS, ...CONSULT_NO_SESSION_REASONS, "parent_not_completed"],

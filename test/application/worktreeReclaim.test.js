@@ -2828,7 +2828,7 @@ test("夹具：fixedNow 在一个测试进程内不前进（每次重读真实�
 // 第 163 批（TD-371）：会审谱系克隆进入回收计划的条件
 //   - 克隆在 run-dir 自己的 .consult-lineage/clones/ 下，不在任何源仓里：计划直接扫那个
 //     目录（覆盖所有源根，主检出还是链接工作树都一样），单列 lineageClones，不进通用 items；
-//   - 有槽的：最后使用【结束】> 24h、终态且停止已核验才进 reclaim 项；否则 keep；
+//   - 有槽的：最后使用【结束】> 3 天、终态且停止已核验才进 reclaim 项；否则 keep；
 //   - 计划文本在 apply 之前就列出谱系克隆条目和计数（不能只显示"回收 0"，apply 却照删）。
 // ============================================================================
 
@@ -2847,19 +2847,19 @@ test("第 163 批：谱系克隆单列在 lineageClones，不进通用 items、�
   assert.deepEqual(plan.counts.lineageClones, { keep: 0, reclaim: 1 });
 });
 
-test("第 163 批：谱系克隆回收只在最后使用【结束】> 24h、终态且停止已核验时进计划", async () => {
+test("第 163 批：谱系克隆回收只在最后使用【结束】> 3 天、终态且停止已核验时进计划", async () => {
   const s = await scenario();
   const clone = await seedLineageClone(s, { runId: "run_lineage_owner" });
   const lineageItem = (plan) => plan.lineageClones.find((i) => i.cloneName === clone.name);
   const seed = (events) => s.seed("run_lineage_owner", events);
 
-  // 席位已终态且停止已核验、但 24h 内才用完 → keep（时间从转录最后事件起算，不是认领时间）。
+  // 席位已终态且停止已核验、但 3 天内才用完 → keep（时间从转录最后事件起算，不是认领时间）。
   seed(lineageSeatEvents(fixedNow() - 1000));
   let plan = (await s.plan()).plan;
   assert.equal(lineageItem(plan).action, "keep");
   assert.equal(lineageItem(plan).reason, "recently_used");
 
-  // 用完超过 24h → reclaim 项。
+  // 用完超过 3 天 → reclaim 项。
   seed(lineageSeatEvents(fixedNow() - CONSULT_LINEAGE_REUSE_MAX_AGE_MS - 1000));
   plan = (await s.plan()).plan;
   assert.equal(lineageItem(plan).action, "reclaim");
@@ -2872,7 +2872,7 @@ test("第 163 批：谱系克隆回收只在最后使用【结束】> 24h、终�
   plan = (await s.plan()).plan;
   assert.deepEqual([lineageItem(plan).action, lineageItem(plan).reason], ["keep", "seat_running"]);
 
-  // 席位仍在跑（转录非终态）→ keep，哪怕超过 24h。
+  // 席位仍在跑（转录非终态）→ keep，哪怕超过 3 天。
   seed(lineageSeatEvents(fixedNow() - CONSULT_LINEAGE_REUSE_MAX_AGE_MS - 1000, { state: "running", stopVerified: false }));
   plan = (await s.plan()).plan;
   assert.deepEqual([lineageItem(plan).action, lineageItem(plan).reason], ["keep", "seat_running"]);
