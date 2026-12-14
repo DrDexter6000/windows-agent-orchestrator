@@ -158,6 +158,10 @@ export class CodexBackend extends ProcessBackend {
         // （首轮与 resume 轮同一位置，都在 prompt 之前）。不加 --cd：工作目录由
         // spawn 的 cwd 决定，preflight 与 spawn 的参数因此保持一致。
         args.push(...CODEX_WRITE_SANDBOX_ARGS);
+        // codex 的个人记忆（~/.codex/memories）属于使用者本人的交互会话，不是任务
+        // 材料：按次关掉，不动使用者的配置。实测（codex-cli 0.177.4）首轮与续接轮
+        // 都生效；建会话时带着记忆的旧会话，续接时说明仍在。
+        args.push("--disable", "memories");
         // M11-9: model from canonical structured field.
         if (agent.model?.id) {
           args.push("--model", agent.model.id);

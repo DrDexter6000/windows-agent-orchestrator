@@ -101,6 +101,19 @@ test("带 model/effort/roleContract 时：沙箱块仍在 --model 与其余 -c �
   assert.equal(args[args.length - 1], "-", "提示位仍在末尾");
 });
 
+test("首轮与 resume 轮都按次关掉使用者的 codex 记忆", () => {
+  const backend = new CodexBackend();
+  for (const task of [
+    { prompt: "p" },
+    { prompt: "p", sessionReuse: RESUME_ROUTING, priorProviderSessionId: CODEX_THREAD },
+  ]) {
+    const args = backend.buildArgs({ model: { id: "m" } }, task);
+    const at = args.indexOf("--disable");
+    assert.ok(at > 0 && at < args.length - 1, "--disable 在提示位之前");
+    assert.equal(args[at + 1], "memories");
+  }
+});
+
 test("readOnly 任务不分支：参数与普通任务逐字节相同（同样 workspace-write）", () => {
   const backend = new CodexBackend();
   const plain = backend.buildArgs({}, { prompt: "review only" });
