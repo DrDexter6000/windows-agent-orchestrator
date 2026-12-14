@@ -84,7 +84,7 @@ test("W3a 映射冻结（R4 红队'标签互换'防御）：laneId→轴/wiringA
     aliases: Object.fromEntries(Object.entries(l.aliases ?? {}).map(([a, s]) => [a, s.role])),
   })).sort((a, b) => (a.id < b.id ? -1 : 1));
   assert.deepEqual(snapshot, [
-    { id: "astra", backend: "codex", modelId: "gpt-6.2-astra", effort: "medium", aliases: {} },
+    { id: "astra", backend: "codex", modelId: "gpt-6.3-astra", effort: "medium", aliases: {} },
     { id: "carbon", backend: "antigravity-cli", modelId: "gemini-4-carbon", effort: "medium", aliases: {} },
     { id: "deepseek-flash", backend: "deepseek-acp", modelId: "deepseek-flash", effort: "max", aliases: {} },
     { id: "deepseek-pro", backend: "deepseek-acp", modelId: "deepseek-v4-pro", effort: "max", aliases: {} },
