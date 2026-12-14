@@ -18,13 +18,13 @@ import { laneFingerprint } from "./identityProjection.js";
 import { loadRoleContract, roleContractSha256 } from "./roleContract.js";
 import { readTranscript } from "../transcript.js";
 import {
-  CONSULT_NEW_SESSION_REASONS,
   CONSULT_RESUME_OFF_REASONS,
   alignConsultClone,
   attachConsultSeatClone,
   consultLineageClonePath,
   ensureConsultCloneRoot,
   ensureConsultLineageClone,
+  isConsultNewSessionReason,
   readConsultRunFacts,
   releaseConsultSeatClaim,
   resolveConsultSeatTurn,
@@ -270,7 +270,7 @@ export function projectSeatResume(seatFacts, parentFacts, requested) {
  */
 export function seatSessionRelation({ resumedFrom, resumeOff }, started = false) {
   if (resumedFrom) return "resumed_own";
-  return resumeOff && CONSULT_NEW_SESSION_REASONS.includes(resumeOff.reason) && started === true ? "fresh" : "unknown";
+  return resumeOff && isConsultNewSessionReason(resumeOff.reason) && started === true ? "fresh" : "unknown";
 }
 
 const asParent = (v) => (v && typeof v === "object" && typeof v.runId === "string" && v.runId.length > 0

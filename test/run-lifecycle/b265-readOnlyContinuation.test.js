@@ -561,9 +561,9 @@ test("B265-RO-9: 记录的执行树不可证明（路径被换成普通目录）
 
 // ===== 第 265 批续修 1：停止核验 / 最终前任 / 克隆证明 / 先停再续 =====
 
-test("B265-RO-10: 停止未核实（release_skipped{stop_unconfirmed}）的只读父轮不能续接", async () => {
-  // sol 复现：failed 父轮 + stop 事实（这里先 verified、后 stop_unconfirmed skip）
-  // + cleanup_done → 旧实现按"清理已收尾"受理并起进程。
+test("B265-RO-10: 非 aborted 父轮的停止未核实不再拒绝续接（第 300 批）；树处置已落定即受理", async () => {
+  // 第 300 批：停止核验只对 aborted 父轮要求——failed/completed/timed_out 是运行
+  // 自己结束，不再因"停止未核验"拒绝。树的处置门照旧（这里已 released/cleanup）。
   const repo = makeRepo();
   const dir = mkdtempSync(join(tmpdir(), "wao-b265-ro-stop-"));
   const { fakeSpawn, calls } = makeFakeSpawn();
@@ -573,9 +573,8 @@ test("B265-RO-10: 停止未核实（release_skipped{stop_unconfirmed}）的只�
       runDir: dir, runId: fx.runId, agentId: fx.agentId, repo: repo.repo,
       clonePath: fx.clonePath, branch: fx.branch, baseCommit: fx.baseCommit,
       terminalState: "failed",
-      stopVerdict: "verified",
+      stopVerdict: "unverified",
       treeDisposition: "released",
-      stopUnconfirmedSkip: true,
       withCleanup: true,
     });
     const raw = await continueRun({
@@ -590,7 +589,38 @@ test("B265-RO-10: 停止未核实（release_skipped{stop_unconfirmed}）的只�
       readOnlyCleanupWaitMs: 100,
       readOnlyCleanupPollMs: 10,
     });
-    assert.equal(raw.accepted, false, "停止未核实不能受理");
+    assert.equal(raw.accepted, true, JSON.stringify(raw));
+    assert.equal(calls.length, 1, "会话已建立、树处置已落定 → 受理并起 runner");
+  } finally { cleanup(dir, repo.repo); }
+});
+
+test("B265-RO-10b: aborted 父轮停止未核实仍拒绝（停止门只对 aborted 保留）", async () => {
+  const repo = makeRepo();
+  const dir = mkdtempSync(join(tmpdir(), "wao-b265-ro-stop-aborted-"));
+  const { fakeSpawn, calls } = makeFakeSpawn();
+  const fx = readOnlyRootFixture(repo, dir, "run_ro_stop10b");
+  try {
+    await seedReadOnlyRoot({
+      runDir: dir, runId: fx.runId, agentId: fx.agentId, repo: repo.repo,
+      clonePath: fx.clonePath, branch: fx.branch, baseCommit: fx.baseCommit,
+      terminalState: "aborted",
+      stopVerdict: "unverified",
+      treeDisposition: "released",
+      withCleanup: true,
+    });
+    const raw = await continueRun({
+      parentRunId: fx.runId,
+      prompt: "follow up",
+      runDir: dir,
+      registryPath: makeRegistry(dir, { coder_hq: { backend: "claude-code", cwd: repo.repo } }),
+      authorizedWorkspaceRoot: repo.repo,
+      skipCredentialCheck: true,
+      spawnFn: fakeSpawn,
+      backendFor: () => ({ supportsSessionReuse: true }),
+      readOnlyCleanupWaitMs: 100,
+      readOnlyCleanupPollMs: 10,
+    });
+    assert.equal(raw.accepted, false, "aborted 的停止未核实不能受理");
     assert.equal(raw.rejectionReason, "parent_stop_unverified");
     assert.equal(calls.length, 0, "没有起 runner");
     const text = buildContinuationRefusedNextStep({
@@ -600,7 +630,7 @@ test("B265-RO-10: 停止未核实（release_skipped{stop_unconfirmed}）的只�
   } finally { cleanup(dir, repo.repo); }
 });
 
-test("B265-RO-11: 拿根 runId 续接也检查谱系槽最终前任的停止核验（不被后续轮绕过）", async () => {
+test("B265-RO-11: 拿根 runId 续接仍检查谱系槽最终前任的树处置；停止核验只对 aborted", async () => {
   const repo = makeRepo();
   const dir = mkdtempSync(join(tmpdir(), "wao-b265-ro-prior-"));
   const { fakeSpawn, calls } = makeFakeSpawn();
@@ -611,7 +641,7 @@ test("B265-RO-11: 拿根 runId 续接也检查谱系槽最终前任的停止核�
       runDir: dir, runId: fx.runId, agentId: fx.agentId, repo: repo.repo,
       clonePath: fx.clonePath, branch: fx.branch, baseCommit: fx.baseCommit,
     });
-    // 槽的最终前任是后续轮 C（终态 failed、停止未核实）。
+    // 槽的最终前任是后续轮 C（终态 failed、停止未核实、树处置还没写）。
     const child = new JsonlTranscript(join(dir, `${childId}.jsonl`), { runId: childId, agentId: fx.agentId });
     await child.append("run.background_submitted", { background: true, cwd: repo.repo, continuation: true, parentRunId: fx.runId, rootRunId: fx.runId });
     await child.transitionState(null, "pending", "background_spawned");
@@ -644,18 +674,18 @@ test("B265-RO-11: 拿根 runId 续接也检查谱系槽最终前任的停止核�
       readOnlyCleanupPollMs: 10,
     };
     const blocked = await continueRun(input);
-    assert.equal(blocked.accepted, false, "最终前任的停止未核实不能被根 runId 绕过");
-    assert.equal(blocked.rejectionReason, "parent_stop_unverified");
+    assert.equal(blocked.accepted, false, "最终前任的树处置没落定不能被根 runId 绕过");
+    assert.equal(blocked.rejectionReason, "busy", "failed 最终前任：停止未核实不再拒绝，树处置未落定仍 busy");
     assert.equal(calls.length, 0);
 
-    // 第 265 批续修 2：停止已核实、但树处置还在收尾 → busy（可重试），不报停止未核实。
+    // 停止核实到达：非 aborted 本不要求它，树处置仍未落定 → 继续 busy。
     await child.append("run.stop_verified", { backend: "claude-code", path: "_runCleanup", outcome: "verified" });
     const pendingCleanup = await continueRun(input);
     assert.equal(pendingCleanup.accepted, false);
-    assert.equal(pendingCleanup.rejectionReason, "busy", "最终前任还在收尾 → busy 而非 parent_stop_unverified");
+    assert.equal(pendingCleanup.rejectionReason, "busy", "最终前任还在收尾 → busy");
     assert.equal(calls.length, 0);
 
-    // 正对照：最终前任的停止/树处置落下后，同一根 runId 可以续。
+    // 正对照：最终前任的树处置落下后，同一根 runId 可以续。
     await child.append("run.worktree_released", {});
     await child.append("run.cleanup_done", {});
     const accepted = await continueRun(input);

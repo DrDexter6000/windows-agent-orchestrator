@@ -111,6 +111,9 @@ async function seedParentWithContract({
   }
   if (terminalState) {
     await t.transitionState("pending", terminalState, "done");
+    // 第 300 批续修 2：终态后的收尾完成事实（真实运行 0–9 秒后写 cleanup_done）。
+    await t.append("run.stop_verified", { backend, path: "test" });
+    await t.append("run.cleanup_done", {});
   }
 }
 
@@ -123,6 +126,8 @@ async function seedRoot({ runDir, runId, agentId, cwd, backend = "claude-code", 
   await t.append("run.session_reuse", { mode: "run_lineage", turn: "first", rootRunId: runId });
   await t.append("session.created", { backend, backendSessionId: "provider-session-root", serveUrl: null });
   await t.transitionState("pending", "completed", "done");
+  await t.append("run.stop_verified", { backend, path: "test" });
+  await t.append("run.cleanup_done", {});
 }
 
 /** Committed parent: repo + worktree wao/<runId> at base + a delivery commit. */

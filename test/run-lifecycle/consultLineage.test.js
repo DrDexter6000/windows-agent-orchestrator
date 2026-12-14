@@ -52,7 +52,7 @@ import {
   switchConsultSeatToFresh,
   withConsultSlotLock,
 } from "../../src/application/consultLineage.js";
-import { prepareConsultSeat, projectSeatResume, seatLineageKeyMaterial, seatSessionRelation } from "../../src/application/consultSeatRoute.js";
+import { prepareConsultSeat, projectSeatResume, resolveSeatResumeFacts, seatLineageKeyMaterial, seatSessionRelation } from "../../src/application/consultSeatRoute.js";
 import { probeExclusiveLock } from "../../src/application/exclusiveLock.js";
 import { inspectLineageClone } from "../../src/application/worktreeReclaim.js";
 import { pathPresent } from "../../src/isolation.js";
@@ -124,12 +124,16 @@ function transcripts(map) {
 }
 
 function runEvents(runId, {
-  state = "completed", sessionId = `native-${runId}`, stopVerified = true, ts = new Date(NOW - 1000).toISOString(),
+  state = "completed", sessionId = `native-${runId}`, stopVerified = true, cleanupDone = true, ts = new Date(NOW - 1000).toISOString(),
 } = {}) {
   return [
     ...(sessionId === null ? [] : [{ type: "session.created", runId, backend: "codex", backendSessionId: sessionId, ts }]),
     { type: "run.state_change", to: state, runId, ts },
-    ...(stopVerified ? [{ type: "run.stop_verified", runId, outcome: "verified", ts }] : []),
+    // 第 300 批续修 2：收尾完成看终态后的 run.cleanup_done / cleanup_error（不是停止事实）。
+    ...(cleanupDone ? [{ type: "run.cleanup_done", runId, ts }] : []),
+    stopVerified
+      ? { type: "run.stop_verified", runId, outcome: "verified", ts }
+      : { type: "run.stop_unverified", runId, outcome: "alive", ts },
   ];
 }
 
@@ -192,7 +196,11 @@ test("CL-2: 闭集冻结且互不重叠；resumeOff 完整闭集 = 新开会话�
     ["checkout_failed", "dirty", "fetch_failed", "head_mismatch", "missing_clone", "not_owned", "object_missing"]);
   assert.equal(CONSULT_LINEAGE_REUSE_MAX_AGE_MS, 24 * 60 * 60 * 1000);
   assert.equal(new Set(CONSULT_RESUME_OFF_REASONS).size, CONSULT_RESUME_OFF_REASONS.length, "无重复");
-  assert.deepEqual([...CONSULT_RESUME_OFF_REASONS], [...CONSULT_NEW_SESSION_REASONS, ...CONSULT_NO_SESSION_REASONS]);
+  assert.deepEqual([...CONSULT_RESUME_OFF_REASONS],
+    [...CONSULT_NEW_SESSION_REASONS, ...CONSULT_NO_SESSION_REASONS, "parent_not_completed"],
+    "wire enum 保留旧记录里的 parent_not_completed（不再产生，但要读得出来）");
+  assert.ok(!CONSULT_NEW_SESSION_REASONS.includes("parent_not_completed"),
+    "第 300 批起 parent_not_completed 不再产生（任何终态只要会话在就续接）");
   for (const r of ["claude_token_mode_off", "clone_unusable", "fresh_requested", "generation_retired"]) {
     assert.ok(CONSULT_NEW_SESSION_REASONS.includes(r), r);
   }
@@ -272,12 +280,13 @@ test("CL-6: 槽主在跑 → busy；槽主已终态（父轮被续过）→ pare
     assert.equal(superseded.activeRunId, "run_child_1");
   });
   await withRunDir(async (runDir) => {
-    // 父轮失败：第一个跟随者开新支（认领槽），第二个跟随同一父轮的不得再开一支。
-    const failed = transcripts(new Map([[PARENT.runId, runEvents(PARENT.runId, { state: "failed" })]]));
+    // 父轮失败且会话没建立过：第一个跟随者开新支（认领槽），第二个跟随同一父轮的
+    // 不得再开一支。第 300 批：失败本身不再挡续接——换代原因是"没有会话"。
+    const failed = transcripts(new Map([[PARENT.runId, runEvents(PARENT.runId, { state: "failed", sessionId: null })]]));
     await seedFirstRound(runDir, failed);
     const first = await resolveConsultSeatTurn(secondRound(runDir, failed, { runId: "run_f1", consultId: "consult_round_2f1" }));
     assert.equal(first.kind, "fresh");
-    assert.deepEqual(first.resumeOff, { reason: "parent_not_completed" });
+    assert.deepEqual(first.resumeOff, { reason: "parent_has_no_provider_session" });
     const second = await resolveConsultSeatTurn(secondRound(runDir, failed, { runId: "run_f2", consultId: "consult_round_2f2" }));
     assert.equal(second.kind, "busy", "已认领待启动 → busy，零进程");
     const store = createConsultLineageStore(runDir);
@@ -362,10 +371,9 @@ test("CL-7b: 槽读不出（EACCES/EBUSY 一类 I/O 错）→ resume_uncertain �
   });
 });
 
-test("CL-8: 新开会话的具名原因：父轮失败/停止未核验/明确无绑定/缺 SHA/地址不可用/退役代，都是新一代（branch+1）", async () => {
+test("CL-8: 新开会话的具名原因：aborted 停止未核验/明确无绑定/缺 SHA/地址不可用/退役代，都是新一代（branch+1）", async () => {
   const cases = [
-    ["parent_not_completed", runEvents(PARENT.runId, { state: "failed" }), {}],
-    ["parent_stop_unverified", runEvents(PARENT.runId, { stopVerified: false }), {}],
+    ["parent_stop_unverified", runEvents(PARENT.runId, { state: "aborted", stopVerified: false }), {}],
     ["parent_has_no_provider_session", runEvents(PARENT.runId, { sessionId: null }), {}],
     ["parent_missing_target_sha", runEvents(PARENT.runId), { parentTargetSha: null }],
     ["session_unaddressable", runEvents(PARENT.runId), { backend: { canResume: () => false } }],
@@ -731,6 +739,21 @@ test("CL-15: resumedFrom 只在本轮与父轮绑定到同一 provider 会话后
   assert.equal(seatSessionRelation({ resumeOff: { reason: "fresh_requested" } }, false), "unknown", "没有启动事实就不报'新开了会话'");
   assert.equal(seatSessionRelation({ resumeOff: { reason: "busy" } }), "unknown");
   assert.equal(seatSessionRelation({ resumeOff: { reason: "resume_awaiting_confirmation" } }), "unknown");
+});
+
+test("CL-15b: 旧记录里的 parent_not_completed 仍读得出来（不再产生；按新开会话关系读）", async () => {
+  const readTranscriptFn = transcripts(new Map([["r", [
+    { type: "session.created", runId: "r", backend: "codex", backendSessionId: "native-1" },
+    { type: "run.state_change", to: "completed", runId: "r" },
+  ]]]));
+  const facts = await resolveSeatResumeFacts({
+    runDir: "unused",
+    runId: "r",
+    recorded: { resumeOff: { reason: "parent_not_completed" } },
+    readTranscriptFn,
+  });
+  assert.deepEqual(facts.resumeOff, { reason: "parent_not_completed" }, "旧原因原样回放，读旧记录不报错");
+  assert.equal(facts.providerSessionRelation, "fresh", "旧记录当时确按新会话启动");
 });
 
 // ===== 回收（直接扫 WAO 目录；覆盖所有源根） =====

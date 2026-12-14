@@ -26,6 +26,9 @@ import { continueRun as continueRunService, continuableLineageFact } from "../..
 import { registryFromDoc } from "../../src/registry.js";
 import { loadLanesConfig } from "../../src/dispatchResolution.js";
 import { createLineageSupersession } from "../../src/application/lineageSupersession.js";
+import { deriveLineageOpaqueUuid, deriveLineageReuseKeyHash } from "../../src/application/sessionReuse.js";
+import { deriveStartedIdentity, laneFingerprint } from "../../src/application/identityProjection.js";
+import { proveWorkspaceRoot } from "../../src/application/workspaceBinding.js";
 
 // ----- git + registry + spawn helpers -----
 
@@ -118,6 +121,11 @@ async function seedParent({
   taskType = null,
   retryOf = null,
   continuation = false,
+  // 第 300 批续修 2：终态后是否已落收尾完成事实（run.cleanup_done / cleanup_error）。
+  // false = 刚写完终态、清理还没跑完（真实运行终态后 0–9 秒才写 cleanup_done）。
+  cleanupDone = true,
+  stopFact = true,
+  stopVerified = true,
 }) {
   mkdirSync(runDir, { recursive: true });
   const t = new JsonlTranscript(join(runDir, `${runId}.jsonl`), { runId, agentId });
@@ -174,6 +182,12 @@ async function seedParent({
   }
   if (terminalState) {
     await t.transitionState("pending", terminalState, "done");
+    if (stopFact) {
+      await t.append(stopVerified ? "run.stop_verified" : "run.stop_unverified", {
+        outcome: stopVerified ? "verified" : "alive",
+      });
+    }
+    if (cleanupDone) await t.append("run.cleanup_done", {});
   }
   if (decision) {
     await t.append(`run.delivery_${decision}`, {
@@ -386,6 +400,201 @@ test("M12-7-RC-06: wrong workspace refused as workspace_mismatch", async () => {
     assert.equal(r.rejectionReason, "workspace_mismatch");
   } finally { rmSync(dir, { recursive: true, force: true }); rmSync(repo, { recursive: true, force: true }); rmSync(other, { recursive: true, force: true }); }
 });
+
+test("M12-7-RC-06b: 同一仓库的另一棵工作树不算别的项目；父根用 proveWorkspaceRoot 规范化（第 300 批续修 1）", async () => {
+  // 仓库与链接工作树都放在系统临时目录（Git 公共目录直接认得出同一仓，不再靠项目身份）。
+  const repo = makeRepo();
+  const sideParent = mkdtempSync(join(tmpdir(), "wao-m127-side-"));
+  const side = join(sideParent, "wt");
+  git(`worktree add "${side}" -b side`, repo);
+  const dir = mkdtempSync(join(tmpdir(), "wao-m127-rc-wt-"));
+  const registryPath = makeRegistry(dir, { coder_hq: { backend: "claude-code", cwd: repo } });
+  const provenRepo = proveWorkspaceRoot(repo).root;
+  const provenSide = proveWorkspaceRoot(side).root;
+  const expectedUuid = (rootRunId, workspace) => deriveLineageOpaqueUuid({
+    workspace,
+    agentId: "coder_hq",
+    rootRunId,
+    laneFingerprint: laneFingerprint(deriveStartedIdentity({ backend: "claude-code" })),
+    roleSha256: "none",
+  });
+  const call = (parentRunId, authorizedWorkspaceRoot, spawnFn) => continueRun({
+    parentRunId, prompt: "fix it",
+    delivery: { mode: "git_commit_v1", allowedPaths: ["src", "keep.txt"], verificationCommands: ["node --test"] },
+    runDir: dir, registryPath, authorizedWorkspaceRoot, leadSession: "s",
+    spawnFn, skipCredentialCheck: true,
+    backendFor: () => ({ supportsSessionReuse: true }),
+  });
+  const routingOf = (calls) => JSON.parse(argVal(calls, "--session-reuse-json"));
+  try {
+    // 父运行从链接工作树派出，续接时给主检出：目录不一致、Git 公共目录相同 → 放行，
+    // 后续用父运行记录的根（链接工作树，规范化之后），不是调用方给的主检出。
+    const parentA = buildCommittedParent(repo, "run_parent_wt_a");
+    await seedParent({
+      runDir: dir, runId: "run_parent_wt_a", agentId: "coder_hq", cwd: side,
+      worktreePath: parentA.wt, worktreeBranch: parentA.branch, baseCommit: parentA.base, deliveryCommit: parentA.deliveryCommit,
+    });
+    const spawnA = makeFakeSpawn();
+    const a = await call("run_parent_wt_a", repo, spawnA.fakeSpawn);
+    assert.equal(a.accepted, true, JSON.stringify(a));
+    assert.equal(argVal(spawnA.calls, "--cwd"), provenSide, "子运行用 proveWorkspaceRoot 规范化后的父根");
+    assert.equal(routingOf(spawnA.calls).opaqueUuid, expectedUuid("run_parent_wt_a", provenSide),
+      "谱系键用规范化后的工作区，不是转录里的原始写法");
+    assert.equal(JSON.parse(argVal(spawnA.calls, "--reuse-worktree-json")).path, parentA.wt,
+      "执行树仍是父运行保留的工作树");
+
+    // 反过来：父运行从主检出派出，续接时给链接工作树 → 同样放行，仍用父运行的根。
+    const parentB = buildCommittedParent(repo, "run_parent_wt_b");
+    await seedParent({
+      runDir: dir, runId: "run_parent_wt_b", agentId: "coder_hq", cwd: repo,
+      worktreePath: parentB.wt, worktreeBranch: parentB.branch, baseCommit: parentB.base, deliveryCommit: parentB.deliveryCommit,
+    });
+    const spawnB = makeFakeSpawn();
+    const b = await call("run_parent_wt_b", side, spawnB.fakeSpawn);
+    assert.equal(b.accepted, true, JSON.stringify(b));
+    assert.equal(argVal(spawnB.calls, "--cwd"), provenRepo, "子运行用父运行记录的根（主检出）");
+    assert.equal(routingOf(spawnB.calls).opaqueUuid, expectedUuid("run_parent_wt_b", provenRepo));
+
+    // 同一目录的另一种大小写/分隔符写法：父根先经 proveWorkspaceRoot 规范化，谱系键相同。
+    const altSpelling = process.platform === "win32"
+      ? repo.toUpperCase().replace(/\//g, "\\")
+      : repo.replace(/\\/g, "/");
+    const parentC = buildCommittedParent(repo, "run_parent_wt_c");
+    await seedParent({
+      runDir: dir, runId: "run_parent_wt_c", agentId: "coder_hq", cwd: altSpelling,
+      worktreePath: parentC.wt, worktreeBranch: parentC.branch, baseCommit: parentC.base, deliveryCommit: parentC.deliveryCommit,
+    });
+    const spawnC = makeFakeSpawn();
+    const c = await call("run_parent_wt_c", repo, spawnC.fakeSpawn);
+    assert.equal(c.accepted, true, JSON.stringify(c));
+    assert.equal(argVal(spawnC.calls, "--cwd"), provenRepo, "原始写法被规范化成同一个根");
+    assert.equal(routingOf(spawnC.calls).opaqueUuid, expectedUuid("run_parent_wt_c", provenRepo),
+      "同一目录两种大小写/分隔符写法 → 同一谱系键");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+    rmSync(sideParent, { recursive: true, force: true });
+    rmSync(repo, { recursive: true, force: true });
+  }
+});
+
+
+/** 把一份转录里每条事件的 ts 改成同一个时刻（模拟"很久以前结束"的父轮）。 */
+function backdateTranscript(filePath, iso) {
+  const lines = readFileSync(filePath, "utf8").split("\n").filter((line) => line.trim().length > 0);
+  writeFileSync(filePath, `${lines.map((line) => JSON.stringify({ ...JSON.parse(line), ts: iso })).join("\n")}\n`, "utf8");
+}
+
+test("M12-7-RC-06c: 父轮刚结束、cleanup_done 还没落 → busy；收尾完成后续原会话（第 300 批续修 2）", async () => {
+  const repo = makeRepo();
+  const parent = buildCommittedParent(repo, "run_parent_cleanup");
+  const dir = mkdtempSync(join(tmpdir(), "wao-m127-rc-cleanup-"));
+  try {
+    const runId = "run_parent_cleanup";
+    await seedParent({
+      runDir: dir, runId, agentId: "coder_hq", cwd: repo,
+      worktreePath: parent.wt, worktreeBranch: parent.branch, baseCommit: parent.base, deliveryCommit: parent.deliveryCommit,
+      cleanupDone: false, stopFact: false,
+    });
+    const input = {
+      parentRunId: runId, prompt: "fix it",
+      delivery: { mode: "git_commit_v1", allowedPaths: ["src", "keep.txt"], verificationCommands: ["node --test"] },
+      runDir: dir, registryPath: makeRegistry(dir, { coder_hq: { backend: "claude-code", cwd: repo } }),
+      authorizedWorkspaceRoot: repo, leadSession: "s",
+      skipCredentialCheck: true,
+      backendFor: () => ({ supportsSessionReuse: true }),
+    };
+    const spawn = makeFakeSpawn();
+    const before = await continueRun({ ...input, spawnFn: spawn.fakeSpawn });
+    assert.equal(before.accepted, false);
+    assert.equal(before.rejectionReason, "busy", "终态刚写、cleanup_done 还没落：原会话保留，等一会儿再来");
+    assert.equal(spawn.calls.length, 0, "没有起 runner");
+
+    // cleanup_done（整会话清理做完）落下 → 接回原会话。
+    await new JsonlTranscript(join(dir, `${runId}.jsonl`), { runId, agentId: "coder_hq" })
+      .append("run.cleanup_done", {});
+    const after = await continueRun({ ...input, spawnFn: spawn.fakeSpawn });
+    assert.equal(after.accepted, true, JSON.stringify(after));
+    const routing = JSON.parse(argVal(spawn.calls, "--session-reuse-json"));
+    assert.equal(routing.turn, "resume");
+    assert.equal(routing.priorRunId, runId);
+  } finally { rmSync(dir, { recursive: true, force: true }); rmSync(repo, { recursive: true, force: true }); }
+});
+
+test("M12-7-RC-06d: 父轮很久以前结束、没有 cleanup_done（runner 中途死了/旧记录）→ 续接（第 300 批续修 2）", async () => {
+  const repo = makeRepo();
+  const parent = buildCommittedParent(repo, "run_parent_quiet");
+  const dir = mkdtempSync(join(tmpdir(), "wao-m127-rc-quiet-"));
+  try {
+    const runId = "run_parent_quiet";
+    await seedParent({
+      runDir: dir, runId, agentId: "coder_hq", cwd: repo,
+      worktreePath: parent.wt, worktreeBranch: parent.branch, baseCommit: parent.base, deliveryCommit: parent.deliveryCommit,
+      cleanupDone: false, stopFact: false,
+    });
+    backdateTranscript(join(dir, `${runId}.jsonl`), new Date(Date.now() - 10 * 60 * 1000).toISOString());
+    const spawn = makeFakeSpawn();
+    const r = await continueRun({
+      parentRunId: runId, prompt: "fix it",
+      delivery: { mode: "git_commit_v1", allowedPaths: ["src", "keep.txt"], verificationCommands: ["node --test"] },
+      runDir: dir, registryPath: makeRegistry(dir, { coder_hq: { backend: "claude-code", cwd: repo } }),
+      authorizedWorkspaceRoot: repo, leadSession: "s",
+      spawnFn: spawn.fakeSpawn, skipCredentialCheck: true,
+      backendFor: () => ({ supportsSessionReuse: true }),
+    });
+    assert.equal(r.accepted, true, JSON.stringify(r));
+    assert.equal(JSON.parse(argVal(spawn.calls, "--session-reuse-json")).turn, "resume");
+  } finally { rmSync(dir, { recursive: true, force: true }); rmSync(repo, { recursive: true, force: true }); }
+});
+
+
+test("M12-7-RC-06e: 从祖先 A 续接、锁内实际前任 B 还没 cleanup_done → busy；B 收尾完成 → 放行（第 300 批续修 2）", async () => {
+  const repo = makeRepo();
+  const parent = buildCommittedParent(repo, "run_parent_prior_a");
+  const dir = mkdtempSync(join(tmpdir(), "wao-m127-rc-prior-"));
+  const A = "run_parent_prior_a";
+  const B = "run_parent_prior_b";
+  try {
+    await seedParent({
+      runDir: dir, runId: A, agentId: "coder_hq", cwd: repo,
+      worktreePath: parent.wt, worktreeBranch: parent.branch, baseCommit: parent.base, deliveryCommit: parent.deliveryCommit,
+    });
+    // B 是槽里实际选中的后一轮：已终态，但 cleanup_done 还没落。
+    const bt = new JsonlTranscript(join(dir, `${B}.jsonl`), { runId: B, agentId: "coder_hq" });
+    await bt.append("run.background_submitted", { background: true, cwd: repo, continuation: true, parentRunId: A, rootRunId: A, deliveryRequested: true });
+    await bt.transitionState(null, "pending", "background_spawned");
+    await bt.append("run.started", { backend: "claude-code", cwd: repo });
+    await bt.append("run.session_reuse", { mode: "run_lineage", turn: "resume", rootRunId: A });
+    await bt.append("session.created", { backend: "claude-code", backendSessionId: "provider-session-b" });
+    await bt.transitionState("pending", "completed", "done");
+    const key = deriveLineageReuseKeyHash({
+      workspace: repo, agentId: "coder_hq", rootRunId: A,
+      laneFingerprint: laneFingerprint(deriveStartedIdentity({ backend: "claude-code" })),
+      roleSha256: "none",
+    });
+    mkdirSync(join(dir, ".lineage-reuse"), { recursive: true });
+    writeFileSync(join(dir, ".lineage-reuse", `${key}.json`), JSON.stringify({ runId: B, updatedAt: 2000 }), "utf8");
+
+    const input = {
+      parentRunId: A, prompt: "fix it",
+      runDir: dir, registryPath: makeRegistry(dir, { coder_hq: { backend: "claude-code", cwd: repo } }),
+      authorizedWorkspaceRoot: repo, leadSession: "s",
+      skipCredentialCheck: true,
+      backendFor: () => ({ supportsSessionReuse: true }),
+    };
+    const spawn = makeFakeSpawn();
+    const blocked = await continueRun({ ...input, spawnFn: spawn.fakeSpawn });
+    assert.equal(blocked.accepted, false);
+    assert.equal(blocked.rejectionReason, "busy", "实际前任 B 还在收尾：不能从祖先 A 绕过去");
+    assert.equal(spawn.calls.length, 0);
+
+    await bt.append("run.cleanup_done", {});
+    const accepted = await continueRun({ ...input, spawnFn: spawn.fakeSpawn });
+    assert.equal(accepted.accepted, true, JSON.stringify(accepted));
+    assert.equal(JSON.parse(argVal(spawn.calls, "--session-reuse-json")).priorRunId, B,
+      "会话从锁内实际前任 B 恢复");
+  } finally { rmSync(dir, { recursive: true, force: true }); rmSync(repo, { recursive: true, force: true }); }
+});
+
 
 test("M12-7-RC-07: backend without session reuse refused as unsupported_backend", async () => {
   const repo = makeRepo();
@@ -1249,6 +1458,7 @@ test("TD188-R1-RC-6: 槽内实际前任 B（≠请求父 A）不可续接 → no
     await bt.transitionState(null, "pending", "created");
     await bt.append("session.created", { backend: "codex", backendSessionId: "proc_777", serveUrl: null });
     await bt.transitionState("pending", "completed", "done");
+    await bt.append("run.cleanup_done", {});
 
     // 快照：entry 原始字节 + 工作树分支/HEAD/字节。
     const key = deriveLineageReuseKeyHash({ workspace: repo, agentId: "coder_hq", rootRunId: "run_parent_r1_a", ...lineageMaterial });
@@ -1314,6 +1524,7 @@ test("TD188-R1-RC-7: 槽内实际前任 B 有效（绑定事实）→ 续接接�
       backend: "codex", backendSessionId: "proc_777", providerSessionId: NATIVE,
     });
     await bt.transitionState("pending", "completed", "done");
+    await bt.append("run.cleanup_done", {});
 
     const r = await continueRun({
       parentRunId: "run_parent_r1_pos", prompt: "correct the bug",

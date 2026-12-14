@@ -133,14 +133,20 @@ async function seedParent({
     });
   }
   await t.transitionState("pending", "submitted", "spawned");
-  if (!live) await t.transitionState("submitted", terminalState, "done");
+  if (!live) {
+    await t.transitionState("submitted", terminalState, "done");
+    // 第 300 批续修 2：终态后已落停止事实 + 收尾完成事实（真实运行 0–9 秒后写 cleanup_done）。
+    await t.append("run.stop_verified", { backend: "claude-code", path: "test" });
+    await t.append("run.cleanup_done", {});
+  }
   return t;
 }
 
 // A stop service that actually terminalizes the run (with the same durable
 // facts runStop writes) so the continuation's full revalidation sees a terminal
-// parent. `verify:false` skips the stop_verified fact.
-function makeStop({ verify = true } = {}) {
+// parent. `verify:false` skips the stop_verified fact. `cleanupDelayMs` writes
+// run.cleanup_done that many ms after stop returns (真实运行晚一两秒的收尾)。
+function makeStop({ verify = true, cleanupDelayMs = 0 } = {}) {
   const calls = [];
   const fn = async ({ runId, runDir, justification }) => {
     calls.push({ runId, runDir, justification });
@@ -162,6 +168,14 @@ function makeStop({ verify = true } = {}) {
     });
     if (result.accepted && verify) {
       await t.append("run.stop_verified", { backend: "claude-code", path: "test" });
+    }
+    if (result.accepted) {
+      const after = async () => {
+        const ct = new JsonlTranscript(path, { runId, agentId: AGENT });
+        await ct.append("run.cleanup_done", {});
+      };
+      if (cleanupDelayMs > 0) setTimeout(() => { after().catch(() => {}); }, cleanupDelayMs);
+      else await after();
     }
     return {
       runId,
@@ -472,7 +486,7 @@ test("B165-RC-10: the same correctionId retried after a successful stop-then-con
   } finally { rmSync(dir, { recursive: true, force: true }); rmSync(repo, { recursive: true, force: true }); }
 });
 
-test("B165-RC-11b (第 165 批): an aborted parent without a verified-stop fact refuses continuation; a later verified fact unblocks it", async () => {
+test("B165-RC-11b (第 165 批): an aborted parent waits for cleanup_done, then needs a verified stop", async () => {
   const repo = makeRepo();
   const dir = mkdtempSync(join(tmpdir(), "wao-b165-rc-stopgate-"));
   const parent = buildCommittedParent(repo, "run_b165_rc_stopgate");
@@ -495,9 +509,14 @@ test("B165-RC-11b (第 165 批): an aborted parent without a verified-stop fact 
     };
     const before = await preflightContinue(input);
     assert.equal(before.ok, false);
-    assert.equal(before.refusal.rejectionReason, "parent_stop_unverified", "停止还没核实，不能续派");
-    // 停止服务写下的核实事实到达后，同一续派预检通过。
+    assert.equal(before.refusal.rejectionReason, "busy", "刚停、cleanup_done 还没落：过一会儿再来（不是换会话）");
+    // 收尾完成，但停止未核验 → 具名拒绝。
     const t = new JsonlTranscript(path, { runId, agentId: AGENT, initialSeq: findLastEventSeq(await readTranscript(path)) });
+    await t.append("run.cleanup_done", {});
+    const unverified = await preflightContinue(input);
+    assert.equal(unverified.ok, false);
+    assert.equal(unverified.refusal.rejectionReason, "parent_stop_unverified");
+    // 停止核实事实到达后，同一续派预检通过。
     await t.append("run.stop_verified", { backend: "claude-code", path: "test" });
     const after = await preflightContinue(input);
     assert.equal(after.ok, true, JSON.stringify(after.refusal ?? null));
@@ -530,13 +549,47 @@ test("B165-RC-11c (recheck): a stop_verified left by ANOTHER process does not ve
     };
     const staleOnly = await preflightContinue(input);
     assert.equal(staleOnly.ok, false);
-    assert.equal(staleOnly.refusal.rejectionReason, "parent_stop_unverified",
+    assert.equal(staleOnly.refusal.rejectionReason, "busy",
+      "cleanup_done 还没落：先等收尾（旧 resume_claim_cleanup 的核实本来也不算）");
+    // 收尾完成，但那条旧核实不算本次停止 → parent_stop_unverified。
+    const t1 = new JsonlTranscript(path, { runId, agentId: AGENT, initialSeq: findLastEventSeq(await readTranscript(path)) });
+    await t1.append("run.cleanup_done", {});
+    const staleAfterCleanup = await preflightContinue(input);
+    assert.equal(staleAfterCleanup.ok, false);
+    assert.equal(staleAfterCleanup.refusal.rejectionReason, "parent_stop_unverified",
       "旧 resume_claim_cleanup 的核实不算本次停止");
     // 本次停止自己的核实事实到达后才放行。
     const t2 = new JsonlTranscript(path, { runId, agentId: AGENT, initialSeq: findLastEventSeq(await readTranscript(path)) });
     await t2.append("run.stop_verified", { backendSessionId: "provider-session-1", backend: "codex" });
     const verified = await preflightContinue(input);
     assert.equal(verified.ok, true, JSON.stringify(verified.refusal ?? null));
+  } finally { rmSync(dir, { recursive: true, force: true }); rmSync(repo, { recursive: true, force: true }); }
+});
+
+test("B165-RC-11d: stop-then-continue 对交付父轮也等 cleanup_done（不是立即 busy）", async () => {
+  const repo = makeRepo();
+  const dir = mkdtempSync(join(tmpdir(), "wao-b165-rc-cleanup-wait-"));
+  const parent = buildCommittedParent(repo, "run_b165_rc_cleanup_wait");
+  try {
+    const runId = "run_b165_rc_cleanup_wait";
+    await seedParent({ runDir: dir, runId, repo, live: true, worktree: parent });
+    const stop = makeStop({ cleanupDelayMs: 300 });
+    const spawn = makeSpawn();
+    const r = await correctRun({
+      ...baseInput(dir, repo, {
+        runId, stopThenContinue: true, observedSeq: 0, stopRunFn: stop.fn,
+        continueOptions: {
+          spawnFn: spawn.spawnFn,
+          readOnlyCleanupWaitMs: 5000,
+          readOnlyCleanupPollMs: 20,
+        },
+      }),
+    });
+    assert.equal(r.outcome, "continued", JSON.stringify(r));
+    assert.equal(stop.calls.length, 1);
+    assert.equal(spawn.calls.length, 1, "等 cleanup_done 落下后才受理（不是立即 busy）");
+    const events = await readTranscript(resolveTranscriptPath(dir, runId));
+    assert.ok(events.some((e) => e.type === "run.cleanup_done"), "收尾事实确实晚于停止返回");
   } finally { rmSync(dir, { recursive: true, force: true }); rmSync(repo, { recursive: true, force: true }); }
 });
 
