@@ -54,6 +54,7 @@ import { resolveTranscriptPath } from "../projectBuckets.js";
 // 合同在 consultLineage.js，每席接线与回执事实在 consultSeatRoute.js；本模块只调它们。
 import {
   buildConsultResumePrompt,
+  consultLineageSourceRoot,
   createConsultLineageStore,
   generateConsultSeatRunId,
   isConsultTargetSha,
@@ -890,12 +891,14 @@ export async function runConsult({
   // （整场所有席位共用，含退回新开的席位）。证明不过 = 不建谱系（具名原因，席位照常只读派发）。
   const lineageRequested = typeof workspaceRoot === "string" && workspaceRoot.length > 0;
   let sourceRoot = null;
+  let lineageSourceRoot = null;
   let targetSha = null;
   let lineageOffReason = "workspace_unresolved";
   if (lineageRequested) {
     try {
       const proof = provenWorkspace ?? workspaceProofFn(workspaceRoot);
       sourceRoot = proof.root;
+      lineageSourceRoot = consultLineageSourceRoot(sourceRoot);
       if (isConsultTargetSha(proof.gitHead)) { targetSha = proof.gitHead; lineageOffReason = null; }
       else lineageOffReason = "frozen_head_unavailable";
     } catch { sourceRoot = null; }
@@ -918,8 +921,8 @@ export async function runConsult({
     };
   };
   const lineageCtx = {
-    runDir: resolve(runDir), sourceRoot, targetSha, offReason: lineageOffReason, rootConsultId, consultId,
-    round, fresh, parentTargetSha, readTranscriptFn,
+    runDir: resolve(runDir), sourceRoot: lineageSourceRoot, targetSha, offReason: lineageOffReason,
+    rootConsultId, consultId, round, fresh, parentTargetSha, readTranscriptFn,
     store: lineageStore ?? createConsultLineageStore(resolve(runDir)),
     now: () => nowFn(), runIdFn,
   };
@@ -1095,7 +1098,7 @@ export async function runConsult({
         registry: consultRegistry,
         ...(registryErrorOfRequest ? { registryError: registryErrorOfRequest } : {}),
         runDir: resolvedRunDir,
-        // 第 163 批：证明过的会审目标根就是键、记录、克隆与派发共用的那一个根。
+        // 第 163 批：派发 cwd 仍是证明过的会审目标根（第 304 批起谱系键/槽/克隆改认仓库主检出）。
         cwd: sourceRoot ?? cwd,
         readOnly: true,
         ...(userEnvReader ? { userEnvReader } : {}),
@@ -1111,7 +1114,7 @@ export async function runConsult({
             reuseWorktree: {
               path: prepared.clone.path,
               branch: prepared.clone.branch,
-              // TD-441：会审谱系克隆的源仓根（证明过的会审目标根；克隆就建在它的对象库上）。
+              // TD-441：会审谱系克隆的源仓根（证明过的会审目标根；与主检出同一仓、同一对象库）。
               // 随描述符交给 runner → RunManager → backend 做沙箱 git 授权核对。
               ...(typeof sourceRoot === "string" && sourceRoot.length > 0
                 ? { sourceRoot }

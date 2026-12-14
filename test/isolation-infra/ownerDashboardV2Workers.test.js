@@ -33,6 +33,7 @@ import { fileURLToPath } from "node:url";
 import { createOwnerDashboardServer } from "../../src/ownerDashboardServer.js";
 import { createOwnerReadModel } from "../../src/application/ownerReadModel.js";
 import { projectWorkerDetail } from "../../src/application/ownerWorkerDetail.js";
+import * as quotaBoard from "../../src/application/quotaBoard.js";
 import * as api from "../../src/owner-dashboard/v2/api.js";
 import * as model from "../../src/owner-dashboard/v2/model.js";
 import * as workers from "../../src/owner-dashboard/v2/workers.js";
@@ -40,6 +41,7 @@ import * as detail from "../../src/owner-dashboard/v2/detail.js";
 import * as artifacts from "../../src/owner-dashboard/v2/artifacts.js";
 import * as i18n from "../../src/owner-dashboard/v2/i18n.js";
 import * as views from "../../src/owner-dashboard/v2/views.js";
+import * as brands from "../../src/owner-dashboard/v2/brands.js";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const V2 = join(HERE, "..", "..", "src", "owner-dashboard", "v2");
@@ -1733,6 +1735,16 @@ test("V3b (240b, 240e, 291b) the lane name on screen: the brand's logo + the wir
   assert.match(name, /text-transform:\s*uppercase/, "upper case by CSS only");
   assert.match(ruleOf(".card .r0 .lane-name"), /color:\s*var\(--on-accent\)/, "the gold title band draws the name dark (the upper case rides the shared rule)");
   assert.doesNotMatch(css, /\.lanechip/, "the lanes strip is gone: the quota cells took its place");
+});
+
+test("V3c (304) the brand marks follow the server's closed set: BRANDS keys in QUOTA_BRANDS' order, and parseQuota keeps a lane's null brand (a registered lane with no known logo) as null", () => {
+  assert.deepEqual(Object.keys(brands.BRANDS), [...quotaBoard.QUOTA_BRANDS], "every quota brand has its mark, in the server's order");
+  // The /api/quota laneBrands map keeps a null for a lane without a known logo; an unknown wire value also reads null.
+  const parsed = workers.parseQuota({
+    readAt: "2026-12-14T00:00:00.000Z", refreshing: false,
+    laneBrands: { "claude-pro": "claude", "glm-flash": "glm", "no-mark": null, "odd-lane": "not-a-brand" },
+  });
+  assert.deepEqual(parsed.laneBrands, { "claude-pro": "claude", "glm-flash": "glm", "no-mark": null, "odd-lane": null });
 });
 
 

@@ -16,7 +16,7 @@ import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { spawn } from "node:child_process";
 import {
-  existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, symlinkSync, writeFileSync,
+  existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync,
 } from "node:fs";
 import { readFile, rename as renameAsync, unlink as unlinkAsync } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -36,6 +36,7 @@ import {
   buildConsultResumePrompt,
   consultCloneOccupancy,
   consultLineageClonePath,
+  consultLineageSourceRoot,
   consultSlotLockName,
   createConsultLineageStore,
   ensureConsultCloneRoot,
@@ -544,7 +545,7 @@ test("CL-12: 克隆根与克隆身份：runDir 下的段是联接点 → 零建�
   } finally { e.cleanup(); rm(outside); rm(runDirA); rm(runDirB); }
 });
 
-test("CL-13: 续接前更新：干净 → 精确 fetch（目标就是目标 SHA）→ checkout -B WAO 分支 → 复核 HEAD；源仓 HEAD 前进后仍对准冻结 SHA；失败原因具名", async () => {
+test("CL-13: 续接前更新：干净 → 已有目标提交（借源仓对象库）跳过 fetch → checkout -B WAO 分支 → 复核 HEAD；源仓 HEAD 前进后仍对准冻结 SHA；失败原因具名", async () => {
   const e = cloneEnv();
   try {
     const created = await ensureConsultLineageClone({
@@ -563,10 +564,9 @@ test("CL-13: 续接前更新：干净 → 精确 fetch（目标就是目标 SHA�
       runDir: e.runDir, sourceRoot: e.root, cloneName: e.derived.name, targetSha: sha2, ...extra,
     });
     assert.deepEqual(await run({ execFn: spy }), { ok: true, path: created.path, branch: e.derived.branch });
+    // 克隆 --shared 借源仓对象库：sha2 源仓里有，克隆里就有——不 fetch 直接对准。
     const fetches = calls.filter((c) => c[0] === "fetch");
-    assert.equal(fetches.length, 1);
-    assert.equal(fetches[0].at(-1), sha2, "fetch 的目标就是目标 SHA（不是 HEAD、不是分支名）");
-    assert.equal(fetches[0].includes("HEAD"), false);
+    assert.equal(fetches.length, 0, "已有目标提交就跳过 fetch");
     assert.equal(git(created.path, "rev-parse", "HEAD"), sha2, "冻结 SHA（不是源仓最新 sha3）");
     assert.notEqual(sha2, sha3);
     assert.equal(hashGitDir(e.root), before, "更新克隆不动源仓 .git");
@@ -575,20 +575,79 @@ test("CL-13: 续接前更新：干净 → 精确 fetch（目标就是目标 SHA�
     assert.deepEqual(await run({ targetSha: sha3 }), { ok: false, reason: "dirty" }, "未跟踪文件也算脏");
     rmSync(join(created.path, "scratch.txt"));
 
-    assert.deepEqual(await run({ targetSha: "9".repeat(40) }), { ok: false, reason: "object_missing" }, "源仓没有这个对象");
+    assert.deepEqual(await run({ targetSha: "9".repeat(40), execFn: spy }), { ok: false, reason: "object_missing" }, "源仓没有这个对象");
+    assert.equal(calls.filter((c) => c[0] === "fetch").length, 1, "克隆缺对象才走到 fetch（上面这一回）");
     assert.equal(git(created.path, "rev-parse", "HEAD"), sha2, "失败不改克隆");
-    // 精确 fetch 失败不再拉 HEAD：只有一次 fetch 调用，之后直接 cat-file 判因。
+    assert.deepEqual(await run({ targetSha: "not-a-sha" }), { ok: false, reason: "head_mismatch" });
+    assert.deepEqual(await run({ cloneName: "consult-0000000000000000-b9" }), { ok: false, reason: "missing_clone" });
+  } finally { e.cleanup(); }
+});
+
+test("CL-13b: 克隆缺目标提交（普通 clone 的对象快照，不借源仓库）才按 SHA 精确 fetch：fetch 的目标就是 SHA；失败不再拉 HEAD；双双缺对象 object_missing", async () => {
+  const e = cloneEnv();
+  try {
+    execFileSync("git", ["clone", "--quiet", "--no-checkout", "--", e.root, e.derived.path], { stdio: "pipe" });
+    execFileSync("git", ["checkout", "-q", "-b", e.derived.branch, e.sha], { cwd: e.derived.path, stdio: "pipe" });
+    const calls = [];
+    const spy = (cmd, args, opts) => {
+      calls.push(args.filter((a) => a !== "--no-optional-locks"));
+      return execFileSync(cmd, args, opts);
+    };
+    const run = (extra) => alignConsultClone({
+      runDir: e.runDir, sourceRoot: e.root, cloneName: e.derived.name, ...extra,
+    });
+    const sha2 = commitAnother(e.root);
+    assert.deepEqual(await run({ targetSha: sha2, execFn: spy }), { ok: true, path: e.derived.path, branch: e.derived.branch });
+    const fetches = calls.filter((c) => c[0] === "fetch");
+    assert.equal(fetches.length, 1, "克隆里没有的对象才 fetch");
+    assert.equal(fetches[0].at(-1), sha2, "fetch 的目标就是目标 SHA（不是 HEAD、不是分支名）");
+    assert.equal(fetches[0].includes("HEAD"), false);
+    assert.equal(git(e.derived.path, "rev-parse", "HEAD"), sha2);
     const failCalls = [];
     const failFetch = (cmd, args, opts) => {
       failCalls.push(args.filter((a) => a !== "--no-optional-locks")[0]);
       if (args[0] === "fetch") throw new Error("fetch refused");
       return execFileSync(cmd, args, opts);
     };
+    const sha3 = commitAnother(e.root, "three\n");
     assert.deepEqual(await run({ targetSha: sha3, execFn: failFetch }), { ok: false, reason: "fetch_failed" });
     assert.equal(failCalls.filter((c) => c === "fetch").length, 1, "没有'再拉 HEAD'的第二次 fetch");
-    assert.deepEqual(await run({ targetSha: "not-a-sha" }), { ok: false, reason: "head_mismatch" });
-    assert.deepEqual(await run({ cloneName: "consult-0000000000000000-b9" }), { ok: false, reason: "missing_clone" });
+    assert.equal(git(e.derived.path, "rev-parse", "HEAD"), sha2, "失败不改克隆");
+    assert.deepEqual(await run({ targetSha: "9".repeat(40), execFn: failFetch }), { ok: false, reason: "object_missing" });
   } finally { e.cleanup(); }
+});
+
+test("CL-32: 谱系源根认主检出：主检出与两棵链接工作树推到同一个根；--separate-git-dir 与读不出公共目录照旧返回该根", () => {
+  const e = makeRepo("cl-src-root");
+  const baseA = tmp("cl-wta");
+  const baseB = tmp("cl-wtb");
+  const wtA = join(baseA, "wt");
+  const wtB = join(baseB, "wt");
+  try {
+    git(e.root, "worktree", "add", "-q", wtA, "-b", "wt-a");
+    git(e.root, "worktree", "add", "-q", wtB, "-b", "wt-b");
+    const main = consultLineageSourceRoot(e.root);
+    assert.equal(main, realpathSync(e.root).replace(/\\/g, "/"), "主检出推到自己（realpath、正斜杠同形）");
+    assert.equal(consultLineageSourceRoot(wtA), main, "树 A 推到主检出：键不再认树");
+    assert.equal(consultLineageSourceRoot(wtB), main, "树 B 推到同一个主检出");
+  } finally { rm(baseA); rm(baseB); rm(e.root); }
+  // --separate-git-dir：公共目录不叫 .git → 照旧返回证明过的根（键仍按工作目录）。
+  const sep = tmp("cl-sep");
+  const sepRepo = join(sep, "repo");
+  git(sep, "init", "-q", "--separate-git-dir", join(sep, "repo-git"), sepRepo);
+  git(sepRepo, "config", "user.email", "t@t.t");
+  git(sepRepo, "config", "user.name", "T");
+  writeFileSync(join(sepRepo, "a.txt"), "one\n");
+  git(sepRepo, "add", "-A");
+  git(sepRepo, "commit", "-q", "-m", "one");
+  const sepWt = join(sep, "wt");
+  git(sepRepo, "worktree", "add", "-q", sepWt, "-b", "sep-wt");
+  assert.equal(consultLineageSourceRoot(sepRepo), sepRepo, "公共目录不叫 .git：主检出不换根");
+  assert.equal(consultLineageSourceRoot(sepWt), sepWt, "separate-git-dir 的工作树也不换根（行为同以前）");
+  rm(sep);
+  // 读不出公共目录（不是仓库）：原样返回。
+  const missing = join(tmpdir(), "wao-b163-cl-missing-none");
+  assert.equal(consultLineageSourceRoot(missing), missing);
 });
 
 // ===== TD-404：归属证明的 git 进程合并（同样的判定、更少的进程） =====

@@ -16,7 +16,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PassThrough } from "node:stream";
@@ -464,9 +464,104 @@ test("E2E-7: 会审建在链接工作树里：克隆照样在 WAO 目录，回�
         runDir: ctx.runDir, now: () => lastTs + CONSULT_LINEAGE_REUSE_MAX_AGE_MS + 1000, inspectCloneFn: inspectLineageClone,
       });
       assert.deepEqual(plan.items.map((i) => [i.action, i.reason]), [["reclaim", "idle"]]);
-      assert.equal(typeof plan.items[0].workspace, "string", "计划带这条谱系的源工作区（链接工作树）");
+      assert.equal(typeof plan.items[0].workspace, "string", "计划带这条谱系的源工作区（主检出）");
     } finally {
       rm(join(linked, ".."));
     }
+  });
+});
+
+test("E2E-8: 同一仓库换工作树续接：树 A → 中途删掉 → 树 B → 主检出，三轮同一会话同一克隆（键认主检出，不认发起的工作树）", async () => {
+  await withE2e({}, async (ctx) => {
+    const baseA = mkdtempSync(join(tmpdir(), "wao-e2e-wta-"));
+    const wtA = join(baseA, "wt");
+    git(ctx.repo, "worktree", "add", "-q", wtA, "-b", "wt-a");
+    const baseB = mkdtempSync(join(tmpdir(), "wao-e2e-wtb-"));
+    const wtB = join(baseB, "wt");
+    git(ctx.repo, "worktree", "add", "-q", wtB, "-b", "wt-b");
+    try {
+      const r1 = await runConsult(ctx.input({ workspaceRoot: wtA }));
+      await ctx.settle();
+      assert.deepEqual(r1.seats[0].resumeOff, { reason: "no_parent_round" });
+      const first = ctx.state.spawns[0];
+      const uuid = first.task.sessionReuse.opaqueUuid;
+      const clonePath = first.cwd;
+
+      // 树 A 删掉：第 2 轮从树 B follows，照样续上同一会话同一克隆。
+      rmSync(baseA, { recursive: true, force: true });
+      const sha2 = commitAnother(wtB, "two\n");
+      const r2 = await runConsult(ctx.input({ workspaceRoot: wtB, follows: r1.consultId }));
+      await ctx.settle();
+      const second = ctx.state.spawns[1];
+      assert.equal(second.task.sessionReuse.turn, "resume");
+      assert.equal(second.task.sessionReuse.opaqueUuid, uuid, "同一 provider 会话身份");
+      assert.equal(second.cwd, clonePath, "同一克隆路径");
+      assert.equal(second.head, sha2);
+      assert.deepEqual(r2.seats[0].resumedFrom, { runId: r1.seats[0].runId, consultId: r1.consultId, round: 1 });
+
+      // 第 3 轮从主检出 follows：仍同一会话、同一克隆。
+      const sha3 = commitAnother(ctx.repo, "three\n");
+      const r3 = await runConsult(ctx.input({ workspaceRoot: ctx.repo, follows: r2.consultId }));
+      await ctx.settle();
+      const third = ctx.state.spawns[2];
+      assert.equal(third.task.sessionReuse.turn, "resume");
+      assert.equal(third.task.sessionReuse.opaqueUuid, uuid);
+      assert.equal(third.cwd, clonePath);
+      assert.equal(third.head, sha3);
+      assert.deepEqual(r3.seats[0].resumedFrom, { runId: r2.seats[0].runId, consultId: r2.consultId, round: 2 });
+
+      // 槽记的源工作区是主检出：回收面拿它核对克隆 origin 仍然对得上。
+      const lastTs = Math.max(...(await readTranscript(resolveTranscriptPath(ctx.runDir, r3.seats[0].runId)))
+        .map((e) => Date.parse(e.ts ?? "")).filter(Number.isFinite));
+      const plan = await planConsultLineageReclaim({
+        runDir: ctx.runDir, now: () => lastTs + CONSULT_LINEAGE_REUSE_MAX_AGE_MS + 1000,
+        inspectCloneFn: inspectLineageClone,
+      });
+      assert.deepEqual(plan.items.map((i) => [i.action, i.reason]), [["reclaim", "idle"]]);
+      assert.equal(plan.items[0].workspace, realpathSync(ctx.repo).replace(/\\/g, "/"), "槽里的源工作区 = 主检出");
+    } finally { rm(baseB); }
+  });
+});
+
+test("E2E-9: 目标提交只在某棵工作树的游离 HEAD 上、没有任何分支指着：照样续上，克隆检出的就是那个提交；两个仓库仍互不相认", async () => {
+  await withE2e({}, async (ctx) => {
+    const baseA = mkdtempSync(join(tmpdir(), "wao-e2e-wtd-"));
+    const wtA = join(baseA, "wt");
+    git(ctx.repo, "worktree", "add", "-q", "--detach", wtA);
+    try {
+      const sha1 = git(ctx.repo, "rev-parse", "HEAD");
+      const r1 = await runConsult(ctx.input());
+      await ctx.settle();
+      const first = ctx.state.spawns[0];
+      assert.equal(first.head, sha1);
+
+      // 树 A 上提交一个没有任何分支指着的提交；第 2 轮从树 A follows：克隆对准它。
+      writeFileSync(join(wtA, "detached.txt"), "d\n");
+      git(wtA, "add", "-A");
+      git(wtA, "commit", "-qm", "detached-only");
+      const detachedSha = git(wtA, "rev-parse", "HEAD");
+      assert.equal(git(ctx.repo, "branch", "--list", "--contains", detachedSha), "", "确实没有分支指着这个提交");
+      const r2 = await runConsult(ctx.input({ workspaceRoot: wtA, follows: r1.consultId }));
+      await ctx.settle();
+      const second = ctx.state.spawns[1];
+      assert.equal(second.task.sessionReuse.turn, "resume");
+      assert.equal(second.task.sessionReuse.opaqueUuid, first.task.sessionReuse.opaqueUuid, "同一会话身份");
+      assert.equal(second.cwd, first.cwd, "同一克隆");
+      assert.equal(second.head, detachedSha, "克隆检出的就是游离提交");
+      assert.equal(r2.targetSha, detachedSha);
+
+      // 另一个仓库：互不相认，按新会话新开（新键 → 新一代新路径）。
+      const otherRoot = makeRepo();
+      try {
+        const r3 = await runConsult(ctx.input({ workspaceRoot: otherRoot, follows: r2.consultId }));
+        await ctx.settle();
+        assert.deepEqual(r3.seats[0].resumeOff, { reason: "parent_not_last_round" });
+        const third = ctx.state.spawns[2];
+        assert.equal(third.task.sessionReuse.turn, "first");
+        assert.notEqual(third.cwd, first.cwd, "换了仓库的键 → 新克隆路径");
+        const keyOf = (p) => /consult-([0-9a-f]{16})-/.exec(p.replace(/\\/g, "/"))[1];
+        assert.notEqual(keyOf(third.cwd), keyOf(first.cwd), "新键（槽按仓库分）");
+      } finally { rm(otherRoot); }
+    } finally { rm(baseA); }
   });
 });

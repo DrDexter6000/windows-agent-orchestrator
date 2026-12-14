@@ -91,8 +91,8 @@ function backendFacts(backend, resolvedCredentials) {
 const NOT_DISPATCHED = Object.freeze(["busy", "parent_superseded", "resume_uncertain"]);
 
 /**
- * @param {object} ctx 一场会审共享：{runDir, sourceRoot|null, offReason, rootConsultId, consultId, round,
- *   targetSha|null, fresh, store, now, readTranscriptFn, runIdFn, parentTargetSha}
+ * @param {object} ctx 一场会审共享：{runDir, sourceRoot|null（谱系源根：仓库主检出）, offReason,
+ *   rootConsultId, consultId, round, targetSha|null, fresh, store, now, readTranscriptFn, runIdFn, parentTargetSha}
  * @param {object} seat {agentId, agent, roleId, backend, credentials, parent}
  * @returns {Promise<object>} {outcome:"not_dispatched", route, resumeOff} |
  *   {outcome:"dispatch", route, routing|null, clone|null, seatRunId|null, claim|null,

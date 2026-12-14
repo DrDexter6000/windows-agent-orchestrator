@@ -136,7 +136,7 @@ export async function ensurePrivateClone({
  *      HEAD 等于上次检出 SHA——不等 = 克隆被动过，不 reset，由调用方换代）
  *                                                         not_owned / missing_clone
  *   2. 工作区干净（含未跟踪）                               dirty
- *   3. 按 SHA 精确 fetch（失败不再拉 HEAD）                 object_missing / fetch_failed
+ *   3. 克隆已有目标提交（借源仓对象库）就跳过 fetch；没有才按 SHA 精确 fetch（失败不再拉 HEAD）object_missing / fetch_failed
  *   4. checkout -B WAO 分支到 SHA（不留 detached HEAD）     checkout_failed
  *   5. 复核实际 HEAD 与分支                                 head_mismatch
  */
@@ -156,15 +156,20 @@ export async function alignPrivateClone({
   } catch {
     return { ok: false, reason: "missing_clone" };
   }
+  // 克隆借源仓对象库：已有目标提交就不再 fetch（游离 HEAD 提交主检出不公布，按 SHA fetch 白失败）。
   try {
-    git(["fetch", "--no-tags", "--quiet", "--", realpathSync(sourceRoot), targetSha], path, execFn);
+    git(["cat-file", "-e", `${targetSha}^{commit}`], path, execFn);
   } catch {
     try {
-      git(["cat-file", "-e", `${targetSha}^{commit}`], realpathSync(sourceRoot), execFn);
+      git(["fetch", "--no-tags", "--quiet", "--", realpathSync(sourceRoot), targetSha], path, execFn);
     } catch {
-      return { ok: false, reason: "object_missing" };
+      try {
+        git(["cat-file", "-e", `${targetSha}^{commit}`], realpathSync(sourceRoot), execFn);
+      } catch {
+        return { ok: false, reason: "object_missing" };
+      }
+      return { ok: false, reason: "fetch_failed" };
     }
-    return { ok: false, reason: "fetch_failed" };
   }
   try {
     git(["checkout", "-q", "-B", proven.branch, targetSha], path, execFn);
