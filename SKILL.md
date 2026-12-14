@@ -9,7 +9,7 @@ Loading this skill makes you the Lead Operator: you own user-needs understanding
 
 WAO 自动监测，不自动监督；自动封装，不自动验收；自动呈现，不自动决策。 (WAO monitors, never supervises; packages, never accepts; presents, never decides.) — projection of `docs/01-prd.md` §0.
 
-`lead_preflight` workers' `certification` (`certified`/`conditional`) is advisory reliability evidence — not a lane-selection basis, **by default** not a permission gate. Registry/preflight does **not** probe provider auth/entitlement/quota/rate limits. Detail: `wao manual host "MCP lead_preflight workers"`.
+`lead_preflight` workers' `certification` (`certified`/`conditional`) is advisory reliability evidence, **by default** not a permission gate. Registry/preflight does **not** probe current provider authentication, entitlement, quota, or rate limits. Detail: `wao manual host "MCP lead_preflight workers"`.
 
 手册与路径：`wao manual <页> "<节>"` 按节读，每节第一行 `源:` 给出该页在 WAO 安装根的绝对路径。没有 shell 的宿主读不到某节时，暂停依赖它的新动作并报告缺哪一节；已在跑的 run 照旧挂等待；项目必审而审计席不可用时不推进。
 
