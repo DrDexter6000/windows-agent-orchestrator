@@ -261,7 +261,7 @@ evidence.steps.run1 = {
   },
 };
 if (t1.state !== "completed") fail(`run1 state=${t1.state}`);
-if (sid1 === null) fail("run1 has no late-bound native session.created.backendSessionId (proc_ placeholder only)");
+if (sid1 === null) fail("run1 has no native provider session id (proc_ placeholder only)");
 if (evidence.steps.run1.runSessionReuseTurn !== "first") fail("run1 run.session_reuse.turn !== first");
 if (run1ToolEvents !== 0) fail(`run1 used ${run1ToolEvents} tool/command events — marker may have leaked outside the conversation (differential control invalid)`);
 

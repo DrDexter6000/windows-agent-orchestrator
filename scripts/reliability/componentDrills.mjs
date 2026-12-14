@@ -398,7 +398,7 @@ export const SESSION_REUSE_EVIDENCE_SOURCES = Object.freeze({
   codex: Object.freeze({
     path: "scripts/reliability/codex/evidence/phase6-session-reuse.json",
     drill: "scripts/reliability/session-reuse-drill.mjs",
-    note: "codex real-dispatch drill (2026-10-09): exec resume across run1→run2→run3 (chain depth 2) + fresh-lead differential control + three fail-closed negatives; non-delivery lead_workspace lane only",
+    note: "codex real-dispatch drill (date and codex version in the evidence file): exec resume across run1→run2→run3 (chain depth 2) + fresh-lead differential control + three fail-closed negatives; non-delivery lead_workspace lane only",
   }),
 });
 
@@ -850,23 +850,22 @@ function sessionReuseEvidenceCliShape(json, { expectedRuntimeIdentity = null, sh
     if (line.runId !== run.runId) {
       return { error: `evidence line ${ref} runId ${JSON.stringify(line.runId)} contradicts ${JSON.stringify(run.runId)}` };
     }
-    const allowedTypes = Array.isArray(expectedType) ? expectedType : [expectedType];
-    if (!allowedTypes.includes(line.type)) {
-      return { error: `evidence line ${ref} type ${JSON.stringify(line.type)} is not ${JSON.stringify(allowedTypes)}` };
+    if (line.type !== expectedType) {
+      return { error: `evidence line ${ref} type ${JSON.stringify(line.type)} is not ${JSON.stringify(expectedType)}` };
     }
     return { line };
   };
   const negD = json.negativeD;
   const lineSpecs = [
-    ["run1.sessionCreated", run1, "sessionCreated", ["session.created", PROVIDER_SESSION_BOUND_EVENT]],
+    ["run1.sessionCreated", run1, "sessionCreated", PROVIDER_SESSION_BOUND_EVENT],
     ["run1.sessionReuse", run1, "sessionReuse", "run.session_reuse"],
     ["run1.assistant", run1, "assistant", "run.event"],
     ["run1.terminal", run1, "terminal", "run.completed"],
-    ["run2.sessionCreated", run2, "sessionCreated", ["session.created", PROVIDER_SESSION_BOUND_EVENT]],
+    ["run2.sessionCreated", run2, "sessionCreated", PROVIDER_SESSION_BOUND_EVENT],
     ["run2.sessionReuse", run2, "sessionReuse", "run.session_reuse"],
     ["run2.assistant", run2, "assistant", "run.event"],
     ["run2.terminal", run2, "terminal", "run.completed"],
-    ["run3.sessionCreated", run3, "sessionCreated", ["session.created", PROVIDER_SESSION_BOUND_EVENT]],
+    ["run3.sessionCreated", run3, "sessionCreated", PROVIDER_SESSION_BOUND_EVENT],
     ["run3.sessionReuse", run3, "sessionReuse", "run.session_reuse"],
     ["run3.assistant", run3, "assistant", "run.event"],
     ["run3.terminal", run3, "terminal", "run.completed"],
@@ -885,29 +884,17 @@ function sessionReuseEvidenceCliShape(json, { expectedRuntimeIdentity = null, sh
       return inconclusive(`${key} evidence line is not an assistant message fact`);
     }
   }
-  // 形状差异③（第 308 批记法）：被引用的会话号行必须是 native id——非空且非
-  // proc_ 占位。行 type 照来源事件写：run.provider_session_bound 读 providerSessionId，
-  // session.created 读 backendSessionId；session.created 行带真实 id = 旧形状，
-  // 不留兼容（进程式后端现在把 native id 写进绑定事实，session.created 只剩占位）。
-  const sessionIdFromLine = (line) => (line.type === "session.created"
-    ? line.backendSessionId
-    : line.type === PROVIDER_SESSION_BOUND_EVENT ? line.providerSessionId : undefined);
+  // 形状差异③：被引用的会话号行必须带 native id——非空且非 proc_ 占位。
   for (const key of ["run1.sessionCreated", "run2.sessionCreated", "run3.sessionCreated"]) {
-    if (lines[key].type === "session.created") {
-      const legacy = lines[key].backendSessionId;
-      if (typeof legacy === "string" && legacy.length > 0 && !PROC_SESSION_PLACEHOLDER_RE.test(legacy)) {
-        return inconclusive(`${key} evidence line carries a real provider session id in session.created — stale pre-binding drill shape (rerun the drill; the native id is now bound via ${PROVIDER_SESSION_BOUND_EVENT})`);
-      }
-    }
-    const sid = sessionIdFromLine(lines[key]);
+    const sid = lines[key].providerSessionId;
     if (typeof sid !== "string" || sid.length === 0 || PROC_SESSION_PLACEHOLDER_RE.test(sid)) {
       return inconclusive(`${key} evidence line carries no late-bound native provider session id (empty or proc_ placeholder)`);
     }
   }
 
-  const sid1 = sessionIdFromLine(lines["run1.sessionCreated"]);
-  const sid2 = sessionIdFromLine(lines["run2.sessionCreated"]);
-  const sid3 = sessionIdFromLine(lines["run3.sessionCreated"]);
+  const sid1 = lines["run1.sessionCreated"].providerSessionId;
+  const sid2 = lines["run2.sessionCreated"].providerSessionId;
+  const sid3 = lines["run3.sessionCreated"].providerSessionId;
   const turn1 = lines["run1.sessionReuse"].turn;
   const turn2 = lines["run2.sessionReuse"].turn;
   const turn3 = lines["run3.sessionReuse"].turn;
@@ -980,7 +967,7 @@ function sessionReuseEvidenceCliShape(json, { expectedRuntimeIdentity = null, sh
   }
   if (json?.positive?.sameProviderSessionObserved !== undefined
     && json.positive.sameProviderSessionObserved !== sameProviderSessionObserved) {
-    return inconclusive("declared sameProviderSessionObserved contradicts the referenced session.created lines");
+    return inconclusive("declared sameProviderSessionObserved contradicts the referenced session id lines");
   }
   const positivePass = Object.values(positiveConditions).every(Boolean);
   if (json?.positive?.pass !== positivePass) {

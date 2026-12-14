@@ -1597,7 +1597,7 @@ test("kernel: 第 308 批——CLI 形状会话号行写 session.created 带真�
   }
   const r = sessionReuseEvidenceFromPhase6File(stale, { backendName: "codex" });
   assert.equal(r.accepted, false);
-  assert.match(r.detail, /stale pre-binding drill shape/);
+  assert.match(r.detail, /type "session\.created" is not "run\.provider_session_bound"/);
 });
 
 // 第 308 批：drill 取会话号与改写前任转录的共享函数（drillRuns.mjs）——假转录
