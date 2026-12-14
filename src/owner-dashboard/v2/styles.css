@@ -1554,9 +1554,10 @@ button.seat:hover { background: var(--accent-soft); }
   animation: wk-menu-in 120ms var(--ease);
 }
 /* The four filter menus are one width and open one way, rightward from their trigger; a longer name ends in an
-   ellipsis. Narrow, they all open at the line's left edge, so none can run off the screen. */
-.wk-dd .wk-ddm { width: 220px; min-width: 0; }
-@media (width < 900px) { .wk-dd { position: static; } }
+   ellipsis. Narrow, they all open at the line's left edge, so none can run off the screen. Only these four: the
+   usage card's window menu shares .wk-dd and keeps its own place and width. */
+.wk-ddbar .wk-ddm { width: 220px; min-width: 0; }
+@media (width < 900px) { .wk-ddbar .wk-dd { position: static; } }
 .wk-ddm button { flex: none; height: 30px; padding: 0 12px; overflow: hidden; text-overflow: ellipsis; background: none; border: 0; color: var(--mute); font: 400 12.5px/18px var(--font); text-align: left; white-space: nowrap; cursor: pointer; }
 .wk-ddm button:hover { background: var(--accent-soft); color: var(--fg); }
 .wk-ddm button[aria-checked="true"] { color: var(--accent); }
