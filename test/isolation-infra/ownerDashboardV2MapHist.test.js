@@ -797,6 +797,9 @@ test("H3 no fixed-width element can push the page wider than the viewport (the n
   assert.match(cssRule(".wk-ddbar"), /flex-wrap:\s*wrap/, "the four triggers wrap on a narrow screen");
   assert.match(cssRule(".wk-ddm"), /position:\s*absolute/, "a menu floats over the list: it can never widen the page or push the rows");
   assert.match(cssRule(".wk-ddm"), /max-height:\s*260px/, "and a long list scrolls inside itself");
+  assert.match(cssRule(".wk-dd .wk-ddm"), /width:\s*220px/, "the four filter menus are one width, whatever they list");
+  assert.match(cssSource, /@media \(width < 900px\) \{ \.wk-dd \{ position: static; \} \}/, "narrow, every menu opens at the line's left edge: none runs off the screen");
+  assert.doesNotMatch(cssSource, /\.wk-dd:nth-child/, "no menu opens leftward");
   assert.match(cssRule(".wk-top"), /flex-wrap:\s*wrap/, "the control row wraps: narrow screens give each control its own line");
   // The row cells that could overflow give way: the title and the lane shrink, the status word is never cut.
   assert.match(cssRule(".row-title"), /min-width:\s*0/);
