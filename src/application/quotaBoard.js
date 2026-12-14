@@ -58,7 +58,7 @@ export function projectSubscriptions({ lanes, readings, cacheKeys, laneBrands })
     .sort((a, b) => rank(a) - rank(b) || (a.lanes[0] < b.lanes[0] ? -1 : 1));
 }
 
-/** 注册表句柄 → 要读的车道、它们的条目，以及每条认得出品牌的车道（停用、暂停的也算：历史里还有它们）。 */
+/** 注册表句柄 → 要读的车道、它们的条目，以及名册里每条车道的品牌（认不出 = null；停用、暂停的也算：历史里还有它们）。 */
 function lanesOf(handle, brandFor) {
   const holds = handle.dispatchHolds();
   const lanes = [];
@@ -66,7 +66,7 @@ function lanesOf(handle, brandFor) {
   const laneBrands = {};
   const mark = (id, agent) => {
     const brand = brandFor(agent);
-    if (QUOTA_BRANDS.includes(brand)) laneBrands[id] = brand;
+    laneBrands[id] = QUOTA_BRANDS.includes(brand) ? brand : laneBrands[id] ?? null;
   };
   for (const row of handle.lanesDoc?.lanes ?? []) mark(row.id, row);
   for (const [id, raw] of handle.effectiveEntries()) {

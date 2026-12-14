@@ -81,7 +81,7 @@ test("订阅：同一缓存键合并成一格；没有键的各自一格；没�
     ["kimi", ["kimi"], "read_failed"], [null, ["weird"], "ok"],
   ]);
   assert.equal(answer.laneBrands.nosource, "codex", "没有读数，logo 仍在");
-  assert.ok(!("weird" in answer.laneBrands), "闭集外的品牌不给");
+  assert.equal(answer.laneBrands.weird, null, "闭集外的品牌不给名字，车道仍在名册里");
 });
 
 test("窗口与余额：只取没有名字的额度项（都有名字取第一项）；短的在前；剩余 = 100 − 已用；时刻转 ISO", async () => {

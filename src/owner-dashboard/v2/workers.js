@@ -666,10 +666,17 @@ const openIdOf = (entry) => entry.openId;
 // ===== the page =====
 
 function optionsOf(overview, rows, view) {
+  // The projects last used come first; one with no task on the page follows, by name.
+  const lastUsed = new Map();
+  for (const row of rows) {
+    const slug = rowProjectSlug(row);
+    const startedMs = msOf(row.startedAt);
+    if (slug !== null && startedMs !== null && startedMs > (lastUsed.get(slug) ?? -Infinity)) lastUsed.set(slug, startedMs);
+  }
   const projects = (Array.isArray(overview?.projects) ? overview.projects : [])
     .filter((project) => typeof project?.slug === "string")
     .map((project) => ({ value: project.slug, name: text(project.name) ?? project.slug }))
-    .sort((a, b) => byText(a.name, b.name) || byText(a.value, b.value));
+    .sort((a, b) => descNullLast(lastUsed.get(a.value) ?? null, lastUsed.get(b.value) ?? null) || byText(a.name, b.name) || byText(a.value, b.value));
   const lanes = new Set();
   for (const lane of Array.isArray(overview?.lanes) ? overview.lanes : []) if (typeof lane?.laneKey === "string") lanes.add(lane.laneKey);
   for (const row of rows) if (typeof row.laneKey === "string") lanes.add(row.laneKey);
@@ -1439,7 +1446,7 @@ export function parseQuota(body) {
   }
   const laneBrands = {};
   for (const [lane, brand] of Object.entries(body.laneBrands !== null && typeof body.laneBrands === "object" ? body.laneBrands : {})) {
-    if (typeof lane === "string" && lane !== "" && knownBrand(brand)) laneBrands[lane] = brand;
+    if (lane !== "") laneBrands[lane] = knownBrand(brand) ? brand : null; // null: a registered lane with no known logo
   }
   return { subscriptions, laneBrands, readAtMs: msOf(body.readAt), refreshing: body.refreshing === true };
 }

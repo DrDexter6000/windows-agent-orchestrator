@@ -1673,8 +1673,18 @@ test("V3 the controls: one line of four dropdown triggers (type, result, project
   // Each menu: All first, then the values; the lane menu lists the lanes that are listed, sorted.
   const menuWords = async (key, view = workers.emptyView()) => itemsOfMenu(pageOf(await listOf(view), "en", recorder(), key).root).map((n) => n.textContent);
   assert.deepEqual(await menuWords("lane"), ["All lanes", "astra", "deepseek-flash", "glm-pro", "kimi", "opus", "sol"], "the lane menu lists the wire ids (the upper case is CSS)");
+  // With the registry's answer: one subscription's lanes together, and a name the registry no longer has is not offered.
+  const laneMenu = async (brands, view) => { const root = region(); renderWorkersPage(root, await listOf(view), "en", recorder(), "lane", null, brands); return itemsOfMenu(root).map((n) => n.textContent); };
+  const registered = { sol: "codex", astra: "codex", "glm-pro": "glm", kimi: "kimi", opus: "claude", own: null };
+  assert.deepEqual(await laneMenu(registered), ["All lanes", "opus", "astra", "sol", "glm-pro", "kimi"], "deepseek-flash has left the registry");
+  assert.deepEqual(await laneMenu({ ...registered, "deepseek-flash": null }), ["All lanes", "opus", "astra", "sol", "glm-pro", "kimi", "deepseek-flash"], "a registered lane with no known logo stays, last");
+  assert.deepEqual((await laneMenu(registered, { ...workers.emptyView(), lane: "deepseek-flash" })).at(-1), "deepseek-flash", "the chosen one stays on the menu");
   assert.ok(byClass(bare, "wk-ddt").every((n) => n.textContent !== "AI"), "no 'AI' field label: the lane filter is 'Lane'");
-  assert.deepEqual(await menuWords("project"), ["All projects", "docs-site", "shop-api"]);
+  assert.deepEqual(await menuWords("project"), ["All projects", "shop-api", "docs-site"], "the project last used first");
+  const shop = await getShop();
+  const idle = (slug) => ({ ...shop.overview.projects[0], slug, name: slug });
+  const wider = await listOf(undefined, { bodies: { ...shop, overview: { ...shop.overview, projects: [idle("b-idle"), ...shop.overview.projects, idle("a-idle")] } } });
+  assert.deepEqual(wider.options.project.map((option) => option.value), ["shop-api", "docs-site", "a-idle", "b-idle"], "a project with no task on the page follows, by name");
   assert.deepEqual(await menuWords("status"), ["All statuses", "Running", "Waiting for the Lead", "Completed", "Failed", "Stopped", "Unresolved"]);
   assert.equal((await menuWords("type")).length, model.TASK_TYPES.length + 1, "All + every type");
   // Clicking writes the filter; All … clears it.

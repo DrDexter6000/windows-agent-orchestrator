@@ -26,6 +26,7 @@ import { claim, chevron, copyLeadButton, copyLeadFallback, h, laneNameNode, moun
 import { formatClock, formatTokens, groupedNumber, t, tn } from "./i18n.js";
 import { TYPE_CHIPS, STATUS_CHIPS, PERIOD_CELLS, hasFilters } from "./workers.js";
 import { PERIOD_DAYS } from "./model.js";
+import { BRANDS } from "./brands.js";
 
 const WORKERS_MARKER = "workers-page";
 
@@ -57,13 +58,25 @@ function chipNode(chip, lang, actions) {
 /** The triggers' order on the line. */
 const DROPDOWNS = Object.freeze(["type", "status", "project", "lane"]);
 
+/**
+ * The lanes the menu offers: those still in the registry (a name left over from an old task is not a choice; the
+ * search still finds it), the lanes of one subscription together, in the lanes page's order. Until the registry's
+ * answer is here (`brands` empty), every lane seen.
+ */
+function laneOptions(options, brands) {
+  const known = Object.keys(brands).length === 0 ? options : options.filter((option) => Object.hasOwn(brands, option.value));
+  const order = Object.keys(BRANDS);
+  const rank = (option) => (typeof brands[option.value] === "string" ? order.indexOf(brands[option.value]) : order.length);
+  return [...known].sort((a, b) => rank(a) - rank(b));
+}
+
 /** The values one dropdown offers, each with its word; a chosen value the data no longer lists stays on the menu. */
-function entriesOf(key, vm, lang) {
+function entriesOf(key, vm, lang, brands) {
   const listed = key === "type"
     ? TYPE_CHIPS.map((value) => ({ value, word: t(lang, `type.${value}`) }))
     : key === "status"
       ? STATUS_CHIPS.map((value) => ({ value, word: t(lang, `wk.status.${value}`) }))
-      : vm.options[key].map((option) => ({ value: option.value, word: option.name ?? option.value }));
+      : (key === "lane" ? laneOptions(vm.options.lane, brands) : vm.options[key]).map((option) => ({ value: option.value, word: option.name ?? option.value }));
   const chosen = vm.view[key];
   return chosen === null || listed.some((entry) => entry.value === chosen) ? listed : [...listed, { value: chosen, word: chosen }];
 }
@@ -82,7 +95,7 @@ const menuWalk = (items) => (event, from) => {
 function dropdownNode(key, vm, lang, actions, openKey, brands) {
   const chosen = vm.view[key];
   const label = t(lang, `dd.${key}`);
-  const entries = entriesOf(key, vm, lang);
+  const entries = entriesOf(key, vm, lang, brands);
   const word = chosen === null ? label : entries.find((entry) => entry.value === chosen)?.word ?? chosen;
   const open = openKey === key;
   const items = open

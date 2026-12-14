@@ -1558,6 +1558,13 @@ button.seat:hover { background: var(--accent-soft); }
    usage card's window menu shares .wk-dd and keeps its own place and width. */
 .wk-ddbar .wk-ddm { width: 220px; min-width: 0; }
 @media (width < 900px) { .wk-ddbar .wk-dd { position: static; } }
+/* The lane menu, the last, ends where its trigger ends, but never starts left of the line: a long chosen value can
+   wrap the trigger to the start of a second row. */
+.wk-ddbar .wk-dd:nth-child(4) { position: static; }
+.wk-ddbar .wk-dd:nth-child(4) .wk-ddt { anchor-name: --lane-filter; }
+.wk-ddbar .wk-dd:nth-child(4) .wk-ddm { left: max(0px, anchor(--lane-filter right) - 220px); }
+/* In the menu a lane reads like any other menu line, with its logo before it (the Owner's exception). */
+.wk-ddm .lane-name { font-weight: 400 !important; letter-spacing: 0; text-transform: none; color: inherit; }
 .wk-ddm button { flex: none; height: 30px; padding: 0 12px; overflow: hidden; text-overflow: ellipsis; background: none; border: 0; color: var(--mute); font: 400 12.5px/18px var(--font); text-align: left; white-space: nowrap; cursor: pointer; }
 .wk-ddm button:hover { background: var(--accent-soft); color: var(--fg); }
 .wk-ddm button[aria-checked="true"] { color: var(--accent); }
