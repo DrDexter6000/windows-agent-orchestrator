@@ -83,11 +83,11 @@ npm run cli -- consult show <consultId> --out-dir final/
 
 ### 续接上一轮的会话
 
-机制见 `docs/02-architecture.md` §4.10「会审席谱系续接」。每席默认续接自己上一轮的 provider 会话（省 token、提高缓存命中），条件是 `--follows <consultId>`（MCP `follows`）那场记录里该席那一轮仍可续接：是该席会话的最后一轮、终态、停止已核验、有 provider 会话绑定。终态可以是 `completed`，也可以是**因 provider 临时过载失败**（诊断 category=provider_capacity：限流、配额耗尽、上游满载）且会话确实建立过——一轮被 529/at capacity 打回不代表会话丢了；"确实建立过"要有 native 会话 id（`proc_<pid>` 进程占位不算），会话没建立过或失败是别的原因照旧开新一代，回执的 `resumeOff` 写明原因（`parent_has_no_provider_session` / `parent_not_completed`）。整场共用会审开始时冻结的目标 HEAD（`targetSha`，进回执与组记录）；走谱系路由的席位在 WAO 运行目录下的私有克隆（`<run-dir>/.consult-lineage/clones/…`）里按它跑，跑完不删。克隆不在项目仓库里，不给项目添文件、不写它的 Git 元数据。续接轮只追加一条消息（两版提交 SHA、重读要求、本轮简报），不重发旧简报与旧答复。克隆由 `wao worktree reclaim` 的 `lineageClones` 项回收（条件与保留原因见 `wao manual maintenance`）。
+机制见 `docs/02-architecture.md` §4.10「会审席谱系续接」。每席默认续接自己上一轮的 provider 会话（省 token、提高缓存命中），条件是 `--follows <consultId>`（MCP `follows`）那场记录里该席那一轮仍可续接：是该席会话的最后一轮、终态、有 provider 会话绑定。终态不限 `completed`——`failed` / `timed_out` / `aborted` 只要会话确实建立过就接回同一会话（不看上次为什么失败）；"确实建立过"要有 native 会话 id（`proc_<pid>` 进程占位只在父轮未完成时不算），会话没建立过就开新一代，回执的 `resumeOff` 写明原因（`parent_has_no_provider_session`）。终态后的收尾完成事实（`run.cleanup_done` / `run.cleanup_error`）落下才算清理做完：刚结束还没落下 → `busy`（原会话保留，过一会儿再来）；早已安静仍没有它 → `aborted` 看停止是否已核验（未核验才 `parent_stop_unverified`），其余放行。整场共用会审开始时冻结的目标 HEAD（`targetSha`，进回执与组记录）；走谱系路由的席位在 WAO 运行目录下的私有克隆（`<run-dir>/.consult-lineage/clones/…`）里按它跑，跑完不删。克隆不在项目仓库里，不给项目添文件、不写它的 Git 元数据。续接轮只追加一条消息（两版提交 SHA、重读要求、本轮简报），不重发旧简报与旧答复。克隆由 `wao worktree reclaim` 的 `lineageClones` 项回收（条件与保留原因见 `wao manual maintenance`）。
 
 每席回执二选一：`resumedFrom {runId, consultId, round}`——后端确认接回同一会话才有；否则 `resumeOff {reason}`。`reason` 闭集分两组（`src/application/consultLineage.js` 的 `CONSULT_NEW_SESSION_REASONS` 与 `CONSULT_NO_SESSION_REASONS`，MCP 回执 schema 与它们同源）：
 
-- 走新会话路径的原因：`fresh_requested`、`no_parent_round`、`parent_not_completed`、`parent_stop_unverified`、`parent_not_last_round`、`parent_missing_target_sha`、`parent_has_no_provider_session`、`backend_unsupported`、`claude_token_mode_off`、`session_unaddressable`、`slot_unusable`、`generation_retired`、`identity_unresolved`、`workspace_unresolved`、`frozen_head_unavailable`、`clone_unusable`
+- 走新会话路径的原因：`fresh_requested`、`no_parent_round`、`parent_stop_unverified`、`parent_not_last_round`、`parent_missing_target_sha`、`parent_has_no_provider_session`、`backend_unsupported`、`claude_token_mode_off`、`session_unaddressable`、`slot_unusable`、`generation_retired`、`identity_unresolved`、`workspace_unresolved`、`frozen_head_unavailable`、`clone_unusable`
 - 没有可报告的会话关系：`busy`、`parent_superseded`、`resume_uncertain`、`dispatch_failed`、`resume_awaiting_confirmation`、`resume_rejected`、`resume_unconfirmed`
 
 走新会话路径时，该席是否真的启动了，看转录里有没有它绑定的 `session.created`。几个需要说明的：`fresh_requested` 来自 `--fresh` / `fresh:true`；`no_parent_round` 是没给 follows，或该席不在那场记录里；`parent_not_last_round` 是槽里没有这个父轮的认领证据；`claude_token_mode_off` 是 claude-code 没有长期令牌；`slot_unusable` 是槽记录损坏或克隆被动过，弃档换代；`generation_retired` 是这一代已回收；`clone_unusable` 是谱系克隆证明、更新或首次建立失败：原目录保留，换代成功就在新路径新开（组记录另写 `cloneUpdateReason`），首次建不出则退回普通只读派发。
@@ -103,6 +103,8 @@ npm run cli -- consult show <consultId> --out-dir final/
 - `resume_rejected`：后端拒绝或失败、没有确认续接；本轮结果可读，但不算续接成功。
 - `resume_unconfirmed`：续接是否成功未获证明（含绑定损坏、会话 id 不一致、转录读不出），该席可能还在跑。先看它的 `runState`：仍在跑就继续观察；`missing`（转录读不到）先排查转录；转录可读就照常用本轮结果。
 - 这两种要重开，只对受影响的席位加 `--fresh` 重发。
+
+### 新支与降级席位
 
 `--fresh` / `fresh:true` 对每席开新支，之后 follows 这场的下一轮接这条新支。`providerSessionRelation` 取 `resumed_own` / `fresh` / `unknown`（判定见架构 §4.10）；`sessionIndependence` 只在每席都按新会话模式启动时写"全部已按新会话模式启动"，否则如实说明。降级席位（后端不支持、令牌缺失等）走普通只读派发，不带复用信封，也不捡回席位自己的 `lead_workspace` 策略。转录绑定了会审谱系的席位，`resume` 不重放（恢复身份证明不了），要重开就重发这一轮。
 

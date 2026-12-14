@@ -968,8 +968,12 @@ test("M12-10-H: deterministic 17-tool wire at or below the frozen ceiling", asyn
 // 翻新；描述与 inputSchema 零改动。
 // （历史值：8365dd6edfe2de5ff2468704c177e93beb37e861341e95f3590edb45d4fdd5bc
 // 为第 275 批续修一后的冻结值。）
+// 第 300 批（本批任务书授权重冻）：run_consult 每席 resumeOff.reason 的 enum 保留
+// parent_not_completed（旧记录仍读得出来）但不再产生，成员位置移到闭集末尾——
+// outputSchema 在 stripped 载荷内，SHA 如实翻新；wire 字节数与 desc/hostVisible
+// 三条帽值未变（枚举成员数不变）。（重冻前：bc768e45c553244fe8641fd840c432a0f008345350abe06ce5c93e4261c7a05e。）
 const DESC_STRIPPED_CONTRACT_SHA =
-  "bc768e45c553244fe8641fd840c432a0f008345350abe06ce5c93e4261c7a05e";
+  "8c1a02ec5f083cab98f752ad9c209b0087c838b66e933f24c8a9dbabf8bcae03";
 // 第 222 批（本批任务书授权重冻；additive）：lead_preflight 的 lanes 出参加固定
 // 说明 quotaPoolNote（字符串，上界=laneProfile QUOTA_POOL_NOTE 常量长度）——
 // outputSchema 在 stripped 载荷内，SHA 如实翻新；描述与 inputSchema 零改动

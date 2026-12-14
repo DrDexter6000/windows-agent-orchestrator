@@ -29,8 +29,7 @@ import { RESUMED_INSTRUCTIONS_HEADER } from "../../src/application/roleContract.
 import { RunManager } from "../fixtures/runManagerWithHandle.js";
 import { readRegistry, registryFromDoc as readRegistryFromDoc } from "../../src/registry.js";
 import { loadLanesConfig } from "../../src/dispatchResolution.js";
-import { readTranscript } from "../../src/transcript.js";
-import { resolveTranscriptPath } from "../../src/projectBuckets.js";
+import { readTranscript, findState } from "../../src/transcript.js";import { resolveTranscriptPath } from "../../src/projectBuckets.js";
 import {
   CONSULT_LINEAGE_REUSE_MAX_AGE_MS,
   applyConsultLineageReclaim,
@@ -380,9 +379,14 @@ test("E2E-5: runs resume 拒绝重放谱系席（恢复身份无法从转录证�
     for (let i = 0; i < 1200 && ctx.state.spawns.length < 1; i += 1) await new Promise((r) => setTimeout(r, 25));
     const runId = r1.seats[0].runId;
     const transcriptPath = resolveTranscriptPath(ctx.runDir, runId);
+    // 等启动事实落齐再快照：session.created 之后 runner 还会写 prompt.sent、
+    // run.submitted、pending→submitted 迁移，以及 waitForCompletion 的 run.wait_policy；
+    // 只等其中一部分会在"合法追加"之间留下时间窗（曾把后续事件误判成拒绝写入）。
     for (let i = 0; i < 1200; i += 1) {
       const events = await readTranscript(transcriptPath).catch(() => []);
-      if (events.some((e) => e.type === "session.created")) break;
+      if (findState(events) === "submitted"
+        && events.some((e) => e.type === "run.submitted")
+        && events.some((e) => e.type === "run.wait_policy")) break;
       await new Promise((r) => setTimeout(r, 25));
     }
     const before = readFileSync(transcriptPath);

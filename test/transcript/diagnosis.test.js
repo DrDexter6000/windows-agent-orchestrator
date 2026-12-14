@@ -2484,6 +2484,71 @@ test("网络不可达绑定: 信号只在较早的 run.error、最后一条是�
 });
 
 // ---------------------------------------------------------------------------
+// 2026-12（第 300 批）：MiniMax 车道的上游断开 `upstream error: terminated`
+// → provider_disconnect（不再误读成 no_effect）。
+//
+// 真实转录：最后一条 run.error（phase:"wait"）为
+// "BYOK provider minimax_api upstream error: terminated"；worker 此前有活动、
+// 无 file_written / 无 command exit0，旧规则落 no_effect。契约与网络不可达同一
+// 读法：只认本运行最后一条 run.error 的这个完整形状，固定事实、不回显原文；
+// worker 消息里的同样字不是 run.error，不触发；其它含 terminated 的文本也不
+// 泛匹配。
+// ---------------------------------------------------------------------------
+
+const MINIMAX_TERMINATED_RUN = "run_minimax_terminated";
+const MINIMAX_TERMINATED_ERROR = "BYOK provider minimax_api upstream error: terminated";
+const MINIMAX_TERMINATED_FACT_TEXT =
+  "上游连接在传输中被断开（upstream error: terminated）——本转录内无法再细分网络中断与 provider 侧断流（provider 流中断）";
+
+function minimaxTerminatedEvents(error, extra = [
+  { type: "run.event", kind: "message", role: "assistant", parts: [{ type: "text", text: "reading the repo" }], runId: MINIMAX_TERMINATED_RUN, ts: "2026-12-10T10:01:00.000Z" },
+]) {
+  return [
+    { type: "run.state_change", to: "running", reason: "start", runId: MINIMAX_TERMINATED_RUN, ts: "2026-12-10T10:00:01.000Z" },
+    ...extra,
+    ...(error === null ? [] : [{ type: "run.error", phase: "wait", runId: MINIMAX_TERMINATED_RUN, ts: "2026-12-10T10:04:55.000Z", error }]),
+    { type: "run.state_change", to: "failed", reason: "backend_error", runId: MINIMAX_TERMINATED_RUN, ts: "2026-12-10T10:04:55.000Z" },
+  ];
+}
+
+test("MiniMax 上游断开: 真实文案 → provider_disconnect（非 no_effect），固定事实不回显原文", () => {
+  const d = diagnoseFailure(minimaxTerminatedEvents(MINIMAX_TERMINATED_ERROR), MINIMAX_TERMINATED_RUN);
+  assert.equal(d.category, "provider_disconnect", "上游连接被断开 → provider 流中断，不再误读 no_effect");
+  assert.equal(d.code, null, "provider_disconnect 不带 code");
+  assert.deepEqual(d.evidence, [{ eventType: "run.error", fact: MINIMAX_TERMINATED_FACT_TEXT }]);
+  assert.ok(!JSON.stringify(d.evidence).includes("BYOK"), "不回显错误原文");
+  assert.ok(!JSON.stringify(d.evidence).match(/建议|应该|retry|重派|换\s*worker/), "证据不得含处方");
+});
+
+test("MiniMax 上游断开: worker 消息里出现同样的字不触发（只认本运行最后一条 run.error）", () => {
+  const workerText = { type: "run.event", kind: "message", role: "assistant", parts: [{ type: "text", text: MINIMAX_TERMINATED_ERROR }], runId: MINIMAX_TERMINATED_RUN, ts: "2026-12-10T10:01:00.000Z" };
+  const d = diagnoseFailure(minimaxTerminatedEvents("process exited with code 1", [workerText]), MINIMAX_TERMINATED_RUN);
+  assert.equal(d.category, "no_effect", "worker 消息不是 run.error——有活动无产出照旧 no_effect");
+  assert.ok(!d.evidence.some((e) => e.fact === MINIMAX_TERMINATED_FACT_TEXT), "不得带上游断开事实");
+
+  const onlyMessage = diagnoseFailure(minimaxTerminatedEvents(null, [workerText]), MINIMAX_TERMINATED_RUN);
+  assert.equal(onlyMessage.category, "no_effect", "只有 worker 消息、没有 run.error 时更不凭文本改判");
+  assert.ok(!onlyMessage.evidence.some((e) => e.fact === MINIMAX_TERMINATED_FACT_TEXT));
+});
+
+test("MiniMax 上游断开: 不泛匹配 terminated（其它含同词的文本照原路径走）", () => {
+  for (const text of ["worker terminated by watchdog", "stream terminated after 3 chunks"]) {
+    const d = diagnoseFailure(minimaxTerminatedEvents(text), MINIMAX_TERMINATED_RUN);
+    assert.notEqual(d.category, "provider_disconnect", `不泛匹配：${text}`);
+    assert.ok(!d.evidence.some((e) => e.fact === MINIMAX_TERMINATED_FACT_TEXT), "不得带上游断开事实");
+  }
+});
+
+test("MiniMax 上游断开排序: 同文本带 401 → 仍 provider_auth（更具体的认证规则先判）", () => {
+  const d = diagnoseFailure(
+    minimaxTerminatedEvents("BYOK provider minimax_api upstream error: terminated (401 Unauthorized)"),
+    MINIMAX_TERMINATED_RUN,
+  );
+  assert.equal(d.category, "provider_auth");
+  assert.equal(d.code, "unauthorized");
+});
+
+// ---------------------------------------------------------------------------
 // runs settle 结算的 process_missing 运行（终态 failed + 理由 process_missing
 // + 确认事实）：归 unknown，证据只给两条事实——结算的由来与原因不在转录内。
 // ---------------------------------------------------------------------------

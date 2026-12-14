@@ -34,6 +34,7 @@
 
 import { join, resolve, dirname, basename } from "node:path";
 import { existsSync } from "node:fs";
+import { execFileSync } from "node:child_process";
 import { rm } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 
@@ -56,10 +57,13 @@ import {
   rollbackContinuationWorktree,
   listWorktreeChangedPaths,
   isPathAllowed,
+  gitProbeEnv,
 } from "../delivery.js";
 import {
   inspectLineageContinuationTurn,
   releaseLineageContinuationTurn,
+  cleanupCompletedAfterTerminal,
+  resumeCleanupGate,
   resolveLineageContinuationTurn,
   resolvePriorProviderSessionId,
   resolvePriorProviderSessionIdFromEvents,
@@ -70,8 +74,10 @@ import {
 // candidate inventory uses; INVENTORY_PATHS_LIMIT is the same hard ceiling.
 import { validateProjectedPath } from "./deliveryReview.js";
 import { INVENTORY_PATHS_LIMIT } from "./candidateInventory.js";
-import { verifyRunWorkspaceOwnership } from "./runWorkspaceOwnership.js";
+import { findRunWorkspaceOwnership, verifyRunWorkspaceOwnership } from "./runWorkspaceOwnership.js";
 import { proveWorkspaceRoot } from "./workspaceBinding.js";
+// 第 300 批续修 1：同仓库判定直接问 Git 的公共目录（现成的读取函数）。
+import { resolveCommonGitDir } from "../gitLocalExclude.js";
 // 第 265 批：只读续谱线的执行树是只读轮的私有克隆（决定 0102）。续接时按根转录
 // 记录的基点把同一路径的克隆对准/重建——用共享的克隆原语，不另写一套。
 import { WORKTREES_DIR, removeReadOnlyClone, sameRealPathIdentity } from "../isolation.js";
@@ -129,8 +135,8 @@ class PriorResumedError extends Error {
   }
 }
 
-// 第 265 批续修 1：只读谱系的最终前任停止未核实——拿根 runId 续接不能绕过对后续
-// 轮的检查。调用方映射成 parent_stop_unverified。
+// 第 265 批续修 1：只读谱系的最终前任（aborted）停止未核实——拿根 runId 续接不能
+// 绕过对后续轮的检查。调用方映射成 parent_stop_unverified。
 class PriorStopUnverifiedError extends Error {
   constructor() {
     super("runContinue: the lineage's final prior has no verified stop");
@@ -147,16 +153,44 @@ class PriorCleanupPendingError extends Error {
   }
 }
 
+/** 第 300 批续修 2：一个运行的停止/清理事实（resumeCleanupGate 的输入）。 */
+function continuationCleanupFacts(events, runId) {
+  let lastTs = null;
+  for (const e of Array.isArray(events) ? events : []) {
+    if (!e || e.runId !== runId) continue;
+    const t = Date.parse(e.ts ?? "");
+    if (Number.isFinite(t) && (lastTs === null || t > lastTs)) lastTs = t;
+  }
+  return {
+    state: Array.isArray(events) && events.length > 0 ? findState(events) : null,
+    cleanupDone: cleanupCompletedAfterTerminal(events, runId),
+    stopVerified: runStopVerification(events, runId) === "verified",
+    lastTs,
+  };
+}
+
 /**
- * 第 165 批（TD-394）：续跑最终前任的可续性判定（共享读器 + backend 自己的钩子）。
- * 预检与真实认领都用这同一个闭包——两处对"最终前任能不能续"始终同判。任何拒绝
- * 都收敛成内部哨兵，由调用方映射成既有闭集原因。
- * 第 265 批续修 1/2：只读谱系额外要求最终前任停止已核验（统一 runStopVerification）、
- * 树处置已落定（不论请求里点名的父运行是谁）。停止未核验 → parent_stop_unverified；
- * 仅清理未收尾 → busy（可重试）。terminalTransitionRunId（run_correct 停之前的那次
- * 预检）在停止前不能要求它已核实，故跳过它自己。
+ * 第 300 批续修 2：同一仓库判定——两边 `git rev-parse --git-common-dir` 的真实路径
+ * 相同。链接工作树、系统临时目录里的工作树都按公共目录归同一仓；取不到返回 null。
+ * gitProbeEnv 去掉继承来的 GIT_COMMON_DIR 等定位变量，免得两个仓库看起来一样。
  */
-function makeValidatePriorRunId({ runDir, backend, requireStopSettled = false, terminalTransitionRunId = null }) {
+function sameRepositoryRoot(a, b) {
+  try {
+    const gitExec = (args, opts) => execFileSync("git", ["--no-optional-locks", ...args], { ...opts, env: gitProbeEnv() });
+    return sameRealPathIdentity(resolveCommonGitDir(a, gitExec), resolveCommonGitDir(b, gitExec));
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * 第 165 批（TD-394）：续跑最终前任的可续性判定。预检与真实认领都用这同一个闭包——
+ * 两处对"最终前任能不能续"始终同判。任何拒绝都收敛成内部哨兵，由调用方映射成既有
+ * 闭集原因。第 300 批续修 2：实际前任一律走 resumeCleanupGate（收尾还在跑 → busy，
+ * aborted 未核验 → parent_stop_unverified）；只读再额外要求树处置已落定。
+ * terminalTransitionRunId（run_correct 停之前的那次预检）在停止前不能要求它已收尾，故跳过它自己。
+ */
+function makeValidatePriorRunId({ runDir, backend, requireTreeSettled = false, terminalTransitionRunId = null }) {
   return async (finalPriorRunId) => {
     // 第 165 批（final）：实际前任（会话将从它恢复）只要被崩溃重放过，就不能
     // 续派——即使请求里的父运行不是它（例如从 A 续、槽里的最终前任是 B）。
@@ -170,11 +204,11 @@ function makeValidatePriorRunId({ runDir, backend, requireStopSettled = false, t
       && priorEvents.some((e) => e && e.type === "run.rerun" && e.runId === finalPriorRunId)) {
       throw new PriorResumedError();
     }
-    if (requireStopSettled && finalPriorRunId !== terminalTransitionRunId) {
-      if (runStopVerification(priorEvents, finalPriorRunId) !== "verified") {
-        throw new PriorStopUnverifiedError();
-      }
-      if (!readOnlyTreeDispositionSettled(priorEvents, finalPriorRunId)) {
+    if (finalPriorRunId !== terminalTransitionRunId) {
+      const gate = resumeCleanupGate(continuationCleanupFacts(priorEvents, finalPriorRunId), Date.now());
+      if (gate === "busy") throw new PriorCleanupPendingError();
+      if (gate === "stop_unverified") throw new PriorStopUnverifiedError();
+      if (requireTreeSettled && !readOnlyTreeDispositionSettled(priorEvents, finalPriorRunId)) {
         throw new PriorCleanupPendingError();
       }
     }
@@ -208,7 +242,7 @@ export const CONTINUE_REJECTION_REASONS = Object.freeze([
   "parent_not_found", // no parent transcript / no agentId envelope
   "parent_not_terminal", // parent is not in a terminal state
   "parent_resumed", // 第 165 批：父运行被崩溃重放过（run.rerun），会话归属无法确定
-  "parent_stop_unverified", // 第 165 批：终端父运行的停止未核验（统一 runStopVerification 非 verified）
+  "parent_stop_unverified", // 第 165 批：aborted 父运行的停止未核验（第 300 批起只对 aborted 要求）
   "parent_accepted", // 第 242a 批：保留闭集成员（零 wire 变更），但不再产生——已收下的交付可以再续一轮（TD-422）
   // 第 265 批：只读谱系父运行不能带 delivery——续接仍只读，交付由带交付的派发负责。
   "read_only_delivery_conflict",
@@ -884,22 +918,18 @@ function readOnlyTreeDispositionSettled(events, runId) {
     && !(e.type === "run.worktree_release_skipped" && e.reason === "stop_unconfirmed"));
 }
 
-/** 只读父运行可以续接的前置事实：停止已核验 **且** 树处置已落定。 */
-function readOnlyParentCleanupSettled(events, runId) {
-  return runStopVerification(events, runId) === "verified" && readOnlyTreeDispositionSettled(events, runId);
-}
-
 const READ_ONLY_CLEANUP_WAIT_MS = 15000;
 const READ_ONLY_CLEANUP_POLL_MS = 250;
 
 /**
- * 第 265 批续修 1/2：先停再续（run_correct）落在只读谱系上时，停止动作只落终态与
- * 停止核实；runner 的延迟树释放/cleanup 事实可能还没写完，紧接着的 continueRun
- * 会看到"未落定"而拒绝（停了没续上）。这里按有界线等它落定（只用于"Lead 停止赢了
- * 终态"的父运行；普通续接不等待，直接 busy）。到期仍未落定返回 null。
+ * 第 265 批续修 1/2 + 第 300 批续修 2：先停再续（run_correct）落在交付或只读谱系上
+ * 时，停止动作只落终态与停止核实；runner 的 cleanup_done / 树释放事实可能还没写完，
+ * 紧接着的 continueRun 会看到"未收尾"而拒绝（停了没续上）。这里按有界线等收尾门
+ * 不再是 busy（只读再加树处置落定）；只用于"Lead 停止赢了终态"的父运行，普通续接
+ * 不等待。到期仍未落定返回 null。
  */
-async function waitForReadOnlyParentSettled({
-  runDir, parentRunId, initialEvents,
+async function waitForParentCleanup({
+  runDir, parentRunId, initialEvents, requireTreeSettled = false,
   waitMs = READ_ONLY_CLEANUP_WAIT_MS,
   pollMs = READ_ONLY_CLEANUP_POLL_MS,
   readTranscriptFn = readTranscript,
@@ -908,7 +938,9 @@ async function waitForReadOnlyParentSettled({
 }) {
   let current = initialEvents;
   if (!Array.isArray(current)) return null;
-  if (readOnlyParentCleanupSettled(current, parentRunId)) return current;
+  const settledNow = (events) => resumeCleanupGate(continuationCleanupFacts(events, parentRunId), nowFn()) !== "busy"
+    && (!requireTreeSettled || readOnlyTreeDispositionSettled(events, parentRunId));
+  if (settledNow(current)) return current;
   const deadline = nowFn() + Math.max(0, Number.isFinite(waitMs) ? waitMs : READ_ONLY_CLEANUP_WAIT_MS);
   const poll = Number.isFinite(pollMs) && pollMs > 0 ? pollMs : READ_ONLY_CLEANUP_POLL_MS;
   while (nowFn() < deadline) {
@@ -918,9 +950,9 @@ async function waitForReadOnlyParentSettled({
     } catch {
       return null;
     }
-    if (readOnlyParentCleanupSettled(current, parentRunId)) return current;
+    if (settledNow(current)) return current;
   }
-  return readOnlyParentCleanupSettled(current, parentRunId) ? current : null;
+  return settledNow(current) ? current : null;
 }
 
 /**
@@ -1177,14 +1209,6 @@ export async function preflightContinue({
     return refuse("parent_not_terminal", { parentState: parentState ?? null });
   }
 
-  // 第 165 批（TD-394）：aborted 父必须已经有"停止已核验"的事实（统一判定：
-  // runStopVerification）。停止服务先写 aborted、再做核实；在核实落盘之前续派会让
-  // 新旧两个进程同时占同一棵 worktree。未核验/没有证据一律拒绝（stop-then-continue
-  // 路径也一样：停止返回 verified 后才会走到续派复验）。
-  if (parentState === "aborted" && runStopVerification(parentEvents, parentRunId) !== "verified") {
-    return refuse("parent_stop_unverified", { parentState });
-  }
-
   // 第 265 批续修 2：先停再续（run_correct）停止后可能还在写清理事实——只有调用方
   // 显式要求（awaitParentCleanup）且 Lead 停止赢了终态才做有界等待；普通 continue
   // （含手动停止之后的续接）遇到清理未收尾直接 busy。
@@ -1334,9 +1358,22 @@ export async function preflightContinue({
     return refuse("no_provider_session");
   }
 
-  // 6. Parent workspace ownership must match the authorized binding.
+  // 6. 第 300 批续修 1：同一仓库的另一棵工作树不算"别的项目"——目录对不上时直接问
+  //    Git 的公共目录（%TEMP% 里的工作树也认得出）。父根一律经 proveWorkspaceRoot
+  //    规范化后用它的结果算键；取不到 → workspace_mismatch。
+  let parentRoot = null;
+  try {
+    parentRoot = findRunWorkspaceOwnership(parentEvents, parentRunId)?.cwd ?? null;
+  } catch { /* ownership unprovable */ }
+  if (parentRoot === null) return refuse("workspace_mismatch");
   try {
     verifyRunWorkspaceOwnership(parentEvents, authorizedWorkspaceRoot, parentRunId);
+  } catch {
+    if (sameRepositoryRoot(parentRoot, authorizedWorkspaceRoot) !== true) return refuse("workspace_mismatch");
+  }
+  let workspaceRoot;
+  try {
+    workspaceRoot = proveWorkspaceRoot(parentRoot).root;
   } catch {
     return refuse("workspace_mismatch");
   }
@@ -1354,33 +1391,38 @@ export async function preflightContinue({
   let deliveryCommit = null;
   let worktreeDeliveryCommit = null;
   let publicDelivery = null;
+  // 第 300 批续修 2：收尾门——看终态后是否已写 run.cleanup_done / run.cleanup_error
+  // （不是停止事实：运行中的失败停止请求之后 runner 还会再清理一次）。先停再续
+  // （run_correct，awaitParentCleanup）对交付与只读都等：停止返回后 cleanup_done
+  // 往往晚一两秒，不能直接答 busy；只读再加树处置。
+  if (treatParentTerminal !== true) {
+    let gate = resumeCleanupGate(continuationCleanupFacts(parentEvents, parentRunId), Date.now());
+    const treePending = readOnlyParent && !readOnlyTreeDispositionSettled(parentEvents, parentRunId);
+    if (stopThenContinue && (gate === "busy" || treePending)) {
+      const settled = await waitForParentCleanup({
+        runDir: resolvedRunDir,
+        parentRunId,
+        initialEvents: parentEvents,
+        requireTreeSettled: readOnlyParent,
+        ...(readOnlyCleanupWaitMs !== undefined ? { waitMs: readOnlyCleanupWaitMs } : {}),
+        ...(readOnlyCleanupPollMs !== undefined ? { pollMs: readOnlyCleanupPollMs } : {}),
+        ...(readTranscriptFn ? { readTranscriptFn } : {}),
+        ...(readOnlyCleanupSleepFn ? { sleepFn: readOnlyCleanupSleepFn } : {}),
+        ...(readOnlyCleanupNowFn ? { nowFn: readOnlyCleanupNowFn } : {}),
+      });
+      if (settled === null) return refuse("busy");
+      parentEvents = settled;
+      gate = resumeCleanupGate(continuationCleanupFacts(parentEvents, parentRunId), Date.now());
+    }
+    if (gate === "busy") return refuse("busy");
+    if (gate === "stop_unverified") return refuse("parent_stop_unverified", { parentState });
+  }
   if (readOnlyParent) {
     if (delivery !== undefined) return refuse("read_only_delivery_conflict");
-    // 第 265 批续修 2：停止核验与树处置必须落定才允许续接——未核实的旧进程可能
-    // 还在同一棵树里跑。明确的"未核实"直接具名拒绝；树处置未落定只在"先停再续"
-    // （Lead 停止赢了终态）时有界等待清理收尾，普通 continue 直接按 busy 拒绝。
-    if (treatParentTerminal !== true) {
-      const verdict = runStopVerification(parentEvents, parentRunId);
-      if (verdict === "unverified") return refuse("parent_stop_unverified");
-      if (!readOnlyParentCleanupSettled(parentEvents, parentRunId)) {
-        if (verdict !== "verified") return refuse("parent_stop_unverified");
-        if (!stopThenContinue) return refuse("busy");
-        const settled = await waitForReadOnlyParentSettled({
-          runDir: resolvedRunDir,
-          parentRunId,
-          initialEvents: parentEvents,
-          ...(readOnlyCleanupWaitMs !== undefined ? { waitMs: readOnlyCleanupWaitMs } : {}),
-          ...(readOnlyCleanupPollMs !== undefined ? { pollMs: readOnlyCleanupPollMs } : {}),
-          ...(readTranscriptFn ? { readTranscriptFn } : {}),
-          ...(readOnlyCleanupSleepFn ? { sleepFn: readOnlyCleanupSleepFn } : {}),
-          ...(readOnlyCleanupNowFn ? { nowFn: readOnlyCleanupNowFn } : {}),
-        });
-        if (settled === null) return refuse("busy");
-        parentEvents = settled;
-      }
-      if (runStopVerification(parentEvents, parentRunId) !== "verified") {
-        return refuse("parent_stop_unverified");
-      }
+    // 收尾门已在上面判过；这里只管树处置是否落定——未收尾的上一轮可能还在同一棵
+    // 克隆树里跑。先停再续已在上面一并等到树处置落定，普通续接直接 busy。
+    if (treatParentTerminal !== true && !readOnlyTreeDispositionSettled(parentEvents, parentRunId)) {
+      return refuse("busy");
     }
     if (!started) return refuse("worktree_drift");
     // 执行树来自**谱系根**的 run.started（续接轮的 run.started 只有采用路径）：
@@ -1705,7 +1747,7 @@ export async function preflightContinue({
     "--lanes-merge",
     lanesMergeSpecOf(requestRegistry),
     "--poll-interval", String(effectivePollInterval),
-    "--cwd", authorizedWorkspaceRoot,
+    "--cwd", workspaceRoot,
     "--isolate",
     // 第 265 批：只读续接连交付块都没有——子运行仍是只读声明，执行树采用谱系
     // 根记录的那棵私有克隆（路径/分支/源仓逐字取自根转录）。
@@ -1760,13 +1802,13 @@ export async function preflightContinue({
       runDir: resolvedRunDir,
       parentRunId,
       rootRunId,
-      workspace: authorizedWorkspaceRoot,
+      workspace: workspaceRoot,
       agentId,
       ...lineageIdentity,
       validatePriorRunId: makeValidatePriorRunId({
         runDir: resolvedRunDir,
         backend,
-        requireStopSettled: readOnlyContinuation,
+        requireTreeSettled: readOnlyContinuation,
         terminalTransitionRunId: treatParentTerminal === true ? parentRunId : null,
       }),
       terminalTransitionRunId: treatParentTerminal === true ? parentRunId : null,
@@ -1804,7 +1846,7 @@ export async function preflightContinue({
       parentRunKind,
       rootRunId,
       started,
-      workspaceRoot: authorizedWorkspaceRoot,
+      workspaceRoot,
       worktreePath,
       baseCommit,
       // 工作树过渡/回滚用的交付提交：已收下的父在这里是 null（基线就是那个交付提交）。
@@ -1924,7 +1966,7 @@ async function performContinue({
       validatePriorRunId: makeValidatePriorRunId({
         runDir: resolvedRunDir,
         backend,
-        requireStopSettled: readOnlyContinuation,
+        requireTreeSettled: readOnlyContinuation,
       }),
     });
   } catch (error) {

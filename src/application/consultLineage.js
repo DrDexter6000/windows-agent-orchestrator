@@ -19,9 +19,10 @@
 //   槽的最后一轮不是父轮                   → 槽主在跑/未启动 → busy；槽主已终态 → parent_superseded
 //                                            （先于"退役"判定：跟随已被消费的父轮，哪怕那一代已退役）
 //   槽归属冲突 / 绑定证据损坏 / 转录读不出 → resume_uncertain（不自动重发）
-//   父轮 provider 临时过载失败（provider_capacity）且会话确实建立过 → 仍可续接
-//                                            （第 265 批；停止未核验/无绑定/绑定损坏照旧走各自门）
-//   退役代 / 父轮其它原因失败/停止未核验/无绑定/缺 SHA 等 → 新一代 + 具名 resumeOff 原因
+//   父轮刚终态、cleanup_done/cleanup_error 未落（收尾还在跑） → busy（零派发、不改槽，原会话保留）
+//   父轮终态（completed/failed/timed_out/aborted）且会话确实建立过 → 续接（第 300 批：
+//                                            不看失败原因；aborted 没有/未核验停止事实才拒）
+//   退役代 / 无绑定 / 未完成父轮只有进程占位 / aborted 停止未核验 / 缺 SHA 等 → 新一代 + 具名 resumeOff
 //   其余                                   → resumed（同代同 uuid，槽改记本轮）
 //   busy / parent_superseded / resume_uncertain 零进程、不改槽。
 //
@@ -59,8 +60,6 @@ import { dirname, join, resolve } from "node:path";
 import { TERMINAL_STATES, readTranscript, findState } from "../transcript.js";
 import { resolveTranscriptPath, listTranscriptsDeep } from "../projectBuckets.js";
 import { isValidCanonicalAgentId } from "../canonicalAgentId.js";
-// 第 265 批：失败原因只读该运行自己的转录 + 现有诊断函数（同一分类，不另造一套）。
-import { diagnoseFailure } from "../diagnosis.js";
 import { createReadOnlyClone, removeReadOnlyClone, findTreeLinkHazard, pathPresent } from "../isolation.js";
 import { withTransientRetryAsync } from "../atomicWriteSync.js";
 import {
@@ -74,8 +73,11 @@ import {
 } from "./privateClone.js";
 import { ExclusiveLockTimeoutError, exclusiveLockName, withExclusiveLock } from "./exclusiveLock.js";
 import {
+  CONTINUATION_CLEANUP_QUIET_MS,
   canonicalizeWorkspacePath,
   classifyProviderSessionBinding,
+  cleanupCompletedAfterTerminal,
+  resumeCleanupGate,
 } from "./sessionReuse.js";
 
 /** 路由模式：会审席谱系续接（SESSION_ROUTING_MODES 成员）。 */
@@ -93,11 +95,10 @@ export const CONSULT_LINEAGE_ROUTE_KINDS = Object.freeze([
 export const CONSULT_NEW_SESSION_REASONS = Object.freeze([
   "fresh_requested",            // 显式 fresh:true
   "no_parent_round",            // 没有 follows，或该席不在上一场记录里
-  "parent_not_completed",       // 父轮终态不是 completed
-  "parent_stop_unverified",     // 父轮终态已到，但停止未核验
+  "parent_stop_unverified",     // aborted 没有/未核验停止事实（刚结束的走 busy）
   "parent_not_last_round",      // 槽里没有这个父轮的认领证据
   "parent_missing_target_sha",  // 父记录没有冻结 SHA（给不出两版对照）
-  "parent_has_no_provider_session", // 父轮 completed 但明确没有 provider 会话绑定
+  "parent_has_no_provider_session", // 父轮明确没有 provider 会话绑定（未完成父轮只有进程占位同此）
   "backend_unsupported",        // 后端不声明 supportsSessionReuse / 环境条件不满足
   "claude_token_mode_off",      // 令牌模式缺席（续接目录无法跨轮稳定）
   "session_unaddressable",      // 后端判定取回的会话 id 不可用于续接
@@ -108,6 +109,11 @@ export const CONSULT_NEW_SESSION_REASONS = Object.freeze([
   "frozen_head_unavailable",    // 源工作区 HEAD 冻结失败
   "clone_unusable",             // 谱系克隆证明/更新/建立失败（保留原目录，新路径首轮）
 ]);
+
+/** 旧转录里仍可能出现、但已不再产生的新会话原因（第 300 批删掉 parent_not_completed：
+ *  任何终态父轮只要会话确实建立过就续接）。wire enum 保留这一员，旧记录读回不报错
+ *  ——同 `CONTINUE_REJECTION_REASONS` 里 parent_accepted 的保留成员做法。 */
+export const CONSULT_RETIRED_NEW_SESSION_REASONS = Object.freeze(["parent_not_completed"]);
 
 /**
  * 没有可报告的 provider 会话关系的原因（闭集）：零派发（busy / parent_superseded /
@@ -120,10 +126,15 @@ export const CONSULT_NO_SESSION_REASONS = Object.freeze([
   "resume_unconfirmed",           // 续接未获证明（可能仍在跑；无绑定/绑定损坏/会话不一致/转录读不出）
 ]);
 
-/** 回执 resumeOff.reason 的完整闭集（MCP schema 直接引用）。 */
+/** 回执 resumeOff.reason 的完整闭集（MCP schema 直接引用；含只读回放的退役原因）。 */
 export const CONSULT_RESUME_OFF_REASONS = Object.freeze([
-  ...CONSULT_NEW_SESSION_REASONS, ...CONSULT_NO_SESSION_REASONS,
+  ...CONSULT_NEW_SESSION_REASONS, ...CONSULT_NO_SESSION_REASONS, ...CONSULT_RETIRED_NEW_SESSION_REASONS,
 ]);
+
+/** 这个原因是否表示"按新会话方式启动"（含旧记录里的退役原因）。 */
+export function isConsultNewSessionReason(reason) {
+  return CONSULT_NEW_SESSION_REASONS.includes(reason) || CONSULT_RETIRED_NEW_SESSION_REASONS.includes(reason);
+}
 
 /** 克隆更新失败原因（闭集；保留原目录，换新代）。 */
 export const CONSULT_CLONE_UPDATE_REASONS = Object.freeze([
@@ -147,7 +158,7 @@ const CONSULT_ID_RE = /^consult_[A-Za-z0-9_-]+$/;
 const LANE_FP_RE = /^lane:[0-9a-f]{16}$/;
 const ROLE_SHA_RE = /^(?:[0-9a-f]{64}|none)$/;
 
-const STALE_CLAIM_MS = 5 * 60 * 1000; // 已认领但转录迟迟不出现：超过它按"不确定"处理
+const STALE_CLAIM_MS = CONTINUATION_CLEANUP_QUIET_MS; // 已认领但转录迟迟不出现 / 终态后清理未完：同一个 5 分钟窗
 
 const NODE_IO = Object.freeze({
   readFile, writeFile, mkdir, rename, unlink, readdir,
@@ -361,6 +372,7 @@ export function consultRunFactsFromEvents(events, runId) {
     terminal: TERMINAL_STATES.includes(state),
     completed: state === "completed",
     stopVerified,
+    cleanupDone: cleanupCompletedAfterTerminal(events, runId),
     started: bound.some((e) => e.type === "session.created"),
     lastTs,
     binding: classifyProviderSessionBinding(events, runId),
@@ -391,30 +403,6 @@ const routing = (input, branch, turn, priorRunId) => ({
   turn,
   ...(turn === "resume" ? { priorRunId } : {}),
 });
-
-/**
- * 第 265 批：失败父轮仍可续接的唯一情形——上一轮因 provider 临时过载失败
- * （诊断 category=provider_capacity：限流、配额耗尽、上游满载），会话本身确实
- * 建立过。头脑风暴/会审席位的一轮被 529 打回，不代表会话丢了；`--follows`
- * 应接回同一会话，而不是按 parent_not_completed 开新一代。
- *
- * 判定只读该运行自己的转录与现有诊断函数（diagnoseFailure 的闭集 category）；
- * "会话确实建立过"用同一个 classifyProviderSessionBinding（bound 才算，absent
- * 由调用方按 parent_has_no_provider_session 开新代，damaged 走 resume_uncertain）。
- * 其它失败（crash / no_effect / aborted / 未知）照旧 parent_not_completed。
- *
- * @param {{state:string|null, events:object[]}} facts — readConsultRunFacts 结果
- * @param {string} runId
- * @returns {boolean}
- */
-function isResumableCapacityFailure(facts, runId) {
-  if (facts?.state !== "failed") return false; // aborted/timed_out 等不在此列
-  try {
-    return diagnoseFailure(facts.events, runId)?.category === "provider_capacity";
-  } catch {
-    return false;
-  }
-}
 
 const genOf = (e) => ({ branch: e.branch, runId: e.runId, state: e.state, clone: e.clone });
 
@@ -501,27 +489,23 @@ export async function resolveConsultSeatTurn({
     const wait = unstarted(pf);
     if (wait) return wait;
     if (!pf.terminal) return { kind: "busy", activeRunId: parent.runId, parent };
-    // 第 265 批：provider 临时过载失败 → 只有"会话确实建立过"才可续接。判定只看
-    // 本运行转录与现有分类/诊断，不新造事件：
-    //   - 绑定损坏 → 既有 resume_uncertain（不自动重发）；
-    //   - 明确没有绑定，或绑定只是进程占位（proc_<pid>：claude --session-id 的
-    //     spawn 身份，只证明进程起来过）→ 新一代 + parent_has_no_provider_session；
-    //   - 其它失败照旧新一代（parent_not_completed）。
-    // 第 265 批续修 1（sol/opus）：占位 id 不等同于已建立会话——过载时上游可能还没
-    // 接受过任何一轮；续接要求 run.provider_session_bound 解析出的 native id（或
-    // legacy native session.created）。
-    if (!pf.completed) {
-      if (!isResumableCapacityFailure(pf, parent.runId)) {
-        return newGeneration("parent_not_completed");
-      }
-      if (pf.binding.kind === "damaged") return stub("resume_uncertain", "binding_damaged");
-      if (pf.binding.kind !== "bound" || pf.binding.placeholder === true) {
-        return newGeneration("parent_has_no_provider_session");
-      }
-    }
-    if (!pf.stopVerified) return newGeneration("parent_stop_unverified");
+    // 第 300 批：父轮只要会话确实建立过就续接——不再看失败原因（限流、断线、额度、
+    // 超时、崩溃同样接回同一会话）。绑定损坏 → resume_uncertain；没有绑定 → 新一代 +
+    // parent_has_no_provider_session；未完成的父轮只有进程占位（proc_<pid>：spawn 身份，
+    // 只证明进程起来过）也换新代；完成的父轮维持原判（占位交给 backend.canResume）。
     if (pf.binding.kind === "damaged") return stub("resume_uncertain", "binding_damaged");
-    if (pf.binding.kind === "absent") return newGeneration("parent_has_no_provider_session");
+    if (pf.binding.kind !== "bound") return newGeneration("parent_has_no_provider_session");
+    if (pf.binding.placeholder === true && !pf.completed) {
+      return newGeneration("parent_has_no_provider_session");
+    }
+    // 第 300 批续修 2：停止/清理门与会审共用 resumeCleanupGate——收尾完成看终态后的
+    // run.cleanup_done / run.cleanup_error（不是停止事实）；还在收尾 → busy（零派发、
+    // 不改槽，原会话保留）；早就安静才按终态判。
+    const gate = resumeCleanupGate({
+      state: pf.state, cleanupDone: pf.cleanupDone, stopVerified: pf.stopVerified, lastTs: pf.lastTs,
+    }, clock);
+    if (gate === "busy") return { kind: "busy", activeRunId: parent.runId, parent };
+    if (gate === "stop_unverified") return newGeneration("parent_stop_unverified");
     if (!isConsultTargetSha(parentTargetSha)) return newGeneration("parent_missing_target_sha");
     if (typeof backend?.canResume === "function" && backend.canResume(pf.binding.id) !== true) {
       return newGeneration("session_unaddressable");

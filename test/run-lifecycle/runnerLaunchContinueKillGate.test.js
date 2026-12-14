@@ -88,6 +88,9 @@ async function seedParent({ runDir, runId, agentId, cwd, worktreePath, worktreeB
     },
   });
   await t.transitionState("pending", "completed", "done");
+  // 第 300 批续修 2：终态后收尾已完成（cleanup_done 在场），续接门才放行。
+  await t.append("run.stop_verified", { backend: "claude-code", path: "test" });
+  await t.append("run.cleanup_done", {});
 }
 
 const DELIVERY = { mode: "git_commit_v1", allowedPaths: ["keep.txt"], verificationCommands: ["node --test"] };

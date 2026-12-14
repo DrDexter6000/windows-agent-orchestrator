@@ -78,6 +78,40 @@ export const SESSION_REUSE_TURNS = Object.freeze(["first", "resume"]);
  */
 export const SESSION_ROUTING_MODES = Object.freeze(["lead_workspace", "run_lineage", "consult_lineage"]);
 
+/** 第 300 批续修 2：终态后清理收尾窗（与会审槽的陈旧认领窗同一个 5 分钟数）。 */
+export const CONTINUATION_CLEANUP_QUIET_MS = 5 * 60 * 1000;
+
+/**
+ * 第 300 批续修 2：收尾是否已完成——绑定本运行的 run.cleanup_done / run.cleanup_error，
+ * 且写在终态（run.state_change.to ∈ 终态）之后。真实运行终态后 0–9 秒写 cleanup_done；
+ * 停止事实可能来自运行中一次失败停止请求，不代表整会话清理做完。会审与 runContinue 共用。
+ */
+export function cleanupCompletedAfterTerminal(events, runId) {
+  const bound = [];
+  let terminalAt = -1;
+  (Array.isArray(events) ? events : []).forEach((e, index) => {
+    if (!e || e.runId !== runId) return;
+    bound.push(index);
+    if (e.type === "run.state_change" && TERMINAL_STATES.includes(e.to)) terminalAt = index;
+  });
+  if (terminalAt < 0) return false;
+  return bound.some((index) => index > terminalAt
+    && (events[index].type === "run.cleanup_done" || events[index].type === "run.cleanup_error"));
+}
+
+/**
+ * 第 300 批续修 2：续接的停止/清理门（交付、只读谱系与会审共用）。运行先写终态再
+ * 清理，Kimi 的清理按整个会话进行，清理中续接会连新轮一起中止。收尾已完成 = 绑定本
+ * 运行的 cleanup_done / cleanup_error 写在终态之后：aborted 仍要求停止已核验，其余放行；
+ * 没有且仍新 = 还在收尾 → busy；早已安静 → aborted 看停止核验（未核验才拒），其余放行。
+ * @returns {"resume"|"busy"|"stop_unverified"}
+ */
+export function resumeCleanupGate({ state, cleanupDone, stopVerified, lastTs }, now) {
+  if (cleanupDone) return state === "aborted" && stopVerified !== true ? "stop_unverified" : "resume";
+  if (Number.isFinite(lastTs) && Number.isFinite(now) && now - lastTs < CONTINUATION_CLEANUP_QUIET_MS) return "busy";
+  return state === "aborted" && stopVerified !== true ? "stop_unverified" : "resume";
+}
+
 // Conservative runId component validator (mirrors delivery.isValidRunId without
 // importing delivery.js — keeps this module's dependency contract intact).
 // Rejects path separators, shell metacharacters, leading dot/dash.

@@ -1109,6 +1109,12 @@ const NETWORK_UNREACHABLE_SIGNAL =
 const NETWORK_UNREACHABLE_FACT =
   "运行时报告连不上上游（DNS 解析失败、连接被拒、连接超时或请求未发出）——本机网络中断与上游不可达在本转录内无法区分（provider 流中断）";
 
+// MiniMax Code 上游断开（真实 run.error：`BYOK provider minimax_api upstream error:
+// terminated`）→ provider_disconnect；只认这个完整形状，不泛匹配 terminated。
+const MINIMAX_UPSTREAM_TERMINATED_SIGNAL = /\bupstream error: terminated\b/i;
+const MINIMAX_UPSTREAM_TERMINATED_FACT =
+  "上游连接在传输中被断开（upstream error: terminated）——本转录内无法再细分网络中断与 provider 侧断流（provider 流中断）";
+
 // zcode 收口/失败文案末尾的上游主轮请求摘要（backend summarySuffix 生成，格式
 // 锚定在句尾）：`; upstream: last main-turn request <status> (statusCode N,
 // attempt A/M)`——statusCode 段与 attempt 段按已知性取舍。解析只读这一段，只
@@ -1850,6 +1856,14 @@ function diagnoseFailureInner(events, expectedRunId, options = {}) {
   if (state === "failed" && lastErrorEvent !== null
     && NETWORK_UNREACHABLE_SIGNAL.test(stripUpstreamSummary(lastErrorText))) {
     evidence.push({ eventType: "run.error", fact: NETWORK_UNREACHABLE_FACT });
+    return { category: "provider_disconnect", evidence };
+  }
+
+  //      ⑤' MiniMax Code 上游断开（同一 lastErrorEvent 绑定）：只认
+  //      `upstream error: terminated` 完整形状；排在认证/额度/证据规则之后、no_effect 之前。
+  if (state === "failed" && lastErrorEvent !== null
+    && MINIMAX_UPSTREAM_TERMINATED_SIGNAL.test(lastErrorText)) {
+    evidence.push({ eventType: "run.error", fact: MINIMAX_UPSTREAM_TERMINATED_FACT });
     return { category: "provider_disconnect", evidence };
   }
 
