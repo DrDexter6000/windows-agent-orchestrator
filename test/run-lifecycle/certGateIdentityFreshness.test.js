@@ -927,6 +927,7 @@ async function t11SeedParent({ runDir, runId, repo, parent, providerKey }) {
     },
   });
   await t.transitionState("pending", "completed", "done");
+  await t.append("run.cleanup_done", {});
   return agentId;
 }
 

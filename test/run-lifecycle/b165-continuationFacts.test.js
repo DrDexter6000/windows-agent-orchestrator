@@ -203,6 +203,7 @@ test("B165-FACT-5: continueRun sends the fact line before the Lead prompt (Lead-
       factEvents: [{ type: "run.aborted", payload: { reason: "stop_requested" } }],
     });
     await t.append("run.stop_verified", { backend: "claude-code" });
+    await t.append("run.cleanup_done", {});
 
     const r = await continueRun({
       parentRunId: runId,

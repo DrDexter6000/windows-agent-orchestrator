@@ -511,6 +511,7 @@ async function seedParentWithDelivery({ runDir, runId, agentId, repo, parent, de
     delivery: { deliveryCommit: parent.deliveryCommit, baseCommit: parent.base },
   });
   await t.transitionState("pending", "completed", "done");
+  await t.append("run.cleanup_done", {});
 }
 
 function makeFakeRunnerSpawn() {

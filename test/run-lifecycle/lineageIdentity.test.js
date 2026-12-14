@@ -233,6 +233,7 @@ async function seedRootLifecycle({
     },
   });
   await t.transitionState("pending", "completed", "done");
+  await t.append("run.cleanup_done", {});
 }
 
 async function makeExplicitRoot({ runId, roleSha }) {
