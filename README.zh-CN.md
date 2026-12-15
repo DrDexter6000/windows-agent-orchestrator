@@ -1,6 +1,6 @@
 # Windows Agent Orchestrator (WAO)
 
-[![version](https://img.shields.io/badge/version-v0.17.0-2f2f2f?style=flat-square)](docs/changelog-2026-12-13-v0.17.0.md)
+[![version](https://img.shields.io/badge/version-v0.17.1-2f2f2f?style=flat-square)](docs/changelog-2026-12-15-v0.17.1.md)
 [![license](https://img.shields.io/badge/license-Apache--2.0-2f2f2f?style=flat-square)](LICENSE)
 [![commits](https://img.shields.io/github/commit-activity/t/DrDexter6000/windows-agent-orchestrator?style=flat-square&color=2f2f2f)](https://github.com/DrDexter6000/windows-agent-orchestrator/commits/main)
 [![last commit](https://img.shields.io/github/last-commit/DrDexter6000/windows-agent-orchestrator?style=flat-square&color=2f2f2f)](https://github.com/DrDexter6000/windows-agent-orchestrator/commits/main)
@@ -115,13 +115,13 @@ flowchart LR
 - 1900 多次提交，435 个测试文件
 - 一路登记了约 460 条技术债，账上还剩 30 条，其中 13 条是有意保留的设计限制
 
-## v0.17.0 新增（2026-12-13）
+## v0.17.1 新增（2026-12-15）
 
-- **看板打开先看额度**——三页：车道 / 项目 / 历史。每份订阅还剩多少、每件事走到哪、一天一周一个月用了多少 token，都看得到。打开也不再要口令。
-- **你的规矩归你**——选车道的规则、成本档、暂停和你自己的评分都放在你的私有配置里，不进仓库。
-- **只读的活也能接着问**——做完的调研也可以用 `run_continue` 续一轮，worker 记得上文。
-- **Antigravity 可以当宿主**；ZCode 和 Kimi 会等 worker 的后台任务。
-- 升级须知与完整变更：[`docs/changelog-2026-12-13-v0.17.0.md`](docs/changelog-2026-12-13-v0.17.0.md)。
+- **接着问不丢上下文**——只要会话还在就接回去，不管上一轮是怎么结束的；换到同仓库的另一棵工作树，复审也能找回原来的会话。
+- **你的规矩排最前**——`lead_preflight` 一开头就是选车道规则，宿主截断长回复也不会把它截掉；每条车道还能写一句“拿它做什么”。
+- **失败说得更清楚**——权限被拒会直接写明；还没收尾的失败，命令行里也会提醒。
+- **Codex worker 不再翻你个人的 Codex 记忆**；`astra` 车道换成 GPT-6.3 Astra。
+- 升级须知与完整变更：[`docs/changelog-2026-12-15-v0.17.1.md`](docs/changelog-2026-12-15-v0.17.1.md)。
 
 ## 快速开始
 
