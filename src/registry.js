@@ -1495,6 +1495,9 @@ export function certMigrationAdvisories(workerRecord) {
 // invalid 是事实状态），只读展示面自行降级。
 
 /** 七个评分维度的固定键序（schemaVersion 2 闭集；行/投影都按此序）。 */
+/** 评分格 note 的字符上限（画像文件与私有注册表同一口径）：写选车道要知道的结论、关键实测与版本/日期。 */
+export const RATING_NOTE_MAX_CHARS = 300;
+
 export const RATING_DIMENSIONS = Object.freeze([
   "research", "code", "review", "design", "longHorizon", "writing", "visual",
 ]);
@@ -1667,8 +1670,8 @@ function validateRatingCell(cell) {
   if (!RATING_BASES.includes(cell.basis)) {
     return { ok: false, field: "basis 须为 measured/official/owner" };
   }
-  if (cell.note !== undefined && !isStr(cell.note, 1, 100)) {
-    return { ok: false, field: "note 须为 1–100 字符" };
+  if (cell.note !== undefined && !isStr(cell.note, 1, RATING_NOTE_MAX_CHARS)) {
+    return { ok: false, field: `note 须为 1–${RATING_NOTE_MAX_CHARS} 字符` };
   }
   if (cell.evidence !== undefined && !isStr(cell.evidence, 1, 200)) {
     return { ok: false, field: "evidence 须为 1–200 字符" };

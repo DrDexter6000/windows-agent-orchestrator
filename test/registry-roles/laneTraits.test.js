@@ -90,7 +90,7 @@ test("0087 ①：lane-traits 结构——schemaVersion 2、键⊆车道键、七
       anyRated = true;
       assert.ok(Number.isInteger(cell.stars) && cell.stars >= 1 && cell.stars <= 5, `${id}.ratings.${d}.stars 1–5 整数`);
       assert.ok(BASES.includes(cell.basis), `${id}.ratings.${d}.basis 闭集`);
-      assert.ok(cell.note === undefined || isStr(cell.note, 1, 100), `${id}.ratings.${d}.note 1–100`);
+      assert.ok(cell.note === undefined || isStr(cell.note, 1, 300), `${id}.ratings.${d}.note 1–300`);
       assert.ok(cell.evidence === undefined || isStr(cell.evidence, 1, 200), `${id}.ratings.${d}.evidence 1–200`);
       if (cell.basis === "measured") {
         assert.ok(Number.isInteger(cell.n) && cell.n >= 1, `${id}.ratings.${d} measured 须带正整数 n`);

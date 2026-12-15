@@ -226,8 +226,8 @@ test("validateTraitEntry：ratedAgainst 与评分状态矛盾即 invalid", () =>
 test("validateTraitEntry：长度界——note/evidence/cost/caveats；positioning 不是车道级键", () => {
   assert.equal(validateTraitEntry("x", validEntry({ positioning: "测试定位" })).ok, false,
     "一句定位已并入分项格、cost 与 caveats——出现即未知键");
-  assert.equal(validateTraitEntry("x", entryWithRating({ note: "字".repeat(100) })).ok, true);
-  assert.equal(validateTraitEntry("x", entryWithRating({ note: "字".repeat(101) })).ok, false);
+  assert.equal(validateTraitEntry("x", entryWithRating({ note: "字".repeat(300) })).ok, true);
+  assert.equal(validateTraitEntry("x", entryWithRating({ note: "字".repeat(301) })).ok, false);
   assert.equal(validateTraitEntry("x", entryWithRating({ evidence: "字".repeat(200) })).ok, true);
   assert.equal(validateTraitEntry("x", entryWithRating({ evidence: "字".repeat(201) })).ok, false);
   assert.equal(validateTraitEntry("x", validEntry({ cost: null })).ok, true, "cost null 合法");
@@ -518,8 +518,8 @@ test("153 projectLaneProfiles：行带 quotaPool；没给为 null；注入超长
   assert.ok(clipped.rows[0].quotaPool.endsWith("…"), "超长截成 … 结尾");
 });
 
-test("projectLaneProfiles：每格只投影 {stars,basis,n,note}；超长 note 截成 79+…；evidence 不进投影", () => {
-  const entry = entryWithRating({ note: "字".repeat(90) });
+test("projectLaneProfiles：每格只投影 {stars,basis,n,note}；超长 note 截成 299+…；evidence 不进投影", () => {
+  const entry = entryWithRating({ note: "字".repeat(310) });
   const proj = projectLaneProfiles({
     lanesDoc: laneDoc([LANE_A]),
     traitsResult: { state: "ok", path: "t.json", sha256: "b".repeat(64), scale: validDoc({}).scale, traits: { la: entry }, invalidIds: [], issues: [] },
@@ -748,7 +748,7 @@ test("MCP 面：只有 lead_preflight 的出参 schema 含画像投影键", asyn
 test("画像字段上限只在 laneProfile.js 定义一次；改值要有意改这里（0088 修订条；159 批含规则总预算）", () => {
   assert.deepEqual(
     { CAVEATS_CAP, CAVEAT_MAX_CHARS, REVIEW_REASON_MAX_CHARS, REVIEW_REASONS_CAP, COST_MAX_CHARS, QUOTA_POOL_MAX_CHARS, PROJECTED_NOTE_MAX_CHARS, SCALE_MAX_CHARS, PROJECTION_ROWS_CAP, OWNER_RULES_TOTAL_MAX_CHARS },
-    { CAVEATS_CAP: 6, CAVEAT_MAX_CHARS: 120, REVIEW_REASON_MAX_CHARS: 160, REVIEW_REASONS_CAP: 4, COST_MAX_CHARS: 200, QUOTA_POOL_MAX_CHARS: 40, PROJECTED_NOTE_MAX_CHARS: 80, SCALE_MAX_CHARS: 240, PROJECTION_ROWS_CAP: 16, OWNER_RULES_TOTAL_MAX_CHARS: 1000 },
+    { CAVEATS_CAP: 6, CAVEAT_MAX_CHARS: 120, REVIEW_REASON_MAX_CHARS: 160, REVIEW_REASONS_CAP: 4, COST_MAX_CHARS: 200, QUOTA_POOL_MAX_CHARS: 40, PROJECTED_NOTE_MAX_CHARS: 300, SCALE_MAX_CHARS: 240, PROJECTION_ROWS_CAP: 16, OWNER_RULES_TOTAL_MAX_CHARS: 1000 },
   );
   // 159 批：单条上限=总预算（规则上限与注意事项的上限脱钩，不再共用 CAVEAT_MAX_CHARS）。
   assert.equal(OWNER_RULE_MAX_CHARS, OWNER_RULES_TOTAL_MAX_CHARS);

@@ -59,7 +59,7 @@ export const QUOTA_POOL_NOTE =
   "同一 quotaPool 的车道共用一份额度：派其中一条会消耗同池其它车道的额度，限流或用尽时多半一起受限；不同池互不影响；各池的消耗倍数未测。";
 /** 投影时每格备注截到的字符数（文件里的备注上限另见 core 的 validateTraitEntry；
  *  完整投影用——lead_preflight 的紧凑行不投影 note）。 */
-export const PROJECTED_NOTE_MAX_CHARS = 80;
+export const PROJECTED_NOTE_MAX_CHARS = 300;
 /** lead_preflight 的 lanes 细节出口指针（208 批）：同一事实只在一处给全——
  *  预检行只带选车道时点的关键事实，注意事项/成本原文/评分出处见 wao lanes。 */
 export const LANE_DETAIL_POINTER = "完整画像（注意事项、成本、评分出处）见 wao lanes";
