@@ -18,7 +18,7 @@
 
 ### 失败与诊断
 
-- Antigravity 的权限被拒有了自己的诊断 `permission_denied`：写明被拒的动作与清理过的文件路径，不带出命令行。
+- Antigravity 的权限被拒有了自己的诊断 `permission_denied`：写明被拒的动作，有的话再写清理过的文件路径；不带出命令行。
 - 还有没收尾的失败时，`wao runs delivery` 裁决后在命令行提醒。
 - MiniMax 断线归为 `provider_disconnect`。
 
@@ -40,13 +40,13 @@
 ## 升级须知
 
 - **要动手**：重启所有 MCP 宿主，包括 ZCode 桌面版（从托盘退出）；重启看板（`wao dashboard restart`）。
-- **用 codex 车道的要动手**：把 Codex 升到 0.177.4（本版实测的版本；`npm install -g @openai/codex@0.177.4`）。更旧的版本没有 GPT-6.3 Astra，也没在本版测过关记忆的参数。
+- **用 codex 车道的要动手**：Codex 至少升到 0.177.4（本版实测的版本；`npm install -g @openai/codex@latest`，已经更新的不用动）。0.177.3 之前没有 GPT-6.3 Astra；0.177.4 之前没测过关记忆的参数。
 - **留意**：给 `astra` 打过个人评分的，换型号后会标“待复核”；确认后把 `lanePolicy.astra.ratedAgainst.modelId` 改成 `gpt-6.3-astra`。
 - **留意（解析 `lead_preflight` 输出的脚本）**：
   - 回包键序变了，`lanes` 排在最前。
   - 车道画像里没写出的 `ratingsState` 按 `current`、`reviewReasons` 按空表、`caveatCount` 按 0 理解；`peakNow` 只剩 `untilLocal`，不再带 `until`。
   - `dispatchHold` 从车道画像挪到 `workers[]`，没设就不写。
-  - `workers[]` 里没写出的 `certificationReasonCode`、`sessionReuse`、`dispatchHold` 按 null，`cwd` 按 `"."`，`missingCredentialEnvNames` 按空表理解；没写出 `providerReadiness` 即“未知、未检查”。
+  - `workers[]` 里没写出的 `certificationReasonCode`、`sessionReuse`、`dispatchHold` 按 null，`cwd` 按 `"."`，`missingCredentialEnvNames` 按空表理解。
 - **留意**：升级前就开着的 Codex 会话，续接时仍带着记忆说明；新会话不带。
 
 ## 本次发版自带的变化
