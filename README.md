@@ -138,7 +138,7 @@ As of 2026-12-13:
 
 ## What's new in v0.17.1 (2026-12-15)
 
-- **Follow-ups keep their context** — a session is resumed as long as it exists, whatever ended the last round, and a follow-up review finds its session from any worktree of the repository.
+- **Follow-ups keep their context** — a session is resumed as long as it exists, whatever ended the last round (a stopped run once its stop is verified), and a follow-up review finds its session from any worktree of the repository.
 - **Your rules come first** — `lead_preflight` opens with your lane rules, so a host that cuts long replies no longer hides them. You can also give each lane a short note on what it is for.
 - **Clearer failures** — a refused permission is named as such, and failures you have not closed yet also show up on the command line.
 - **Codex workers no longer read your personal Codex memories**; the `astra` lane runs GPT-6.3 Astra.

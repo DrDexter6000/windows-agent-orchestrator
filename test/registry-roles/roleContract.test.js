@@ -556,6 +556,8 @@ test("第 149 批: codex .cmd 带 15 条授权路径的紧样本在预算内", a
 // b194：命令收尾条款从"命令"扩到"命令、子代理或后台任务"（+14 字符），同一样本实测余量
 // 55 → 50、28 → 23，基线按实测重钉为 45 / 20（留 5 / 3 字符余量）。条款再要加长，先看这里：
 // 这条紧样本离 .cmd 预算只剩几十字符。
+// codex 每次加 `--disable memories`（不读使用者个人记忆）后同一样本实测 39 / 12，基线重钉为
+// 35 / 10。这个样本只在 codex 走 .cmd 启动时才算数；平常 WAO 直接用 node 跑 codex.js。
 test("第 155 批 + b194: auditor.md 以重钉后的基线余量，在更接近真实安装路径的 codex .cmd 下仍能启动", async () => {
   const { composeDeliveryExecutionContract, composeRoleContractWithIdentity, loadRoleContract } =
     await import("../../src/application/roleContract.js");
@@ -574,8 +576,8 @@ test("第 155 批 + b194: auditor.md 以重钉后的基线余量，在更接近�
   process.env.ComSpec = "C:\\Windows\\System32\\cmd.exe";
   try {
     for (const [label, identity, baselineMargin] of [
-      ["agentId", undefined, 45],
-      ["lane/role", { laneId: "coder_hq", roleId: longest.id }, 20],
+      ["agentId", undefined, 35],
+      ["lane/role", { laneId: "coder_hq", roleId: longest.id }, 10],
     ]) {
       for (const pad of [0, baselineMargin]) {
         const role = composeRoleContractWithIdentity({
