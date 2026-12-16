@@ -20,6 +20,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
   diagnoseFailure,
+  providerCapacityCodeOfText,
   DIAGNOSIS_CATEGORIES,
   DIAGNOSIS_CODES,
   isValidDiagnosisCode,
@@ -2546,6 +2547,124 @@ test("MiniMax 上游断开排序: 同文本带 401 → 仍 provider_auth（更�
   );
   assert.equal(d.category, "provider_auth");
   assert.equal(d.code, "unauthorized");
+});
+
+// ---------------------------------------------------------------------------
+// 2026-12-15（第 309 批）：deepseek-acp 的两条上游报错不再误读成 no_effect。
+//
+// 真实转录（车道 deepseek-acp，run.error phase:"wait"、本运行最后一条，终态
+// failed，worker 此前有活动、无 file_written / 无 command exit0）：
+//   1) `429 "Too many concurrent requests"` 是并发限流 → provider_capacity /
+//      rate_limited（RATE_LIMIT_SIGNAL 只放宽第一处 too many requests）；
+//   2) `Request timed out.: Connect Timeout Error (attempted ad…` 是连接超时 →
+//      provider_disconnect（NETWORK_UNREACHABLE_SIGNAL 认 connect timeout error）。
+// 契约：两条都只认本运行最后一条 run.error（worker 消息里的同样字不触发）；
+// 限流更严——那条 run.error 还必须是 phase:"wait" 且紧挨同一运行的 failed 终态；
+// 连接超时只要求终态 failed + 最后一条 run.error。另：不认单独的 timed out /
+// 不完整的 Connect Timeout，也不泛匹配裸 429。
+// ---------------------------------------------------------------------------
+
+const DEEPSEEK_CONCURRENT_LIMIT_RUN = "run_20261215100000deepseeklimit";
+const DEEPSEEK_CONCURRENT_LIMIT_ERROR =
+  'deepseek-acp session/prompt failed: deepseek-acp JSON-RPC error -32603: Internal error: turn failed: 429 "Too many concurrent requests"';
+const DEEPSEEK_CONNECT_TIMEOUT_RUN = "run_20261215100000deepseektimeout";
+const DEEPSEEK_CONNECT_TIMEOUT_ERROR =
+  "deepseek-acp session/prompt failed: deepseek-acp JSON-RPC error -32603: Internal error: turn failed: Request timed out.: Connect Timeout Error (attempted ad";
+
+function deepseekAcpFailureEvents(runId, error, extra = []) {
+  return [
+    { type: "run.started", backend: "deepseek-acp", agentId: "worker", runId, ts: "2026-12-15T10:00:00.000Z" },
+    { type: "run.state_change", from: null, to: "running", reason: "start", runId, ts: "2026-12-15T10:00:01.000Z" },
+    { type: "run.event", kind: "message", role: "assistant", parts: [{ type: "text", text: "reading the repo" }], runId, ts: "2026-12-15T10:01:00.000Z" },
+    { type: "run.event", kind: "tool_use", tool: "Read", input: {}, runId, ts: "2026-12-15T10:01:05.000Z" },
+    { type: "run.event", kind: "thinking", runId, ts: "2026-12-15T10:01:10.000Z" },
+    ...extra,
+    ...(error === null ? [] : [{ type: "run.error", phase: "wait", runId, ts: "2026-12-15T10:04:55.000Z", error }]),
+    { type: "run.state_change", from: "running", to: "failed", reason: "backend_error", runId, ts: "2026-12-15T10:04:55.000Z" },
+  ];
+}
+
+test("第 309 批 deepseek-acp 并发限流: 最后一条 run.error → provider_capacity / rate_limited（非 no_effect）", () => {
+  const d = diagnoseFailure(
+    deepseekAcpFailureEvents(DEEPSEEK_CONCURRENT_LIMIT_RUN, DEEPSEEK_CONCURRENT_LIMIT_ERROR),
+    DEEPSEEK_CONCURRENT_LIMIT_RUN,
+  );
+  assert.equal(d.category, "provider_capacity", "并发限流是上游容量，不是 worker 没产出");
+  assert.equal(d.code, "rate_limited");
+  assert.ok(!JSON.stringify(d.evidence).includes("Too many concurrent requests"), "不回显错误原文");
+  assert.ok(!JSON.stringify(d.evidence).match(/建议|应该|retry|重派|换\s*worker/), "证据不得含处方");
+});
+
+test("第 309 批 deepseek-acp 连接超时: 最后一条 run.error → provider_disconnect（非 no_effect）", () => {
+  const d = diagnoseFailure(
+    deepseekAcpFailureEvents(DEEPSEEK_CONNECT_TIMEOUT_RUN, DEEPSEEK_CONNECT_TIMEOUT_ERROR),
+    DEEPSEEK_CONNECT_TIMEOUT_RUN,
+  );
+  assert.equal(d.category, "provider_disconnect", "连不上上游 → provider 流中断，不是 worker 没产出");
+  assert.equal(d.code, null);
+  assert.deepEqual(d.evidence, [{ eventType: "run.error", fact: NETWORK_UNREACHABLE_FACT_TEXT }]);
+  assert.ok(!JSON.stringify(d.evidence).includes("Connect Timeout Error"), "不回显错误原文");
+});
+
+test("第 309 批 deepseek-acp 并发限流排序: 有 file_written 产出 → 仍 provider_capacity / rate_limited", () => {
+  const fileWritten = { type: "run.event", kind: "file_written", path: "src/delivery.js", runId: DEEPSEEK_CONCURRENT_LIMIT_RUN, ts: "2026-12-15T10:02:00.000Z" };
+  const d = diagnoseFailure(
+    deepseekAcpFailureEvents(DEEPSEEK_CONCURRENT_LIMIT_RUN, DEEPSEEK_CONCURRENT_LIMIT_ERROR, [fileWritten]),
+    DEEPSEEK_CONCURRENT_LIMIT_RUN,
+  );
+  assert.equal(d.category, "provider_capacity", "终态容量规则先于证据提升");
+  assert.equal(d.code, "rate_limited");
+});
+
+test("第 309 批 deepseek-acp 连接超时排序: 有 file_written 产出 → evidence_passed_backend_failed（有产出的运行归它）", () => {
+  const fileWritten = { type: "run.event", kind: "file_written", path: "src/delivery.js", runId: DEEPSEEK_CONNECT_TIMEOUT_RUN, ts: "2026-12-15T10:02:00.000Z" };
+  const d = diagnoseFailure(
+    deepseekAcpFailureEvents(DEEPSEEK_CONNECT_TIMEOUT_RUN, DEEPSEEK_CONNECT_TIMEOUT_ERROR, [fileWritten]),
+    DEEPSEEK_CONNECT_TIMEOUT_RUN,
+  );
+  assert.equal(d.category, "evidence_passed_backend_failed", "有产出 → 证据通过需人工确认，网络规则不抢");
+  assert.ok(!d.evidence.some((e) => e.fact === NETWORK_UNREACHABLE_FACT_TEXT), "不得带网络不可达事实");
+});
+
+test("第 309 批 deepseek-acp 上游报错: 同样的字只在 worker 消息里 → 不触发，照旧 no_effect", () => {
+  for (const [runId, error] of [
+    [DEEPSEEK_CONCURRENT_LIMIT_RUN, DEEPSEEK_CONCURRENT_LIMIT_ERROR],
+    [DEEPSEEK_CONNECT_TIMEOUT_RUN, DEEPSEEK_CONNECT_TIMEOUT_ERROR],
+  ]) {
+    const workerText = { type: "run.event", kind: "message", role: "assistant", parts: [{ type: "text", text: error }], runId, ts: "2026-12-15T10:01:00.000Z" };
+    const d = diagnoseFailure(
+      deepseekAcpFailureEvents(runId, "deepseek-acp session/prompt failed: session closed before completion", [workerText]),
+      runId,
+    );
+    assert.equal(d.category, "no_effect", "worker 消息不是 run.error——有活动无产出照旧 no_effect");
+    assert.ok(!d.evidence.some((e) => e.fact === NETWORK_UNREACHABLE_FACT_TEXT), "不得带网络不可达事实");
+    assert.ok(!d.evidence.some((e) => /rate_limited/.test(e.fact)), "不得带限流事实");
+
+    const onlyMessage = diagnoseFailure(deepseekAcpFailureEvents(runId, null, [workerText]), runId);
+    assert.equal(onlyMessage.category, "no_effect", "只有 worker 消息、没有 run.error 时更不凭文本改判");
+  }
+});
+
+test("第 309 批 deepseek-acp 连接超时: 不认单独的 timed out / 不完整的 Connect Timeout", () => {
+  for (const error of [
+    "deepseek-acp session/prompt failed: deepseek-acp JSON-RPC error -32603: Internal error: turn failed: Request timed out.",
+    "deepseek-acp session/prompt failed: deepseek-acp JSON-RPC error -32603: Internal error: turn failed: Connect Timeout",
+  ]) {
+    const d = diagnoseFailure(
+      deepseekAcpFailureEvents(DEEPSEEK_CONNECT_TIMEOUT_RUN, error),
+      DEEPSEEK_CONNECT_TIMEOUT_RUN,
+    );
+    assert.notEqual(d.category, "provider_disconnect", `不认不完整措辞：${error}`);
+    assert.ok(!d.evidence.some((e) => e.fact === NETWORK_UNREACHABLE_FACT_TEXT), "不得带网络不可达事实");
+  }
+});
+
+test("第 309 批 providerCapacityCodeOfText: 并发限流与既有措辞同样归 rate_limited，本地/非请求措辞仍 null", () => {
+  assert.equal(providerCapacityCodeOfText("Too many concurrent requests"), "rate_limited");
+  assert.equal(providerCapacityCodeOfText('429 "Too many concurrent requests"'), "rate_limited");
+  assert.equal(providerCapacityCodeOfText("Too many requests"), "rate_limited");
+  assert.equal(providerCapacityCodeOfText("disk quota exceeded: too many concurrent requests"), null);
+  assert.equal(providerCapacityCodeOfText("too many concurrent connections"), null);
 });
 
 // ---------------------------------------------------------------------------
