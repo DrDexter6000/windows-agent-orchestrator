@@ -18,6 +18,7 @@ import {
   encodeActivityCursor,
   decodeActivityCursor,
   LEAD_TEXT_EXCERPT_CAP,
+  ACTIVITY_THINKING_TEXT_CAP,
   LEAD_PAGE_DEFAULT,
   LEAD_PAGE_HARD_CAP,
   OTHER_EVENT_LABEL,
@@ -344,6 +345,50 @@ test("#8b a secret in a message that only appears on page 2 is still redacted", 
   const all = [...page1.entries, ...page2.entries].map((e) => e.text || "").join("\n");
   assert.ok(!all.includes(SECRET), "secret redacted across the page boundary");
   assert.ok(all.includes("[REDACTED"), "redaction marker present");
+});
+
+test("#8c 第 311 批: assistant 正文里的 sk- 形状串在 run_activity 投影里看不到原值", () => {
+  resetSeq();
+  const token = `sk-${"p".repeat(24)}`;
+  const events = [msgEvent("assistant", `the key is ${token} and more`)];
+  const r = project(events);
+  const entry = r.entries[0];
+  assert.equal(entry.category, "message");
+  assert.ok(!entry.text.includes(token), "raw sk- shape string must not cross the projection");
+  assert.ok(!JSON.stringify(r).includes(token));
+  assert.ok(entry.text.includes("[REDACTED]"), "shape redaction applied to message body");
+});
+
+test("#8d 第 311 批: thinking 预览 ≤500 字符、头截断、形状/精确值先于截断、事件 truncated 传播", () => {
+  resetSeq();
+  const token = `sk-${"q".repeat(24)}`;
+  // token 起点 489（前面有空格词边界），横跨 500 字符投影截断点；脱敏后标记完整落在帽内。
+  const raw = `${"z".repeat(488)} ${token} ${"w".repeat(1000)}`;
+  const events = [
+    ev({ kind: "thinking", text: raw }),
+    ev({ kind: "thinking", text: "short thought" }),
+    ev({ kind: "thinking", text: "already capped", truncated: true }),
+  ];
+  const r = project(events);
+  const [long, short, capped] = r.entries;
+  assert.equal(long.category, "thinking");
+  assert.equal(long.text.length, ACTIVITY_THINKING_TEXT_CAP);
+  assert.equal(long.truncated, true);
+  assert.ok(!long.text.includes(token));
+  assert.ok(!long.text.includes("sk-qqq"), "no chopped secret prefix");
+  assert.ok(long.text.includes("[REDACTED]"), "shape redaction ran before the 500-char cap");
+  assert.equal(short.text, "short thought");
+  assert.equal(short.truncated, false);
+  assert.equal(capped.text, "already capped");
+  assert.equal(capped.truncated, true, "event.truncated propagates even when preview fits");
+  // 精确值脱敏 + 形状脱敏都在截断之前。
+  const SECRET = `proj-exact-secret-${"e".repeat(60)}`;
+  resetSeq();
+  const exactEvents = [ev({ kind: "thinking", text: `${"m".repeat(495)}${SECRET}${"n".repeat(600)}` })];
+  const exact = project(exactEvents, { env: { LEAK_TOKEN: SECRET } }).entries[0];
+  assert.equal(exact.truncated, true);
+  assert.ok(!exact.text.includes(SECRET));
+  assert.ok(!exact.text.includes("proj-exact-secret-"));
 });
 
 // =====================================================================

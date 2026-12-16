@@ -161,6 +161,16 @@ test("小尾巴1: activityEventCount 把 message/tool/command/file 都算活动�
 // 混合形状同数组（transcript 落盘 + scorecard 临时共存）
 // ---------------------------------------------------------------------------
 
+test("第 311 批: thinking 带正文仍只算传输活动，不算助手正文或证据", () => {
+  const result = assessRunEvidence([
+    { type: "run.event", kind: "thinking", text: "a bounded reasoning body" },
+  ]);
+  assert.equal(result.hasTransportActivity, true);
+  assert.equal(result.hasAssistantText, false);
+  assert.equal(result.hasAnyEvidence, false);
+  assert.equal(result.activityEventCount, 0);
+});
+
 test("TD-97: 混合形状数组——run.event + run.message 共存都能识别", () => {
   // scorecard 构造的 scorecardEvents 会混入 run.message（临时）+ run.event（落盘）
   const result = assessRunEvidence([

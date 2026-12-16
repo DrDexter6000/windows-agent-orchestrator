@@ -225,8 +225,9 @@ function recentRow(event, kind, redactor, executionRoot, commandTexts) {
         text: rel === null ? safeRaw : bounded(redactor, `${tool} ${rel}`, RUN_ATTENTION_TEXT_CAP),
       };
     }
-    // thinking / tool_result / runtime_activity / metrics / done are content-free
-    // for this summary; a command's starting tool_use is skipped above.
+    // thinking (even with bounded text since batch 311) does not enter the
+    // attention summary; nor do tool_result / runtime_activity / metrics / done.
+    // A command's starting tool_use is skipped above.
     default:
       return null;
   }

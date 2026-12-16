@@ -1,4 +1,5 @@
 import { LineStreamParser } from "./lineStream.js";
+import { boundThinkingText } from "../../secretRedaction.js";
 import {
   messageEvent,
   doneEvent,
@@ -114,11 +115,13 @@ export class ClaudeStreamParser extends LineStreamParser {
    *   provider 会话 id（核对 UUID，让转录里有"后端确认接回同一会话"的事实）；不等或没给
    *   = 不捕获，原始 session_id 绝不落盘。isResumeTurn：本进程以 --resume 起（见 _resultMetrics）。
    */
-  constructor({ expectedSessionId, isResumeTurn } = {}) {
+  constructor({ expectedSessionId, isResumeTurn, redactor } = {}) {
     super();
     this._expectedSessionId = typeof expectedSessionId === "string" && expectedSessionId.length > 0
       ? expectedSessionId : null;
     this._isResumeTurn = isResumeTurn === true;
+    // 第 311 批：思考正文的精确值脱敏器（ProcessBackend 注入同一份 run 脱敏器）。
+    this._redactor = redactor ?? null;
     this._usageTotals = {};
     // TD-12：claude-code stream-json 偶发重发同一 message.id 的 assistant 行。
     // 按 id 去重，避免 transcript 重复 message + scorecard 计数偏高。
@@ -255,13 +258,13 @@ export class ClaudeStreamParser extends LineStreamParser {
           const ev = extractToolUse(block, this._pendingWrites);
           if (ev) events.push(ev);
         }
-        // TD-76 thinking 信号（方案 A：只记存在不存内容）：见 thinking 块即 emit 心跳事件，
-        // 让 worker 思考期间心跳持续（消除"思考假死"→ provider_disconnect 误判）。
-        // claude-code 实测（GLM-5.2 网关）：thinking 和 text 分两条 assistant 行（共享 message.id），
-        // thinking 行 content 只有 [{type:"thinking",thinking,signature}]。原 filter 只取 text →
-        // thinking 行产出 0 事件 → transcript 假死。现捕获，不存内容（Lead 只需知"在思考"）。
+        // TD-76 thinking 心跳；第 311 批起带有界正文（精确值 → 形状脱敏 → 截断）。
+        // claude-code 实测（GLM-5.2 网关）：thinking 和 text 分两条 assistant 行（共享
+        // message.id），thinking 行 content 只有 [{type:"thinking",thinking,signature}]。
+        // block.thinking → 正文；block.signature 绝不跨解析器边界。
         if (block.type === "thinking") {
-          events.push(thinkingEvent());
+          const bounded = boundThinkingText(block.thinking, this._redactor);
+          events.push(thinkingEvent(bounded ?? {}, this._redactor));
         }
       }
       return events;

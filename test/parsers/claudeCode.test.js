@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { ClaudeStreamParser, PROVIDER_SESSION_NOT_FOUND_ERROR } from "../../src/backends/parsers/claudeCode.js";
 import { commandEvent, fileWrittenEvent, toolUseEvent, toolResultEvent } from "../../src/runEvent.js";
+import { createSecretRedactor, THINKING_TRUNCATION_MARKER } from "../../src/secretRedaction.js";
 
 // 真实 claude stream-json 样本（基于实测，已精简到关键字段）
 const CLAUDE_SAMPLE = [
@@ -14,7 +15,7 @@ const CLAUDE_SAMPLE = [
 ].join("\n");
 
 test("claude 样本：emit init + message(assistant text) + thinking + done(completed)", () => {
-  const p = new ClaudeStreamParser();
+  const p = new ClaudeStreamParser({ redactor: createSecretRedactor({}) });
   const events = p.feed(CLAUDE_SAMPLE + "\n");
   // TD-76：thinking 块现 emit 心跳事件（不存内容）。parser 先 emit message（text 循环），
   // 再 emit thinking（block 循环）——顺序 message,thinking,done（不影响心跳语义）。
@@ -24,27 +25,29 @@ test("claude 样本：emit init + message(assistant text) + thinking + done(comp
   assert.equal(events[1].role, "assistant");
   assert.deepEqual(events[1].parts, [{ type: "text", text: "Hello!" }]);
   assert.equal(events[2].kind, "thinking");
+  assert.equal(events[2].text, "let me think", "第 311 批：thinking 正文落进事件");
   assert.equal(events[3].kind, "done");
   assert.equal(events[3].reason, "completed");
   assert.ok(!JSON.stringify(events[0]).includes("abc"), "session id never crosses the parser boundary");
   assert.ok(!JSON.stringify(events[0]).includes("claude-3-5"), "model id never crosses the parser boundary");
 });
 
-test("TD-76: thinking 块 emit 心跳事件（不存内容），text 仍取", () => {
-  const p = new ClaudeStreamParser();
+test("TD-76: thinking 块 emit 带正文的 thinking 事件，text 仍取", () => {
+  const p = new ClaudeStreamParser({ redactor: createSecretRedactor({}) });
   const events = p.feed(
     '{"type":"assistant","message":{"content":[{"type":"thinking","thinking":"inner"},{"type":"text","text":"outer"}]}}\n',
   );
-  // thinking + text 同行 → message（取 text，先）+ thinking 事件（不存内容，后）
+  // thinking + text 同行 → message（取 text，先）+ thinking 事件（带有界正文，后）
   assert.equal(events.length, 2);
   assert.equal(events[0].kind, "message");
   assert.equal(events[0].parts[0].text, "outer");
   assert.equal(events[1].kind, "thinking");
-  assert.ok(!("thinking" in events[1]), "thinking 事件不存内容（方案 A）");
+  assert.equal(events[1].text, "inner");
+  assert.equal("truncated" in events[1], false);
 });
 
 test("assistant 多个 text 块都 emit", () => {
-  const p = new ClaudeStreamParser();
+  const p = new ClaudeStreamParser({ redactor: createSecretRedactor({}) });
   const events = p.feed(
     '{"type":"assistant","message":{"content":[{"type":"text","text":"part1"},{"type":"text","text":"part2"}]}}\n',
   );
@@ -60,7 +63,7 @@ test("TD-12 回归修复: 同 message.id 的 thinking 行与 text 行都必须�
   // 早期 TD-12 去重误把同 id 的第二条（text）当重发丢弃 → assistant text 全丢 →
   // 认证 hasAssistantText 失败 + 真实任务输出空。
   // 修复后：去重只针对"字面完全相同的行"，thinking/text 不同 content 不丢。
-  const p = new ClaudeStreamParser();
+  const p = new ClaudeStreamParser({ redactor: createSecretRedactor({}) });
   const events = p.feed(
     '{"type":"assistant","message":{"id":"msg_1","content":[{"type":"thinking","thinking":"let me think"}]}}\n'
     + '{"type":"assistant","message":{"id":"msg_1","content":[{"type":"text","text":"PONG"}]}}\n',
@@ -72,7 +75,7 @@ test("TD-12 回归修复: 同 message.id 的 thinking 行与 text 行都必须�
 
 test("TD-12: 真正的字面重发（同 id + 同 content）仍去重", () => {
   // 真重发：两条完全一样的 text 行（同 id + 同 text）。这种才该去重。
-  const p = new ClaudeStreamParser();
+  const p = new ClaudeStreamParser({ redactor: createSecretRedactor({}) });
   const events = p.feed(
     '{"type":"assistant","message":{"id":"msg_dup","content":[{"type":"text","text":"same"}]}}\n'
     + '{"type":"assistant","message":{"id":"msg_dup","content":[{"type":"text","text":"same"}]}}\n',
@@ -82,7 +85,7 @@ test("TD-12: 真正的字面重发（同 id + 同 content）仍去重", () => {
 });
 
 test("TD-12: 不同 message.id 的 assistant 行各自 emit（去重不误伤）", () => {
-  const p = new ClaudeStreamParser();
+  const p = new ClaudeStreamParser({ redactor: createSecretRedactor({}) });
   const events = p.feed(
     '{"type":"assistant","message":{"id":"msg_a","content":[{"type":"text","text":"a"}]}}\n'
     + '{"type":"assistant","message":{"id":"msg_b","content":[{"type":"text","text":"b"}]}}\n',
@@ -93,7 +96,7 @@ test("TD-12: 不同 message.id 的 assistant 行各自 emit（去重不误伤）
 
 test("TD-12: 无 message.id 的 assistant 行不去重（向后兼容）", () => {
   // 旧格式/部分场景可能无 id，此时不得因去重逻辑丢消息。
-  const p = new ClaudeStreamParser();
+  const p = new ClaudeStreamParser({ redactor: createSecretRedactor({}) });
   const events = p.feed(
     '{"type":"assistant","message":{"content":[{"type":"text","text":"no-id-1"}]}}\n'
     + '{"type":"assistant","message":{"content":[{"type":"text","text":"no-id-2"}]}}\n',
@@ -103,7 +106,7 @@ test("TD-12: 无 message.id 的 assistant 行不去重（向后兼容）", () =>
 });
 
 test("result is_error=true → done(failed)", () => {
-  const p = new ClaudeStreamParser();
+  const p = new ClaudeStreamParser({ redactor: createSecretRedactor({}) });
   const events = p.feed(
     '{"type":"result","subtype":"error","is_error":true,"result":"boom"}\n',
   );
@@ -114,7 +117,7 @@ test("result is_error=true → done(failed)", () => {
 });
 
 test("system/rate_limit 事件被忽略", () => {
-  const p = new ClaudeStreamParser();
+  const p = new ClaudeStreamParser({ redactor: createSecretRedactor({}) });
   const events = p.feed(
     '{"type":"system","subtype":"hook_started"}\n' +
     '{"type":"rate_limit_event","rate_limit_info":{}}\n',
@@ -123,7 +126,7 @@ test("system/rate_limit 事件被忽略", () => {
 });
 
 test("system/api_retry 投影为闭集 provider_retry，不泄漏错误或重试 payload", () => {
-  const p = new ClaudeStreamParser();
+  const p = new ClaudeStreamParser({ redactor: createSecretRedactor({}) });
   const events = p.feed(
     '{"type":"system","subtype":"api_retry","error":"SECRET_PROVIDER_ERROR","attempt":3,"delay_ms":9000}\n',
   );
@@ -133,7 +136,7 @@ test("system/api_retry 投影为闭集 provider_retry，不泄漏错误或重试
 });
 
 test("partial stream events are sampled into bounded payload-free streaming activity", () => {
-  const p = new ClaudeStreamParser();
+  const p = new ClaudeStreamParser({ redactor: createSecretRedactor({}) });
   const lines = [];
   for (let i = 0; i < 65; i += 1) {
     lines.push(JSON.stringify({
@@ -150,18 +153,82 @@ test("partial stream events are sampled into bounded payload-free streaming acti
 });
 
 test("TD-76: assistant 无 text 块（纯 thinking）emit thinking 心跳（非 message，非空）", () => {
-  const p = new ClaudeStreamParser();
+  const p = new ClaudeStreamParser({ redactor: createSecretRedactor({}) });
   const events = p.feed(
     '{"type":"assistant","message":{"content":[{"type":"thinking","thinking":"only thinking"}]}}\n',
   );
-  // TD-76：纯 thinking 行现 emit thinking 事件（心跳持续），不再产出空（消除思考假死）
+  // TD-76：纯 thinking 行 emit 带正文的 thinking 事件（心跳持续），仍不产出空 message
   assert.equal(events.length, 1);
   assert.equal(events[0].kind, "thinking");
-  assert.ok(!("thinking" in events[0]), "不存内容");
+  assert.equal(events[0].text, "only thinking");
+});
+
+// ===== 第 311 批：思考正文有界、脱敏、绝不存 signature =====
+
+test("第 311 批: claude thinking 正文落进事件，signature 绝不跨解析器边界", () => {
+  const p = new ClaudeStreamParser({ redactor: createSecretRedactor({}) });
+  const signature = "sig-SECRET-SIGNATURE-0123456789";
+  const events = p.feed(JSON.stringify({
+    type: "assistant",
+    message: {
+      id: "msg_sig",
+      content: [{ type: "thinking", thinking: "consider the options", signature }],
+    },
+  }) + "\n");
+  assert.equal(events.length, 1);
+  assert.equal(events[0].kind, "thinking");
+  assert.equal(events[0].text, "consider the options");
+  assert.equal(events[0].signature, undefined);
+  assert.ok(!JSON.stringify(events).includes(signature), "signature never stored");
+});
+
+test("第 311 批: claude 超长 thinking 截断（保留头 1000 + 尾 3000，truncated=true）", () => {
+  const p = new ClaudeStreamParser({ redactor: createSecretRedactor({}) });
+  const raw = `${"A".repeat(1200)}${"B".repeat(4000)}`;
+  const events = p.feed(JSON.stringify({
+    type: "assistant",
+    message: { content: [{ type: "thinking", thinking: raw }] },
+  }) + "\n");
+  const ev = events[0];
+  assert.equal(ev.kind, "thinking");
+  assert.equal(ev.truncated, true);
+  assert.ok(ev.text.startsWith("A".repeat(1000)));
+  assert.ok(ev.text.endsWith("B".repeat(3000)));
+  assert.ok(ev.text.includes(THINKING_TRUNCATION_MARKER));
+});
+
+test("第 311 批: claude thinking 的 sk- 形状串在截断前脱敏（跨 1000 字符截断点）", () => {
+  const p = new ClaudeStreamParser({ redactor: createSecretRedactor({}) });
+  const token = `sk-${"q".repeat(24)}`;
+  const raw = `${"x".repeat(989)} ${token} ${"y".repeat(5000)}`;
+  const events = p.feed(JSON.stringify({
+    type: "assistant",
+    message: { content: [{ type: "thinking", thinking: raw }] },
+  }) + "\n");
+  const ev = events[0];
+  assert.equal(ev.truncated, true);
+  assert.ok(!ev.text.includes(token), "raw sk- token not stored");
+  assert.ok(!ev.text.includes("sk-qqq"), "no chopped secret prefix");
+  assert.ok(ev.text.includes("[REDACTED]"), "marker survives truncation boundary");
+  assert.ok(ev.text.endsWith("y".repeat(3000)));
+});
+
+test("第 311 批: claude thinking 精确值脱敏先于截断（跨截断点的凭据整段替换）", () => {
+  const secret = `claude-secret-${"z".repeat(60)}`;
+  const p = new ClaudeStreamParser({ redactor: createSecretRedactor({ MY_API_KEY: secret }) });
+  const raw = `${"h".repeat(995)}${secret}${"t".repeat(5000)}`;
+  const events = p.feed(JSON.stringify({
+    type: "assistant",
+    message: { content: [{ type: "thinking", thinking: raw }] },
+  }) + "\n");
+  const ev = events[0];
+  assert.equal(ev.truncated, true);
+  assert.ok(!ev.text.includes(secret));
+  assert.ok(!ev.text.includes("claude-secret-"), "no truncated secret prefix");
 });
 
 test("首条 assistant 消息 usage → run.metrics.firstRequest；后续 assistant 不覆盖", () => {
-  const p = new ClaudeStreamParser();
+  const p = new ClaudeStreamParser({ redactor: createSecretRedactor({}) });
   p.feed(
     '{"type":"assistant","message":{"id":"m1","content":[{"type":"text","text":"hi"}],'
     + '"usage":{"input_tokens":20,"cache_read_input_tokens":5,"cache_creation_input_tokens":2,"output_tokens":3}}}\n',
@@ -180,7 +247,7 @@ test("首条 assistant 消息 usage → run.metrics.firstRequest；后续 assist
 });
 
 test("result 含 usage → emit metrics + done", () => {
-  const p = new ClaudeStreamParser();
+  const p = new ClaudeStreamParser({ redactor: createSecretRedactor({}) });
   const events = p.feed(
     '{"type":"result","subtype":"success","is_error":false,' +
     '"usage":{"input_tokens":100,"output_tokens":50,"cache_read_input_tokens":12,"cache_creation_input_tokens":10},' +
@@ -201,7 +268,7 @@ test("result 含 usage → emit metrics + done", () => {
 });
 
 test("result 无 usage → 只 emit done（不崩溃）", () => {
-  const p = new ClaudeStreamParser();
+  const p = new ClaudeStreamParser({ redactor: createSecretRedactor({}) });
   const events = p.feed('{"type":"result","subtype":"success","is_error":false}\n');
   assert.equal(events.length, 1);
   assert.equal(events[0].kind, "done");
@@ -210,7 +277,7 @@ test("result 无 usage → 只 emit done（不崩溃）", () => {
 // ===== M6-3: 证据链提取 =====
 
 test("M6-3: Bash 工具 → command 事件，含 command 文本", () => {
-  const p = new ClaudeStreamParser();
+  const p = new ClaudeStreamParser({ redactor: createSecretRedactor({}) });
   const events = p.feed(
     '{"type":"assistant","message":{"content":[{"type":"tool_use","id":"tu_1","name":"Bash","input":{"command":"npm test"}}]}}\n',
   );
@@ -226,7 +293,7 @@ test("Windows 命令工具（PowerShell/Cmd）也 → command 事件（不只认
   // PowerShell 工具而非 Bash，input 字段同为 command。原 parser 只认 name==="Bash"，
   // PowerShell 命令掉到通用 toolUse → commandsPassed 认证永远找不到命令 → 误判能力缺失。
   // 这是认证 draft-only 误判的根因（不是模型不会跑命令）。
-  const p = new ClaudeStreamParser();
+  const p = new ClaudeStreamParser({ redactor: createSecretRedactor({}) });
   const events = p.feed(
     '{"type":"assistant","message":{"content":[{"type":"tool_use","id":"tu_ps","name":"PowerShell","input":{"command":"node --version","description":"Check Node version"}}]}}\n'
     + '{"type":"assistant","message":{"content":[{"type":"tool_use","id":"tu_cmd","name":"Cmd","input":{"command":"dir"}}]}}\n',
@@ -238,7 +305,7 @@ test("Windows 命令工具（PowerShell/Cmd）也 → command 事件（不只认
 });
 
 test("M12-4B-A: Write 工具先发 write_intent，不提前发 file_written", () => {
-  const p = new ClaudeStreamParser();
+  const p = new ClaudeStreamParser({ redactor: createSecretRedactor({}) });
   const events = p.feed(
     '{"type":"assistant","message":{"content":[{"type":"tool_use","id":"tu_2","name":"Write","input":{"file_path":"src/result.js","content":"x"}}]}}\n',
   );
@@ -252,7 +319,7 @@ test("M12-4B-A: Write 工具先发 write_intent，不提前发 file_written", ()
 });
 
 test("M12-4B-A: Edit / MultiEdit 工具先发 write_intent", () => {
-  const p = new ClaudeStreamParser();
+  const p = new ClaudeStreamParser({ redactor: createSecretRedactor({}) });
   const events1 = p.feed(
     '{"type":"assistant","message":{"content":[{"type":"tool_use","id":"tu_3","name":"Edit","input":{"file_path":"a.js"}}]}}\n',
   );
@@ -276,7 +343,7 @@ test("M12-4B-A: Edit / MultiEdit 工具先发 write_intent", () => {
 });
 
 test("M12-4B-B: matching successful write result confirms file_written exactly once", () => {
-  const p = new ClaudeStreamParser();
+  const p = new ClaudeStreamParser({ redactor: createSecretRedactor({}) });
   const events = p.feed(
     '{"type":"assistant","message":{"content":[{"type":"tool_use","id":"write_ok","name":"Write","input":{"file_path":"src/new.js","content":"x"}}]}}\n'
     + '{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"write_ok","content":"created","is_error":false}]}}\n'
@@ -295,7 +362,7 @@ test("M12-4B-B: matching successful write result confirms file_written exactly o
 });
 
 test("M12-4B-B: failed and mismatched results never confirm file_written", () => {
-  const p = new ClaudeStreamParser();
+  const p = new ClaudeStreamParser({ redactor: createSecretRedactor({}) });
   const events = p.feed(
     '{"type":"assistant","message":{"content":[{"type":"tool_use","id":"write_fail","name":"Write","input":{"file_path":"src/fail.js"}}]}}\n'
     + '{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"unknown_id","content":"ok","is_error":false}]}}\n'
@@ -306,7 +373,7 @@ test("M12-4B-B: failed and mismatched results never confirm file_written", () =>
 });
 
 test("M12-4B-B: omitted is_error preserves success compatibility and confirms exactly once", () => {
-  const p = new ClaudeStreamParser();
+  const p = new ClaudeStreamParser({ redactor: createSecretRedactor({}) });
   const events = p.feed(
     '{"type":"assistant","message":{"content":[{"type":"tool_use","id":"write_omitted","name":"Write","input":{"file_path":"src/omitted.js"}}]}}\n'
     + '{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"write_omitted","content":"created"}]}}\n'
@@ -323,7 +390,7 @@ test("M12-4B-B: omitted is_error preserves success compatibility and confirms ex
 });
 
 test("M12-4B-B: missing and duplicate call ids expose bounded unconfirmable statuses", () => {
-  const p = new ClaudeStreamParser();
+  const p = new ClaudeStreamParser({ redactor: createSecretRedactor({}) });
   const events = p.feed(
     '{"type":"assistant","message":{"content":[{"type":"tool_use","name":"Write","input":{"file_path":"missing.js"}}]}}\n'
     + '{"type":"assistant","message":{"content":[{"type":"tool_use","id":"duplicate","name":"Write","input":{"file_path":"first.js"}}]}}\n'
@@ -343,7 +410,7 @@ test("M12-4B-B: missing and duplicate call ids expose bounded unconfirmable stat
 });
 
 test("M12-4B-B: two open write intents correlate out of order", () => {
-  const p = new ClaudeStreamParser();
+  const p = new ClaudeStreamParser({ redactor: createSecretRedactor({}) });
   const events = p.feed(
     '{"type":"assistant","message":{"content":['
     + '{"type":"tool_use","id":"write_a","name":"Write","input":{"file_path":"a.js"}},'
@@ -365,7 +432,7 @@ test("M12-4B-B: two open write intents correlate out of order", () => {
 });
 
 test("M12-4B-B: pending write correlation is capped at 256 entries", () => {
-  const p = new ClaudeStreamParser();
+  const p = new ClaudeStreamParser({ redactor: createSecretRedactor({}) });
   const intents = Array.from({ length: 257 }, (_, index) => (
     `{"type":"assistant","message":{"content":[{"type":"tool_use","id":"write_${index}","name":"Write","input":{"file_path":"file_${index}.js"}}]}}`
   ));
@@ -385,7 +452,7 @@ test("M12-4B-B: pending write correlation is capped at 256 entries", () => {
 });
 
 test("M6-3: 其它工具（如 Grep）→ tool_use 事件", () => {
-  const p = new ClaudeStreamParser();
+  const p = new ClaudeStreamParser({ redactor: createSecretRedactor({}) });
   const events = p.feed(
     '{"type":"assistant","message":{"content":[{"type":"tool_use","id":"tu_5","name":"Grep","input":{"pattern":"TODO"}}]}}\n',
   );
@@ -396,7 +463,7 @@ test("M6-3: 其它工具（如 Grep）→ tool_use 事件", () => {
 });
 
 test("M6-3: text + tool_use 混合 → message + 证据都 emit，不丢", () => {
-  const p = new ClaudeStreamParser();
+  const p = new ClaudeStreamParser({ redactor: createSecretRedactor({}) });
   const events = p.feed(
     '{"type":"assistant","message":{"content":[' +
     '{"type":"text","text":"running tests"},' +
@@ -411,7 +478,7 @@ test("M6-3: text + tool_use 混合 → message + 证据都 emit，不丢", () =>
 });
 
 test("M6-3: user 消息的 tool_result(is_error:true) → toolResultEvent", () => {
-  const p = new ClaudeStreamParser();
+  const p = new ClaudeStreamParser({ redactor: createSecretRedactor({}) });
   const events = p.feed(
     '{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"tu_1","content":"command not found","is_error":true}]}}\n',
   );
@@ -422,7 +489,7 @@ test("M6-3: user 消息的 tool_result(is_error:true) → toolResultEvent", () =
 });
 
 test("M6-3: user 消息的 tool_result(is_error:false) → toolResultEvent", () => {
-  const p = new ClaudeStreamParser();
+  const p = new ClaudeStreamParser({ redactor: createSecretRedactor({}) });
   const events = p.feed(
     '{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"tu_2","content":"ok","is_error":false}]}}\n',
   );
@@ -431,7 +498,7 @@ test("M6-3: user 消息的 tool_result(is_error:false) → toolResultEvent", () 
 });
 
 test("M6-3: Bash 工具无 input.command 字段 → 忽略（不崩）", () => {
-  const p = new ClaudeStreamParser();
+  const p = new ClaudeStreamParser({ redactor: createSecretRedactor({}) });
   const events = p.feed(
     '{"type":"assistant","message":{"content":[{"type":"tool_use","id":"tu_7","name":"Bash","input":{}}]}}\n',
   );
@@ -439,7 +506,7 @@ test("M6-3: Bash 工具无 input.command 字段 → 忽略（不崩）", () => {
 });
 
 test("M6-3: Write 工具无 file_path → 忽略（不崩）", () => {
-  const p = new ClaudeStreamParser();
+  const p = new ClaudeStreamParser({ redactor: createSecretRedactor({}) });
   const events = p.feed(
     '{"type":"assistant","message":{"content":[{"type":"tool_use","id":"tu_8","name":"Write","input":{}}]}}\n',
   );
@@ -464,7 +531,7 @@ test("M6-3: Write 工具无 file_path → 忽略（不崩）", () => {
 // ---------------------------------------------------------------------------
 
 test("M12-21: result success with non-blank result + no prior assistant → emit one assistant message before done", () => {
-  const p = new ClaudeStreamParser();
+  const p = new ClaudeStreamParser({ redactor: createSecretRedactor({}) });
   const events = p.feed(
     '{"type":"system","subtype":"init"}\n'
     + '{"type":"result","subtype":"success","is_error":false,"result":"final answer"}\n',
@@ -479,7 +546,7 @@ test("M12-21: result success with non-blank result + no prior assistant → emit
 });
 
 test("M12-21: result with usage + non-blank result + no prior assistant → metrics then message then done", () => {
-  const p = new ClaudeStreamParser();
+  const p = new ClaudeStreamParser({ redactor: createSecretRedactor({}) });
   const events = p.feed(
     '{"type":"result","subtype":"success","is_error":false,' +
     '"usage":{"input_tokens":10,"output_tokens":5},' +
@@ -493,7 +560,7 @@ test("M12-21: result with usage + non-blank result + no prior assistant → metr
 test("M12-21: result.result identical to already-streamed assistant text → NOT duplicated", () => {
   // The worker streamed "Hello!" then the result event repeats "Hello!".
   // The fallback must NOT emit a second assistant message.
-  const p = new ClaudeStreamParser();
+  const p = new ClaudeStreamParser({ redactor: createSecretRedactor({}) });
   const events = p.feed(
     '{"type":"assistant","message":{"id":"m1","content":[{"type":"text","text":"Hello!"}]}}\n'
     + '{"type":"result","subtype":"success","is_error":false,"result":"Hello!"}\n',
@@ -504,7 +571,7 @@ test("M12-21: result.result identical to already-streamed assistant text → NOT
 });
 
 test("M12-21: blank / whitespace-only result.result → NO fallback assistant message", () => {
-  const p = new ClaudeStreamParser();
+  const p = new ClaudeStreamParser({ redactor: createSecretRedactor({}) });
   const blank = p.feed('{"type":"result","subtype":"success","is_error":false,"result":"   "}\n');
   assert.equal(blank.filter((e) => e.kind === "message").length, 0, "whitespace result emits no message");
   assert.equal(blank.at(-1).kind, "done");
@@ -520,7 +587,7 @@ test("M12-21: blank / whitespace-only result.result → NO fallback assistant me
 test("M12-21: error result with result text → done(failed), NO fallback assistant message", () => {
   // The fallback is for SUCCESSFUL completions only. An error result must keep
   // routing to done(failed) and must not invent a recovered assistant message.
-  const p = new ClaudeStreamParser();
+  const p = new ClaudeStreamParser({ redactor: createSecretRedactor({}) });
   const events = p.feed(
     '{"type":"result","subtype":"error","is_error":true,"result":"boom details"}\n',
   );
@@ -533,7 +600,7 @@ test("M12-21: error result with result text → done(failed), NO fallback assist
 // provider errors 原文里的 opaque uuid 绝不进事件流。
 test("0114: result.errors 含 No conversation found → done(failed) 固定句，不回显 uuid", () => {
   const uuid = "7f3c2b1a-9d8e-4f6a-8b5c-1d2e3f4a5b6c";
-  const p = new ClaudeStreamParser();
+  const p = new ClaudeStreamParser({ redactor: createSecretRedactor({}) });
   const events = p.feed(JSON.stringify({
     type: "result",
     subtype: "error_during_execution",
@@ -553,7 +620,7 @@ test("0114: result.errors 含 No conversation found → done(failed) 固定句�
 
 test("0114: 同一句只出现在错误帧的 result.result（无 errors）也按固定句失败", () => {
   const uuid = "7f3c2b1a-9d8e-4f6a-8b5c-1d2e3f4a5b6c";
-  const p = new ClaudeStreamParser();
+  const p = new ClaudeStreamParser({ redactor: createSecretRedactor({}) });
   const events = p.feed(JSON.stringify({
     type: "result",
     subtype: "error_during_execution",
@@ -570,7 +637,7 @@ test("0114: 同一句只出现在错误帧的 result.result（无 errors）也�
 // 判成 provider 会话不存在——成功就是成功。
 test("0114: success result 正文含 No conversation found → 仍是 completed", () => {
   const uuid = "7f3c2b1a-9d8e-4f6a-8b5c-1d2e3f4a5b6c";
-  const p = new ClaudeStreamParser();
+  const p = new ClaudeStreamParser({ redactor: createSecretRedactor({}) });
   const events = p.feed(JSON.stringify({
     type: "result",
     subtype: "success",
@@ -586,7 +653,7 @@ test("0114: success result 正文含 No conversation found → 仍是 completed"
 
 test("0114: is_error:false 但 subtype 以 error 开头的 errors 原文 → 仍按固定句失败", () => {
   const uuid = "7f3c2b1a-9d8e-4f6a-8b5c-1d2e3f4a5b6c";
-  const p = new ClaudeStreamParser();
+  const p = new ClaudeStreamParser({ redactor: createSecretRedactor({}) });
   const events = p.feed(JSON.stringify({
     type: "result",
     subtype: "error_during_execution",
@@ -626,7 +693,7 @@ const bgTask = (id) => ({
 });
 
 test("b194: 后台任务未做完时的 success result 不发 done；列表清空后的 result 才收口", () => {
-  const p = new ClaudeStreamParser();
+  const p = new ClaudeStreamParser({ redactor: createSecretRedactor({}) });
   const pending = p.feed(
     '{"type":"system","subtype":"init"}\n'
     + bgTasksFrame([bgTask("a1")])
@@ -662,7 +729,7 @@ test("b194: 后台任务未做完时的 success result 不发 done；列表清�
 });
 
 test("b194: 从未收到 background_tasks_changed 的运行行为完全不变", () => {
-  const p = new ClaudeStreamParser();
+  const p = new ClaudeStreamParser({ redactor: createSecretRedactor({}) });
   const events = p.feed(
     '{"type":"system","subtype":"init"}\n'
     + '{"type":"assistant","message":{"id":"m1","content":[{"type":"text","text":"Hello!"}]}}\n'
@@ -674,7 +741,7 @@ test("b194: 从未收到 background_tasks_changed 的运行行为完全不变", 
 });
 
 test("b194: 只见过空列表（tasks: []）的运行照旧在第一个 success result 收口", () => {
-  const p = new ClaudeStreamParser();
+  const p = new ClaudeStreamParser({ redactor: createSecretRedactor({}) });
   const events = p.feed(
     bgTasksFrame([])
     + '{"type":"result","subtype":"success","is_error":false,"result":"done"}\n',
@@ -684,7 +751,7 @@ test("b194: 只见过空列表（tasks: []）的运行照旧在第一个 success
 });
 
 test("b194: 后台任务未做完时的出错 result 仍立即收口为 failed", () => {
-  const p = new ClaudeStreamParser();
+  const p = new ClaudeStreamParser({ redactor: createSecretRedactor({}) });
   const generic = p.feed(
     bgTasksFrame([bgTask("a1")])
     + '{"type":"result","subtype":"error","is_error":true,"result":"boom",'
@@ -711,7 +778,7 @@ test("b194: 后台任务未做完时的出错 result 仍立即收口为 failed",
 });
 
 test("b194: 被扣住的每个 result 的 metrics 都照发，done 只出现在最后一个 result", () => {
-  const p = new ClaudeStreamParser();
+  const p = new ClaudeStreamParser({ redactor: createSecretRedactor({}) });
   const events = p.feed(
     bgTasksFrame([bgTask("a1")])
     + '{"type":"result","subtype":"success","is_error":false,'
@@ -731,7 +798,7 @@ test("b194: 被扣住的每个 result 的 metrics 都照发，done 只出现在�
 });
 
 test("b194: 畸形的 background_tasks_changed 帧不放掉已记录的 pending 集合", () => {
-  const p = new ClaudeStreamParser();
+  const p = new ClaudeStreamParser({ redactor: createSecretRedactor({}) });
   const events = p.feed(
     bgTasksFrame([bgTask("a1")])
     + '{"type":"system","subtype":"background_tasks_changed"}\n'
@@ -743,7 +810,7 @@ test("b194: 畸形的 background_tasks_changed 帧不放掉已记录的 pending 
 });
 
 test("b194: 扣住的完成不在流结束处伪造——解析器 flush 不补 done", () => {
-  const p = new ClaudeStreamParser();
+  const p = new ClaudeStreamParser({ redactor: createSecretRedactor({}) });
   const events = p.feed(
     bgTasksFrame([bgTask("a1")])
     + '{"type":"result","subtype":"success","is_error":false,"result":"working"}\n',
@@ -784,7 +851,7 @@ const zeroTurnResult = (over = {}) => JSON.stringify({
 }) + "\n";
 
 test("b197: 续接帧序列——空回合 result 不收口，真实 result 只在最后收口一次", () => {
-  const p = new ClaudeStreamParser();
+  const p = new ClaudeStreamParser({ redactor: createSecretRedactor({}) });
   const uuid = "3f1c2b4a-5d6e-4f70-8a91-b2c3d4e5f607";
   const events = p.feed(
     '{"type":"system","subtype":"task_notification","task_id":"old-a1"}\n'
@@ -832,7 +899,7 @@ test("b197: 续接帧序列——空回合 result 不收口，真实 result 只�
 });
 
 test("b197: 单独一个 num_turns: 0 的 success result 不发 done（也不走 M12-21 补发）", () => {
-  const p = new ClaudeStreamParser();
+  const p = new ClaudeStreamParser({ redactor: createSecretRedactor({}) });
   const events = p.feed(zeroTurnResult());
   assert.deepEqual(events.map((e) => e.kind), ["metrics"], "只有 metrics（全 0），没有 done");
   // 即使正文非空也不补发 assistant 消息：零回合的正文不是模型回答（真实帧是空串）。
@@ -849,7 +916,7 @@ test("b197: num_turns 缺失或非数字时行为不变", () => {
     { label: "1", frame: { result: "Hello!", num_turns: 1 } },
   ];
   for (const { label, frame } of cases) {
-    const p = new ClaudeStreamParser();
+    const p = new ClaudeStreamParser({ redactor: createSecretRedactor({}) });
     const events = p.feed(JSON.stringify({
       type: "result", subtype: "success", is_error: false, ...frame,
     }) + "\n");
@@ -859,7 +926,7 @@ test("b197: num_turns 缺失或非数字时行为不变", () => {
 });
 
 test("b197: 出错帧不受影响——num_turns: 0 的出错帧仍按原路收口", () => {
-  const p = new ClaudeStreamParser();
+  const p = new ClaudeStreamParser({ redactor: createSecretRedactor({}) });
   const events = p.feed(JSON.stringify({
     type: "result", subtype: "error", is_error: true, result: "boom", num_turns: 0,
     usage: { input_tokens: 1, output_tokens: 0 },
@@ -869,7 +936,7 @@ test("b197: 出错帧不受影响——num_turns: 0 的出错帧仍按原路收�
 
   // is_error 为 false、subtype 以 error 开头的旧形状（见 0114 的 isErrorResultFrame）：
   // 本规则不碰它，行为与改动前一致（success 分支照旧 done(completed)）。
-  const legacyErrorShape = new ClaudeStreamParser();
+  const legacyErrorShape = new ClaudeStreamParser({ redactor: createSecretRedactor({}) });
   const legacy = legacyErrorShape.feed(JSON.stringify({
     type: "result", subtype: "error_during_execution", is_error: false, result: "", num_turns: 0,
   }) + "\n");
@@ -894,7 +961,7 @@ test("b197: 出错帧不受影响——num_turns: 0 的出错帧仍按原路收�
 const b282Result = (fields) => JSON.stringify({ type: "result", subtype: "success", is_error: false, ...fields }) + "\n";
 
 test("b282 首轮: result 带 modelUsage → 四计数按模型求和作 tokens（含子代理），costUsd 照取", () => {
-  const p = new ClaudeStreamParser();
+  const p = new ClaudeStreamParser({ redactor: createSecretRedactor({}) });
   const events = p.feed(b282Result({
     usage: { input_tokens: 8, output_tokens: 1464, cache_read_input_tokens: 66761, cache_creation_input_tokens: 23488 },
     modelUsage: {
@@ -916,7 +983,7 @@ test("b282 首轮: result 带 modelUsage → 四计数按模型求和作 tokens�
 });
 
 test("b282: 多模型 modelUsage 逐计数按模型相加", () => {
-  const p = new ClaudeStreamParser();
+  const p = new ClaudeStreamParser({ redactor: createSecretRedactor({}) });
   const events = p.feed(b282Result({
     usage: { input_tokens: 8, output_tokens: 1464 },
     modelUsage: {
@@ -944,7 +1011,7 @@ test("b282 首轮: 无 modelUsage 或形状不认识 → 照旧用 usage，costU
     b282Result({ usage, total_cost_usd: 0.0008838, modelUsage: [1, 2] }), // 不是按模型分的对象
   ];
   for (const line of variants) {
-    const p = new ClaudeStreamParser();
+    const p = new ClaudeStreamParser({ redactor: createSecretRedactor({}) });
     const events = p.feed(line);
     const metrics = events.find((e) => e.kind === "metrics");
     assert.deepEqual(metrics.tokens, { input: 2, output: 5, cacheRead: 17510, cacheWrite: 3530 });
@@ -1029,7 +1096,7 @@ test("b282 续接轮: 空 modelUsage 与比 usage 大的 modelUsage 都不影响
 });
 
 test("b282 首轮: 双帧各带 modelUsage → 每帧照发（含子代理的合计逐帧更大），读侧取最后一条", () => {
-  const p = new ClaudeStreamParser();
+  const p = new ClaudeStreamParser({ redactor: createSecretRedactor({}) });
   const held = p.feed(
     bgTasksFrame([bgTask("a1")])
     + b282Result({
@@ -1071,7 +1138,7 @@ test("b282 首轮: 双帧各带 modelUsage → 每帧照发（含子代理的合
 });
 
 test("b282: firstRequest 只取主会话帧（parent_tool_use_id 非空的子代理帧不算、不占第一条）", () => {
-  const p = new ClaudeStreamParser();
+  const p = new ClaudeStreamParser({ redactor: createSecretRedactor({}) });
   const assistant = (id, parentToolUseId, usage) => JSON.stringify({
     type: "assistant",
     ...(parentToolUseId ? { parent_tool_use_id: parentToolUseId } : {}),
@@ -1096,7 +1163,7 @@ test("b282: firstRequest 只取主会话帧（parent_tool_use_id 非空的子代
 });
 
 test("b197 + b194 叠加：后台任务未做完时零回合 result 也不收口，做完后的真实 result 才收口", () => {
-  const p = new ClaudeStreamParser();
+  const p = new ClaudeStreamParser({ redactor: createSecretRedactor({}) });
   const pending = p.feed(
     bgTasksFrame([bgTask("a1")])
     + zeroTurnResult()
@@ -1117,7 +1184,7 @@ test("b197 + b194 叠加：后台任务未做完时零回合 result 也不收口
 });
 
 test("b284: 子代理帧的文字不当作 worker 的发言，工具调用照记", () => {
-  const parser = new ClaudeStreamParser();
+  const parser = new ClaudeStreamParser({ redactor: createSecretRedactor({}) });
   const frame = (id, parent, content) => JSON.stringify({ type: "assistant", parent_tool_use_id: parent, message: { id, content } }) + "\n";
   const kinds = (line) => parser.feed(line).map((e) => e.kind);
   assert.deepEqual(kinds(frame("m1", "toolu_1", [{ type: "text", text: "报告" }])), []);

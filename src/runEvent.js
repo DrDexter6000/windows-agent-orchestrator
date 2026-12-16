@@ -11,6 +11,8 @@
  *   但实现延后到 M6 scorecard——证据审计是 scorecard 的职责，不是 backend 的。
  */
 
+import { boundThinkingText, redactSecretShapes } from "./secretRedaction.js";
+
 export const RUN_EVENT_KINDS = [
   "message",
   "done",
@@ -181,13 +183,29 @@ export function writeIntentEvent(path, toolCallId, correlationStatus) {
 }
 
 /**
- * agent 正在思考（TD-76 thinking 信号——方案 A：只记存在不存内容）。
+ * agent 正在思考（TD-76 thinking 信号；第 311 批起可带有界正文）。
  * 用途：让 worker 思考期间心跳持续（`lastActivityKind="在思考"`），消除"思考假死"→
- * provider_disconnect 误判。**不存 thinking 内容**（token/隐私成本；Lead 只需知道"在思考"
- * 不需知道"想什么"）。claude-code 实测 schema：content 数组里 {type:"thinking",thinking,signature}。
+ * provider_disconnect 误判。思考仍不算可用产出；正文必须经 boundThinkingText
+ * （精确值 → 形状脱敏 → 截断）后传入：{ text, truncated }。不带参数时与旧形状完全
+ * 一致（{ kind: "thinking" }），旧转录与旧调用方不变。绝不存 thinking 块的 signature。
  */
-export function thinkingEvent() {
-  return { kind: "thinking" };
+export function thinkingEvent({ text, truncated } = {}, redactor = null) {
+  const event = { kind: "thinking" };
+  // 缺精确值脱敏器 → fail-closed：只回无正文心跳，不冒只做形状/截断的风险。
+  if (!redactor || typeof redactor.redactString !== "function") return event;
+  if (typeof text !== "string" || text.length === 0) return event;
+  if (truncated === true) {
+    // 调用方已截断：确保两层脱敏做过（幂等），不再二次截断。
+    event.text = redactSecretShapes(redactor.redactString(text));
+    event.truncated = true;
+    return event;
+  }
+  const bounded = boundThinkingText(text, redactor);
+  if (bounded !== null) {
+    event.text = bounded.text;
+    if (bounded.truncated) event.truncated = true;
+  }
+  return event;
 }
 
 /**
@@ -236,4 +254,134 @@ export function toolResultEvent(tool, output, isError) {
     throw new Error("toolResultEvent isError must be a boolean");
   }
   return { kind: "tool_result", tool, output, isError };
+}
+
+// ===== 第 311 批：只读工具步的输入/输出有界化（antigravity-cli / minimax-code 共用）=====
+// 只读工具步照实记录为 tool_use / tool_result，但输入与输出不能把整份文件或整段脚本
+// 搬进转录：字符串逐字段有界、嵌套层数与条目数封顶，保持对象形状不变。脱敏顺序与
+// 思考一致：精确值（redactor）→ 形状 redactSecretShapes → 截断——脱敏必须在截断
+// 之前，否则跨截断点的密钥会被切碎漏过。缺 redactor 时至少做形状脱敏，不悄悄裸截断。
+export const TOOL_INPUT_TEXT_CAP = 2000;
+export const TOOL_OUTPUT_TEXT_CAP = 4000;
+export const TOOL_OUTPUT_TRUNCATION_SUFFIX = "…[truncated]";
+// 缺精确值脱敏器时，超过上限的工具文本不保留任何内容，改成固定占位（与思考
+// 缺 redactor 只发无正文心跳的口径一致）。
+export const TOOL_TEXT_WITHHELD_PLACEHOLDER = "[withheld: no secret redactor]";
+const TOOL_INPUT_MAX_DEPTH = 8;
+const TOOL_INPUT_MAX_ENTRIES = 64;
+
+function hasRedactor(redactor) {
+  return Boolean(redactor && typeof redactor.redactString === "function");
+}
+
+function redactToolText(text, redactor) {
+  const exact = hasRedactor(redactor) ? redactor.redactString(text) : text;
+  return redactSecretShapes(exact);
+}
+
+function safeHeadSlice(text, max) {
+  if (text.length <= max) return text;
+  let end = max;
+  const cc = text.charCodeAt(end - 1);
+  if (cc >= 0xd800 && cc <= 0xdbff) end -= 1;
+  return text.slice(0, end);
+}
+
+function boundInputValue(value, depth, redactor) {
+  if (typeof value === "string") {
+    if (!hasRedactor(redactor)) {
+      return value.length > TOOL_INPUT_TEXT_CAP
+        ? TOOL_TEXT_WITHHELD_PLACEHOLDER
+        : redactSecretShapes(value);
+    }
+    const safe = redactToolText(value, redactor);
+    return safe.length <= TOOL_INPUT_TEXT_CAP
+      ? safe
+      : `${safeHeadSlice(safe, TOOL_INPUT_TEXT_CAP)}…[truncated]`;
+  }
+  if (value === null || typeof value !== "object") return value;
+  if (depth >= TOOL_INPUT_MAX_DEPTH) return "[truncated]";
+  if (Array.isArray(value)) {
+    const capped = value.slice(0, TOOL_INPUT_MAX_ENTRIES)
+      .map((item) => boundInputValue(item, depth + 1, redactor));
+    if (value.length > TOOL_INPUT_MAX_ENTRIES) capped.push(`[+${value.length - TOOL_INPUT_MAX_ENTRIES} more]`);
+    return capped;
+  }
+  const entries = Object.entries(value);
+  const out = {};
+  for (const [key, item] of entries.slice(0, TOOL_INPUT_MAX_ENTRIES)) {
+    out[key] = boundInputValue(item, depth + 1, redactor);
+  }
+  if (entries.length > TOOL_INPUT_MAX_ENTRIES) out["…"] = `[+${entries.length - TOOL_INPUT_MAX_ENTRIES} more]`;
+  return out;
+}
+
+/** 只读工具步的输入：每个字符串先精确值→形状脱敏，再截到 ≤2000 字符；结构有界。
+ *  缺 redactor 时短文本做形状脱敏、超限文本返回固定占位（不保留内容）。 */
+export function boundedToolInput(input, redactor = null) {
+  return boundInputValue(input, 0, redactor);
+}
+
+function blockText(block) {
+  if (!block || typeof block !== "object") return "";
+  if (block.type === "text" && typeof block.text === "string") return block.text;
+  if (block.type === "content" && block.content && typeof block.content === "object"
+    && block.content.type === "text" && typeof block.content.text === "string") {
+    return block.content.text;
+  }
+  return "";
+}
+
+// 对象输出在 JSON.stringify 之前先对每个字符串做精确值+形状脱敏：序列化会把
+// 引号/反斜杠转义，转义后密钥字面再也匹配不上。
+function redactJsonStrings(value, redactor, depth = 0) {
+  if (typeof value === "string") return redactToolText(value, redactor);
+  if (value === null || typeof value !== "object") return value;
+  if (depth >= TOOL_INPUT_MAX_DEPTH) return "[truncated]";
+  if (Array.isArray(value)) {
+    return value.map((item) => redactJsonStrings(item, redactor, depth + 1));
+  }
+  const out = {};
+  for (const [key, item] of Object.entries(value)) {
+    out[redactToolText(key, redactor)] = redactJsonStrings(item, redactor, depth + 1);
+  }
+  return out;
+}
+
+function jsonOutputText(output, redactor) {
+  try {
+    return JSON.stringify(redactJsonStrings(output, redactor)) ?? "";
+  } catch {
+    return redactToolText(String(output), redactor);
+  }
+}
+
+function rawToolOutputText(output, redactor) {
+  if (typeof output === "string") return redactToolText(output, redactor);
+  if (Array.isArray(output)) {
+    const fromBlocks = output.map(blockText).filter((text) => text.length > 0).join("\n");
+    return fromBlocks.length > 0 ? redactToolText(fromBlocks, redactor) : jsonOutputText(output, redactor);
+  }
+  if (output && typeof output === "object") {
+    // minimax 的 tool_call.output 形状：{ content: [{type:"text",text}], details }；
+    // 没有可展示文本时先把对象里每个字符串脱敏，再转有界 JSON。
+    if (Array.isArray(output.content)) {
+      const fromBlocks = output.content.map(blockText).filter((text) => text.length > 0).join("\n");
+      if (fromBlocks.length > 0) return redactToolText(fromBlocks, redactor);
+    }
+    return jsonOutputText(output, redactor);
+  }
+  return output === null || output === undefined ? "" : redactToolText(String(output), redactor);
+}
+
+/** 只读工具结果的展示文本：提取文本块（字符串/文本块数组/minimax content 数组），
+ *  否则对象内字符串逐个脱敏后再 JSON；先精确值→形状脱敏，再保留开头至多 4000 字符
+ *  + 固定截断标记。缺 redactor 时短文本做形状脱敏、超限返回固定占位（不保留内容）。 */
+export function boundedToolOutput(output, redactor = null) {
+  const safe = rawToolOutputText(output, redactor);
+  if (!hasRedactor(redactor) && safe.length > TOOL_OUTPUT_TEXT_CAP) {
+    return TOOL_TEXT_WITHHELD_PLACEHOLDER;
+  }
+  if (safe.length <= TOOL_OUTPUT_TEXT_CAP) return safe;
+  return `${safeHeadSlice(safe, TOOL_OUTPUT_TEXT_CAP)}${TOOL_OUTPUT_TRUNCATION_SUFFIX}`;
 }

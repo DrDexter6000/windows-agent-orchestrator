@@ -1576,6 +1576,21 @@ test("M12-21: completed + transport activity + zero usable effect → no_effect 
   assert.ok(!/input_tokens|output_tokens|prompt|secret|argv/i.test(blob), "no provider payload echo");
 });
 
+test("M12-21 + 第 311 批: completed + thinking 带正文 + metrics → 仍 no_effect / completed_empty", () => {
+  // 思考正文不是可用产出：没有助手正文/工具/命令/写入的 completed 仍判零产出。
+  const events = [
+    { type: "run.submitted", agentId: "coder_low", ts: "2026-08-12T10:00:00.000Z" },
+    { type: "run.event", kind: "runtime_activity", status: "initialized", ts: "2026-08-12T10:00:01.000Z" },
+    { type: "run.event", kind: "thinking", text: "I considered the approach in detail.", ts: "2026-08-12T10:00:02.000Z" },
+    { type: "run.event", kind: "metrics", tokens: { input: 0, output: 0 }, ts: "2026-08-12T10:00:03.000Z" },
+    { type: "run.state_change", from: "running", to: "completed", reason: "done", ts: "2026-08-12T10:00:04.000Z" },
+  ];
+  const d = diagnoseFailure(events);
+  assert.equal(d.category, "no_effect");
+  assert.equal(d.code, "completed_empty");
+  assert.ok(!JSON.stringify(d).includes("I considered the approach"), "diagnosis never echoes thinking text");
+});
+
 test("M12-21: completed + metrics-only (no runtime_activity) is still transport → completed_empty", () => {
   // A result-success path that emitted zero-usage metrics but no assistant text
   // and no tools. Metrics alone is transport activity → completed_empty.

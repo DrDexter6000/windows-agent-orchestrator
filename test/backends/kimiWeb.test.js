@@ -24,6 +24,7 @@ import { backendFor, backendCapabilitySnapshot } from "../../src/backends/factor
 import { normalizeAgent } from "../../src/registry.js";
 import { verifyStopQuiet } from "../../src/backends/serveStopVerify.js";
 import { extractFinalAssistantText } from "../../src/application/consultService.js";
+import { THINKING_TRUNCATION_MARKER } from "../../src/secretRedaction.js";
 
 // 底层信封/路由夹具在共享文件里（多文件共用，同一函数只留一份）。
 import {
@@ -185,22 +186,25 @@ test("kimi 2.6.3 实测·工具轮：命令 + 写文件 + 回答 DONE → 证据
   assert.deepEqual(events.map((e) => e.kind), [
     "runtime_activity", // 拍 1：轮已开、只有开场消息
     "command", "tool_result", "file_written", "tool_result",
+    "thinking", // 第 311 批：完成的 reasoning 落带正文 thinking（空白 reasoning 跳过）
     "message", "message", "metrics", "done",
   ]);
   assert.deepEqual(events[1], { kind: "command", command: "echo wao-probe", toolCallId: "tool_3LvThrKMuayxMWgN4wCzNAFO" });
   assert.deepEqual(events[2], { kind: "tool_result", tool: "tool_3LvThrKMuayxMWgN4wCzNAFO", output: "wao-probe\n", isError: false });
   assert.deepEqual(events[3], { kind: "file_written", path: "C:/wao-probe/cwd/probe.txt" }, "写路径取 display.path（绝对路径）");
   assert.deepEqual(events[4], { kind: "tool_result", tool: "tool_EZ9ljmlTUacZGd8kt4UNhNHf", output: "Wrote 2 bytes to probe.txt", isError: false });
-  assert.equal(events[5].role, "user");
-  assert.match(events[5].parts[0].text, /^Use your shell tool to run the command `echo wao-probe`/);
-  assert.deepEqual(events[6], { kind: "message", role: "assistant", parts: [{ type: "text", text: "DONE" }] });
-  assert.ok(!JSON.stringify(events).includes("I need execute shell"), "reasoning 不进事件流");
-  assert.deepEqual(events[7], {
+  assert.equal(events[5].kind, "thinking");
+  assert.match(events[5].text, /^I need execute shell echo wao-probe/, "真实样张：reasoning 正文落进 thinking");
+  assert.equal(events[5].truncated, undefined);
+  assert.equal(events[6].role, "user");
+  assert.match(events[6].parts[0].text, /^Use your shell tool to run the command `echo wao-probe`/);
+  assert.deepEqual(events[7], { kind: "message", role: "assistant", parts: [{ type: "text", text: "DONE" }] });
+  assert.deepEqual(events[8], {
     kind: "metrics",
     tokens: { input: 806, output: 270, cacheRead: 50432, cacheWrite: 0 },
     firstRequest: { input: 253, cacheRead: 16640 },
   }, "轮级 usage；firstRequest = index 最小那一步");
-  assert.equal(events[8].reason, "completed");
+  assert.equal(events[9].reason, "completed");
   assert.ok(!calls.some((c) => c.url.includes("transcript")), "2.6 已删除的 transcript 端点不再请求");
   // 录到的旧端点答复：路由级 404（不是信封错误）。
   await assert.rejects(
@@ -229,11 +233,13 @@ test("kimi 2.6.3 实测·续接轮：历史轮在提交前边界之内——只�
   });
   assert.ok(!calls.some((c) => c.method === "POST" && c.url.endsWith("/api/v1/sessions")), "续接不建新会话");
   const events = (await collect(handle)).filter((e) => e.kind !== "runtime_activity");
-  assert.deepEqual(events.map((e) => e.kind), ["message", "message", "metrics", "done"], "历史轮的工具证据不重放");
-  assert.equal(events[0].parts[0].text, "What single word did you write into probe.txt? Reply with only that word.");
-  assert.equal(events[1].parts[0].text, "ok");
+  assert.deepEqual(events.map((e) => e.kind), ["thinking", "message", "message", "metrics", "done"],
+    "历史轮的工具证据不重放；新一轮的完成 reasoning 落 thinking");
+  assert.match(events[0].text, /^I need respond only ok\./, "只发新一轮的 reasoning，不重放历史轮");
+  assert.equal(events[1].parts[0].text, "What single word did you write into probe.txt? Reply with only that word.");
+  assert.equal(events[2].parts[0].text, "ok");
   assert.ok(!JSON.stringify(events).includes("DONE"), "前一轮的答案不重放");
-  assert.deepEqual(events[2], {
+  assert.deepEqual(events[3], {
     kind: "metrics",
     tokens: { input: 133, output: 37, cacheRead: 17152, cacheWrite: 0 },
     firstRequest: { input: 133, cacheRead: 17152 },
@@ -751,7 +757,7 @@ test("kimi-web ④: sendCorrection 失败腿——40402 无活动轮（code!==0�
 
 // ===== ⑤ events 轮询生成器：turns 轮按 prompt_ids 归属、最终轮 ended 按 outcome 收口 =====
 
-test("kimi-web ⑤ ①: 完成轮——工具证据先行（Write / Bash / Read / 出错的 Bash）→ 用户回显 → 分段发言（不同步各一条）→ metrics（轮级 usage）→ completed；reasoning 不投影", async () => {
+test("kimi-web ⑤ ①: 完成轮——工具证据先行（Write / Bash / Read / 出错的 Bash）→ thinking → 用户回显 → 分段发言（不同步各一条）→ metrics（轮级 usage）→ completed", async () => {
   const turn = kimiTurn({
     steps: [
       stepItem({ index: 1, finish_reason: "tool_use", usage: { input_other: 100, output: 7, input_cache_read: 10, input_cache_creation: 3 } }),
@@ -778,6 +784,7 @@ test("kimi-web ⑤ ①: 完成轮——工具证据先行（Write / Bash / Read 
     "command", "tool_result", // Bash
     "tool_use", "tool_result", // Read（非 shell / 写文件类 → tool_use）
     "command", "tool_result", // 出错的 Bash（outcome 非 completed → isError）
+    "thinking", // 完成的 reasoning → thinking 正文
     "message", "message", "message", "metrics", "done",
   ]);
   assert.deepEqual(events[0], { kind: "file_written", path: "D:/projects/worktree/wao_perm_probe.txt" }, "路径取 display.path，不取 input.path");
@@ -785,16 +792,17 @@ test("kimi-web ⑤ ①: 完成轮——工具证据先行（Write / Bash / Read 
   assert.deepEqual(events[2], { kind: "command", command: "node scripts/probe.mjs", toolCallId: "tc_bash" });
   assert.deepEqual(events[4], { kind: "tool_use", tool: "Read", input: { path: "README.md" } });
   assert.deepEqual(events[7], { kind: "tool_result", tool: "tc_err", output: "exit status 1", isError: true });
-  assert.deepEqual(events[8].parts, [{ type: "text", text: "hi" }]);
-  assert.deepEqual(events[9].parts, [{ type: "text", text: "Hello" }], "不同步各是一段发言（§2.2：每段一个事件）");
-  assert.deepEqual(events[10].parts, [{ type: "text", text: " world" }], "最后一条 assistant message 即回答");
-  assert.ok(!JSON.stringify(events).includes("internal reasoning"), "reasoning 不进事件流");
-  assert.deepEqual(events[11], {
+  assert.equal(events[8].kind, "thinking");
+  assert.equal(events[8].text, "(internal reasoning)", "reasoning 正文落进 thinking 事件");
+  assert.deepEqual(events[9].parts, [{ type: "text", text: "hi" }]);
+  assert.deepEqual(events[10].parts, [{ type: "text", text: "Hello" }], "不同步各是一段发言（§2.2：每段一个事件）");
+  assert.deepEqual(events[11].parts, [{ type: "text", text: " world" }], "最后一条 assistant message 即回答");
+  assert.deepEqual(events[12], {
     kind: "metrics",
     tokens: { input: 150, output: 12, cacheRead: 20, cacheWrite: 6 },
     firstRequest: { input: 100, cacheRead: 10 },
   }, "轮级 usage 求和；firstRequest 取 index 最小那一步");
-  assert.equal(events[12].reason, "completed");
+  assert.equal(events[13].reason, "completed");
   assert.equal(polls, 1);
 });
 
@@ -955,11 +963,38 @@ test("kimi-web ⑤ ⑦: completed 但没有回答（仅 reasoning / 纯空白 / 
   ];
   for (const items of legs) {
     const { events, polls } = await runScript("session_e1", { script: [[kimiTurn({ items })]] });
-    assert.equal(events.length, 1, JSON.stringify(items));
-    assert.equal(events[0].reason, "failed");
-    assert.match(events[0].error, /completed without assistant text/);
+    const done = events.at(-1);
+    assert.equal(done.kind, "done", JSON.stringify(items));
+    assert.equal(done.reason, "failed");
+    assert.match(done.error, /completed without assistant text/);
+    if (items.some((it) => it?.type === "reasoning")) {
+      // 第 311 批修订：失败收口前落已完成的思考段，别丢最后一段思考。
+      assert.deepEqual(events.map((e) => e.kind), ["thinking", "done"]);
+      assert.equal(events[0].text, "(only reasoning)");
+    } else {
+      assert.equal(events.length, 1, JSON.stringify(items));
+    }
     assert.equal(polls, 1);
   }
+});
+
+test("kimi-web 第311批修订: 轮失败收口前也落已完成 reasoning（不丢最后一段思考）", async () => {
+  const turn = kimiTurn({
+    outcome: "failed",
+    error: { code: "boom", message: "upstream exploded" },
+    answer: null,
+    steps: [],
+    items: [
+      userMessageItem(),
+      { type: "reasoning", item_id: "r_fail", step_index: 1, status: "ended", outcome: "completed", text: "last thought before failure" },
+    ],
+  });
+  const { events } = await runScript("session_fail_reason", { script: [[turn]] });
+  assert.deepEqual(events.map((e) => e.kind), ["thinking", "done"]);
+  assert.equal(events[0].text, "last thought before failure");
+  assert.equal(events[1].kind, "done");
+  assert.equal(events[1].reason, "failed");
+  assert.match(events[1].error, /upstream exploded/);
 });
 
 test("kimi-web ⑤ ⑧: 形状门 fail-closed——turns 缺数组 / has_more 非布尔 / 轮缺 turn_id；prompts 列表缺 queued / queued 非数组 / 条目缺 prompt_id / 缺 active（不当成没有排队）；spawn 提交前读同样上抛", async () => {
@@ -4186,6 +4221,7 @@ test("kimi 2.7.2 实测·t8: 两次叙述与最终回答 → 三条 assistant me
   // 证据先行（两个 Bash 条目）→ user 回显 → 三段发言各一条（§2.2）→ metrics → done。
   assert.deepEqual(events.map((e) => e.kind), [
     "command", "tool_result", "command", "tool_result",
+    "thinking", "thinking", "thinking", // 三次完成的 reasoning 各一条
     "message", "message", "message", "message", "metrics", "done",
   ]);
   const assistant = events.filter((e) => e.kind === "message" && e.role === "assistant");
@@ -4485,6 +4521,56 @@ test("kimi-web 285⑤: 归属边界——带别人 prompt 的轮、第一个归�
     assert.ok(!JSON.stringify(events).includes(leg.forbidden), `${leg.name}: 别人的内容不发射`);
     assert.equal(polls(), 1, leg.name);
   }
+});
+
+// ===== 第 311 批：完成的 reasoning 文本落带正文 thinking（有界、脱敏）=====
+
+test("kimi-web 第311批: 完成 reasoning 落带正文 thinking；超长截断保头尾；sk- 形状与 bearer 先脱敏；在途/空白不投影", async () => {
+  const skToken = `sk-${"k".repeat(24)}`;
+  const longReasoning = `${"h".repeat(989)} ${skToken} ${"t".repeat(5000)}`;
+  const running = runningTurn({
+    items: [
+      userMessageItem(),
+      { type: "reasoning", item_id: "r_0", step_index: 1, status: "running", text: "(partial reasoning)" },
+    ],
+  });
+  const ended = kimiTurn({
+    items: [
+      userMessageItem(),
+      { type: "reasoning", item_id: "r_0", step_index: 1, status: "ended", outcome: "completed", text: longReasoning },
+      { type: "reasoning", item_id: "r_blank", step_index: 1, status: "ended", outcome: "completed", text: "   " },
+      assistantItem("answer", 2),
+    ],
+  });
+  const { events } = await runScript("session_b311", { script: [[running], [ended]] });
+  const thinking = events.filter((e) => e.kind === "thinking");
+  assert.equal(thinking.length, 1, "只在 reasoning ended 后落一条；在途与空白 reasoning 不投影");
+  const ev = thinking[0];
+  assert.equal(ev.truncated, true);
+  assert.ok(ev.text.startsWith(`${"h".repeat(989)} `));
+  assert.ok(ev.text.endsWith("t".repeat(3000)));
+  assert.ok(ev.text.includes(THINKING_TRUNCATION_MARKER));
+  assert.ok(!ev.text.includes(skToken));
+  assert.ok(!ev.text.includes("sk-kkk"), "no chopped secret prefix");
+  assert.ok(ev.text.includes("[REDACTED]"), "redaction marker survives the 1000-char cut");
+  assert.ok(!JSON.stringify(events).includes("(partial reasoning)"), "in-flight reasoning not emitted");
+});
+
+test("kimi-web 第311批: reasoning 里的 bearer 精确值脱敏发生在截断之前", async () => {
+  const raw = `${"b".repeat(995)}${TOKEN_VALUE}${"c".repeat(5000)}`;
+  const turn = kimiTurn({
+    items: [
+      userMessageItem(),
+      { type: "reasoning", item_id: "r_secret", step_index: 1, status: "ended", outcome: "completed", text: raw },
+      assistantItem("ok", 2),
+    ],
+  });
+  const { events } = await runScript("session_b311_secret", { script: [[turn]] });
+  const ev = events.find((e) => e.kind === "thinking");
+  assert.equal(ev.truncated, true);
+  assert.ok(!ev.text.includes(TOKEN_VALUE), "bearer value never stored");
+  assert.ok(!ev.text.includes(TOKEN_VALUE.slice(0, 8)), "exact redaction ran before truncation");
+  assert.ok(ev.text.endsWith("c".repeat(3000)));
 });
 
 // ===== 收尾：kimi 2.6.3 实测目录覆盖（须是本文件最后一个测试——前面的测试先读完）=====

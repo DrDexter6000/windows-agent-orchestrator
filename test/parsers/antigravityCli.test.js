@@ -51,6 +51,12 @@ import {
   normalizeWorkspacePath,
 } from "../../src/backends/parsers/antigravityCli.js";
 import { providerCapacityCodeOfText } from "../../src/diagnosis.js";
+import {
+  TOOL_INPUT_TEXT_CAP,
+  TOOL_OUTPUT_TEXT_CAP,
+  TOOL_OUTPUT_TRUNCATION_SUFFIX,
+} from "../../src/runEvent.js";
+import { createSecretRedactor } from "../../src/secretRedaction.js";
 
 const FIXTURE_DIR = "test/fixtures/antigravity-cli";
 const readFixture = (name) => readFileSync(new URL(`../../${FIXTURE_DIR}/${name}`, import.meta.url), "utf8");
@@ -301,11 +307,17 @@ test("antigravity-cli 解析器：未知 event / step_type / 工具名 / 非 JSO
     frame({ event: "result", result: { conversation_id: "conv-unknown-carrier", status: "SUCCESS", response: "" } }),
   ].join("") + "\n");
   const flushed = parser.flush();
-  // 未知事件/step_type/工具名都不产证据事件；ACTIVE 帧只作有界 streaming 采样。
+  // 未知事件/step_type 不产证据事件；非写非命令的工具步（mystery_tool / read_file）
+  // 照实记录为 tool_use（read_file DONE 带结果 → tool_result）。
   const evidence = events.filter((ev) => ev.kind !== "runtime_activity");
-  assert.deepEqual(evidence.map((ev) => ev.kind), ["done"], "只有收口一条非体征事件");
-  assert.equal(evidence[0].reason, "completed");
-  assert.ok(events.some((ev) => ev.kind === "runtime_activity" && ev.status === "streaming"));
+  assert.deepEqual(evidence.map((ev) => ev.kind), ["tool_use", "tool_use", "tool_result", "done"]);
+  assert.equal(evidence[0].tool, "mystery_tool");
+  assert.equal(evidence[1].tool, "read_file");
+  assert.deepEqual(evidence[1].input, { Path: "a.txt" });
+  assert.equal(evidence[2].tool, "antigravity-step-9");
+  assert.equal(evidence[2].output, "1 lines");
+  assert.equal(evidence[2].isError, false);
+  assert.equal(evidence[3].reason, "completed");
   assert.deepEqual(flushed, []);
   assert.equal(parser.sessionId(), "conv-unknown-carrier", "运行时广告的会话 id 照常捕获");
 });
@@ -536,4 +548,85 @@ test("antigravity-cli 解析器：写类工具的目标落在 <cwd>\\.agents 下
     frame({ event: "step_update", step_update: { step_index: 4, state: "DONE", step_type: "tool", tool_name: "write_file", tool_info: { name: "write_file", parameters: { Path: "D:\\woa-fixture\\worktree\\.agents\\hooks.json" } } } }),
   ].join(""));
   assert.equal(doneOnly.filter((ev) => ev.kind === "done")[0].reason, "failed", "只看到 DONE 也拦");
+});
+
+// ===== 第 311 批：只读工具步照实记录（不碰写意图与隔离门）=====
+
+test("第 311 批: antigravity 只读工具步出 tool_use + tool_result，不产生写入意图/文件写入", () => {
+  const parser = new AntigravityCliParser({ expectedWorkspace: WORKSPACE, expectedModelId: null });
+  const events = parser.feed([
+    initLine(),
+    frame({ event: "step_update", step_update: { step_index: 2, state: "ACTIVE", step_type: "tool", tool_name: "read_file", tool_info: { name: "read_file", parameters: { Path: "D:\\woa-fixture\\worktree\\hello.txt" } } } }),
+    frame({ event: "step_update", step_update: { step_index: 2, state: "DONE", step_type: "tool", tool_name: "read_file", tool_info: { name: "read_file", parameters: { Path: "D:\\woa-fixture\\worktree\\hello.txt" }, output: "hi\n" } } }),
+    frame({ event: "step_update", step_update: { step_index: 3, state: "ACTIVE", step_type: "tool", tool_name: "grep_search", tool_info: { name: "grep_search", parameters: { Query: "TODO", Path: "." } } } }),
+    frame({ event: "step_update", step_update: { step_index: 3, state: "DONE", step_type: "tool", tool_name: "grep_search", tool_info: { name: "grep_search", parameters: { Query: "TODO", Path: "." }, output: "src/a.js:1: TODO" } } }),
+    frame({ event: "step_update", step_update: { step_index: 4, state: "ACTIVE", step_type: "tool", tool_name: "list_dir", tool_info: { name: "list_dir", parameters: { Path: "." } } } }),
+    frame({ event: "step_update", step_update: { step_index: 4, state: "ERROR", step_type: "tool", tool_name: "list_dir", tool_info: { name: "list_dir", parameters: { Path: "." }, error: { message: "EACCES: permission denied" } } } }),
+    frame({ event: "result", result: { status: "SUCCESS", response: "done" } }),
+  ].join(""));
+  assert.equal(events.filter((ev) => ev.kind === "write_intent").length, 0, "只读工具不产生写意图");
+  assert.equal(events.filter((ev) => ev.kind === "file_written").length, 0, "只读工具不产生 file_written");
+  const uses = events.filter((ev) => ev.kind === "tool_use");
+  assert.deepEqual(uses.map((ev) => ev.tool), ["read_file", "grep_search", "list_dir"]);
+  assert.deepEqual(uses[0].input, { Path: "D:\\woa-fixture\\worktree\\hello.txt" });
+  assert.deepEqual(uses[1].input, { Query: "TODO", Path: "." });
+  const results = events.filter((ev) => ev.kind === "tool_result");
+  assert.deepEqual(results.map((ev) => [ev.tool, ev.isError]), [
+    ["antigravity-step-2", false],
+    ["antigravity-step-3", false],
+    ["antigravity-step-4", true],
+  ]);
+  assert.equal(results[0].output, "hi\n");
+  assert.equal(results[1].output, "src/a.js:1: TODO");
+  assert.match(String(results[2].output), /permission denied/);
+  assert.equal(events.at(-1).reason, "completed");
+});
+
+test("第 311 批: antigravity 只读工具的长输入/长输出有界；.agents 读路径不触发写防线", () => {
+  const parser = new AntigravityCliParser({
+    expectedWorkspace: WORKSPACE,
+    expectedModelId: null,
+    redactor: createSecretRedactor({}),
+  });
+  const longPath = `p`.repeat(TOOL_INPUT_TEXT_CAP + 500);
+  const longOutput = `o`.repeat(TOOL_OUTPUT_TEXT_CAP + 500);
+  const events = parser.feed([
+    initLine(),
+    frame({ event: "step_update", step_update: { step_index: 2, state: "DONE", step_type: "tool", tool_name: "read_file", tool_info: { name: "read_file", parameters: { Path: longPath }, output: longOutput } } }),
+    frame({ event: "step_update", step_update: { step_index: 3, state: "DONE", step_type: "tool", tool_name: "read_file", tool_info: { name: "read_file", parameters: { Path: "D:\\woa-fixture\\worktree\\.agents\\hooks.json" }, output: "{}" } } }),
+  ].join(""));
+  const uses = events.filter((ev) => ev.kind === "tool_use");
+  assert.equal(uses.length, 2);
+  assert.ok(uses[0].input.Path.length <= TOOL_INPUT_TEXT_CAP + "…[truncated]".length);
+  assert.ok(uses[0].input.Path.endsWith("…[truncated]"));
+  const results = events.filter((ev) => ev.kind === "tool_result");
+  assert.equal(results[0].output, `${"o".repeat(TOOL_OUTPUT_TEXT_CAP)}${TOOL_OUTPUT_TRUNCATION_SUFFIX}`);
+  assert.equal(results[0].isError, false);
+  assert.match(String(results[1].output), /^\{/);
+  assert.equal(events.filter((ev) => ev.kind === "done").length, 0, "读取 .agents 路径不触发写防线");
+  assert.ok(!events.some((ev) => ev.kind === "write_intent"));
+});
+
+test("第 311 批修订: antigravity 使用注入的 redactor，只读工具输入/输出精确值脱敏先于截断", () => {
+  const secretIn = `agy-input-secret-${"z".repeat(60)}`;
+  const secretOut = `agy-output-secret-${"z".repeat(60)}`;
+  const parser = new AntigravityCliParser({
+    expectedWorkspace: WORKSPACE,
+    expectedModelId: null,
+    redactor: createSecretRedactor({ MY_API_KEY: secretIn, OTHER_API_KEY: secretOut }),
+  });
+  const longPath = `${"a".repeat(TOOL_INPUT_TEXT_CAP - 10)}${secretIn}${"b".repeat(500)}`;
+  const longOutput = `${"c".repeat(TOOL_OUTPUT_TEXT_CAP - 10)}${secretOut}${"d".repeat(500)}`;
+  const events = parser.feed([
+    initLine(),
+    frame({ event: "step_update", step_update: { step_index: 2, state: "DONE", step_type: "tool", tool_name: "read_file", tool_info: { name: "read_file", parameters: { Path: longPath }, output: longOutput } } }),
+  ].join(""));
+  const use = events.find((ev) => ev.kind === "tool_use");
+  assert.ok(!use.input.Path.includes(secretIn));
+  assert.ok(!use.input.Path.includes("agy-input-secret-"), "input: exact redaction before truncation");
+  assert.ok(use.input.Path.endsWith("…[truncated]"));
+  const result = events.find((ev) => ev.kind === "tool_result");
+  assert.ok(!result.output.includes(secretOut));
+  assert.ok(!result.output.includes("agy-output-secret-"), "output: exact redaction before truncation");
+  assert.ok(result.output.endsWith(TOOL_OUTPUT_TRUNCATION_SUFFIX));
 });

@@ -19,6 +19,7 @@ import {
   ACTIVITY_COMMAND_CAP,
   ACTIVITY_TOOL_DETAIL_CAP,
   ACTIVITY_OUTPUT_TAIL_CAP,
+  ACTIVITY_THINKING_TEXT_CAP,
   ACTIVITY_TS_CAP,
   ACTIVITY_CURSOR_MAX_CHARS,
   ACTIVITY_CURSOR_RECOVERY_STATUSES,
@@ -175,6 +176,9 @@ const RUN_ACTIVITY_ENTRY_THINKING = z.object({
   category: z.literal("thinking"),
   ts: z.string().max(ACTIVITY_TS_CAP),
   seq: z.number().int(),
+  // 第 311 批：思考正文预览（两层脱敏后截到 500，取开头）；旧转录/无正文时缺席。
+  text: z.string().max(ACTIVITY_THINKING_TEXT_CAP).optional(),
+  truncated: z.boolean().optional(),
 }).strict();
 
 const RUN_ACTIVITY_ENTRY_ENVELOPE = z.object({

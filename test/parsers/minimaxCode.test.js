@@ -31,6 +31,15 @@ import { readFileSync } from "node:fs";
 
 import { MinimaxCodeParser } from "../../src/backends/parsers/minimaxCode.js";
 import { providerCapacityCodeOfText } from "../../src/diagnosis.js";
+import {
+  createSecretRedactor,
+  THINKING_TRUNCATION_MARKER,
+} from "../../src/secretRedaction.js";
+import {
+  TOOL_INPUT_TEXT_CAP,
+  TOOL_OUTPUT_TEXT_CAP,
+  TOOL_OUTPUT_TRUNCATION_SUFFIX,
+} from "../../src/runEvent.js";
 
 const STREAM_FIXTURE = "test/fixtures/minimax-code/probe1-stream.jsonl";
 const WRITE_FAIL_EDIT_FIXTURE = "test/fixtures/minimax-code/probe6-write-fail-edit.jsonl";
@@ -51,7 +60,7 @@ const EDIT_ABS_PATH = "D:\\wao-fixture\\worktree\\README.md";
 const FAILEDIT_SESSION_ID = "mvs_e9c3815ed93341409f185806c1a5d9e7";
 
 function feedWhole(text) {
-  const parser = new MinimaxCodeParser();
+  const parser = new MinimaxCodeParser({ redactor: createSecretRedactor({}) });
   const events = parser.feed(text);
   return { parser, events: [...events, ...parser.flush()] };
 }
@@ -84,7 +93,14 @@ test("minimax-code 事件流（probe1）：消息 / 写入意图 + file_written 
   const written = events.filter((ev) => ev.kind === "file_written");
   assert.equal(written.length, 1, "updated 与 completed 的终态帧只产出一条 file_written（去重）");
   assert.deepEqual(written[0], { kind: "file_written", path: "notes/first.txt", toolCallId: WRITE_TOOL_CALL_ID });
-  assert.equal(events.filter((ev) => ev.kind === "tool_result").length, 0, "成功写入不需要失败收口");
+  // 成功写入不需要失败收口；run_code 是只读外壳工具步，按 tool_use + tool_result 照实记录。
+  const results = events.filter((ev) => ev.kind === "tool_result");
+  assert.equal(results.length, 1);
+  assert.equal(results[0].tool, "call_function_cz9382hl50n4_1");
+  assert.equal(results[0].isError, false);
+  const runCode = events.find((ev) => ev.kind === "tool_use" && ev.tool === "run_code");
+  assert.ok(runCode, "run_code 只读工具步出 tool_use");
+  assert.equal(runCode.input.description, "创建 notes/first.txt 并运行 git status --short");
 
   // 命令：bash 子调用终态 → command（wire 原生数值退出码），同样只一条。
   const commands = events.filter((ev) => ev.kind === "command");
@@ -98,12 +114,18 @@ test("minimax-code 事件流（probe1）：消息 / 写入意图 + file_written 
   assert.equal(metrics.length, 1);
   assert.deepEqual(metrics[0].tokens, { input: 18535, output: 716, cacheRead: 25384 });
 
-  // 生命体征：reasoning 增量采样落 streaming（有界、无载荷）；completed reasoning 落 thinking 且不带内容。
+  // 生命体征：reasoning 增量采样落 streaming（有界、无载荷）；completed reasoning 落带正文 thinking。
   assert.ok(events.some((ev) => ev.kind === "runtime_activity" && ev.status === "streaming"),
     "reasoning/tool_call 增量帧至少采样一条 streaming 体征");
   const thinking = events.filter((ev) => ev.kind === "thinking");
   assert.equal(thinking.length, 2, "两个 reasoning item 各落一条 thinking");
-  for (const ev of thinking) assert.deepEqual(Object.keys(ev), ["kind"], "thinking 事件不存内容");
+  for (const ev of thinking) {
+    assert.equal(typeof ev.text, "string");
+    assert.ok(ev.text.length > 0, "completed reasoning 的全文落进 thinking 正文");
+    assert.equal("signature" in ev, false);
+  }
+  assert.ok(thinking[0].text.startsWith("The user wants me to create notes/first.txt"),
+    "真实样张：第一条 reasoning 正文落进事件");
 
   // 收口：turn.completed → done(completed)，exec.completed 不再补一条。
   const dones = events.filter((ev) => ev.kind === "done");
@@ -113,9 +135,8 @@ test("minimax-code 事件流（probe1）：消息 / 写入意图 + file_written 
   // 会话 id：运行时可寻址的 provider 会话 id（resume 轮 `--session` 的入参）。
   assert.equal(parser.sessionId(), SESSION_ID);
 
-  // 边界：reasoning 正文、provider 模型名都不跨解析器边界（只落 metrics 数）。
+  // 边界：provider 模型名不跨解析器边界（只落 metrics 数）。
   const serialized = JSON.stringify(events);
-  assert.ok(!serialized.includes("The user wants me to create"), "reasoning 正文不落事件");
   assert.ok(!serialized.includes("MiniMax-M4") && !serialized.includes("minimax_api"),
     "wire 上的模型/供应商标识不跨解析器边界");
 });
@@ -135,10 +156,11 @@ test("minimax-code 事件流（probe6）：写入失败用 tool_result(isError) 
 
   // 失败写入：终态 status 3（不是 2）→ 一条 isError 的 tool_result 收口意图，绝不给 file_written。
   const results = events.filter((ev) => ev.kind === "tool_result");
-  assert.equal(results.length, 1, "只有失败那条产出一条 tool_result（成功写不发失败收口）");
-  assert.equal(results[0].tool, FAILED_WRITE_ID, "tool 字段=子调用 id（控制面据此收口同 id 的写意图）");
-  assert.equal(results[0].isError, true);
-  assert.match(String(results[0].output), /EISDIR/, "失败原话随 tool_result 落盘（脱敏在控制面做）");
+  const failedWriteResults = results.filter((ev) => ev.isError === true);
+  assert.equal(failedWriteResults.length, 1, "只有失败那条产出一条失败 tool_result（成功写不发失败收口）");
+  assert.equal(failedWriteResults[0].tool, FAILED_WRITE_ID, "tool 字段=子调用 id（控制面据此收口同 id 的写意图）");
+  assert.equal(failedWriteResults[0].isError, true);
+  assert.match(String(failedWriteResults[0].output), /EISDIR/, "失败原话随 tool_result 落盘（脱敏在控制面做）");
 
   // 只有 edit 成功才发 file_written；失败写不产生任何 file_written。
   const written = events.filter((ev) => ev.kind === "file_written");
@@ -149,13 +171,31 @@ test("minimax-code 事件流（probe6）：写入失败用 tool_result(isError) 
 
   // 重复终态帧（updated + completed）只产出一条失败收口 / 一条写入事实。
   assert.equal(events.filter((ev) => ev.kind === "write_intent").length, 2);
-  assert.equal(results.length, 1);
+  assert.equal(results.length, 4, "失败写一条 + 三只读工具各一条 tool_result");
   assert.equal(written.length, 1);
 
-  // 读工具（read/run_code）不产证据事件：不把非写工具当写入。
+  // 读工具（read/run_code）照实记录为 tool_use + tool_result，但不被当成写入：
+  // 不产 command、不发写入意图，读到的 README.md 也不得变成 write_intent/file_written。
   assert.equal(events.filter((ev) => ev.kind === "command").length, 0, "read/edit 不是命令");
   assert.ok(!intents.some((ev) => ev.path === "README.md" && ev.toolCallId !== EDIT_ID),
     "read 的 input.path 不得被当成写入意图");
+  const readUses = events.filter((ev) => ev.kind === "tool_use" && ev.tool === "read");
+  assert.equal(readUses.length, 2, "probe6 的两个 read 调用各出一条 tool_use");
+  assert.deepEqual(readUses[0].input, { path: "README.md", limit: 3 }, "输入有界原样保留");
+  const readResults = results.filter((ev) => ev.isError === false);
+  assert.equal(readResults.length, 3, "两个 read + run_code 各出一条成功 tool_result");
+  assert.ok(readResults.some((ev) => ev.tool === "c069220c-79e5-4c45-893b-e20f7d7f292d"));
+  assert.ok(readResults.some((ev) => ev.tool === "b43a6df3-7f24-46af-9497-5aacd73ceb7f"));
+  assert.ok(!written.some((ev) => ev.path === "README.md"), "read 不产生 file_written（edit 的绝对路径另算）");
+
+  // 第 311 批：思考正文落进事件；超长那条有界截断且保留头尾。
+  const thinking = events.filter((ev) => ev.kind === "thinking");
+  assert.equal(thinking.length, 2);
+  assert.equal(thinking[0].truncated, true);
+  assert.ok(thinking[0].text.includes(THINKING_TRUNCATION_MARKER));
+  assert.ok(thinking[0].text.startsWith("The user wants me to do three steps"));
+  assert.ok(thinking[0].text.length > 4000, "长 reasoning 保留头 1000 + 尾 3000 + 标记");
+  assert.ok(thinking[1].text.startsWith("Both steps done."));
 
   // 助手消息：probe6 有两段（开场说明 + 最终汇报），以各自 completed.content 为准。
   const messages = events.filter((ev) => ev.kind === "message");
@@ -174,7 +214,7 @@ test("minimax-code 事件流（probe6）：写入失败用 tool_result(isError) 
 test("minimax-code 事件流：跨 chunk 分片喂入与整段喂入事件完全一致（行缓冲）", () => {
   const text = readFixture(STREAM_FIXTURE);
   const whole = feedWhole(text).events;
-  const parser = new MinimaxCodeParser();
+  const parser = new MinimaxCodeParser({ redactor: createSecretRedactor({}) });
   const chunked = [];
   for (let i = 0; i < text.length; i += 37) {
     chunked.push(...parser.feed(text.slice(i, i + 37)));
@@ -202,7 +242,7 @@ test("minimax-code 失败流（合成形状）：turn.failed + 402 余额不足 
 });
 
 test("minimax-code 解析器：未知事件类型 / 未知 item 类型 / model.replaced / 非 JSON 行安全跳过，不抛", () => {
-  const parser = new MinimaxCodeParser();
+  const parser = new MinimaxCodeParser({ redactor: createSecretRedactor({}) });
   const events = parser.feed([
     '{"type":"future.event.type","sessionId":"mvs_unknown_carrier","payload":{"x":1}}',
     '{"type":"model.replaced","requestedModel":{"providerId":"minimax","modelId":"x"},"model":{"providerId":"minimax_api","modelId":"y"}}',
@@ -212,10 +252,10 @@ test("minimax-code 解析器：未知事件类型 / 未知 item 类型 / model.r
     '{"type":"turn.completed"}',
   ].join("\n") + "\n");
   const flushed = parser.flush();
-  // 未知 tool_call（mystery）只作体征（一次 streaming 采样），不产证据事件；
-  // turn.completed 收口（无 usage 时只收口）。
+  // 非终态且没有输入的工具帧（mystery）只作体征采样，不产证据事件；其它未知事件不产事件。
   assert.equal(events.filter((ev) => ev.kind !== "runtime_activity").length, 1,
-    "未知事件类型 / model.replaced / 未知 item 类型 / 非 JSON 行都不产事件；未知工具只作体征");
+    "未知事件类型 / model.replaced / 未知 item 类型 / 非 JSON 行都不产事件；无输入的非终态工具帧只作体征");
+  assert.ok(events.some((ev) => ev.kind === "runtime_activity" && ev.status === "streaming"));
   const dones = events.filter((ev) => ev.kind === "done");
   assert.equal(dones.length, 1);
   assert.equal(dones[0].reason, "completed");
@@ -224,21 +264,21 @@ test("minimax-code 解析器：未知事件类型 / 未知 item 类型 / model.r
 });
 
 test("minimax-code 解析器：usage 带缓存写入量就映射（没带就不写该键）", () => {
-  const parser = new MinimaxCodeParser();
+  const parser = new MinimaxCodeParser({ redactor: createSecretRedactor({}) });
   const events = parser.feed(frame({
     type: "turn.completed",
     usage: { inputTokens: 10, outputTokens: 4, cacheReadTokens: 7, cacheWriteTokens: 3, totalTokens: 24 },
   }));
   const metrics = events.filter((ev) => ev.kind === "metrics");
   assert.deepEqual(metrics[0].tokens, { input: 10, output: 4, cacheRead: 7, cacheWrite: 3 });
-  const second = new MinimaxCodeParser();
+  const second = new MinimaxCodeParser({ redactor: createSecretRedactor({}) });
   const noWrite = second.feed(frame({ type: "turn.completed", usage: { inputTokens: 1, outputTokens: 2 } }));
   assert.deepEqual(noWrite.filter((ev) => ev.kind === "metrics")[0].tokens, { input: 1, output: 2 },
     "没有缓存写入量时不伪造该键");
 });
 
 test("minimax-code 解析器：write 缺 toolCallId 不伪造关联，重复终态帧不重复 file_written", () => {
-  const parser = new MinimaxCodeParser();
+  const parser = new MinimaxCodeParser({ redactor: createSecretRedactor({}) });
   const events = parser.feed([
     frame({ type: "item.started", item: { type: "tool_call", toolCall: { name: "write", status: 1, input: { path: "a.txt" } } } }),
     frame({ type: "item.updated", item: { type: "tool_call", toolCall: { name: "write", status: 2, input: { path: "a.txt" }, output: {} } } }),
@@ -269,7 +309,7 @@ test("minimax-code 解析器：终态失败的另一形状（status 3 无 output
       },
     },
   ]) {
-    const parser = new MinimaxCodeParser();
+    const parser = new MinimaxCodeParser({ redactor: createSecretRedactor({}) });
     const events = parser.feed(frame({
       type: "item.started",
       item: { type: "tool_call", toolCall: { id: failureFrame.item.toolCall.id, name: "write", status: 1, input: failureFrame.item.toolCall.input } },
@@ -280,4 +320,138 @@ test("minimax-code 解析器：终态失败的另一形状（status 3 无 output
     assert.equal(results.length, 1);
     assert.equal(results[0].isError, true);
   }
+});
+
+// ===== 第 311 批：思考正文（有界、脱敏、含 fixture 冒烟）与只读工具步 =====
+
+test("第 311 批: minimax reasoning 正文落进 thinking；超长截断保留头尾；sk- 形状跨 1000 截断点先脱敏", () => {
+  const token = `sk-${"m".repeat(24)}`;
+  const raw = `${"h".repeat(989)} ${token} ${"t".repeat(5000)}`;
+  const parser = new MinimaxCodeParser({ redactor: createSecretRedactor({}) });
+  const events = parser.feed(frame({
+    type: "item.completed",
+    item: { id: "r1:reasoning", type: "reasoning", content: raw },
+  }));
+  const thinking = events.find((ev) => ev.kind === "thinking");
+  assert.ok(thinking, "completed reasoning → thinking 事件");
+  assert.equal(thinking.truncated, true);
+  assert.ok(thinking.text.startsWith(`${"h".repeat(989)} `));
+  assert.ok(thinking.text.endsWith("t".repeat(3000)));
+  assert.ok(thinking.text.includes(THINKING_TRUNCATION_MARKER));
+  assert.ok(!thinking.text.includes(token), "raw sk- token not stored");
+  assert.ok(!thinking.text.includes("sk-mmm"), "no chopped secret prefix");
+  assert.ok(thinking.text.includes("[REDACTED]"), "redaction marker survives the head boundary");
+});
+
+test("第 311 批: minimax reasoning 精确值脱敏先于截断", () => {
+  const secret = `minimax-secret-${"s".repeat(60)}`;
+  const parser = new MinimaxCodeParser({ redactor: createSecretRedactor({ MINIMAX_API_KEY: secret }) });
+  const raw = `${"p".repeat(995)}${secret}${"q".repeat(5000)}`;
+  const events = parser.feed(frame({
+    type: "item.completed",
+    item: { id: "r2:reasoning", type: "reasoning", content: raw },
+  }));
+  const thinking = events.find((ev) => ev.kind === "thinking");
+  assert.equal(thinking.truncated, true);
+  assert.ok(!thinking.text.includes(secret));
+  assert.ok(!thinking.text.includes("minimax-secret-"), "no truncated secret prefix");
+});
+
+test("第 311 批: minimax 只读工具步出 tool_use（有界输入）与 tool_result（有界输出），不产写入意图", () => {
+  const parser = new MinimaxCodeParser({ redactor: createSecretRedactor({}) });
+  const longPath = `p`.repeat(TOOL_INPUT_TEXT_CAP + 500);
+  const longOutput = `o`.repeat(TOOL_OUTPUT_TEXT_CAP + 500);
+  const events = parser.feed(
+    frame({
+      type: "item.started",
+      item: { type: "tool_call", toolCall: { id: "read_big", name: "read", status: 1, input: { path: longPath, limit: 2 } } },
+    })
+    + frame({
+      type: "item.completed",
+      item: {
+        type: "tool_call",
+        toolCall: {
+          id: "read_big", name: "read", status: 2, input: { path: longPath, limit: 2 },
+          output: { content: [{ type: "text", text: longOutput }] },
+        },
+      },
+    }),
+  );
+  assert.equal(events.filter((ev) => ev.kind === "write_intent").length, 0, "只读工具不被当成写入");
+  assert.equal(events.filter((ev) => ev.kind === "file_written").length, 0);
+  const use = events.find((ev) => ev.kind === "tool_use");
+  assert.equal(use.tool, "read");
+  assert.equal(use.input.limit, 2);
+  assert.ok(use.input.path.length <= TOOL_INPUT_TEXT_CAP + "…[truncated]".length);
+  assert.ok(use.input.path.endsWith("…[truncated]"));
+  const result = events.find((ev) => ev.kind === "tool_result");
+  assert.equal(result.tool, "read_big");
+  assert.equal(result.isError, false);
+  assert.equal(result.output, `${"o".repeat(TOOL_OUTPUT_TEXT_CAP)}${TOOL_OUTPUT_TRUNCATION_SUFFIX}`);
+  assert.equal(events.filter((ev) => ev.kind === "tool_result").length, 1, "重复终态帧只发一次 tool_result");
+});
+
+test("第 311 批修订: minimax 只读工具输入/输出精确值脱敏先于截断（跨截断点密钥不漏前缀）", () => {
+  const secretIn = `mm-input-secret-${"z".repeat(60)}`;
+  const secretOut = `mm-output-secret-${"z".repeat(60)}`;
+  const redactor = createSecretRedactor({ MY_API_KEY: secretIn, OTHER_API_KEY: secretOut });
+  const parser = new MinimaxCodeParser({ redactor });
+  const longPath = `${"a".repeat(TOOL_INPUT_TEXT_CAP - 10)}${secretIn}${"b".repeat(500)}`;
+  const longOut = `${"c".repeat(TOOL_OUTPUT_TEXT_CAP - 10)}${secretOut}${"d".repeat(500)}`;
+  const events = parser.feed(frame({
+    type: "item.completed",
+    item: {
+      type: "tool_call",
+      toolCall: {
+        id: "read_secret", name: "read", status: 2,
+        input: { path: longPath },
+        output: { content: [{ type: "text", text: longOut }] },
+      },
+    },
+  }));
+  const use = events.find((ev) => ev.kind === "tool_use");
+  assert.ok(!use.input.path.includes(secretIn));
+  assert.ok(!use.input.path.includes("mm-input-secret-"), "input: exact redaction before truncation");
+  assert.ok(use.input.path.endsWith("…[truncated]"));
+  const result = events.find((ev) => ev.kind === "tool_result");
+  assert.ok(!result.output.includes(secretOut));
+  assert.ok(!result.output.includes("mm-output-secret-"), "output: exact redaction before truncation");
+  assert.ok(result.output.endsWith(TOOL_OUTPUT_TRUNCATION_SUFFIX));
+});
+
+test("第 311 批修订: minimax 缺 id 的多个只读工具调用不合用 unknown 去重键", () => {
+  const parser = new MinimaxCodeParser({ redactor: createSecretRedactor({}) });
+  const events = parser.feed(
+    frame({ type: "item.completed", item: { type: "tool_call", toolCall: { name: "read", status: 2, input: { path: "a.txt" }, output: { content: [{ type: "text", text: "A" }] } } } })
+    + frame({ type: "item.completed", item: { type: "tool_call", toolCall: { name: "read", status: 2, input: { path: "b.txt" }, output: { content: [{ type: "text", text: "B" }] } } } })
+    + frame({ type: "item.completed", item: { type: "tool_call", toolCall: { name: "grep", status: 2, input: { pattern: "x" }, output: { content: [{ type: "text", text: "hit" }] } } } }),
+  );
+  const uses = events.filter((ev) => ev.kind === "tool_use");
+  assert.deepEqual(uses.map((ev) => ev.tool), ["read", "read", "grep"], "无 id 调用各自成事件，第二个起不被吞");
+  assert.deepEqual(uses.map((ev) => ev.input.path ?? ev.input.pattern), ["a.txt", "b.txt", "x"]);
+  assert.equal(events.filter((ev) => ev.kind === "tool_result").length, 3);
+});
+
+test("第 311 批修订: minimax 缺 id 的只读工具多帧（started/updated/completed）只在 completed 记一次", () => {
+  const parser = new MinimaxCodeParser({ redactor: createSecretRedactor({}) });
+  const call = (phase, status, output) => {
+    const toolCall = { name: "read", status, input: { path: "a.txt" } };
+    if (output !== undefined) toolCall.output = output;
+    return frame({ type: phase, item: { type: "tool_call", toolCall } });
+  };
+  const events = parser.feed(
+    call("item.started", 1)
+    + call("item.updated", 2, { content: [{ type: "text", text: "file body" }] })
+    + call("item.completed", 2, { content: [{ type: "text", text: "file body" }] })
+    + call("item.completed", 2, { content: [{ type: "text", text: "second call" }] }),
+  );
+  const uses = events.filter((ev) => ev.kind === "tool_use");
+  const results = events.filter((ev) => ev.kind === "tool_result");
+  assert.equal(uses.length, 2, "started/updated 不重复记 tool_use；每个无 id 调用只在 completed 记一次");
+  assert.equal(results.length, 2);
+  assert.equal(uses[0].tool, "read");
+  assert.equal(uses[0].input.path, "a.txt");
+  assert.equal(results[0].output, "file body");
+  assert.equal(results[1].output, "second call");
+  assert.equal(uses[1].input.path, "a.txt");
 });
