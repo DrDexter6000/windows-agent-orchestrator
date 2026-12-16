@@ -954,6 +954,7 @@ export async function runsDeliveryCommand(args, config, hostDeps) {
         const wireResult = { ...result };
         delete wireResult.continuableHint;
         delete wireResult.resumedHint;
+        delete wireResult.readFailed; // 第 310 批：服务内部布尔（读失败），不进 CLI 输出
         console.log(JSON.stringify(waitGate ? { ...wireResult, verificationGate: waitGate } : wireResult, null, 2));
       } else {
         _printReadinessText(result);

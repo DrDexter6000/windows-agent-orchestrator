@@ -1225,8 +1225,11 @@ export async function getRunDeliveryReadiness({
   // the EXISTING closed-set `ambiguous` value and return early (before the
   // deadline-expiry path). This is not a new state, not an echoed error, and it
   // never stop/retry/accept/rejects.
+  // 第 310 批：readFailed 是**服务内部**布尔（不进 BASE/wire，CLI 输出面自己剔除，
+  // 与 continuableHint/resumedHint 同款）——适配层据此区分"读失败"与"成功读到但
+  // 收口不明"，前者不把提醒行附到回执上。
   if (readFailed) {
-    return finishWithAdoption(_buildReadinessResult(runId, events, terminalState, "ambiguous", true, inventoryOpts));
+    return finishWithAdoption({ ..._buildReadinessResult(runId, events, terminalState, "ambiguous", true, inventoryOpts), readFailed: true });
   }
 
   // Deadline expired while still pending. Return the truthful fact — this is

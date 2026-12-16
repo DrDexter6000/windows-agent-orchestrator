@@ -137,6 +137,7 @@ const sortedKeys = (value) => Object.keys(value).sort();
 const NOW = Date.parse("2026-11-24T12:00:00.000Z");
 const NOW_ISO = new Date(NOW).toISOString();
 const HOUR = 3_600_000;
+const MINUTE = 60_000;
 const SECOND = 1000;
 const ago = (ms) => new Date(NOW - ms).toISOString();
 const iso = (ms) => new Date(ms).toISOString();
@@ -652,7 +653,7 @@ test("READY: 一轮成功后发布一份 { generatedAt, snapshot, attention }，
 test("SAME NOW: snapshot({ now }) 与事项推导用同一轮的同一个时刻（时钟每调一次走一格）", async () => {
   // 时钟第一格是 NOW，之后每调一次 +2 小时。三条运行的归属在两格之间各不相同：
   //   - run_edge 失败于 23 小时前：NOW 在 24 小时窗口内，+2 小时落在窗口外；
-  //   - run_soon 收口于 1.5 小时前、待裁决：NOW 不到 2 小时，+2 小时就该提醒；
+  //   - run_soon 收口于 30 分钟前、待裁决：NOW 不到 60 分钟，+2 小时就该提醒；
   //   - run_quota 额度观测于 5 小时前：NOW 不超过 6 小时是 open，+2 小时变成 unknown。
   // 推导若另取了一格时钟，三条里至少有一条对不上。
   const edge = () => ({
@@ -662,7 +663,7 @@ test("SAME NOW: snapshot({ now }) 与事项推导用同一轮的同一个时刻�
       runRow({ runId: "run_edge", state: "failed", deliveryRequested: false, startedAt: ago(24 * HOUR), terminalAt: ago(23 * HOUR), failure: { category: "provider_error", code: "backend_error" } }),
       runRow({ runId: "run_soon", startedAt: ago(2 * HOUR), terminalAt: ago(2 * HOUR), delivery: {
         settlement: { status: "settled", reason: "delivery_settled" }, commit: null, verification: { status: "passed", reverify: { status: "none", reason: null } },
-        acceptance: { status: "pending", decidedAt: null }, settledAt: ago(90 * 60 * SECOND), ambiguous: false,
+        acceptance: { status: "pending", decidedAt: null }, settledAt: ago(30 * MINUTE), ambiguous: false,
         packagingFailure: null, isolationFailure: null, branchPresent: true,
       } }),
       runRow({ runId: "run_quota", laneId: "kimi", agentId: "kimi", state: "failed", deliveryRequested: false, terminalAt: ago(5 * HOUR), failure: { category: "provider_capacity", code: "quota_exhausted" }, capacity: { code: "quota_exhausted", observedAt: ago(5 * HOUR) } }),

@@ -11,6 +11,7 @@ import {
   READ_AGENT_ID_SCHEMA,
   RUN_ATTENTION_SUMMARY,
   AVAILABLE_DRILLDOWNS,
+  appendLeadReminderLine,
   boundWorkspaceMismatchText,
   proveCallWorkspaceRoot,
 } from "./shared.js";
@@ -132,6 +133,7 @@ export function registerRunStatus(ctx) {
     runnerGoneProofCache,
     runnerGoneDeps,
     getRunStatusFn,
+    leadReminder,
   } = ctx;
   const statusService = getRunStatusFn ?? getRunStatus;
   register(
@@ -251,8 +253,12 @@ export function registerRunStatus(ctx) {
         // schema is the trust boundary; a malformed service result (extra keys,
         // invalid agentId, bad types) collapses to the fixed safe text.
         const parsed = RUN_STATUS_OUTPUT.parse(payload);
+        // 第 310 批：成功回执末尾附一次"等 Lead 收口"提醒。项目根只用本条 handler
+        // 已经证明过的调用目标（带 expectedWorkspaceRoot 时）；按 runId 直读没有根，不附。
+        const content = [{ type: "text", text: JSON.stringify(parsed) }];
+        appendLeadReminderLine(content, { leadReminder, root: authorizedWorkspaceRoot });
         return {
-          content: [{ type: "text", text: JSON.stringify(parsed) }],
+          content,
           structuredContent: parsed,
         };
       } catch (e) {

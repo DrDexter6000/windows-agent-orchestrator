@@ -19,6 +19,7 @@ import {
   RUN_DISPATCH_INPUT,
   LANE_RULES_OUTPUT,
   REAL_AGENT_ID_SCHEMA,
+  appendLeadReminderLine,
   lanesMergeUnavailableTextOf,
   registryMigrationRequiredTextOf,
   proveCallWorkspaceRoot,
@@ -353,6 +354,7 @@ export function registerRunDispatch(ctx) {
     readLanesDoc,
     contractCheckService,
     resolveBackendFor,
+    leadReminder,
   } = ctx;
   // M11-11C: server-owned Lead session identity — stable for the lifetime of
   // this server (one Lead session), injectable for tests. Host restart yields
@@ -1031,8 +1033,12 @@ export function registerRunDispatch(ctx) {
             // 记账失败不影响已构造好的回执（下次按"变化"重弹，保守可见）。
           }
         }
+        // 第 310 批：仅受理成功（accepted:true）在成功回执末尾附一次"等 Lead 收口"
+        // 提醒；项目根=本条 handler 已证明的调用目标（不在这里再解析一次）。
+        const content = [{ type: "text", text: JSON.stringify(parsed) }];
+        if (result.accepted === true) appendLeadReminderLine(content, { leadReminder, root: workspaceCwd });
         return {
-          content: [{ type: "text", text: JSON.stringify(parsed) }],
+          content,
           structuredContent: parsed,
         };
       } catch {

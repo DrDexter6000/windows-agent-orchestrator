@@ -4,6 +4,7 @@
     "pure": [
       "application/claudeSessionNotFoundDiagnosis.test.js",
       "application/ownerAttention.test.js",
+      "application/leadReminder.test.js",
       "application/ownerLeaseWrite.test.js",
       "application/ownerLivenessIdentity.test.js",
       "application/ownerPeriod.test.js",

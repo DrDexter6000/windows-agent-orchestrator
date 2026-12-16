@@ -75,6 +75,8 @@ import { assertNotNestedDispatchContext } from "../nestedDispatchGuard.js";
 import { createRunnerGoneProofCache } from "../application/runnerGoneProof.js";
 // 第 270 批：未收尾失败清单的常驻取数器（每个项目桶一个读模型实例；lead_preflight 用）。
 import { createProjectOpenFailures } from "../application/openFailures.js";
+// 第 310 批：等 Lead 收口的一次性提醒行（进程内缓存/已提集合；不写文件）。
+import { createLeadReminder } from "../application/leadReminder.js";
 import { proveWorkspace } from "../application/workspaceBinding.js";
 import { readWindowsUserEnv } from "../application/credentialReadiness.js";
 // M12-10 progressive-disclosure correction: the FROZEN tool surface. WAO exposes
@@ -289,6 +291,8 @@ export function createWaoMcpServer({
   // 第 270b 批：裁决回执的未收尾提醒最多等多久（测试注入缝；缺省 3000ms，见
   // run_delivery_decide.js 的 OPEN_FAILURES_REMINDER_WAIT_MS）。
   openFailuresReminderWaitMs,
+  // 第 310 批：等 Lead 收口提醒的注入缝（测试用固定候选/固定行；缺省建一份真实工厂）。
+  leadReminder: injectedLeadReminder,
 }) {
   // TD-341：runner 缺席证明的进程内节流缓存（run_status 与 lead_preflight 共享；
   // 键含转录最后 seq，TTL 见 runnerGoneProof.js）。
@@ -301,6 +305,12 @@ export function createWaoMcpServer({
       projectOpenFailures ??= createProjectOpenFailures({ runDir });
       return projectOpenFailures.list(args.root);
     };
+  // 第 310 批：等 Lead 收口的一次性提醒——一个实例（缓存与"已提过"集合都在进程内），
+  // 取数复用上面同一个按项目常驻的未收尾失败实例（与 lead_preflight 同一条 list() 路径）。
+  const leadReminder = injectedLeadReminder ?? createLeadReminder({
+    listFn: (root) => openFailuresFn({ runDir, root }),
+    workerContextFn,
+  });
   // 证明 deps（只在这里接线）。缺省空对象 = 生产接线（读器用 settle 的默认
   // 实现）；测试经 runnerGoneDeps 注入桩（续修 5）。
   const runnerGoneDeps = injectedRunnerGoneDeps ?? {};
@@ -576,6 +586,7 @@ export function createWaoMcpServer({
     leadPreflightRunnerGoneProbe,
     openFailuresFn,
     openFailuresReminderWaitMs,
+    leadReminder,
     leadSession,
     consultsDir,
     runConsultFn,

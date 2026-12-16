@@ -22,6 +22,7 @@ import { deliveryStillWithLead, deriveOwnerAttention } from "../../src/applicati
 import {
   OPEN_FAILURE_LINE_MAX_CHARS,
   createProjectOpenFailures,
+  leadAttentionCandidates,
   openFailuresOf,
   openFailuresOpenItemLine,
   openFailuresReminderLine,
@@ -698,6 +699,202 @@ test("A-24h 24 小时以上的失败：纯函数仍在清单里（expired 栏）
     assert.deepEqual(listed.items.map((item) => [item.latestRunId, item.sinceMs]), [["run_shop_old", Date.parse(ago(26 * HOUR))]]);
     assert.equal(listed.complete, true);
     assert.match(openFailuresOpenItemLine({ items: listed.items, complete: listed.complete, now: NOW }), /oldest 1 day\(s\) old/);
+  } finally {
+    rmSync(runDir, { recursive: true, force: true });
+  }
+});
+
+// ===== 第 310 批：本项目"等 Lead 收口"的候选（与看板同一份推导） =====
+
+/** 一份快照的候选（不给项目时是全量）。 */
+function candidatesOf(runs, consults = [], { projectSlug = null } = {}) {
+  const snap = snapshotOf(runs, consults);
+  const attention = attentionOf(snap);
+  return leadAttentionCandidates(attention, openFailuresOf(snap, attention), { now: NOW, projectSlug });
+}
+
+test("第 310 批 失败候选：59 分钟不列、61 分钟列；next wait 不列；handling 的不列；交付类在前、同类从老到新", () => {
+  // 年龄两侧：失败时刻距今满 60 分钟才列。
+  const young = failedRun("run_59", { startedAt: ago(2 * HOUR), terminalAt: ago(59 * MIN) });
+  assert.deepEqual(candidatesOf([young]), [], "59 分钟不列");
+  const old = failedRun("run_61", { startedAt: ago(3 * HOUR), terminalAt: ago(61 * MIN) });
+  assert.deepEqual(candidatesOf([old]), [
+    { id: "failed:run_61", runId: "run_61", kind: "failed", since: ago(61 * MIN) },
+  ], "61 分钟列；id 用未收尾失败现成的稳定键");
+
+  // next: wait（同一件事还有运行没结束）不列——即使已经过了 60 分钟。
+  const waiting = [
+    failedRun("run_w", { startedAt: ago(3 * HOUR), terminalAt: ago(61 * MIN) }),
+    liveRun("run_w_next", { lineageRootRunId: "run_w", startedAt: ago(MIN) }),
+  ];
+  assert.deepEqual(candidatesOf(waiting), [], "next wait 不列");
+
+  // 主控已在处理（handling）的不列：同一件事的新一轮自己还挂着未裁决的交付。
+  const handled = [
+    failedRun("run_h", { startedAt: ago(5 * HOUR), terminalAt: ago(4 * HOUR) }),
+    runRow("run_h_next", {
+      lineageRootRunId: "run_h", startedAt: ago(3 * HOUR), terminalAt: ago(2 * HOUR),
+      delivery: awaitingDelivery(),
+    }),
+  ];
+  const handledCandidates = candidatesOf(handled);
+  assert.deepEqual(handledCandidates.map((candidate) => candidate.id), ["delivery:run_h_next"],
+    "失败那件已被新一轮接手：不列；新一轮自己的待裁决照列");
+
+  // 同一谱系两轮连败、都满 60 分钟、都结束、组外没有运行在处理：归成一件提醒。
+  // 看板会把前一轮标成"由后一轮跟进"——组内已结束的失败轮次不能把整件遮掉。
+  const consecutive = [
+    failedRun("run_c1", { startedAt: ago(6 * HOUR), terminalAt: ago(5 * HOUR) }),
+    failedRun("run_c2", { lineageRootRunId: "run_c1", startedAt: ago(3 * HOUR), terminalAt: ago(2 * HOUR) }),
+  ];
+  assert.deepEqual(candidatesOf(consecutive).map((candidate) => [candidate.id, candidate.runId]),
+    [["failed:run_c1", "run_c2"]], "两轮都失败：整件提醒一次");
+
+  // 过 24 小时窗口的旧失败（expired 栏）同样按 handling 排除——忘记收口的旧失败不会被
+  // 新一轮接手之后还催一次。
+  const expiredHandled = [
+    failedRun("run_eh", { startedAt: ago(30 * HOUR), terminalAt: ago(26 * HOUR) }),
+    runRow("run_eh_next", { lineageRootRunId: "run_eh", startedAt: ago(5 * HOUR), terminalAt: ago(4 * HOUR), delivery: awaitingDelivery() }),
+  ];
+  assert.deepEqual(candidatesOf(expiredHandled).map((candidate) => candidate.id), ["delivery:run_eh_next"],
+    "expired 的旧失败已被新一轮接手：不列");
+
+  // 已在别处合入（merged_elsewhere）的失败也不列。
+  const merged = [failedRun("run_m", {
+    startedAt: ago(4 * HOUR), terminalAt: ago(3 * HOUR),
+    delivery: {
+      ...awaitingDelivery(),
+      verification: { status: "failed", reverify: { status: "none", reason: null } },
+      branches: { landed: false, landedBranch: null, mergedBranch: "feature/x" },
+    },
+  })];
+  assert.deepEqual(candidatesOf(merged), [], "交付提交已在别的本地分支：不列");
+
+  // 同类从老到新；交付类排在失败前面（即使失败更老）；失败读不出年龄的不列（说不清满没满 60 分钟）。
+  const ordered = candidatesOf([
+    failedRun("run_newer", { startedAt: ago(2 * HOUR), terminalAt: ago(70 * MIN) }),
+    failedRun("run_older", { startedAt: ago(5 * HOUR), terminalAt: ago(3 * HOUR) }),
+    runRow("run_await_new", { delivery: { ...awaitingDelivery(), settledAt: ago(65 * MIN) } }),
+    failedRun("run_unknown_age", { terminalAt: null }),
+  ]);
+  assert.deepEqual(ordered.map((candidate) => candidate.runId), ["run_await_new", "run_older", "run_newer"],
+    "交付类在前；失败同类从老到新");
+});
+
+test("第 310 批 交付类候选：awaiting_decision / verification_pending / delivery_ambiguous 未了结且没在处理才列；verification_failed、已裁决、被取代的不列", () => {
+  // awaitingDelivery() 是这份夹具的固定形；这里的变体在它上面覆盖字段。
+  const deliveryWith = (over = {}) => ({ ...awaitingDelivery(), ...over });
+  const pendingDelivery = runRow("run_await", { delivery: deliveryWith({ settledAt: ago(3 * HOUR) }) });
+  const verificationPending = runRow("run_vp", {
+    terminalAt: ago(4 * HOUR),
+    delivery: deliveryWith({
+      verification: { status: "pending", reverify: { status: "none", reason: null } },
+      settlement: { status: "unsettled", reason: "verification_pending" },
+      settledAt: null,
+    }),
+  });
+  const ambiguous = runRow("run_amb", {
+    terminalAt: ago(3 * HOUR),
+    delivery: deliveryWith({ settlement: { status: "undeterminable", reason: "delivery_facts_malformed" }, settledAt: null }),
+  });
+  const verificationFailed = runRow("run_vf", {
+    delivery: deliveryWith({ verification: { status: "failed", reverify: { status: "none", reason: null } } }),
+  });
+  const candidates = candidatesOf([pendingDelivery, verificationPending, ambiguous, verificationFailed]);
+  assert.deepEqual(candidates.map((candidate) => [candidate.id, candidate.kind, candidate.runId]), [
+    ["delivery:run_vp", "verification_pending", "run_vp"],
+    ["delivery:run_amb", "delivery_ambiguous", "run_amb"],
+    ["delivery:run_await", "awaiting_decision", "run_await"],
+    // 验证失败的那一轮收口后也还在等裁决——列的是它的 awaiting_decision，不是 verification_failed。
+    ["delivery:run_vf", "awaiting_decision", "run_vf"],
+  ], "交付类同类按 since 从老到新、同时刻按 id；verification_failed 这一种不在提醒集合里");
+  assert.ok(!candidates.some((candidate) => candidate.id.startsWith("verification_failed:")), "verification_failed 不列");
+  assert.ok(candidates.every((candidate) => candidate.id === `delivery:${candidate.runId}`), "交付类 id 按运行给");
+
+  // 已裁决 / 被取代 / 谱系已关：都了结了，不列。
+  const decided = runRow("run_decided", {
+    delivery: deliveryWith({ settledAt: ago(4 * HOUR), acceptance: { status: "accepted", decidedAt: ago(HOUR) } }),
+  });
+  const superseded = runRow("run_sup", { delivery: deliveryWith({ settledAt: ago(4 * HOUR) }), supersededByRunId: "run_sup_next" });
+  const successor = runRow("run_sup_next", {
+    lineageRootRunId: "run_sup", delivery: deliveryWith({ settledAt: ago(HOUR), acceptance: { status: "accepted", decidedAt: ago(30 * MIN) } }),
+  });
+  const closed = runRow("run_closed", { delivery: deliveryWith({ settledAt: ago(4 * HOUR) }), lineageClosedAt: ago(HOUR) });
+  assert.deepEqual(candidatesOf([decided, superseded, successor, closed]), [], "已裁决 / 被取代 / 谱系已关都不列");
+
+  // 主控已在处理（handling = newer_run）的交付类事项也不列。
+  const handled = [
+    runRow("run_handled", { delivery: deliveryWith({ settledAt: ago(5 * HOUR) }) }),
+    liveRun("run_handled_next", { lineageRootRunId: "run_handled", startedAt: ago(HOUR) }),
+  ];
+  assert.deepEqual(candidatesOf(handled), [], "handling 的不列");
+});
+
+test("第 310 批 交付类也走同一个 60 分钟门槛：59 分钟、收口时刻读不出的这一轮不列（看板照旧）", () => {
+  const ambiguousAt = (ms) => runRow("run_edge", {
+    terminalAt: ago(ms),
+    delivery: { ...awaitingDelivery(), settlement: { status: "undeterminable", reason: "delivery_facts_malformed" }, settledAt: null },
+  });
+  assert.deepEqual(candidatesOf([ambiguousAt(59 * MIN)]), [], "不满 60 分钟不列");
+  assert.deepEqual(candidatesOf([ambiguousAt(60 * MIN)]).map((candidate) => candidate.id), ["delivery:run_edge"],
+    "满 60 分钟才列（收口不明在看板上可以立刻出现，提醒仍要等满 60 分钟）");
+  const unknownSince = runRow("run_unknown_since", {
+    delivery: { ...awaitingDelivery(), settledAt: null, settledSeq: 7 },
+  });
+  assert.deepEqual(candidatesOf([unknownSince]), [], "since 读不出：这一轮不列");
+});
+
+test("第 310 批 事项 id 按运行：同一交付从「验证长期没结果」变成「待裁决」id 不变", () => {
+  const pendingVerification = runRow("run_stable", {
+    delivery: {
+      ...awaitingDelivery(),
+      settlement: { status: "unsettled", reason: "verification_pending" },
+      verification: { status: "pending", reverify: { status: "none", reason: null } },
+      settledAt: null,
+    },
+  });
+  const awaitDecision = runRow("run_stable", { delivery: { ...awaitingDelivery(), settledAt: ago(2 * HOUR) } });
+  const first = candidatesOf([pendingVerification]);
+  const second = candidatesOf([awaitDecision]);
+  assert.equal(first[0].kind, "verification_pending");
+  assert.equal(second[0].kind, "awaiting_decision");
+  assert.equal(first[0].id, "delivery:run_stable");
+  assert.equal(second[0].id, "delivery:run_stable", "种类变了 id 不变（同一进程只提一次）");
+});
+
+test("第 310 批 只列本项目：项目桶一的项目归属沿用读模型（失败按 projectSlug、交付事项按 projectSlugs 的交集）", () => {
+  const shop = { slug: "shop", name: "shop" };
+  const docs = { slug: "docs", name: "docs" };
+  const runs = [
+    failedRun("run_shop_fail", { project: shop, startedAt: ago(3 * HOUR), terminalAt: ago(2 * HOUR) }),
+    failedRun("run_docs_fail", { project: docs, startedAt: ago(4 * HOUR), terminalAt: ago(3 * HOUR) }),
+    runRow("run_shop_await", { project: shop, delivery: { ...awaitingDelivery(), settledAt: ago(3 * HOUR) } }),
+    runRow("run_docs_await", { project: docs, delivery: { ...awaitingDelivery(), settledAt: ago(3 * HOUR) } }),
+  ];
+  const shopOnly = candidatesOf(runs, [], { projectSlug: "shop" });
+  assert.deepEqual(shopOnly.map((candidate) => candidate.runId).sort(), ["run_shop_await", "run_shop_fail"]);
+  const docsOnly = candidatesOf(runs, [], { projectSlug: "docs" });
+  assert.deepEqual(docsOnly.map((candidate) => candidate.runId).sort(), ["run_docs_await", "run_docs_fail"]);
+});
+
+test("第 310 批 取数：createProjectOpenFailures().list 在返回里多带一份本项目的候选（与 items 同一份快照）", async () => {
+  const runDir = projectRunDir();
+  try {
+    const failures = createProjectOpenFailures({
+      runDir,
+      nowFn: () => NOW,
+      identifyProjectFn: (root) => (root === "/fake/shop"
+        ? { kind: "project", key: "D:/fake/shop", displayName: "shop" }
+        : { kind: "unattributed", reason: "not a project in this test" }),
+      createReadModelFn: noGitReadModel,
+    });
+    const listed = await failures.list("/fake/shop");
+    assert.ok(listed !== null);
+    assert.deepEqual(listed.attention.map((candidate) => [candidate.id, candidate.runId, candidate.kind]), [
+      ["failed:run_shop1", "run_shop1", "failed"],
+      ["failed:run_shop2", "run_shop2", "failed"],
+    ], "两条失败都满了 60 分钟，按失败先后排");
+    assert.ok(listed.attention.every((candidate) => candidate.since !== null));
   } finally {
     rmSync(runDir, { recursive: true, force: true });
   }

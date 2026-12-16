@@ -605,13 +605,13 @@ function snapRun(runId, over = {}) {
 const snapLive = (runId, over = {}) => snapRun(runId, {
   state: "running", terminal: false, liveness: "progress", stage: "active", terminalAt: null, startedAt: ago(10 * MIN), lastEffectAt: ago(MIN), ...over,
 });
-/** A delivery (projectDelivery's shape); defaults to settled 1h ago, verification passed, awaiting a decision, branch present. */
+/** A delivery (projectDelivery's shape); defaults to settled 30m ago, verification passed, awaiting a decision, branch present. */
 const snapDelivery = (over = {}) => ({
   settlement: { status: "settled", reason: "delivery_settled" },
   commit: COMMIT("c"),
   verification: { status: "passed", reverify: NONE },
   acceptance: { status: "pending", decidedAt: null, decidedSeq: null },
-  settledAt: ago(HOUR),
+  settledAt: ago(30 * MIN),
   settledSeq: null,
   ambiguous: false,
   packagingFailure: null,
@@ -675,7 +675,7 @@ function shopSnapshot() {
     snapRun("run_f2", { title: "Done two", terminalAt: ago(2 * HOUR) }),
     snapRun("run_f3", { title: "Broke", state: "failed", terminalAt: ago(30 * MIN), terminalSeq: 90, failure: { category: "provider_error", code: "backend_error" } }),
     // the reviewed delivery of the split review, seats 1 and 2 (done), seat 3 is run_r4 (still running)
-    snapRun("run_rev", { title: "Order export", deliveryRequested: true, terminalAt: ago(2 * HOUR), delivery: snapDelivery({ commit: COMMIT("a"), settledAt: ago(HOUR) }) }),
+    snapRun("run_rev", { title: "Order export", deliveryRequested: true, terminalAt: ago(2 * HOUR), delivery: snapDelivery({ commit: COMMIT("a"), settledAt: ago(30 * MIN) }) }),
     snapRun("run_s1", { title: "Seat one", laneId: "sol", agentId: "sol", taskType: "delivery_review", terminalAt: ago(40 * MIN), terminalSeq: 12 }),
     snapRun("run_s2", { title: "Seat two", laneId: "astra", agentId: "astra", taskType: "delivery_review", terminalAt: ago(30 * MIN), terminalSeq: 14 }),
     // a failed verification

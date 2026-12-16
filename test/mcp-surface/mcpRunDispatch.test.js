@@ -45,6 +45,8 @@ import { RUN_DISPATCH_INPUT_KEYS } from "../fixtures/mcpWireKeySets.js";
 import { RULES_EMPTY_HINT, RULES_HINT, RULES_UNAVAILABLE_REASON } from "../../src/application/laneRules.js";
 import { deriveOwnerTitle } from "../../src/application/ownerReadModel.js";
 import { createSecretRedactor } from "../../src/secretRedaction.js";
+// 第 310 批：四个工具回执末尾的"等 Lead 收口"提醒（用真实工厂 + 注入候选/时钟）。
+import { createLeadReminder } from "../../src/application/leadReminder.js";
 
 // ===== Helpers =====
 
@@ -2353,6 +2355,102 @@ test("275 收口二：没设 ownerRules → 回执 laneRules 带 ruleCount:0 + �
     } finally {
       await client.close();
       await server.close();
+    }
+  } finally {
+    cleanupDir(dir);
+  }
+});
+
+// =====================================================================
+// 第 310 批：受理成功回执末尾附一次"等 Lead 收口"（注入候选 + 进程内一次性状态；
+// content[0] / structuredContent / 工具面都不动）。
+// =====================================================================
+
+test("第 310 批：run_dispatch 仅 accepted:true 附一次提醒；冷缓存不附（零额外延迟）、同一件事只提一次；被拒/错误回执不变", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "wao-310-dispatch-"));
+  const sub = join(dir, "sub");
+  try {
+    makeGitRepo(dir);
+    mkdirSync(sub, { recursive: true });
+    const registryPath = makeRegistry(dir, { coder_low: { backend: "claude-code", cwd: dir } });
+    const candidate = {
+      id: "delivery:run_old",
+      runId: "run_old",
+      kind: "awaiting_decision",
+      since: new Date(Date.now() - 3 * 3_600_000).toISOString(),
+    };
+    const reminder = createLeadReminder({
+      listFn: async () => ({ attention: [candidate], items: [], complete: true }),
+      workerContextFn: () => null,
+    });
+    const server = createWaoMcpServer({
+      registryPath,
+      runDir: "/server/runs",
+      workspaceRoot: dir,
+      dispatchRunFn: fakeAcceptedDispatch("run_310_dispatch"),
+      // 回执字节稳定：车道规则块用固定降级形（此刻高峰是真实时钟文案）。
+      laneRulesFn: () => ({ ruleCount: 0, rulesHint: RULES_EMPTY_HINT, now: null }),
+      leadReminder: reminder,
+    });
+    const client = await buildInMemoryClient(server);
+    try {
+      const args = { agentId: "coder_low", prompt: "do it", expectedWorkspaceRoot: dir };
+      const cold = await client.callTool({ name: "run_dispatch", arguments: args });
+      assert.equal(cold.isError, undefined);
+      assert.equal(cold.content.length, 1, "冷缓存：这一次不带提醒（回执绝不等刷新）");
+      await new Promise((resolve) => setImmediate(resolve));
+      const res = await client.callTool({ name: "run_dispatch", arguments: args });
+      assert.equal(res.isError, undefined, "受理成功");
+      assert.equal(res.content.length, 2, "成功回执末尾多一个 text 项");
+      assert.deepEqual(res.content[0], cold.content[0], "第一项（JSON）不变");
+      assert.deepEqual(res.structuredContent, cold.structuredContent, "structuredContent 不变");
+      assert.equal(res.content[1].type, "text");
+      assert.match(res.content[1].text, /^本项目有 1 件事等 Lead 收口（超过 60 分钟/);
+      assert.match(res.content[1].text, /run_old 交付未记裁决。/);
+      assert.ok(Buffer.byteLength(res.content[1].text, "utf8") <= 600);
+
+      const again = await client.callTool({ name: "run_dispatch", arguments: args });
+      assert.equal(again.content.length, 1, "同一件事只提一次（本进程已提过）");
+
+      // 拒绝 / 错误回执：不附。
+      const refused = await client.callTool({ name: "run_dispatch", arguments: { ...args, expectedWorkspaceRoot: sub } });
+      assert.equal(refused.isError, true, "子目录不是 canonical Git 顶层：拒绝");
+      assert.equal(refused.content.length, 1, "错误回执不变");
+    } finally {
+      await client.close();
+      await server.close();
+    }
+
+    // accepted:false（非错误）同样不附——只有受理成功才提醒。
+    const reminderHot = createLeadReminder({
+      listFn: async () => ({ attention: [candidate] }),
+      workerContextFn: () => null,
+    });
+    const rejectedServer = createWaoMcpServer({
+      registryPath,
+      runDir: "/server/runs",
+      workspaceRoot: dir,
+      dispatchRunFn: async () => ({
+        accepted: false,
+        runId: "run_310_rejected",
+        agentId: "coder_low",
+        state: "completed",
+        providerSessionRouting: "not_used",
+        transcriptPath: "/x.jsonl",
+      }),
+      laneRulesFn: () => ({ ruleCount: 0, rulesHint: RULES_EMPTY_HINT, now: null }),
+      leadReminder: reminderHot,
+    });
+    const rejectedClient = await buildInMemoryClient(rejectedServer);
+    try {
+      await rejectedClient.callTool({ name: "run_dispatch", arguments: { agentId: "coder_low", prompt: "x", expectedWorkspaceRoot: dir } });
+      await new Promise((resolve) => setImmediate(resolve));
+      const rejected = await rejectedClient.callTool({ name: "run_dispatch", arguments: { agentId: "coder_low", prompt: "x", expectedWorkspaceRoot: dir } });
+      assert.equal(rejected.isError, undefined, "accepted:false 是正常回执");
+      assert.equal(rejected.content.length, 1, "accepted:false 不附提醒");
+    } finally {
+      await rejectedClient.close();
+      await rejectedServer.close();
     }
   } finally {
     cleanupDir(dir);

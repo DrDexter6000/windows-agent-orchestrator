@@ -426,7 +426,7 @@ test("W2d (255r2) a pending verification without queue evidence says awaiting a 
   assert.deepEqual(cardOf(vm, "run_pending").voice, ["wk.out.completed", "wk.delivery.verifyPending"], "no evidence: the list says awaiting a result");
   assert.equal(rowVoice(cardOf(vm, "run_pending"), "zh"), "完成 · 验证待结果");
   assert.equal(rowVoice(cardOf(vm, "run_pending"), "en"), "Done · awaiting verification");
-  // 终态超过 2 小时：挂上"验证长期没结果"的待处理事项后，句子保留这句（颜色仍是待处理）。
+  // 终态超过 60 分钟：挂上"验证长期没结果"的待处理事项后，句子保留这句（颜色仍是待处理）。
   const oldCard = cardOf(vm, "run_pending_old");
   assert.equal(oldCard.decideAttached, true, "fixture: the verification-pending reminder is attached");
   assert.equal(oldCard.tone, "warn");

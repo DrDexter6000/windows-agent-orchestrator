@@ -13,12 +13,20 @@
 //   - createProjectOpenFailures({ runDir })：常驻服务用的取数器。每个项目桶一个单项目范围的
 //     读模型实例（createOwnerReadModel 的 scope），同一项目的并发调用串行。项目身份用仓库
 //     现有的判定（identifyProjectFromCwd：链接工作树归主仓），桶名从仓库索引取。
+//   - leadAttentionCandidates(attention, items, { now, projectSlug })：第 310 批——本项目"等 Lead
+//     收口"的候选（交付类 decide 事项 + 满 60 分钟、还没在处理的失败），MCP 回执的一行提醒
+//     （leadReminder）用这一份取数；判法全部复用 deriveOwnerAttention / openFailuresOf，不另写。
 //
 // 架构契约：只读；不 import src/commands/*、src/mcp/*、MCP SDK 或 zod。
 
 import { SAFE_BUCKET_SLUG_RE, loadBucketIndex } from "../projectBuckets.js";
 import { identifyProjectFromCwd, productionProjectIo } from "../projectIdentity.js";
-import { deliveryStillWithLead, deriveOwnerAttention, ownerTaskKeyByRun } from "./ownerAttention.js";
+import {
+  OWNER_ATTENTION_DECIDE_AFTER_MS,
+  deliveryStillWithLead,
+  deriveOwnerAttention,
+  ownerTaskKeyByRun,
+} from "./ownerAttention.js";
 import { createOwnerReadModel } from "./ownerReadModel.js";
 
 /** lead_preflight 观察行的上限（observations 的 wire 上限）。 */
@@ -122,14 +130,14 @@ export function openFailuresOf(snapshot, attention) {
 }
 
 /** 向下取整的天数（不为负）；年龄读不出 → null。 */
-function ageDays(now, sinceMs) {
+export function openFailureAgeDays(now, sinceMs) {
   if (!Number.isFinite(now) || sinceMs === null || sinceMs === undefined) return null;
   return Math.max(0, Math.floor((now - sinceMs) / DAY_MS));
 }
 
 /** 件数与最老几天——preflight 那一行与裁决回执的提醒共用这一种写法（清单已按年龄排序）。 */
 function countAndAge(list, now) {
-  const days = ageDays(now, list[0].sinceMs);
+  const days = openFailureAgeDays(now, list[0].sinceMs);
   return `${list.length} unresolved failed task(s); ${days === null ? "oldest age unknown" : `oldest ${days} day(s) old`}`;
 }
 
@@ -182,6 +190,104 @@ export function openFailuresReminderLine({ items, complete = true, now = Date.no
   return line.length <= OPEN_FAILURE_LINE_MAX_CHARS ? line : `${line.slice(0, OPEN_FAILURE_LINE_MAX_CHARS - 1)}…`;
 }
 
+// ===== 第 310 批：本项目"等 Lead 收口"的候选 =====
+
+/** 交付类 decide 事项里会提醒 Lead 回来看的三类（其余 decide 事项——会审分裂、验证失败、额度——不在这里）。 */
+const LEAD_ATTENTION_DECIDE_KINDS = new Set(["awaiting_decision", "verification_pending", "delivery_ambiguous"]);
+
+/**
+ * 同一件失败（一组里可能有多轮连败）现在有没有**组外**证据表明有人在处理：
+ *   - 某个未了结失败事项的 handling 来自组外：`newer_run` 的证据 runId 不在这一组里
+ *     （组内已结束的失败轮次不能屏蔽自己这一组）；`merged_elsewhere`（交付已合到别的
+ *     本地分支）也是组外证据；
+ *   - 组内运行自己带 handling（证据落在组内、或另一件失败自己的 merged 证据）不算。
+ * 判法完全复用 deriveOwnerAttention 已经标好的 handling，不另算"后续运行"。
+ */
+function failureGroupHandled(attention, runIds) {
+  const inGroup = new Set(runIds);
+  for (const list of [attention?.anomalies, attention?.expired]) {
+    for (const item of Array.isArray(list) ? list : []) {
+      if (item?.kind !== "failed" || item.state === "resolved") continue;
+      if (!Array.isArray(item.runIds) || !item.runIds.some((runId) => inGroup.has(runId))) continue;
+      const handling = item.handling;
+      if (handling === null || handling === undefined) continue;
+      if (handling.kind === "merged_elsewhere") return true;
+      if (handling.kind === "newer_run" && typeof handling.evidence === "string" && !inGroup.has(handling.evidence)) return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * 候选排序（leadReminder 的归一化也吃这一份，保证两处一致）：交付类（awaiting_decision /
+ * verification_pending / delivery_ambiguous）排在失败（failed）前面；同类之内按开始时刻从
+ * 老到新（读不出的排最后），同一时刻按 id。
+ */
+export function compareLeadAttentionCandidates(a, b) {
+  const rankDiff = (LEAD_ATTENTION_DECIDE_KINDS.has(a.kind) ? 0 : 1) - (LEAD_ATTENTION_DECIDE_KINDS.has(b.kind) ? 0 : 1);
+  if (rankDiff !== 0) return rankDiff;
+  const left = msOf(a.since);
+  const right = msOf(b.since);
+  if (left !== right) return left === null ? 1 : right === null ? -1 : left - right;
+  return byText(a.id, b.id);
+}
+
+/**
+ * 本项目"等 Lead 收口"的候选（第 310 批）：lead_preflight / 看板同一份推导，不另写判法。
+ *   - attention.decide 里 kind 为 awaiting_decision / verification_pending / delivery_ambiguous、
+ *     未了结、主控没在处理（handling 为空）、且**可证明**的等待时长满 60 分钟（since 读不出
+ *     或不满 60 分钟的不列——看板照旧显示）的项——id 按运行给 `delivery:<runId>`：同一交付
+ *     从"验证长期没结果"变成"待裁决"不会换 id，进程内只提一次；
+ *   - 未收尾失败（items，openFailuresOf 的结果）里 next 为 handle / decide、同一件事没有
+ *     组外的"在处理"证据、且失败时刻距今满 OWNER_ATTENTION_DECIDE_AFTER_MS（60 分钟）的项
+ *     ——id 用它的 taskKey。
+ * 项目归属沿用读模型给的 projectSlugs / projectSlug（单项目模式只枚举项目桶，旧平铺转录
+ * 不在这一路径里）。
+ * 排序：交付类在前、失败在后；同类从老到新（读不出的最后）。
+ *
+ * @param {object} attention — 同一份快照的 deriveOwnerAttention 结果
+ * @param {object[]} items — 同一份快照的 openFailuresOf 结果（可按项目先筛）
+ * @param {{now: number, projectSlug?: string|null}} options — 与 attention 同一个 now；给了项目就只列该项目
+ * @returns {Array<{id: string, runId: string, kind: string, since: string|null}>} 交付类在前、失败在后，同类从老到新
+ */
+export function leadAttentionCandidates(attention, items, { now, projectSlug = null } = {}) {
+  if (!Number.isFinite(now)) {
+    throw new TypeError("leadAttentionCandidates: now must be a finite epoch ms");
+  }
+  const out = [];
+  for (const item of Array.isArray(attention?.decide) ? attention.decide : []) {
+    if (item?.state === "resolved" || item?.resolution !== undefined) continue; // 尚未了结（没有 resolution）
+    if (!LEAD_ATTENTION_DECIDE_KINDS.has(item.kind)) continue;
+    if (item.handling !== null && item.handling !== undefined) continue; // 主控已在处理
+    if (projectSlug !== null && !(Array.isArray(item.projectSlugs) && item.projectSlugs.includes(projectSlug))) continue;
+    const runId = (Array.isArray(item.runIds) ? item.runIds : []).find((id) => typeof id === "string");
+    if (runId === undefined) continue;
+    // 统一 60 分钟门槛：交付类事项在看板上可能立刻出现（收口不明、收口时刻读不出），
+    // 提醒只收"可证明已经等了至少 60 分钟"的。
+    const sinceMs = msOf(item.since);
+    if (sinceMs === null || now - sinceMs < OWNER_ATTENTION_DECIDE_AFTER_MS) continue;
+    out.push({ id: `delivery:${runId}`, runId, kind: item.kind, since: text(item.since) });
+  }
+  for (const item of Array.isArray(items) ? items : []) {
+    if (item?.next !== "handle" && item?.next !== "decide") continue;
+    const runIds = Array.isArray(item.runIds) ? item.runIds : [];
+    // 处理证据在**归组之后**判：组内多轮连败、组内某一轮被标成"由组内后一轮跟进"，
+    // 不能把整件遮掉；只有组外仍在跑 / 已有交付的后续运行才算在处理。
+    if (failureGroupHandled(attention, runIds)) continue;
+    if (item.sinceMs === null || item.sinceMs === undefined) continue; // 说不清年龄，不能说"满 60 分钟"
+    if (now - item.sinceMs < OWNER_ATTENTION_DECIDE_AFTER_MS) continue;
+    if (projectSlug !== null && item.projectSlug !== null && item.projectSlug !== undefined && item.projectSlug !== projectSlug) continue;
+    if (typeof item.latestRunId !== "string") continue;
+    out.push({
+      id: `failed:${item.taskKey}`,
+      runId: item.latestRunId,
+      kind: "failed",
+      since: new Date(item.sinceMs).toISOString(),
+    });
+  }
+  return out.sort(compareLeadAttentionCandidates);
+}
+
 /**
  * `runs prune` 不能清的 runId 集合（整个运行目录、所有项目）：未收尾失败所在 taskKey 下的**全部**
  * 运行（只留失败那个，根被清走就再也关不了线），加上读不出 / 孪生冲突的运行（说不清就不清）。
@@ -219,9 +325,10 @@ export async function pruneBlockedRunIdsForRunDir({ runDir, nowFn = Date.now, cr
  * @param {object} [input.projectIo] — 项目身份的生产 io（缺省 productionProjectIo()）
  * @param {Function} [input.identifyProjectFn] — (root, io) => identity 注入缝
  * @param {Function} [input.createReadModelFn] — createOwnerReadModel 注入缝
- * @returns {{list: (root: string) => Promise<{projectSlug: string, items: object[], complete: boolean}|null>, close: () => void}}
+ * @returns {{list: (root: string) => Promise<{projectSlug: string, items: object[], attention: object[], complete: boolean}|null>, close: () => void}}
  *   root 判不出项目（非项目、索引里没有这个桶）→ null；索引读不出则抛出（由调用方说明，不伪装成
- *   "没有这个项目"）。complete = 这次读没有读不出的转录。
+ *   "没有这个项目"）。complete = 这次读没有读不出的转录；attention = 本项目"等 Lead 收口"的候选
+ *   （第 310 批，leadAttentionCandidates 的结果，交付类在前、同类从老到新）。
  */
 export function createProjectOpenFailures({
   runDir,
@@ -261,23 +368,42 @@ export function createProjectOpenFailures({
     return state;
   }
 
+  /** 同一项目的调用串行（上一份快照发完才刷新下一份）。 */
+  function serialized(slug, task) {
+    const state = stateOf(slug);
+    const call = state.tail.then(() => task(state));
+    state.tail = call.then(() => {}, () => {});
+    return call;
+  }
+
+  /** 刷新并发布同一份快照；now 与事项推导共用。 */
+  async function readProject(state) {
+    const refreshed = await state.model.refresh();
+    const now = nowFn();
+    const snapshot = state.model.snapshot({ now });
+    return {
+      refreshed,
+      now,
+      snapshot,
+      complete: (refreshed?.unreadable ?? 0) === 0 && snapshot.runs.every((run) => run.availability === "ok"),
+    };
+  }
+
   async function list(root) {
     const slug = slugOf(root);
     if (slug === null) return null;
-    const state = stateOf(slug);
-    const call = state.tail.then(async () => {
-      const refreshed = await state.model.refresh();
-      const now = nowFn();
-      const snapshot = state.model.snapshot({ now });
+    return serialized(slug, async (state) => {
+      const { now, snapshot, complete } = await readProject(state);
       const attention = deriveOwnerAttention(snapshot, { now });
+      const items = openFailuresOf(snapshot, attention).filter((item) => item.projectSlug === null || item.projectSlug === slug);
       return {
         projectSlug: slug,
-        items: openFailuresOf(snapshot, attention).filter((item) => item.projectSlug === null || item.projectSlug === slug),
-        complete: (refreshed?.unreadable ?? 0) === 0 && snapshot.runs.every((run) => run.availability === "ok"),
+        items,
+        // 第 310 批：同一份快照上再给一份本项目"等 Lead 收口"的候选（与 lead_preflight 同一路径）。
+        attention: leadAttentionCandidates(attention, items, { now, projectSlug: slug }),
+        complete,
       };
     });
-    state.tail = call.then(() => {}, () => {});
-    return call;
   }
 
   /** 一次性调用方（CLI）用完即关：不让后台的分支判定拖住进程退出。 */

@@ -119,6 +119,10 @@ registry 源可读但某条目无法 normalize/project 时走**部分投影**：
 
 `open item:` 行是待 Lead 收口的事实行，候选集为绑定仓库的 `wao/run_*` 分支、本项目未处理的反馈、未收尾的失败（汇总一行，不限时间）与失败会审的重发/逐席关线明细，以及 unresolved 里最新 5 个、runner 经证明已不在的运行（证明见监督页 `runner_gone`）；只告知事实与去向，不动手。
 
+### 等 Lead 收口提醒
+
+另有 60 分钟门槛的「等 Lead 收口」提醒：只列本项目未了结的交付类事项（交付未记裁决、验证长期没结果、交付收口判不清）与满 60 分钟的失败（`since` 读不出的不列），附在 `run_dispatch`（仅受理）/`run_status`/`run_await_result`/`run_delivery` 成功回执末尾，每进程每件一次；看全部：Owner 看板。
+
 ## 项目级 Workspace Activation（`mcp bind`，可选）
 
 正常使用不要求先 bind：读类工具按调用带 `expectedWorkspaceRoot`（带了只认它），省略时走 MCP roots，再到启动配置（`run_status`/`run_diagnose` 省略则按 runId 直读）。`mcp bind` 只是**可选的持久项目级默认**（冷启动即绑定），写入的 `--workspace-root` 属 `server_config` 来源（优先级最低）。

@@ -1622,8 +1622,8 @@ test("A-voice one run, one voice: the same square class, the same aria words and
     snapRun("run_s1", { title: "Seat one", laneId: "sol", agentId: "sol", taskType: "delivery_review", terminalAt: ago(40 * MIN), terminalSeq: 12 }),
     snapRun("run_s2", { title: "Seat two", laneId: "astra", agentId: "astra", taskType: "delivery_review", terminalAt: ago(30 * MIN), terminalSeq: 14 }),
     snapLive("run_s3", { title: "Seat three", taskType: "delivery_review", laneId: "kimi", agentId: "kimi", startedAt: ago(6 * MIN), lastEffectAt: ago(5 * MIN) }),
-    // 2. the delivery is not taken, and no decide item hangs on it (the wait is past the attention window).
-    snapRun("run_ntk", { title: "Not taken", deliveryRequested: true, terminalAt: ago(70 * MIN), delivery: snapDelivery({ commit: "b".repeat(40), settledAt: ago(80 * MIN), settledSeq: 8 }) }),
+    // 2. the delivery is not taken, and no decide item hangs on it (settled under the 60-minute reminder line).
+    snapRun("run_ntk", { title: "Not taken", deliveryRequested: true, terminalAt: ago(70 * MIN), delivery: snapDelivery({ commit: "b".repeat(40), settledAt: ago(30 * MIN), settledSeq: 8 }) }),
     // 3. an anomaly: a plain failure.
     snapRun("run_failx", { title: "Broke", state: "failed", terminalAt: ago(30 * MIN), terminalSeq: 90, failure: { category: "provider_error", code: "backend_error" } }),
     // 4. silent.
