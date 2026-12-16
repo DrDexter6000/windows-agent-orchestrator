@@ -846,7 +846,9 @@ const CONFIG_CONFLICT_SIGNAL = /takes precedence|connectors.{0,30}disabled|auth 
 // 只认 "insufficient balance" 这个短语（付款/余额语义，不会命中磁盘/配额叙述）。
 const QUOTA_EXHAUSTED_SIGNAL = /quota.{0,40}(exhausted|exceeded|depleted|reached)|(?:usage|spending).{0,40}(?:upper\s+)?limit.{0,30}(exceeded|reached|hit)|hit.{0,40}(?:\d+[- ]?hour|usage|message|token).{0,30}limit|(?:\d+[- ]?hour|usage|message|token).{0,40}limit.{0,30}(?:reached|resets?)|insufficient[ _-]?balance/i;
 const LOCAL_RESOURCE_LIMIT_SIGNAL = /\b(?:disk|filesystem|file system|storage|cgroup|cpu|memory)\b.{0,40}\b(?:quota|usage|limit)\b|\b(?:quota|usage|limit)\b.{0,40}\b(?:disk|filesystem|file system|storage|cgroup|cpu|memory)\b/i;
-const RATE_LIMIT_SIGNAL = /too many requests|rate[\s_-]*limit(?:ed|ing)?|\b(?:provider|http|status|response|api|request)\b[^\r\n]{0,32}\b429\b|\b429\b[^\r\n]{0,32}too many requests/i;
+// 2026-12-15 deepseek-acp 真实转录：`429 "Too many concurrent requests"`——限流句
+// 中间多一个 concurrent，只放宽第一处 too many requests（第四分支已被第一分支覆盖）。
+const RATE_LIMIT_SIGNAL = /too many (?:concurrent )?requests|rate[\s_-]*limit(?:ed|ing)?|\b(?:provider|http|status|response|api|request)\b[^\r\n]{0,32}\b429\b|\b429\b[^\r\n]{0,32}too many requests/i;
 // TD-329: 上游模型满载（2026-11-02 真实转录："Selected model is at capacity."）。
 // 窄匹配：只认这几类服务端过载说法——"model cache: disk at capacity"、"model
 // context window at capacity" 这类本地或上下文容量措辞落不进来；没见过的措辞不扩。
@@ -858,9 +860,10 @@ const OVERLOADED_SIGNAL =
   /\bmodel is (?:currently )?at capacity\b|\bAPI Error:\s*529\b|\b529[ \t]+Overloaded\b|\boverloaded_error\b/i;
 /**
  * 一段错误 / 消息文本里的上游容量码（闭集：quota_exhausted | rate_limited |
- * overloaded）；不是容量类文本 → null。与 diagnoseFailure 的终态容量判定、
- * 以及"席位的最后一条消息是不是服务端报错"共用同一份信号表（不复制第二份）。
- * 本地资源额度措辞（磁盘/cgroup/内存）一律不算 provider 容量。
+ * overloaded）；不是容量类文本 → null。与 diagnoseFailure 的终态容量判定共用
+ * 同一份信号表（不复制第二份）；席位侧"最后一条消息是不是服务端报错"走
+ * src/application/consultService.js 的 isProviderErrorMessageShape，只看形状、
+ * 不读这张表。本地资源额度措辞（磁盘/cgroup/内存）一律不算 provider 容量。
  *
  * @param {unknown} value
  * @returns {"quota_exhausted"|"rate_limited"|"overloaded"|null}
@@ -1159,13 +1162,16 @@ const DEEPSEEK_ACP_TRANSPORT_FAILED_FACTS = Object.freeze([
 // reach the API server — check your internet or DNS (ENOTFOUND)"；kimi-web
 // "fetch failed"、"kimi turn failed (turn state=failed, error: OAuth request
 // to https://auth.kimi.com/api/oauth/token failed: fetch failed: Connect
-// Timeout Error …)"。信号闭集（大小写不敏感、按词边界）：DNS 解析失败
-// （ENOTFOUND / EAI_AGAIN / getaddrinfo）、连接被拒或被断（ECONNREFUSED /
-// ECONNRESET）、连接超时（ETIMEDOUT）、请求未发出（fetch failed / Can't
+// Timeout Error …)。2026-12-15 deepseek-acp 转录只有 `Request timed out.:
+// Connect Timeout Error`、前面没有 fetch failed——同一条信号也认 connect
+// timeout error（不认单独 timed out，本地命令超时也会这么说）。信号闭集
+// （大小写不敏感、按词边界）：DNS 解析失败（ENOTFOUND / EAI_AGAIN /
+// getaddrinfo）、连接被拒或被断（ECONNREFUSED / ECONNRESET）、连接超时
+// （ETIMEDOUT / Connect Timeout Error）、请求未发出（fetch failed / Can't
 // reach the API server）。只绑定本运行最后一条 run.error（与其它 4.6 槽规则
 // 同一绑定）；事实为固定句式，不回显错误原文。
 const NETWORK_UNREACHABLE_SIGNAL =
-  /\b(?:enotfound|eai_again|getaddrinfo|econnrefused|econnreset|etimedout|fetch\s+failed|can't\s+reach\s+the\s+api\s+server)\b/i;
+  /\b(?:enotfound|eai_again|getaddrinfo|econnrefused|econnreset|etimedout|connect\s+timeout\s+error|fetch\s+failed|can't\s+reach\s+the\s+api\s+server)\b/i;
 const NETWORK_UNREACHABLE_FACT =
   "运行时报告连不上上游（DNS 解析失败、连接被拒、连接超时或请求未发出）——本机网络中断与上游不可达在本转录内无法区分（provider 流中断）";
 
