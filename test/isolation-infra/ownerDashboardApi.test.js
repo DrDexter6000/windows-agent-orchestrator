@@ -2231,6 +2231,7 @@ test("PERIOD READY: 按档位给 days/counts/usage/subscriptions；订阅与看�
     status: "ready", generatedAt: NOW_ISO, days: 1,
     counts: { dispatched: 3, planReview: 0, planDone: 1, deliveryReview: 0, errors: 1 },
     usage: { runs: 2, unrecorded: 2, fresh: 0, cached: 0, lanes: [], projects: [] },
+    speed: [],
     subscriptions: [
       { brand: "glm", lanes: ["glm-pro"], since: iso(resetsAt - 7 * 24 * HOUR), usedPercent: 58, fresh: 0, cached: 0, unrecorded: 1 },
       { brand: "kimi", lanes: ["kimi"], since: null, usedPercent: null, fresh: 0, cached: 0, unrecorded: 1 },

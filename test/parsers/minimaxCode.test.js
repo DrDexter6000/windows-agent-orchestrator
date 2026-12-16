@@ -113,6 +113,10 @@ test("minimax-code 事件流（probe1）：消息 / 写入意图 + file_written 
   const metrics = events.filter((ev) => ev.kind === "metrics");
   assert.equal(metrics.length, 1);
   assert.deepEqual(metrics[0].tokens, { input: 18535, output: 716, cacheRead: 25384 });
+  // 第 312 批：整轮一条 turn；outputIncludesReasoning="unknown" → 只用 output。
+  assert.deepEqual(events.filter((ev) => ev.kind === "model_request"), [
+    { kind: "model_request", basis: "turn", outputTokens: 716, generationMs: 13142, endedAtMs: 1796842270938 },
+  ]);
 
   // 生命体征：reasoning 增量采样落 streaming（有界、无载荷）；completed reasoning 落带正文 thinking。
   assert.ok(events.some((ev) => ev.kind === "runtime_activity" && ev.status === "streaming"),

@@ -18,7 +18,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { getRunStatus, describeActivity } from "../../src/application/runStatus.js";
+import { tailCommand } from "../../src/commands/observe.js";
 import { TERMINAL_STATES } from "../../src/transcript.js";
+import { projectExecutionStage } from "../../src/application/runStageProjection.js";
 
 // ===== Helpers =====
 
@@ -1781,4 +1783,62 @@ test("第 149 批: 真读 owner 租约文件——过期 → 新模板；新鲜 
     assert.equal(corrupt.leadAdvisory, B149_QUIET_CLI);
     assert.equal(corrupt.leadAdvisoryWire, B149_QUIET_WIRE);
   } finally { cleanupDir(dir); }
+});
+
+test("第 312 批: model_request 不改变 run_status 的活动/最近事件/阶段（不是活性体征）", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "wao-b312-status-"));
+  try {
+    const runId = "run_b312_status";
+    const t = (sec) => new Date(Date.parse("2026-07-14T00:00:00.000Z") + sec * 1000).toISOString();
+    writeTranscript(dir, runId, [
+      ev({ type: "run.background_submitted", ts: t(0), runId, agentId: "w", seq: 1 }),
+      ev({ type: "run.state_change", to: "running", reason: "started", ts: t(5), runId, agentId: "w", seq: 2 }),
+      ev({ type: "run.event", kind: "command", command: "ls", ts: t(10), runId, agentId: "w", seq: 3 }),
+      ev({ type: "run.event", kind: "model_request", basis: "turn", outputTokens: 9, generationMs: 20, ts: t(50), runId, agentId: "w", seq: 4 }),
+    ].join(""));
+    const now = Date.parse(t(55));
+    const result = await getRunStatus({ runId, runDir: dir, nowFn: () => now });
+    assert.equal(result.lastActivityKind, "跑命令");
+    assert.equal(result.lastActivityKind === "跑命令", true);
+    assert.equal(result.lastActivitySummary, "ls");
+    assert.equal(result.secondsSinceActivity, 45, "年龄仍按最后一条真活动算，model_request 不刷新心跳");
+    assert.equal(result.observedSeq, 3, "最近事件跳过 model_request");
+    assert.ok(!JSON.stringify(result).includes("model_request"));
+    // 只有 model_request 的 run.event 不能让阶段从 spawned 变 active。
+    const stage = projectExecutionStage({
+      events: [
+        { type: "run.submitted", ts: t(0), runId },
+        { type: "run.started", ts: t(1), runId },
+        { type: "run.event", kind: "model_request", basis: "turn", outputTokens: 1, generationMs: 1, ts: t(2), runId },
+      ],
+    }, { runId, nowFn: () => now });
+    assert.equal(stage.phase, "spawned");
+  } finally { cleanupDir(dir); }
+});
+
+test("第 312 批修订: Lead 的 tail 不打印 model_request；limit 按可见事件截（转录序号与 Owner 汇总照旧）", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "wao-b312-tail-"));
+  const originalLog = console.log;
+  try {
+    const runId = "run_b312_tail";
+    writeTranscript(dir, runId, [
+      ev({ type: "run.event", kind: "message", role: "assistant", parts: [{ type: "text", text: "hi" }], ts: "2026-07-14T00:00:10.000Z", runId, seq: 1 }),
+      ev({ type: "run.event", kind: "model_request", basis: "decode", outputTokens: 10, generationMs: 100, endedAtMs: 1, ts: "2026-07-14T00:00:20.000Z", runId, seq: 2 }),
+      ev({ type: "run.event", kind: "command", command: "ls", ts: "2026-07-14T00:00:30.000Z", runId, seq: 3 }),
+    ].join(""));
+    const lines = [];
+    console.log = (line) => { lines.push(String(line)); };
+    await tailCommand([runId, "--run-dir", dir, "--limit", "1"], { runDir: dir });
+    assert.equal(lines.length, 1, "model_request 不占 Lead 的 limit 名额");
+    const printed = JSON.parse(lines[0]);
+    assert.equal(printed.seq, 3);
+    assert.equal(printed.kind, "command");
+    lines.length = 0;
+    await tailCommand([runId, "--run-dir", dir, "--limit", "10"], { runDir: dir });
+    assert.deepEqual(lines.map((line) => JSON.parse(line).seq), [1, 3], "只打印可见事件，转录 seq 原样保留");
+    assert.ok(!lines.join("\n").includes("model_request"));
+  } finally {
+    console.log = originalLog;
+    cleanupDir(dir);
+  }
 });

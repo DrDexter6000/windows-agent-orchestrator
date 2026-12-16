@@ -58,6 +58,7 @@ import {
   fileWrittenEvent,
   messageEvent,
   metricsEvent,
+  modelRequestEvent,
   runEventIsUsableEffect,
   runtimeActivityEvent,
   thinkingEvent,
@@ -77,7 +78,12 @@ import {
   THINKING_TRUNCATION_MARKER,
 } from "../secretRedaction.js";
 import { buildChildEnv, compileInvocation } from "./processBackend.js";
-import { dshSessionSize, readDshTurnUsage } from "./dshSessionUsage.js";
+import {
+  createDshRequestTracker,
+  createDshSessionReader,
+  dshSessionSize,
+  extractDshModelRequests,
+} from "./dshSessionUsage.js";
 import { QUOTA_SOURCE, httpQuotaContext, quotaBrandOfSource, readHttpQuota } from "./httpQuota.js";
 
 const BACKEND_NAME = "deepseek-acp";
@@ -411,6 +417,9 @@ export class DeepSeekAcpBackend {
   reportsTokenUsage = true;
   usageScope = "run";
   inputIncludesCacheRead = false;
+  // dsh 会话文件的 usage 只有 input/output/cacheRead/cacheWrite 计数，没有可核实的
+  // reasoning 字段——output 是否已含思考按 "unknown"（不猜）。
+  outputIncludesReasoning = "unknown";
   // ADR-0032 §8 批次（2026-09-21）：WAO 今天无法经本 backend 产出命令退出码证据——
   // 语义 = "WAO 能否产出证据"，非"上游协议有无该信息"。静态核查（零 token，
   // evidence/phase7-exit-code-wire.json）：dsh-acp 0.1.5-rc.2 的 tool_call_update
@@ -437,12 +446,18 @@ export class DeepSeekAcpBackend {
     return quotaBrandOfSource(agent?.model?.providerID);
   }
 
-  constructor({ spawnFn = spawn, containmentPatchPath, platform } = {}) {
+  constructor({ spawnFn = spawn, containmentPatchPath, platform, requestPollIntervalMs = 30_000, dshOpenFn = null } = {}) {
     this._spawnFn = spawnFn;
     this._containmentPatchPathOverride = containmentPatchPath;
     // platform 注入缝（测试用）：缺省 process.platform。compileInvocation 的
     // win32 .cmd/.bat 包裹行为因此可在任意宿主上被确定性钉住。
     this._platform = platform ?? process.platform;
+    // 第 312 批：回合进行中增量读 dsh 会话文件的节拍（默认 30s；测试可注入短间隔）。
+    this._requestPollIntervalMs = Number.isFinite(requestPollIntervalMs) && requestPollIntervalMs > 0
+      ? requestPollIntervalMs
+      : 0;
+    // 测试注入缝：dsh 会话文件读取器的 open（缺省 node:fs/promises.open）。
+    this._dshOpenFn = typeof dshOpenFn === "function" ? dshOpenFn : null;
   }
 
   _containmentPatchPath() {
@@ -621,6 +636,8 @@ export class DeepSeekAcpBackend {
     let turnEnded = false;
     let stderrTail = "";
     let cleanupStarted = false;
+    // 第 312 批：回合进行中的会话文件增量轮询清理函数（绑定后赋值）。
+    let stopUsageRequestPolling = () => {};
 
     const cleanup = async () => {
       if (cleanupStarted) return;
@@ -749,6 +766,7 @@ export class DeepSeekAcpBackend {
     const queueTerminal = (event) => {
       if (terminalQueued) return;
       terminalQueued = true;
+      stopUsageRequestPolling();
       // 回合结束（含失败/未知形状的提前终态）：缓冲里的尾段思考与发言先于终态事件发出。
       flushThought();
       flushSegment();
@@ -1253,6 +1271,75 @@ export class DeepSeekAcpBackend {
       }
       const dshHome = childEnv.DSH_HOME || path.join(childEnv.USERPROFILE || os.homedir(), ".dsh");
       const usageOffset = dshSessionSize(dshHome, acpSessionId);
+      // 第 312 批：逐请求从 dsh 会话文件增量读（有界异步 reader，从 usageOffset 起，
+      // 在途轮询与终局共用同一份读数——偏移只前进，不重发）。只在 turn/end 确认后发 metrics。
+      const requestTracker = createDshRequestTracker();
+      const usageReader = createDshSessionReader({
+        home: dshHome,
+        sessionId: acpSessionId,
+        offset: usageOffset,
+        ...(this._dshOpenFn ? { openFn: this._dshOpenFn } : {}),
+      });
+      let turnEndSeen = false;
+      const usageTokens = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
+      let usageRequests = 0;
+      let firstRequest = null;
+      let usageDamaged = false;
+      let liveDrain = null;
+      const usageCount = (value) => (Number.isFinite(value) ? value : 0);
+      const drainDshRecords = async () => {
+        const events = [];
+        let found = false;
+        let complete = false;
+        try {
+          for (let rounds = 0; rounds < 32; rounds += 1) {
+            const batch = await usageReader.poll();
+            if (!batch.found) {
+              return found ? { events, complete, damaged: usageDamaged } : null;
+            }
+            found = true;
+            if (batch.damaged) usageDamaged = true;
+            complete = batch.complete;
+            for (const record of batch.records) {
+              if (record?.type === "turn/end") turnEndSeen = true;
+              if (record?.type !== "assistant/message" || !record.data?.usage) continue;
+              const usage = record.data.usage;
+              firstRequest ??= { input: usageCount(usage.inputTokens), cacheRead: usageCount(usage.cacheReadTokens) };
+              for (const key of Object.keys(usageTokens)) usageTokens[key] += usageCount(usage[`${key}Tokens`]);
+              usageRequests += 1;
+            }
+            for (const request of extractDshModelRequests(batch.records, requestTracker)) {
+              const event = modelRequestEvent(request);
+              if (event !== null) events.push(event);
+            }
+            if (!batch.hasMore) break;
+          }
+          return { events, complete, damaged: usageDamaged };
+        } catch {
+          // 读失败：reader 已回滚到上次完整提交处，本拍之前已处理的事件/用量保留；
+          // 返回 complete=false 让终局从同一偏移重试，绝不少算已读记录。
+          return { events, complete: false, damaged: usageDamaged };
+        }
+      };
+      let usagePollTimer = null;
+      stopUsageRequestPolling = () => {
+        if (usagePollTimer !== null) {
+          clearInterval(usagePollTimer);
+          usagePollTimer = null;
+        }
+      };
+      const pollDshRequests = () => {
+        // 同一时刻最多一个在途读取：慢的时候跳过本拍，不排队。
+        if (terminalQueued || liveDrain !== null) return;
+        liveDrain = drainDshRecords().then((result) => {
+          if (result !== null && result.events.length > 0 && !terminalQueued) queue.push(...result.events);
+        }).catch(() => { /* 会话文件读失败安静跳过 */ }).finally(() => { liveDrain = null; });
+      };
+      if (this._requestPollIntervalMs > 0) {
+        usagePollTimer = setInterval(pollDshRequests, this._requestPollIntervalMs);
+        usagePollTimer.unref?.();
+        child.on?.("close", stopUsageRequestPolling);
+      }
       // prompt 响应只在整轮结束到达：不等待响应即返回 handle（timeoutMs=0——
       // 生命周期由 WAO waitTimeout/abort 治理，不在传输层伪造死线）。
       const promptPromise = request("session/prompt", {
@@ -1260,17 +1347,36 @@ export class DeepSeekAcpBackend {
         prompt: [{ type: "text", text: task.prompt }],
       }, 0);
       promptPromise.then(async (result) => {
+        stopUsageRequestPolling();
+        if (liveDrain !== null) await liveDrain.catch(() => {});
         if (terminalQueued) return;
         // 回合正常结束：尾段思考与发言（最后一条非空 assistant message 即回答）先于终局
         // usage 与 done 发出。
         flushThought();
         flushSegment();
         turnEnded = true;
-        const usage = await readDshTurnUsage({ home: dshHome, sessionId: acpSessionId, offset: usageOffset });
+        const finalRequests = [];
+        let complete = false;
+        for (let poll = 0; poll < 20; poll += 1) {
+          let drained = null;
+          try {
+            drained = await drainDshRecords();
+          } catch { /* 半帧/读失败：下一拍重试 */ }
+          if (drained === null) break; // 没有会话文件 / 读不了：与旧读法同为无用量事实
+          if (drained.events.length > 0) finalRequests.push(...drained.events);
+          complete = drained.complete;
+          if (turnEndSeen && (complete || usageDamaged)) break;
+          await new Promise((resolve) => setTimeout(resolve, 100));
+        }
         if (terminalQueued) return;
-        if (usage !== null) queue.push({ ...metricsEvent(usage.tokens), firstRequest: usage.firstRequest });
+        if (finalRequests.length > 0) queue.push(...finalRequests);
+        // 残缺读数不发部分总量（宁可没有，也不少算）；完整且确认 turn/end 才发 metrics。
+        if (turnEndSeen && usageRequests > 0 && !usageDamaged && complete) {
+          queue.push({ ...metricsEvent(usageTokens), firstRequest });
+        }
         queueTerminal(doneFromStopReason(result?.stopReason));
       }).catch((error) => {
+        stopUsageRequestPolling();
         if (terminalQueued) return;
         queueTerminal(doneEvent("failed", "deepseek-acp session/prompt failed: " + bounded(error?.message)));
       });
@@ -1292,6 +1398,7 @@ export class DeepSeekAcpBackend {
       redact: (value) => redactor.redact(value),
       events: (signal) => this._events(queue, child, signal),
       abort: async () => {
+        stopUsageRequestPolling();
         // F7：session/cancel 是真取消。先 best-effort 取消，再 close + kill。
         if (acpSessionId && child.exitCode === null && !child.signalCode) {
           await Promise.race([

@@ -71,11 +71,11 @@ export const TRANSCRIPT_EVENT_REGISTRY = Object.freeze([
   },
   {
     type: "run.metrics",
-    description: "token 用量、成本与耗时事实；含 `usageScope`（`run` 本运行 / `session` 会话累计 / `unknown`）与可选 `firstRequest`（后端看得到逐请求用量时的首个请求 input/cacheRead）；旁路，不触发状态转移。",
+    description: "token 用量、成本与耗时事实；含 `usageScope`（`run` 本运行 / `session` 会话累计 / `unknown`）与可选 `firstRequest`（后端看得到逐请求用量时的首个请求 input/cacheRead）；旧转录的 input/output 口径按后端类 `inputIncludesCacheRead`/`outputIncludesReasoning` 声明解释；旁路，不触发状态转移。",
   },
   {
     type: "run.event",
-    description: "RunEvent 透传（message/command/tool/write telemetry 等；含 write_intent、file_written、tool_use、tool_result——write_intent 仅是未确认的 containment telemetry；另有 `kind:\"isolation_recheck_passed\"` 的孤立事实：越界判定经短暂复核改判树内时记录首次判定、相对路径与重试次数，不改状态、不告警）。",
+    description: "RunEvent 透传（message/command/tool/write telemetry 等；含 write_intent、file_written、tool_use、tool_result——write_intent 仅是未确认的 containment telemetry；`kind:\"model_request\"` 是逐模型请求计时/用量事实：只有数字，basis∈decode（仅可信首字+结束边界都在时；generationMs=首字→结束、firstTokenMs=开始→首字）/step（请求开始→模型完成，含首字等待、不含工具执行：Claude 每轮 result 取 duration_api_ms/ttft_ms，Kimi 从 step.started_at 到模型完成）/turn；endedAtMs=请求完成时刻，outputTokens 按本后端 outputIncludesReasoning 声明折成含思考生成量，缺数字/边界不足/残缺读数不发；不是可用产出/活性体征，不进证据/活性/诊断计数/Lead 活动/collect/Owner 时间线，汇总读法见 docs/02-architecture.md §1 可观测性；另有 `kind:\"isolation_recheck_passed\"` 的孤立事实：越界判定经短暂复核改判树内时记录首次判定、相对路径与重试次数，不改状态、不告警）。",
   },
   {
     type: "run.wait_policy",

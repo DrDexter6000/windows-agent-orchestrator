@@ -8,6 +8,7 @@
 // 归档的运行不在读模型快照里，因此不在本统计内（runs/ 归档面是另一份读取器）。
 
 import { consultBySeatRun, ownerLaneKey } from "./ownerAttention.js";
+import { MODEL_REQUEST_BASES } from "../runEvent.js";
 
 /** 时段档位闭集：days 只取这三档（不给 days 等于 1，由路由层定缺省）。 */
 export const PERIOD_DAYS = Object.freeze([1, 7, 30]);
@@ -127,6 +128,81 @@ function periodUsage(rows, from) {
   };
 }
 
+function medianOf(values) {
+  if (!Array.isArray(values) || values.length === 0) return null;
+  const sorted = [...values].sort((a, b) => a - b);
+  const middle = Math.floor(sorted.length / 2);
+  return sorted.length % 2 === 1 ? sorted[middle] : (sorted[middle - 1] + sorted[middle]) / 2;
+}
+
+const nonNegativeFinite = (value) => typeof value === "number" && Number.isFinite(value) && value >= 0;
+
+/**
+ * 第 312 批：按车道 × basis 的生成速度（跟随 days 的结束时间窗）。速度 = 总输出 ÷
+ * 总生成时长（不是各次速度的平均）；decode/step 与 turn 分开给，不合并；没有
+ * model_request 的运行不计入、也不当 0。ttftP50Ms 只给 decode（有首字样本时）。
+ */
+function periodSpeed(rows, from) {
+  const groups = new Map();
+  for (const row of endedSince(rows, from)) {
+    const requests = row.modelRequests;
+    if (requests === null || typeof requests !== "object" || Array.isArray(requests)) continue;
+    const lane = ownerLaneKey(row);
+    for (const basis of MODEL_REQUEST_BASES) {
+      const group = requests[basis];
+      if (group === null || typeof group !== "object" || Array.isArray(group)) continue;
+      if (!Number.isInteger(group.requests) || group.requests <= 0) continue;
+      if (!nonNegativeFinite(group.outputTokens)) continue;
+      // 第 312 批修订：generationMs ≤ 0 的样组成对排除（token 和时长一起排除），
+      // 不让零时长样本的输出混进其它样本的总时长做分子。
+      if (!nonNegativeFinite(group.generationMs) || group.generationMs <= 0) continue;
+      const key = `${lane ?? "\u0000"}\u0000${basis}`;
+      let bucket = groups.get(key);
+      if (bucket === undefined) {
+        bucket = {
+          lane, basis, outputTokens: 0, generationMs: 0, requests: 0,
+          ...(basis === "decode" ? { ttftMs: [] } : {}),
+        };
+        groups.set(key, bucket);
+      }
+      bucket.outputTokens += group.outputTokens;
+      bucket.generationMs += group.generationMs;
+      bucket.requests += group.requests;
+      if (basis === "decode") {
+        if (Array.isArray(group.ttftMs)) {
+          for (const value of group.ttftMs) if (nonNegativeFinite(value)) bucket.ttftMs.push(value);
+        } else if (nonNegativeFinite(group.ttftP50Ms)) {
+          bucket.ttftMs.push(group.ttftP50Ms);
+        }
+      }
+    }
+  }
+  const basisOrder = (basis) => MODEL_REQUEST_BASES.indexOf(basis);
+  const entries = [...groups.values()]
+    .filter((bucket) => bucket.generationMs > 0)
+    .map((bucket) => {
+      const out = {
+        lane: bucket.lane,
+        basis: bucket.basis,
+        tokensPerSec: bucket.outputTokens / (bucket.generationMs / 1000),
+        requests: bucket.requests,
+      };
+      if (bucket.basis === "decode") {
+        const ttft = medianOf(bucket.ttftMs);
+        if (ttft !== null) out.ttftP50Ms = ttft;
+      }
+      return out;
+    })
+    .sort((a, b) => {
+      if ((a.lane === null) !== (b.lane === null)) return a.lane === null ? 1 : -1;
+      const leftLane = a.lane ?? "";
+      const rightLane = b.lane ?? "";
+      if (leftLane !== rightLane) return leftLane < rightLane ? -1 : 1;
+      return basisOrder(a.basis) - basisOrder(b.basis);
+    });
+  return entries;
+}
+
 /**
  * subscriptions：与额度的订阅一一对应、同序，不随 days 变。有每周窗口（不是逐步回补、重置时刻还没到）
  * 的从窗口起点算起，没有的按过去 7 天。重置时刻已过 = 手上的额度是上一周的，等下一次读取。
@@ -153,7 +229,7 @@ function periodSubscriptions(rows, subscriptions, now) {
  * @param {number} input.now — 发布时刻（epoch ms）；时段 = 到它为止的 days × 24 小时
  * @param {number} input.days — PERIOD_DAYS 之一
  * @param {Array|null} input.subscriptions — quotaBoard 只读入口给出的订阅（没读到为空）
- * @returns {{days: number, counts: object, usage: object, subscriptions: Array}}
+ * @returns {{days: number, counts: object, usage: object, speed: Array, subscriptions: Array}}
  */
 export function ownerPeriod({ snapshot, now, days, subscriptions }) {
   if (!PERIOD_DAYS.includes(days)) {
@@ -168,6 +244,7 @@ export function ownerPeriod({ snapshot, now, days, subscriptions }) {
     days,
     counts: periodCounts(rows, consultBySeatRun(snapshot), from),
     usage: periodUsage(rows, from),
+    speed: periodSpeed(rows, from),
     subscriptions: periodSubscriptions(rows, subscriptions, now),
   };
 }

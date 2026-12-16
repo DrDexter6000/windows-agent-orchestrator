@@ -2850,6 +2850,8 @@ test("快照里没有任何路径：键集是白名单，任何字符串都不�
       "lineageClosedAt",
       // 时段统计（/api/period 经 ownerPeriod）读的自身用量 { fresh, cached } | null。
       "usage",
+      // 第 312 批：按 basis 分组的模型请求累计（outputTokens/generationMs/requests/ttftP50Ms）| null。
+      "modelRequests",
     ].sort();
     assert.equal(snap.runs.length, 2, "夹具前提：一个可读运行 + 一个读不出的运行");
     for (const run of snap.runs) {
@@ -3577,6 +3579,54 @@ test("R2-1（242a）: completed 席位答复里引用报错字样算已答、看
     assert.equal(row.consult.seatsIn, 2, "看板会审进度计入这两席");
   } finally {
     rmrfRetry(repo);
+    s.cleanup();
+  }
+});
+
+test("第 312 批：读模型每运行行从 model_request 按 basis 分组累计（outputTokens/generationMs/请求数/decode 首字中位数）", async () => {
+  const s = makeStore();
+  try {
+    s.writeProject(ALPHA);
+    const b = builder("run_requests");
+    head(b, {});
+    working(b, { at: T0 + 3000 });
+    effect(b, { at: T0 + 4000 });
+    b.clock(T0 + 4100).add("run.event", {
+      kind: "model_request", basis: "decode", outputTokens: 60, generationMs: 800, firstTokenMs: 100,
+    });
+    b.clock(T0 + 4200).add("run.event", {
+      kind: "model_request", basis: "decode", outputTokens: 40, generationMs: 1200, firstTokenMs: 300,
+    });
+    b.clock(T0 + 4300).add("run.event", {
+      kind: "model_request", basis: "step", outputTokens: 30, generationMs: 500,
+    });
+    b.clock(T0 + 4400).add("run.event", {
+      kind: "model_request", basis: "decode", outputTokens: 20, generationMs: 100, firstTokenMs: 200,
+    });
+    // 坏字段丢弃（不修补）：缺输出 / 非法 basis / 负数。
+    b.clock(T0 + 4500).add("run.event", { kind: "model_request", basis: "decode", generationMs: 100, firstTokenMs: 5 });
+    b.clock(T0 + 4500).add("run.event", { kind: "model_request", basis: "bogus", outputTokens: 5, generationMs: 5 });
+    b.clock(T0 + 4500).add("run.event", {
+      kind: "model_request", basis: "step", outputTokens: -1, generationMs: 5,
+    });
+    // 第 312 批修订：generationMs ≤ 0 的样本成对排除（token/时长/请求数都不计）。
+    b.clock(T0 + 4500).add("run.event", {
+      kind: "model_request", basis: "decode", outputTokens: 999, generationMs: 0, firstTokenMs: 5,
+    });
+    terminal(b, { at: T0 + 5000 });
+    s.write(s.bucket(ALPHA.slug), "run_requests", b.events);
+    s.write(s.bucket(ALPHA.slug), "run_no_requests", completedEvents("run_no_requests"));
+    const model = createOwnerReadModel({ runDir: s.runDir });
+    await model.refresh();
+    const snap = model.snapshot({ now: NOW });
+    const row = runOf(snap, "run_requests");
+    assert.deepEqual(row.modelRequests, {
+      decode: { outputTokens: 120, generationMs: 2100, requests: 3, ttftP50Ms: 200 },
+      step: { outputTokens: 30, generationMs: 500, requests: 1 },
+    });
+    assert.equal("firstTokenMs" in row.modelRequests, false, "只有汇总字段");
+    assert.equal(runOf(snap, "run_no_requests").modelRequests, null, "没有 model_request 的运行是 null");
+  } finally {
     s.cleanup();
   }
 });

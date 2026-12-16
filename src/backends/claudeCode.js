@@ -252,6 +252,8 @@ export class ClaudeCodeBackend extends ProcessBackend {
   // Anthropic 形状的 input_tokens 不含 cache_read_input_tokens /
   // cache_creation_input_tokens（三者在 usage 里分开计数）。
   inputIncludesCacheRead = false;
+  // 上游 usage.output_tokens 已含思考 token（thinking 不单独计数）。
+  outputIncludesReasoning = true;
 
   // 非纠偏运行的提示词也走标准输入（`-p` 不带位置参数），不占 Windows 命令行预算；
   // 角色合同仍在命令行上（--append-system-prompt）。

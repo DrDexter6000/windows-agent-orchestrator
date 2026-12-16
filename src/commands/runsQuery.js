@@ -35,6 +35,7 @@ import { verificationLeasePath } from "../machineGatePaths.js";
 // 第 145a 批：`runs dashboard --web` 的退役文案（与 `wao ask` 同一个墓碑写法）。
 import { RUNS_DASHBOARD_WEB_RETIRED_MESSAGE } from "../cliHelp.js";
 import { parseOptions, resolveTargetCwd } from "./shared.js";
+import { isOwnerOnlyTelemetryEvent } from "../runEvent.js";
 import { loadRunFiles, loadRunOnlyFiles } from "./runsFiles.js";
 // 第 270b 批：prune 的"不能清"挡板——与看板 / lead_preflight 同一份推导（读模型 → 事项 → 清单）。
 import { pruneBlockedRunIdsForRunDir } from "../application/openFailures.js";
@@ -175,9 +176,10 @@ export function buildDashboard(runs, stageProgress = null) {
     const hasWarn = scope.some((e) => e.type === "scorecard.warn");
     const evidence = scChecked ? (scChecked.passed ? "✓" : (hasWarn ? "⚠" : "✗")) : "-";
 
-    // age：从首个事件 ts 到最后一个事件 ts 的时长（ms）；无 ts → undefined。
-    const firstTs = events[0]?.ts;
-    const lastTs = events.at(-1)?.ts;
+    // age：从首个事件 ts 到最后一个可见事件 ts 的时长（ms）；只给 Owner 汇总的遥测排除；无 ts → undefined。
+    const visible = scope.filter((event) => !isOwnerOnlyTelemetryEvent(event));
+    const firstTs = visible[0]?.ts;
+    const lastTs = visible.at(-1)?.ts;
     let ageMs;
     if (firstTs && lastTs) {
       const a = new Date(firstTs).getTime();
@@ -349,7 +351,7 @@ export async function runsSummaryCommand(args, config) {
     const scope = boundReportScope(events, runId) ?? events;
     const state = findState(scope);
     counts[state] = (counts[state] ?? 0) + 1;
-    const last = scope.at(-1);
+    const last = scope.filter((event) => !isOwnerOnlyTelemetryEvent(event)).at(-1);
     if (last?.ts && (!latestTs || last.ts > latestTs)) {
       latestTs = last.ts;
     }
@@ -450,6 +452,8 @@ export async function runsPruneCommand(args, config, hostDeps = {}) {
     // 修复前无 ts 事件文件的行为一致。
     const pruneRunId = basename(file, ".jsonl");
     const scope = boundReportScope(events, pruneRunId) ?? events;
+    // 判龄口径按文档：最后一条绑定记录的时间（含 Owner 专用遥测 model_request）；
+    // 只有 Lead 查询/显示面（grep/统计）才过滤它。删除/归档不能被过滤提前。
     const last = scope.at(-1);
     const ts = last?.ts ? new Date(last.ts).getTime() : 0;
     // 第 90 批：runner stderr 文件（runnerStderrPath——基础 runDir 下，不在
@@ -561,6 +565,8 @@ export async function runsGrepCommand(args, config) {
     const runId = basename(file, ".jsonl");
     const events = await readTranscript(file);
     for (const event of events) {
+      // 第 312 批修订：Owner 专用遥测事件先排除，不参与 Lead 的 runs grep 匹配。
+      if (isOwnerOnlyTelemetryEvent(event)) continue;
       if (re.test(JSON.stringify(event))) {
         matchRows.push({ runId, type: event.type, ts: event.ts ?? null });
         matches += 1;
@@ -713,7 +719,8 @@ export async function runsDashboardCommand(args, config) {
       runs = runs
         .map((r) => {
           const scope = boundReportScope(r.events, r.runId) ?? r.events;
-          return { r, ts: scope.at(-1)?.ts ?? "" };
+          const visible = scope.filter((event) => !isOwnerOnlyTelemetryEvent(event));
+          return { r, ts: visible.at(-1)?.ts ?? "" };
         })
         .sort((a, b) => b.ts.localeCompare(a.ts))
         .slice(0, latestN)

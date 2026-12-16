@@ -47,6 +47,20 @@ test("TD-97: user message 不算 assistant text", () => {
   assert.equal(result.assistantTextCount, 0);
 });
 
+test("第 312 批: model_request 不计入可用证据/活动/传输活动（completed_empty/no_effect 判定不变）", () => {
+  const events = [
+    { type: "run.event", kind: "model_request", basis: "decode", outputTokens: 100, generationMs: 10, firstTokenMs: 2 },
+    { type: "run.event", kind: "model_request", basis: "step", outputTokens: 50, generationMs: 5 },
+  ];
+  const result = assessRunEvidence(events);
+  assert.equal(result.hasAnyEvidence, false);
+  assert.equal(result.hasTransportActivity, false);
+  assert.equal(result.activityEventCount, 0);
+  assert.equal(result.evidenceEventCount, 0);
+  assert.equal(assessRunEvidence([...events, { type: "run.event", kind: "thinking" }]).hasTransportActivity, true,
+    "thinking 照旧是传输活动");
+});
+
 test("TD-97: 空 parts 或空 text 不算 assistant text", () => {
   const result = assessRunEvidence([
     { type: "run.event", kind: "message", role: "assistant", parts: [{ type: "text", text: "   " }] },

@@ -4344,3 +4344,55 @@ test("第 262 批：父谱系关线后，子运行详情的轮次链不再写'�
   assert.equal(openBody.delivery.round.continuesDecision, "pending");
   assert.match(prevOf(panelOf(openBody), "zh").textContent, /主控还没处理/);
 });
+
+test("第 312 批: buildPeriod reads speed into the view model (malformed entries dropped, never repaired)", () => {
+  const period = workers.buildPeriod({
+    status: "ready",
+    generatedAt: GEN,
+    days: 1,
+    counts: { dispatched: 2, planReview: 0, planDone: 1, deliveryReview: 0, errors: 1 },
+    usage: { runs: 2, unrecorded: 0, fresh: 10, cached: 5 },
+    subscriptions: [],
+    speed: [
+      { lane: "lane-a", basis: "decode", tokensPerSec: 12.5, ttftP50Ms: 200, requests: 3 },
+      { lane: "lane-a", basis: "step", tokensPerSec: 5, requests: 2 },
+      { lane: null, basis: "turn", tokensPerSec: 0, requests: 1 },
+      { lane: "lane-b", basis: "bogus", tokensPerSec: 9, requests: 1 },
+      { lane: "lane-b", basis: "turn", tokensPerSec: -1, requests: 1 },
+      { lane: "lane-b", basis: "turn", tokensPerSec: 9, requests: 0 },
+      { lane: "lane-b", basis: "decode", tokensPerSec: 9, ttftP50Ms: "bad", requests: 1 },
+      "not-an-entry",
+    ],
+  });
+  assert.deepEqual(period.speed, [
+    { key: "lane-a|decode", lane: "lane-a", basis: "decode", tokensPerSec: 12.5, ttftP50Ms: 200, requests: 3 },
+    { key: "lane-a|step", lane: "lane-a", basis: "step", tokensPerSec: 5, requests: 2 },
+    { key: "|turn", lane: null, basis: "turn", tokensPerSec: 0, requests: 1 },
+    { key: "lane-b|decode", lane: "lane-b", basis: "decode", tokensPerSec: 9, requests: 1 },
+  ], "bad rows dropped；bad ttftP50Ms field dropped (not repaired)");
+});
+
+test("第 312 批修订: buildSidebar picks one number from per-basis tokensPerSec (decode → step → turn) with its basis", async () => {
+  const run = finishedRow("run_tps");
+  const body = await bodyOf({ run, events: deliveredEvents(run.runId, { commit: COMMIT("t") }) });
+  assert.equal(panelOf(body).tokensPerSec, null, "no rate yet → null");
+  assert.equal(panelOf(body).tokensPerSecBasis, null);
+  body.tokensPerSec = { decode: 12.5, step: 5, turn: 1 };
+  assert.equal(panelOf(body).tokensPerSec, 12.5, "decode first");
+  assert.equal(panelOf(body).tokensPerSecBasis, "decode");
+  body.tokensPerSec = { decode: null, step: 5, turn: 1 };
+  assert.equal(panelOf(body).tokensPerSec, 5, "decode missing → step");
+  assert.equal(panelOf(body).tokensPerSecBasis, "step");
+  body.tokensPerSec = { decode: "bad", step: null, turn: 1 };
+  assert.equal(panelOf(body).tokensPerSec, 1, "turn last; bad fields dropped");
+  assert.equal(panelOf(body).tokensPerSecBasis, "turn");
+  body.tokensPerSec = { decode: null, step: null, turn: null };
+  assert.equal(panelOf(body).tokensPerSec, null);
+  assert.equal(panelOf(body).tokensPerSecBasis, null);
+  body.tokensPerSec = 42.5;
+  assert.equal(panelOf(body).tokensPerSec, 42.5, "legacy scalar still read");
+  body.tokensPerSec = "fast";
+  assert.equal(panelOf(body).tokensPerSec, null, "non-number dropped, not repaired");
+  body.tokensPerSec = -1;
+  assert.equal(panelOf(body).tokensPerSec, null, "negative dropped");
+});

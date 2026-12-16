@@ -109,6 +109,7 @@ import {
   toolResultEvent,
   thinkingEvent,
   runtimeActivityEvent,
+  modelRequestEvent,
   WRITE_INTENT_CORRELATION_STATUS,
 } from "../runEvent.js";
 import { readFileSync } from "node:fs";
@@ -250,6 +251,9 @@ export class KimiWebBackend {
   // 计量，input 不含缓存。
   usageScope = "run";
   inputIncludesCacheRead = false;
+  // kimi usage 只有 input_other/output/input_cache_read/input_cache_creation，
+  // 没有 reasoning 字段可核实 output 是否已含思考——按 "unknown"（不猜）。
+  outputIncludesReasoning = "unknown";
 
   // 消息形状（content 分段数组）中未证实退出码通道——命令退出码证据不产出。
   reportsCommandExitCode = false;
@@ -1076,6 +1080,9 @@ export class KimiWebBackend {
     let backgroundWait = null;
     // 决定 0071：工具调用证据的台账（item_id → 已落的部分），跨最终轮切换保留。
     const toolLedger = new Map();
+    // 第 312 批：已产出 model_request 的步（轮询重放不重复）。
+    const requestSteps = new Set();
+    const newModelRequests = (turns) => modelRequestsFromTurns(turns, requestSteps);
     // 发言边说边落：说完一段发一条 assistant message（约定见 docs/02-architecture.md §2.2），
     // 最后一条就是运行的回答。用户回显在第一段之前。
     let spoken = 0;
@@ -1136,6 +1143,7 @@ export class KimiWebBackend {
         if (seen.has(id) || entry.notExecuted) continue;
         const listedStatus = listed.statusById.get(id);
         if (PROMPT_FAILED_STATUSES.has(listedStatus)) {
+          for (const ev of newModelRequests(attributed)) yield ev;
           yield doneEvent("failed", redact(
             `kimi prompt ${String(id)} (${entry.kind}) is ${listedStatus} in the serve's prompts list (it will not run)`,
           ));
@@ -1172,6 +1180,7 @@ export class KimiWebBackend {
           ? `${silentTimeout}ms`
           : `${SHAPE_DRIFT_POLL_LIMIT} consecutive polls (silentTimeout absent)`;
         if (entry.kind === "dispatch") {
+          for (const ev of newModelRequests(attributed)) yield ev;
           yield doneEvent("failed", silentTimeout
             ? `silent timeout: turn for this prompt not observed within ${silentTimeout}ms (provider may have silently rejected)`
             : `turn stalled (no progress): turn not observed for ${SHAPE_DRIFT_POLL_LIMIT} consecutive polls (bounded exit, silentTimeout absent)`);
@@ -1182,6 +1191,7 @@ export class KimiWebBackend {
           const heldPastCap = now - entry.steeredAt > STEER_HOLD_CAP_MS
             ? ` (held past the ${Math.round(STEER_HOLD_CAP_MS / 60_000)}-minute hold cap)`
             : "";
+          for (const ev of newModelRequests(attributed)) yield ev;
           yield doneEvent(
             "failed",
             redact(`kimi-web backend: correction prompt ${String(id)} was steered into the session but no turn ran it within ${bound} of the steer${heldPastCap}`),
@@ -1207,6 +1217,7 @@ export class KimiWebBackend {
       if (!supported) {
         unsupportedStatePolls += 1;
         if (unsupportedStatePolls >= SHAPE_DRIFT_POLL_LIMIT) {
+          for (const ev of newModelRequests(attributed)) yield ev;
           yield doneEvent("failed", redact(
             `unsupported turn state: status=${String(final.status)} outcome=${String(final.outcome)} `
             + "(outside the supported closed set running | ended with completed|interrupted|failed — bounded exit after "
@@ -1224,6 +1235,7 @@ export class KimiWebBackend {
         if (final.outcome !== "completed") {
           // 失败收口前也把已完成的思考段落出来，别丢最后一段思考。
           for (const ev of newReasoning(attributed)) yield ev;
+          for (const ev of newModelRequests(attributed)) yield ev;
           yield doneEvent("failed", redact(turnFailureText(final)));
           return;
         }
@@ -1243,6 +1255,7 @@ export class KimiWebBackend {
           stallTracker.resetSilent();
           for (const ev of newReasoning(attributed)) yield ev;
           for (const ev of newMessages(attributed)) yield ev;
+          for (const ev of newModelRequests(attributed)) yield ev;
           for (const ev of projectKimiToolCalls(attributed, toolLedger)) yield ev;
           await sleep(interval);
           continue;
@@ -1252,6 +1265,7 @@ export class KimiWebBackend {
           // 为空才算没有回答）。这里不补发证据（在途已落的命令 / 工具调用留着；写文件
           // 证据只在成功路径落）；已完成的思考段照落，别丢最后一段思考。
           for (const ev of newReasoning(attributed)) yield ev;
+          for (const ev of newModelRequests(attributed)) yield ev;
           yield doneEvent(
             "failed",
             "kimi turn completed without assistant text (outcome=completed, no assistant_message text — refusing to fabricate completion)",
@@ -1264,6 +1278,7 @@ export class KimiWebBackend {
         for (const ev of closeKimiOpenWriteIntents(toolLedger)) yield ev;
         for (const ev of newReasoning(attributed)) yield ev;
         for (const ev of newMessages(attributed)) yield ev;
+        for (const ev of newModelRequests(attributed)) yield ev;
         const metrics = metricsEventFromTurns(attributed);
         if (metrics !== null) yield metrics;
         yield doneEvent("completed");
@@ -1271,6 +1286,8 @@ export class KimiWebBackend {
       }
       for (const ev of newReasoning(attributed)) yield ev;
       for (const ev of newMessages(attributed)) yield ev;
+      // 第 312 批：已结束的步就发 model_request，运行中也能看到最近 5 分钟的 tps。
+      for (const ev of newModelRequests(attributed)) yield ev;
       // 决定 0071：在途的工具调用就绪即落证据（命令 / 工具调用在输入就绪时，结果在
       // 条目 ended 时）；写文件类只预告路径（决定 0072）。
       for (const ev of projectKimiToolCalls(attributed, toolLedger)) yield ev;
@@ -1316,6 +1333,7 @@ export class KimiWebBackend {
           attestationState = "unavailable";
         }
         if (attestationState !== "active") {
+          for (const ev of newModelRequests(attributed)) yield ev;
           yield doneEvent(
             "failed",
             `turn stalled (no progress): silent stretch ${Math.round(stallTracker.stallMs())}ms exceeded adaptive budget `
@@ -1331,6 +1349,7 @@ export class KimiWebBackend {
         livenessAttestations += 1;
         attestedSilentMs += stallTracker.stallMs();
         if (attestedSilentMs >= LIVENESS_ATTESTED_SILENT_CAP_MS) {
+          for (const ev of newModelRequests(attributed)) yield ev;
           yield doneEvent(
             "failed",
             `turn stalled: serve-attested silence since the last output growth exceeded the ${Math.round(LIVENESS_ATTESTED_SILENT_CAP_MS / 60_000)}min cap `
@@ -1891,6 +1910,101 @@ function turnSignature(turn) {
     typeof item?.output === "string" ? item.output.length : 0,
   ].join(":"));
   return `${String(turn?.status ?? "?")}|${String(turn?.outcome ?? "?")}|${steps.join(",")}|${items.join(",")}`;
+}
+
+function kimiTimeMs(value) {
+  if (typeof value === "number" && Number.isFinite(value)) return value;
+  if (typeof value === "string") {
+    const ms = Date.parse(value);
+    return Number.isFinite(ms) ? ms : NaN;
+  }
+  return NaN;
+}
+
+/**
+ * 第 312 批修订：模型完成边界（不含工具执行）。
+ * - 步内有 tool_call 条目：以最早的工具开始时刻为模型完成边界（之后是工具执行，须排除）；
+ *   工具条目缺可读开始时刻 → 无法把工具时间剔出去 → null（该步不发样本）。
+ * - 没有 tool_call：模型完成 = step.ended_at。
+ */
+function kimiModelCompletionMs(turn, step, startedMs, endedMs) {
+  if (!Number.isInteger(step?.index)) return null;
+  let toolCount = 0;
+  const toolStarts = [];
+  for (const item of arrayOf(turn?.items)) {
+    if (!item || item.step_index !== step.index || item.type !== "tool_call") continue;
+    toolCount += 1;
+    const start = kimiTimeMs(item.started_at ?? item.created_at);
+    if (Number.isFinite(start)) toolStarts.push(start);
+  }
+  const finishReason = typeof step?.finish_reason === "string" ? step.finish_reason : "";
+  const expectsTool = toolCount > 0 || /tool/i.test(finishReason);
+  if (expectsTool) {
+    if (toolCount === 0) return null; // finish_reason 说用了工具但条目缺失 → 找不到工具起点，不发样本
+    if (toolStarts.length !== toolCount) return null; // 工具边界读不出 → 无法剔工具时间，不发样本
+    const earliest = Math.min(...toolStarts);
+    if (earliest < startedMs) return null;
+    if (Number.isFinite(endedMs) && earliest > endedMs) return null;
+    return earliest;
+  }
+  return Number.isFinite(endedMs) && endedMs >= startedMs ? endedMs : null;
+}
+
+/** 首字边界：缺字段 = 没提供；提供了但读不出/不在请求区间内 = 不可信（null）。 */
+function kimiFirstTokenBoundary(step, startedMs, completionMs) {
+  const fields = ["first_token_at", "firstTokenAt", "first_token_ms", "firstTokenMs"];
+  const present = fields.some((name) => step?.[name] !== undefined && step?.[name] !== null);
+  if (!present) return { present: false, ms: null };
+  const raw = step?.first_token_at ?? step?.firstTokenAt ?? step?.first_token_ms ?? step?.firstTokenMs;
+  let ms = kimiTimeMs(raw);
+  if (typeof raw === "number" && Number.isFinite(raw)) {
+    if (raw >= startedMs && raw <= completionMs) ms = raw;
+    else if (raw >= 0 && raw <= completionMs - startedMs) ms = startedMs + raw;
+  }
+  if (!Number.isFinite(ms) || ms < startedMs || ms > completionMs) return { present: true, ms: null };
+  return { present: true, ms };
+}
+
+// 第 312 批修订：step 口径统一——从请求开始（step.started_at）计到模型完成（不含工具
+// 执行，含首字等待）。只有可信首字与模型完成边界都在时才归 decode；边界不足就不发
+// 这条样本，绝不回退到含工具执行的整步跨度。outputIncludesReasoning="unknown" → 只用 usage.output。
+function modelRequestsFromTurns(turns, seen) {
+  const events = [];
+  for (const turn of arrayOf(turns)) {
+    for (const step of arrayOf(turn?.steps)) {
+      const index = Number.isInteger(step?.index) ? step.index : null;
+      const key = `${String(turn?.turn_id ?? turn?.ordinal ?? "")}:${index ?? String(step?.started_at ?? "")}`;
+      if (seen.has(key)) continue;
+      const startedMs = kimiTimeMs(step?.started_at);
+      const endedMs = kimiTimeMs(step?.ended_at);
+      if (!Number.isFinite(startedMs)) continue;
+      const usage = step?.usage && typeof step.usage === "object" ? step.usage : null;
+      const output = usage?.output ?? usage?.output_tokens ?? usage?.outputTokens;
+      if (typeof output !== "number" || !Number.isFinite(output) || output < 0) continue;
+      const completionMs = kimiModelCompletionMs(turn, step, startedMs, endedMs);
+      if (completionMs === null) continue;
+      const first = kimiFirstTokenBoundary(step, startedMs, completionMs);
+      if (first.present && first.ms === null) continue;
+      const request = first.present
+        ? modelRequestEvent({
+          basis: "decode",
+          outputTokens: output,
+          generationMs: Math.round(completionMs - first.ms),
+          firstTokenMs: Math.round(first.ms - startedMs),
+          endedAtMs: Math.round(completionMs),
+        })
+        : modelRequestEvent({
+          basis: "step",
+          outputTokens: output,
+          generationMs: Math.round(completionMs - startedMs),
+          endedAtMs: Math.round(completionMs),
+        });
+      if (request === null) continue;
+      seen.add(key);
+      events.push(request);
+    }
+  }
+  return events;
 }
 
 // usage → metrics 事件（reportsTokenUsage=true 的通道）：各归属轮的轮级 usage 按

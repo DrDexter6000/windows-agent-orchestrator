@@ -17,12 +17,12 @@ const CODEX_SAMPLE = [
   '{"type":"turn.completed","usage":{"input_tokens":10,"output_tokens":5}}',
 ].join("\n");
 
-test("codex 样本：跳过 ERROR 行，emit message + command + tool_result + metrics + done(completed)", () => {
+test("codex 样本：跳过 ERROR 行，emit message + command + tool_result + metrics + model_request + done(completed)", () => {
   const p = new CodexStreamParser();
   const events = p.feed(CODEX_SAMPLE + "\n");
   // message + command(from command_execution) + tool_result(its aggregated_output, 决定 0070)
-  // + metrics(from turn.completed usage) + done
-  assert.equal(events.length, 5);
+  // + metrics(from turn.completed usage) + model_request + done
+  assert.equal(events.length, 6);
   assert.equal(events[0].kind, "message");
   assert.equal(events[0].role, "assistant");
   assert.equal(events[0].parts[0].text, "Hello from codex!");
@@ -32,8 +32,59 @@ test("codex 样本：跳过 ERROR 行，emit message + command + tool_result + m
   assert.deepEqual([events[2].kind, events[2].tool, events[2].output, events[2].isError], ["tool_result", "shell", "test failed", true]);
   assert.equal(events[3].kind, "metrics");
   assert.equal(events[3].tokens.input, 10);
-  assert.equal(events[4].kind, "done");
-  assert.equal(events[4].reason, "completed");
+  assert.equal(events[4].kind, "model_request");
+  assert.equal(events[4].basis, "turn");
+  assert.equal(events[4].outputTokens, 5, "codex output includes reasoning; no separate reasoning added");
+  assert.ok(Number.isFinite(events[4].generationMs) && events[4].generationMs >= 0);
+  assert.equal(events[5].kind, "done");
+  assert.equal(events[5].reason, "completed");
+});
+
+test("第 312 批 codex: 本地时钟起止 + turn 会话累计减前一轮", () => {
+  const times = [1000, 2600, 3000, 4200];
+  const p = new CodexStreamParser({ clock: () => times.shift() });
+  assert.deepEqual(p.feed('{"type":"turn.started"}\n'), []);
+  const first = p.feed('{"type":"turn.completed","usage":{"input_tokens":10,"output_tokens":80,"reasoning_output_tokens":15}}\n');
+  assert.deepEqual(first.find((e) => e.kind === "model_request"), {
+    kind: "model_request", basis: "turn", outputTokens: 80, generationMs: 1600, endedAtMs: 2600,
+  });
+  assert.deepEqual(p.feed('{"type":"turn.started"}\n'), []);
+  const second = p.feed('{"type":"turn.completed","usage":{"input_tokens":20,"output_tokens":120,"reasoning_output_tokens":25}}\n');
+  assert.deepEqual(second.find((e) => e.kind === "model_request"), {
+    kind: "model_request", basis: "turn", outputTokens: 40, generationMs: 1200, endedAtMs: 4200,
+  }, "会话累计口径减掉前一轮累计 output（120 - 80）");
+  const missing = p.feed('{"type":"turn.completed","usage":{"output_tokens":130}}\n');
+  assert.equal(missing.some((e) => e.kind === "model_request"), false, "没有 turn.started 的帧不发（缺本地开始时刻）");
+});
+
+test("第 312 批 codex: resume 轮基线（上一轮会话累计 output）从首轮 usage 里减掉；缺基线/倒退不发", () => {
+  const times = [1000, 2000];
+  const p = new CodexStreamParser({ clock: () => times.shift(), continuation: true, priorCumulativeOutput: 500 });
+  assert.deepEqual(p.feed('{"type":"turn.started"}\n'), []);
+  const events = p.feed('{"type":"turn.completed","usage":{"output_tokens":560}}\n');
+  assert.deepEqual(events.find((e) => e.kind === "model_request"), {
+    kind: "model_request", basis: "turn", outputTokens: 60, generationMs: 1000, endedAtMs: 2000,
+  });
+
+  // 续接缺基线：首轮不发（不能把历史累计整笔计入）；同进程后续轮仍可按本进程上一轮求差
+  const noBaseTimes = [1000, 2000, 2500, 3000];
+  const noBase = new CodexStreamParser({ clock: () => noBaseTimes.shift(), continuation: true });
+  noBase.feed('{"type":"turn.started"}\n');
+  const skipped = noBase.feed('{"type":"turn.completed","usage":{"output_tokens":900}}\n');
+  assert.equal(skipped.some((e) => e.kind === "model_request"), false, "缺基线不求差也不发");
+  noBase.feed('{"type":"turn.started"}\n');
+  const next = noBase.feed('{"type":"turn.completed","usage":{"output_tokens":950}}\n');
+  assert.equal(next.find((e) => e.kind === "model_request").outputTokens, 50);
+
+  // 累计值倒退：本轮不发；不能把整笔当增量
+  const regressTimes = [1000, 2000, 2100, 2500, 2600, 3000];
+  const r = new CodexStreamParser({ clock: () => regressTimes.shift() });
+  r.feed('{"type":"turn.started"}\n');
+  assert.equal(r.feed('{"type":"turn.completed","usage":{"output_tokens":100}}\n').find((e) => e.kind === "model_request").outputTokens, 100);
+  r.feed('{"type":"turn.started"}\n');
+  assert.equal(r.feed('{"type":"turn.completed","usage":{"output_tokens":80}}\n').some((e) => e.kind === "model_request"), false, "倒退不满求差，不发");
+  r.feed('{"type":"turn.started"}\n');
+  assert.equal(r.feed('{"type":"turn.completed","usage":{"output_tokens":120}}\n').find((e) => e.kind === "model_request").outputTokens, 40);
 });
 
 test("command_execution failed 不触发 done(failed)", () => {

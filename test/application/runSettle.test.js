@@ -303,6 +303,43 @@ test("SET-11b (B92): 被拒的重打包审计不重置静默窗；闭集只含�
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
+test("SET-11b2 (第 312 批修订): model_request 只给 Owner 汇总，不重置 Lead 的静默窗", async () => {
+  const dir = tempDir("wao-set-11b2-");
+  try {
+    const runId = "run_set11b2";
+    const recent = new Date(NOW - 60_000).toISOString();
+    const other = "run_set11b2_other";
+    // 最后一条是 model_request（recent）：不应把静默窗刷新，仍按之前 OLD 事件放行。
+    writeLines(join(dir, `${runId}.jsonl`), [
+      ev(runId, 1, "run.started", OLD, { backend: "claude-code" }),
+      ev(runId, 2, "run.background_submitted", OLD, { background: true }),
+      ev(runId, 3, "session.created", OLD, { backend: "process", backendSessionId: "proc_4321" }),
+      ev(runId, 4, "run.state_change", OLD, { from: null, to: "running", reason: "first_event" }),
+      ev(runId, 5, "run.event", recent, {
+        kind: "model_request", basis: "decode", outputTokens: 10, generationMs: 100,
+        firstTokenMs: 20, endedAtMs: NOW - 60_000,
+      }),
+    ]);
+    const r = await settleRun({ runId, runDir: dir, reasonText: REASON, deps: settleDeps() });
+    assert.equal(r.eligible, true, "model_request 不刷新静默窗");
+    assert.equal(r.gates.find((g) => g.gate === "quiet_window").ok, true);
+
+    // model_request 之后又有真正的 worker 事件 → 照常刷新静默窗并拒绝。
+    writeLines(join(dir, `${other}.jsonl`), [
+      ev(other, 1, "run.started", OLD, { backend: "claude-code" }),
+      ev(other, 2, "run.background_submitted", OLD, { background: true }),
+      ev(other, 3, "session.created", OLD, { backend: "process", backendSessionId: "proc_4321" }),
+      ev(other, 4, "run.state_change", OLD, { from: null, to: "running", reason: "first_event" }),
+      ev(other, 5, "run.event", OLD, {
+        kind: "model_request", basis: "decode", outputTokens: 10, generationMs: 100,
+      }),
+      ev(other, 6, "run.event", recent, { kind: "message", role: "assistant", parts: [{ type: "text", text: "hi" }] }),
+    ]);
+    const r2 = await settleRun({ runId: other, runDir: dir, reasonText: REASON, deps: settleDeps() });
+    assert.equal(r2.refused, "quiet_window", "别的 worker 事件照旧计时");
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
 test("SET-11c (TD-377): 认领之后再证明——静默窗从 resume_claimed 认领起算 → quiet_window", async () => {
   const dir = tempDir("wao-set-11c-");
   try {

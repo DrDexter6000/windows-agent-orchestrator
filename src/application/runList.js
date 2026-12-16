@@ -23,6 +23,7 @@ import { listTranscriptsDeep } from "../projectBuckets.js";
 import { identityOfFirstEvent, deriveProjectBucketSlug, productionProjectIo } from "../projectIdentity.js";
 import { isValidRunId } from "../delivery.js";
 import { boundReportScope } from "../metrics.js";
+import { isOwnerOnlyTelemetryEvent } from "../runEvent.js";
 import { createRunWorkspaceVerifier } from "./runWorkspaceOwnership.js";
 import { checkOwnerLiveness, DEFAULT_OWNER_LIVENESS_THRESHOLD_MS } from "./ownerLiveness.js";
 
@@ -98,7 +99,8 @@ export function extractRunFacts(events, runId = null) {
   // scope === events（历史读法恒等）；合法全绑定 transcript 上绑定派生与
   // 全量派生同值（探针钉）。零绑定事件（整份只有外 run 信封行）→ null
   // （宁可缺事实，不入 --since 窗）。ts 仍是校验过的 ISO 时间戳。
-  const lastTs = scope[scope.length - 1]?.ts ?? null;
+  const visibleScope = scope.filter((event) => !isOwnerOnlyTelemetryEvent(event));
+  const lastTs = visibleScope[visibleScope.length - 1]?.ts ?? null;
   let updatedAt = null;
   if (lastTs && typeof lastTs === "string") {
     const parsed = new Date(lastTs);

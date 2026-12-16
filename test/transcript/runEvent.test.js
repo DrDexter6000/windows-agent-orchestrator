@@ -11,6 +11,9 @@ import {
   toolResultEvent,
   thinkingEvent,
   runtimeActivityEvent,
+  modelRequestEvent,
+  isOwnerOnlyTelemetryEvent,
+  MODEL_REQUEST_BASES,
   boundedToolInput,
   boundedToolOutput,
   TOOL_INPUT_TEXT_CAP,
@@ -101,7 +104,7 @@ test("runtimeActivityEvent emits only a closed payload-free status", () => {
   assert.throws(() => runtimeActivityEvent("raw-provider-payload"), /runtime activity status/i);
 });
 
-test("RUN_EVENT_KINDS contains all 11 kinds", () => {
+test("RUN_EVENT_KINDS contains all 12 kinds", () => {
   assert.ok(RUN_EVENT_KINDS.includes("message"));
   assert.ok(RUN_EVENT_KINDS.includes("done"));
   assert.ok(RUN_EVENT_KINDS.includes("metrics"));
@@ -113,7 +116,37 @@ test("RUN_EVENT_KINDS contains all 11 kinds", () => {
   assert.ok(RUN_EVENT_KINDS.includes("thinking"));
   assert.ok(RUN_EVENT_KINDS.includes("runtime_activity"));
   assert.ok(RUN_EVENT_KINDS.includes("correction_acknowledged"));
-  assert.equal(RUN_EVENT_KINDS.length, 11);
+  assert.ok(RUN_EVENT_KINDS.includes("model_request"));
+  assert.equal(RUN_EVENT_KINDS.length, 12);
+});
+
+test("第 312 批: modelRequestEvent — closed basis, numbers only, optional firstTokenMs, invalid omitted", () => {
+  assert.deepEqual(MODEL_REQUEST_BASES, ["decode", "step", "turn"]);
+  assert.deepEqual(modelRequestEvent({ basis: "decode", outputTokens: 120, generationMs: 800, firstTokenMs: 250 }), {
+    kind: "model_request", basis: "decode", outputTokens: 120, generationMs: 800, firstTokenMs: 250,
+  });
+  assert.deepEqual(modelRequestEvent({ basis: "turn", outputTokens: 9, generationMs: 100, endedAtMs: 5000 }), {
+    kind: "model_request", basis: "turn", outputTokens: 9, generationMs: 100, endedAtMs: 5000,
+  });
+  assert.equal("endedAtMs" in modelRequestEvent({ basis: "turn", outputTokens: 9, generationMs: 100, endedAtMs: -1 }), false);
+  assert.equal(isOwnerOnlyTelemetryEvent({ kind: "model_request" }), true);
+  assert.equal(isOwnerOnlyTelemetryEvent({ type: "run.event", kind: "model_request" }), true);
+  assert.equal(isOwnerOnlyTelemetryEvent({ type: "run.event", kind: "message" }), false);
+  assert.equal(isOwnerOnlyTelemetryEvent(null), false);
+  assert.deepEqual(modelRequestEvent({ basis: "step", outputTokens: 0, generationMs: 0 }), {
+    kind: "model_request", basis: "step", outputTokens: 0, generationMs: 0,
+  });
+  assert.throws(() => modelRequestEvent({ basis: "raw", outputTokens: 1, generationMs: 1 }), /basis/);
+  assert.equal(modelRequestEvent({ basis: "turn", outputTokens: undefined, generationMs: 10 }), null);
+  assert.equal(modelRequestEvent({ basis: "turn", outputTokens: -1, generationMs: 10 }), null);
+  assert.equal(modelRequestEvent({ basis: "turn", outputTokens: 10, generationMs: Number.NaN }), null);
+  const noFirst = modelRequestEvent({ basis: "turn", outputTokens: 10, generationMs: 10, firstTokenMs: -5 });
+  assert.equal("firstTokenMs" in noFirst, false, "bad optional firstTokenMs dropped");
+  const full = modelRequestEvent({ basis: "decode", outputTokens: 1, generationMs: 2, firstTokenMs: 3 });
+  assert.deepEqual(Object.keys(full).sort(), ["basis", "firstTokenMs", "generationMs", "kind", "outputTokens"].sort());
+  for (const value of Object.values(full)) {
+    assert.ok(typeof value === "string" || typeof value === "number", "only numbers and closed-set strings");
+  }
 });
 
 // ===== M6-1: 证据链事件 =====

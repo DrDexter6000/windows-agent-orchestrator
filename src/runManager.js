@@ -20,7 +20,7 @@ import { assertNotNestedDispatchContext } from "./nestedDispatchGuard.js";
 import { ID_RE, agentAxes } from "./dispatchResolution.js";
 import { assessWorkerReadiness, createEnvResolver, readWindowsUserEnv } from "./application/credentialReadiness.js";
 import { inheritedEnvNames } from "./envPolicy.js";
-import { validateSessionReuseRouting, resolvePriorProviderSessionId, PROVIDER_SESSION_BOUND_EVENT } from "./application/sessionReuse.js";
+import { validateSessionReuseRouting, resolvePriorResumeFacts, PROVIDER_SESSION_BOUND_EVENT } from "./application/sessionReuse.js";
 // One definition (diagnosis.js) with a compatibility re-export here; both
 // consumers resolve the same binding.
 export { ISOLATION_DISPLAY_PATH_MAX_CHARS } from "./diagnosis.js";
@@ -660,11 +660,14 @@ export class RunManager {
     // rule); non-process backends (ACP) have no hook and keep their existing
     // native-id semantics (session.created IS the native id).
     let priorProviderSessionId = null;
+    let priorSessionOutputTokens = null;
     if (sessionReuse?.turn === "resume") {
-      priorProviderSessionId = await resolvePriorProviderSessionId({
+      const priorResumeFacts = await resolvePriorResumeFacts({
         runDir: resolve(runDir ?? this.config.runDir),
         priorRunId: sessionReuse.priorRunId,
       });
+      priorProviderSessionId = priorResumeFacts.providerSessionId;
+      priorSessionOutputTokens = priorResumeFacts.priorOutputTokens;
       if (typeof backend.canResumeWithRecoveredSessionId === "function"
         && backend.canResumeWithRecoveredSessionId(priorProviderSessionId) !== true) {
         throw new Error(
@@ -754,7 +757,11 @@ export class RunManager {
         // 第 157 批：预检看到的正文与真实 spawn 逐字节相同（含验证清单块）。
         prompt: taskPrompt,
         roleContract,
-        ...(sessionReuse ? { sessionReuse, priorProviderSessionId } : {}),
+        ...(sessionReuse ? {
+          sessionReuse,
+          priorProviderSessionId,
+          ...(priorSessionOutputTokens !== null ? { priorSessionOutputTokens } : {}),
+        } : {}),
         // 决定 0133：预检的 argv 要与真实 spawn 一致——可纠偏运行的 spawn 会带上
         // correctable（claude-code 因此多出 --input-format stream-json），预检不
         // 带就会放行实际会超限的启动。
@@ -1443,7 +1450,11 @@ export class RunManager {
         // Absent for non-reusable runs (backends ignore the field).
         // §3.6/R2: resume turns additionally carry the transcript-recovered
         // provider session id (in-process only — never argv); null on first turns.
-        ...(sessionReuse ? { sessionReuse, priorProviderSessionId } : {}),
+        ...(sessionReuse ? {
+          sessionReuse,
+          priorProviderSessionId,
+          ...(priorSessionOutputTokens !== null ? { priorSessionOutputTokens } : {}),
+        } : {}),
         ...(deliveryContext ? { deliveryMode: true } : {}),
         // M12-16: correctable → backend spawns with a piped stdin + stream-json
         // input and attaches sendCorrection to the handle. Absent = byte-compatible.

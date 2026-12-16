@@ -31,7 +31,7 @@ const NOW = Date.UTC(2026, 11, 13, 12, 0, 0);
 const iso = (ms) => new Date(ms).toISOString();
 
 /** 一行快照：给出时段统计真正读的字段，其余按"没有"处理。 */
-function runRow({ runId, startedAt, terminalAt = null, state = "completed", taskType = "code", laneId = "lane-a", agentId = null, project = "proj-a", usage = null } = {}) {
+function runRow({ runId, startedAt, terminalAt = null, state = "completed", taskType = "code", laneId = "lane-a", agentId = null, project = "proj-a", usage = null, modelRequests = null } = {}) {
   return {
     runId,
     state,
@@ -43,6 +43,7 @@ function runRow({ runId, startedAt, terminalAt = null, state = "completed", task
     agentId,
     project: project === null ? null : { slug: project, name: `name-${project}` },
     usage,
+    modelRequests,
   };
 }
 
@@ -317,6 +318,74 @@ test("SUBSCRIPTIONS: 车道键回退 agentId 也认得（ownerLaneKey 口径）"
 });
 
 // =====================================================================
+// speed：第 312 批 —— 车道 × basis 的生成速度（总输出 ÷ 总生成时长）
+// =====================================================================
+
+test("SPEED: 按车道 × basis 汇总；decode/step 与 turn 分开；窗口外运行排除；无 model_request 不计", () => {
+  const runs = [
+    runRow({
+      runId: "a1", startedAt: NOW - 3 * HOUR, terminalAt: NOW - HOUR, laneId: "lane-a",
+      modelRequests: {
+        decode: { outputTokens: 100, generationMs: 1000, requests: 1, ttftP50Ms: 200, ttftMs: [200] },
+        turn: { outputTokens: 20, generationMs: 1000, requests: 1 },
+      },
+    }),
+    runRow({
+      runId: "a2", startedAt: NOW - 3 * HOUR, terminalAt: NOW - HOUR, laneId: "lane-a",
+      modelRequests: {
+        decode: { outputTokens: 300, generationMs: 2000, requests: 2, ttftP50Ms: 400, ttftMs: [300, 500] },
+      },
+    }),
+    runRow({
+      runId: "b1", startedAt: NOW - 3 * HOUR, terminalAt: NOW - HOUR, laneId: "lane-b",
+      modelRequests: { step: { outputTokens: 80, generationMs: 500, requests: 4 } },
+    }),
+    // 第 312 批修订：generationMs ≤ 0 的样组成对排除，零时长样本的输出不能混进别的样本的时长。
+    runRow({
+      runId: "zero", startedAt: NOW - 3 * HOUR, terminalAt: NOW - HOUR, laneId: "lane-a",
+      modelRequests: {
+        decode: { outputTokens: 9999, generationMs: 0, requests: 1, ttftP50Ms: 1, ttftMs: [1] },
+      },
+    }),
+    runRow({ runId: "empty", startedAt: NOW - 3 * HOUR, terminalAt: NOW - HOUR, laneId: "lane-a", modelRequests: null }),
+    // 窗外（2 天前结束）的 decode 不计入 24 小时窗。
+    runRow({
+      runId: "old", startedAt: NOW - 3 * DAY, terminalAt: NOW - 2 * DAY, laneId: "lane-a",
+      modelRequests: { decode: { outputTokens: 9999, generationMs: 1000, requests: 1, ttftP50Ms: 9999, ttftMs: [9999] } },
+    }),
+  ];
+  const { speed } = ownerPeriod({ snapshot: snapshotOf(runs), now: NOW, days: 1, subscriptions: [] });
+  assert.deepEqual(speed, [
+    // 总输出 ÷ 总时长 = 400 ÷ 3s = 133.333...，不是 (100 + 150)/2 = 125。
+    { lane: "lane-a", basis: "decode", tokensPerSec: 400 / 3, ttftP50Ms: 300, requests: 3 },
+    { lane: "lane-a", basis: "turn", tokensPerSec: 20, requests: 1 },
+    { lane: "lane-b", basis: "step", tokensPerSec: 160, requests: 4 },
+  ]);
+  const seven = ownerPeriod({ snapshot: snapshotOf(runs), now: NOW, days: 7, subscriptions: [] }).speed;
+  assert.equal(seven.find((row) => row.lane === "lane-a" && row.basis === "decode").requests, 4,
+    "7 天窗包含 2 天前的运行");
+});
+
+test("SPEED: 总输出 ÷ 总时长 ≠ 各次速度的平均（构造反例）", () => {
+  const runs = [
+    runRow({ runId: "s1", startedAt: NOW - HOUR, terminalAt: NOW - HOUR, laneId: "lane-a",
+      modelRequests: { decode: { outputTokens: 100, generationMs: 1000, requests: 1, ttftP50Ms: 10, ttftMs: [10] } } }),
+    runRow({ runId: "s2", startedAt: NOW - HOUR, terminalAt: NOW - HOUR, laneId: "lane-a",
+      modelRequests: { decode: { outputTokens: 300, generationMs: 2000, requests: 1, ttftP50Ms: 20, ttftMs: [20] } } }),
+  ];
+  const [decode] = ownerPeriod({ snapshot: snapshotOf(runs), now: NOW, days: 1, subscriptions: [] }).speed;
+  assert.ok(Math.abs(decode.tokensPerSec - 400 / 3) < 1e-9, "总输出÷总时长 = 400/3s");
+  assert.notEqual(decode.tokensPerSec, ((100 / 1) + (300 / 2)) / 2, "不是各次速度的平均（125）");
+  assert.equal(decode.ttftP50Ms, 15, "两行各一个首字样本的中位数");
+});
+
+test("SPEED: 没有 model_request 的运行不计入也不当 0", () => {
+  const runs = [runRow({ runId: "x", startedAt: NOW - HOUR, terminalAt: NOW - HOUR, laneId: "lane-a" })];
+  assert.deepEqual(ownerPeriod({ snapshot: snapshotOf(runs), now: NOW, days: 1, subscriptions: [] }).speed, []);
+  assert.deepEqual(ownerPeriod({ snapshot: snapshotOf([]), now: NOW, days: 1, subscriptions: [] }).speed, []);
+});
+
+// =====================================================================
 // 输出形状与参数
 // =====================================================================
 
@@ -332,4 +401,5 @@ test("SHAPE: 空快照给全零——counts 全 0、usage 全 0 且 lanes/projec
   const out = ownerPeriod({ snapshot: snapshotOf([]), now: NOW, days: 7, subscriptions: [] });
   assert.deepEqual(out.counts, { dispatched: 0, planReview: 0, planDone: 0, deliveryReview: 0, errors: 0 });
   assert.deepEqual(out.usage, { runs: 0, unrecorded: 0, fresh: 0, cached: 0, lanes: [], projects: [] });
+  assert.deepEqual(out.speed, []);
 });

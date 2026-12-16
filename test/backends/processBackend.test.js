@@ -1324,6 +1324,8 @@ test("M12-21: runEventIsUsableEffect — five effect kinds + non-blank assistant
   assert.equal(runEventIsUsableEffect(bodyThinking), false,
     "第 311 批：带正文的 thinking 仍不是可用产出");
   assert.equal(runEventIsUsableEffect(metricsEvent({ input: 1 })), false);
+  assert.equal(runEventIsUsableEffect({ kind: "model_request", basis: "turn", outputTokens: 10, generationMs: 5 }), false,
+    "第 312 批：model_request 计时/用量事实不是可用产出");
   // NOT usable: write_intent is containment telemetry, not a confirmed write.
   assert.equal(runEventIsUsableEffect({ kind: "write_intent", path: "/p", toolCallId: "t1", correlationStatus: "tracked" }), false);
   // NOT usable: garbage / missing.

@@ -27,7 +27,7 @@ import { readTranscript, findState, TERMINAL_STATES, extractCanonicalAgentId } f
 import { resolveTranscriptPath } from "../projectBuckets.js";
 import { isValidRunId } from "../delivery.js";
 import { boundReportScope } from "../metrics.js";
-import { RUN_EVENT_KINDS, RUNTIME_ACTIVITY_STATUSES } from "../runEvent.js";
+import { RUN_EVENT_KINDS, RUNTIME_ACTIVITY_STATUSES, isOwnerOnlyTelemetryEvent } from "../runEvent.js";
 // 批 119（A4）：带调用目标根时的归属核验（与 readRunActivity 同一 SSOT 入口）。
 import { verifyRunWorkspaceOwnershipTyped as verifyRunWorkspaceOwnership } from "./runWorkspaceOwnership.js";
 import { projectExecutionStage } from "./runStageProjection.js";
@@ -410,12 +410,14 @@ export async function getRunStatus({
   // id all degrade to "unknown" (no throw, no gate). Never inferred from worker text.
   const agentId = extractCanonicalAgentId(events, runId);
 
-  // Last event overall (any type) — R20 起取绑定作用域内末条。
-  const last = scope.at(-1) ?? null;
+  // Last event overall (any type) — R20 起取绑定作用域内末条。第 312 批跳过 model_request
+  //（只给 Owner 看板汇总，不是活动/产出，不计入 status 的最近事件）。
+  const last = [...scope].reverse().find((e) => !(e?.type === "run.event" && isOwnerOnlyTelemetryEvent(e))) ?? null;
 
   // Last run.event (activity heartbeat) — reverse search, TD-75 semantics.
   // R20：同在绑定作用域内反查（外 run/无信封 run.event 不再供给心跳）。
-  const lastActivity = [...scope].reverse().find((e) => e.type === "run.event") ?? null;
+  // 第 312 批：model_request 只供 Owner 看板汇总，不计活动、不显示。
+  const lastActivity = [...scope].reverse().find((e) => e.type === "run.event" && !isOwnerOnlyTelemetryEvent(e)) ?? null;
   const lastActivityTs = lastActivity?.ts ?? null;
   // 决定 0095：年龄算法走 runQuietAdvisory.vitalSignAgeMs 单一定义处（非有限
   // → null；未来钳 0；毫秒不预取整），这里只做既有契约的秒换算。

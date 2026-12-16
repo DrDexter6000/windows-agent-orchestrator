@@ -77,6 +77,7 @@ test("antigravity-cli 事件流（首轮）：消息 / 写入意图 + file_writt
   const { parser, events } = feedWhole(readFixture("first-turn.jsonl"), {
     expectedWorkspace: WORKSPACE,
     expectedModelId: "gemini-4-carbon",
+    clock: () => 1234567890,
   });
 
   // 启动体征：init 三项核对通过 → payload-free initialized。
@@ -112,6 +113,13 @@ test("antigravity-cli 事件流（首轮）：消息 / 写入意图 + file_writt
   const metrics = events.filter((ev) => ev.kind === "metrics");
   assert.equal(metrics.length, 1);
   assert.deepEqual(metrics[0].tokens, { input: 28258, output: 424, reasoning: 293, cacheRead: 59238 });
+
+  // 第 312 批：每个带 usage/duration_seconds 的 step_update 一条 step；output 已含 thinking（不另加）。
+  const requests = events.filter((ev) => ev.kind === "model_request");
+  assert.deepEqual(requests, [
+    { kind: "model_request", basis: "step", outputTokens: 3, generationMs: 4105, endedAtMs: 1234567890 },
+    { kind: "model_request", basis: "step", outputTokens: 120, generationMs: 1729, endedAtMs: 1234567890 },
+  ]);
 
   // 收口：SUCCESS 且无 denied_actions → done(completed)，只一条。
   const dones = events.filter((ev) => ev.kind === "done");
@@ -284,7 +292,7 @@ test("antigravity-cli 事件流（续接轮）：init 不带 model 照常放行�
 
 test("antigravity-cli 事件流：跨 chunk 分片喂入与整段喂入事件完全一致（行缓冲）", () => {
   const text = readFixture("first-turn.jsonl");
-  const opts = { expectedWorkspace: WORKSPACE, expectedModelId: "gemini-4-carbon" };
+  const opts = { expectedWorkspace: WORKSPACE, expectedModelId: "gemini-4-carbon", clock: () => 1234567890 };
   const whole = feedWhole(text, opts).events;
   const parser = new AntigravityCliParser(opts);
   const chunked = [];

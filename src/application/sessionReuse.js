@@ -53,6 +53,7 @@ import { TERMINAL_STATES, readTranscript, findState, findLatestBound } from "../
 import { resolveTranscriptPath } from "../projectBuckets.js";
 import { isValidCanonicalAgentId } from "../canonicalAgentId.js";
 import { ExclusiveLockTimeoutError, acquireExclusiveLock, exclusiveLockName } from "../exclusiveLock.js";
+import { priorSessionCumulativeOutputTokens } from "../metrics.js";
 
 /**
  * Closed set of AGENT-DECLARED reuse policies. Today: a single policy that
@@ -1230,6 +1231,30 @@ export async function resolvePriorProviderSessionId({ runDir, priorRunId }) {
     throw new Error("sessionReuse: prior transcript for resume is missing or unparseable — refusing instead of silently starting a fresh provider conversation");
   }
   return resolvePriorProviderSessionIdFromEvents(events, priorRunId);
+}
+
+/** 第 312 批：resume 轮一次读回 provider session id 与会话累计 output 基线（同一份前轮转录）。 */
+export async function resolvePriorResumeFacts({ runDir, priorRunId }) {
+  if (typeof runDir !== "string" || runDir.length === 0
+    || typeof priorRunId !== "string"
+    || !RUN_ID_RE.test(priorRunId) || /^[.-]/.test(priorRunId)) {
+    throw new Error(PRIOR_SESSION_UNADDRESSABLE_TEXT);
+  }
+  let events;
+  try {
+    events = await readTranscript(resolveTranscriptPath(runDir, priorRunId));
+  } catch {
+    throw new Error("sessionReuse: prior transcript for resume is missing or unparseable — refusing instead of silently starting a fresh provider conversation");
+  }
+  const providerSessionId = resolvePriorProviderSessionIdFromEvents(events, priorRunId);
+  return {
+    providerSessionId,
+    priorOutputTokens: priorSessionCumulativeOutputTokens({
+      priorEvents: events,
+      priorRunId,
+      providerSessionId,
+    }),
+  };
 }
 
 // ===== M12-7: lineage-scoped provider session reuse =====

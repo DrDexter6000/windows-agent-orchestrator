@@ -693,6 +693,8 @@ export class AntigravityCliBackend extends ProcessBackend {
   // cache_read 单列——本运行范围，input 不含缓存）。
   usageScope = "run";
   inputIncludesCacheRead = false;
+  // result/step usage 的 total_tokens = input + output，thinking 含在 output 里。
+  outputIncludesReasoning = true;
 
   reportsTokenUsage = true;
   // run_command 的退出码只出现在 output 的文本里（`Command exited with code N.`），

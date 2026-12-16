@@ -119,7 +119,7 @@ adapters ──→ application ──→ core ──→ backends ──→ share
 ### 1.3 读面与纠偏的应用服务
 
 - **只读 run 声明（advisory，无硬门）**：`run_dispatch` 顶层 `readOnly:true` / CLI `run --read-only` 是 Lead 的**声明**而非门——链路"声明 → 强制隔离 → 观察"。`runDispatch.js` 与 `RunManager.start` 双层拒绝 `readOnly × delivery`（`read_only_delivery_conflict`）；强制 ephemeral 隔离（覆盖 isolate flag；非复用轮是源仓私有克隆，只隔离默认工作目录，显式写源仓路径挡不住；§4.3①），复用轮在 `<runDir>/.lead-workspace/clones/` 的按代私有克隆里跑（§4.10）；非复用轮建树失败 fail-closed（typed `read_only_worktree_required`，不降级原 cwd），start 恰一次写 `run.read_only_declared`（空 payload，幂等 append 唯一写入点）。`composeReadOnlyExecutionContract` 前置进 `task.roleContract`：start/resume 同拼法；resume 只认本 run 绑定声明事件，不支持 `supportsRoleContract` 的 backend fail closed，只读 resume 在 `run.started` 记下的隔离树里执行；合同不进 `rolePin.sha256` 或复用角色哈希。`runReadOnlyObservation.js` 在同一快照投影 `readOnlyObservation`（闭集 `no_writes_observed | writes_observed | unknown`，`source:"transcript_file_events"`，`observedFileCount`/`writtenPaths`（脱敏 repo-relative，≤25）/`writtenPathCount`/`writtenPathsTruncated`）；权威 = 各恰一条绑定 `run.started`（绝对 worktreePath）与声明事件；不可求值/缺失/歧义 → `unknown`（fail-closed）。**诚实口径与 Owner 约束**：报当前快照；`no_writes_observed` 是"未观察到写"；`complete:true` 仅终态且全部可求值；越界写不停止、不失败、不改写自然终态——纯 advisory，终审归 Lead。未声明 run 输出字节不变；细节见 `docs/usage/supervise.md`。
-- **可观测性**两个消费者面共用同一事实投影：`runActivity.js` 单快照读取并做 workspace/runId 绑定，`runActivityProjection.js` 负责七类活动事件、脱敏、控制字符清洗、有界 excerpt 与冻结 cursor；MCP `run_activity` 用紧凑 Lead 页面。`ownerDashboardServer.js` 是独立观察边界：只绑 `127.0.0.1`，核对 Host 与数据接口 `Sec-Fetch-Site`（无口令，同机其他账户可读），严格 GET/query/CSP/no-store，只复用上述 services；`wao dashboard` 找或拉起本运行目录常驻实例（`status`/`stop`/`restart`），服务 `/v2` 静态 UI（`/` 302 到 `/v2/`；旧界面退役）。`ownerReadModel.js` 每 5 秒刷新，`ownerAttention.js` 从同一快照推导事项，供 `/api/overview|workers|attention|worker*|artifact|period`（含 `worker/stream`）与 `/api/quota`（车道页额度）。Owner 页面只读；两种消费者都不直接解析 JSONL，详细合同见 `docs/usage.md`。`runScopeObservation.js` 投影 `scopeObservation`（闭集 `within_declared_paths | outside_declared_paths | unknown`，`source:"transcript_file_events"`，`observedFileCount`/`outsidePaths`（脱敏 repo-relative，≤25）/`outsidePathCount`/`outsidePathsTruncated`）：`complete:true` = 快照终态且每条确认 `file_written` 在恰好一个有效合同权威（绑定 runId 的 `run.started` 绝对 worktreePath + 非空合法 `delivery.allowedPaths`）下可求值；不证明文件系统完整性、语义正确性、交付验证或 Lead 验收，也**不**表示 worker 仍在运行。运行中按当前快照报 `within_declared_paths` / `outside_declared_paths`（`complete:false`）；权威缺失、歧义、畸形或路径不可求值 → `unknown`。Windows containment 按平台大小写折叠，输出先 exact-secret 脱敏再 bound。
+- **可观测性**两个消费者面共用同一事实投影：`runActivity.js` 单快照读取并做 workspace/runId 绑定，`runActivityProjection.js` 负责七类活动事件、脱敏、控制字符清洗、有界 excerpt 与冻结 cursor；MCP `run_activity` 用紧凑 Lead 页面。`ownerDashboardServer.js` 是独立观察边界：只绑 `127.0.0.1`，核对 Host 与数据接口 `Sec-Fetch-Site`（无口令，同机其他账户可读），严格 GET/query/CSP/no-store，只复用上述 services；`wao dashboard` 找或拉起本运行目录常驻实例（`status`/`stop`/`restart`），服务 `/v2` 静态 UI（`/` 302 到 `/v2/`；旧界面退役）。`ownerReadModel.js` 每 5 秒刷新，`ownerAttention.js` 从同一快照推导事项，供 `/api/overview|workers|attention|worker*|artifact|period`（含 `worker/stream`）与 `/api/quota`（车道页额度）。Owner 页面只读，不直接解析 JSONL，合同见 `docs/usage.md`。看板速度：读模型每行按 basis 累计 `modelRequests`；`/api/period` 按车道×basis 给 speed（总输出÷总时长，decode/step 与 turn 分开）；`/api/worker` 按 basis 给近 5 分钟 tokensPerSec（`endedAtMs`，非 ts）；两处均排除 generationMs≤0，页面取 decode→step→turn 带 basis。`runScopeObservation.js` 投影 `scopeObservation`（闭集 `within_declared_paths | outside_declared_paths | unknown`，`source:"transcript_file_events"`，`observedFileCount`/`outsidePaths`（脱敏 repo-relative，≤25）/`outsidePathCount`/`outsidePathsTruncated`）：`complete:true` = 快照终态且每条确认 `file_written` 在恰好一个有效合同权威（绑定 runId 的 `run.started` 绝对 worktreePath + 非空合法 `delivery.allowedPaths`）下可求值；不证明完整性、语义、验证或验收，也不表示仍在运行。运行中按当前快照报 `within_declared_paths`/`outside_declared_paths`（`complete:false`）；权威缺失、歧义、畸形或路径不可求值 → `unknown`。Windows containment 按平台大小写折叠，输出先 exact-secret 脱敏再 bound。
 - **运行中显式纠正**：`runCorrection.js` 是 workspace-bound application service，也是唯一纠偏入口。在途通道是内部事实：派发服务按后端 `supportsInFlightCorrection` 推导 `correctable`，写进 `run.background_submitted.correctable`（旧运行无此事实=无通道；resume 从它恢复，恢复不了就拒绝续跑）。有通道时 `run_correct` 以 bounded `correctionId` + prompt 把 Lead 明确指令追加到原 run，由 runner 串行 claim 送入同一 provider 进程；无通道时 Lead 可显式 `stopThenContinue:true` + `observedSeq`：先做与 `run_continue` 同一份只读预检（不停），再 `run_stop`，最后走原 `run_continue` 完整复验（已停未续如实回报）。requested/claimed/delivered/delivery_failed/rejected 是转录事实；queued≠delivered≠executed。不换 worktree、不扩大 delivery contract、不自动 stop/retry/accept；语义归 Lead。
 - **submitted-stage 与 Owner 详情**：`runStageProjection.js` 从单 run 快照投影 `accepted | spawned | active | terminal | unknown` 事实阶段，只由 durable submitted/started/activity/terminal facts 建立，不预测进度、不判断产品语义。Owner 看板（`/v2`）用读模型阶段投影把未进入 active 的运行显示为 Starting；侧栏异步响应按选择代次丢弃迟到答案。
 ### 1.4 其余要点：工具面冻结、结果自描述、三钟分离、恢复与边界
@@ -188,24 +188,22 @@ type RunEvent =
   | { kind: "message", role: "user"|"assistant"|"system", parts: Part[] }
   | { kind: "tool_use", tool: string, input: unknown }
   | { kind: "tool_result", tool: string, output: unknown, isError: boolean }
-  | { kind: "command", command: string, exitCode?: number }   // agent 跑的 shell 命令（证据链用）
+  | { kind: "command", command: string, exitCode?: number }   // shell 命令（证据链）
   | { kind: "write_intent", path: string, toolCallId: string,
       correlationStatus: "tracked"|"missing_tool_call_id"|"duplicate_tool_call_id"|"pending_limit" }
-                                                               // 尚未确认成功的写入意图（containment telemetry）
-  | { kind: "file_written", path: string, toolCallId?: string } // runtime 已确认成功的写入（证据链用）
+                                                               // 未确认的写入意图（containment telemetry）
+  | { kind: "file_written", path: string, toolCallId?: string } // 已确认写入（证据链）
   | { kind: "thinking", text?: string, truncated?: boolean }
   | { kind: "runtime_activity",
       status: "initialized"|"streaming"|"provider_retry"|"process_active"|"files_changed"|"serve_active" } // payload-free
+  | { kind: "model_request", basis: "decode"|"step"|"turn", outputTokens: number, generationMs: number, firstTokenMs?: number, endedAtMs?: number }
   | { kind: "metrics", tokens?: TokenUsage, costUsd?: number, durationMs?: number,
       usageScope?: "run"|"session"|"unknown", firstRequest?: { input?: number, cacheRead?: number } }
   | { kind: "done", reason: "completed"|"failed", error?: string, marker?: "completed_empty" };
 ```
 
 ```js
-interface Part {
-  type: "text";
-  text: string;
-}
+interface Part { type: "text"; text: string; }
 interface TokenUsage {
   input?: number;
   output?: number;
@@ -217,9 +215,9 @@ interface MessagePage { data: Message[]; cursor: { previous: string|null; next: 
 interface HealthResult { ok: boolean; status?: number; error?: string; }
 ```
 
-**关键**：`command` / `file_written` / `tool_use` / `tool_result` 是 scorecard 证据链来源。`write_intent` 只表示 runtime 请求写入，不能当作写入成功证据；只有与同一 `toolCallId` 关联的成功结果才确认 `file_written`。无法关联、重复或超过 pending 上限的意图在 delivery 模式下 fail closed。Backend 实现负责从原始输出**提取**这些证据（而非透传文本）。thinking 每条≤4000（头1000+尾3000），先精确值/形状脱敏后截断，不存 signature、不算可用产出。`runtime_activity` 是严格闭集、零 payload 的活性投影：provider 原始 stream delta、retry error、session/model id 和延迟数据不得进入 RunEvent。`done.marker` 闭集 `{completed_empty}`，只挂 completed：传输成功但无可用效应（非空白 assistant 文本 / command / file_written / tool_use / tool_result）绝不读作普通成功——thinking / runtime_activity / metrics 是传输活性，不是可用效应。abort 的终态 aborted 属 RunManager 状态机（§4），不是 done 的 reason。`cacheRead`/`cacheWrite` 与 `reasoning` 是不同计量维度；Claude 的 cache creation token 不得伪装成 reasoning token。`tokens.input` 保留上游原值；后端类声明 `inputIncludesCacheRead`，缓存占比按声明算——含：`cacheRead ÷ input`，不含：`cacheRead ÷ (input + cacheRead)`；声明未知 → 未知。`usageScope` 标明 `run.metrics` 是本运行（`run`）还是会话累计（`session`）——旧转录缺该字段时按所用 backend 类的 `legacyUsageScope`（未声明取 `usageScope`）解释；解析不出时按记下的数（历史读法）。`firstRequest` 只在后端看得到逐请求用量时出现，记第一个请求的 input/cacheRead。
+**关键**：`command`/`file_written`/`tool_use`/`tool_result` 是 scorecard 证据链来源；`write_intent` 只是未确认的写入意图（delivery 无法关联/重复/超上限 fail closed），同一 `toolCallId` 的成功结果才确认 `file_written`；Backend 从原始输出**提取**。thinking 每条≤4000（头1000+尾3000），先精确值/形状脱敏后截断，不存 signature、非产出。`runtime_activity` 是闭集零 payload 活性投影：原始 stream delta/retry error/session/model id/延迟不得进 RunEvent。`done.marker` 闭集 `{completed_empty}` 只挂 completed：传输成功但无可用效应（非空白 assistant 文本/command/file_written/tool_use/tool_result）不算普通成功；thinking/runtime_activity/metrics 是传输活性非可用效应。`model_request` 非产出/体征，不进 Lead 面，只供 Owner（§1）；step=请求开始→完成（含首字等待、不含工具），decode 需可信首字+终点，边界不足/残缺不发。abort 的 aborted 属 RunManager 状态机（§4），非 done reason。`cacheRead`/`cacheWrite` 与 `reasoning` 不同维度；Claude cache creation token 不得伪装 reasoning。`tokens.input` 保留上游原值；后端类 `inputIncludesCacheRead` 定缓存占比分母（含 `cacheRead÷input`；不含 `cacheRead÷(input+cacheRead)`；未知→未知）。后端类 `outputIncludesReasoning`（true output 含思考/false 另加/unknown）：预算/`usageTotals` 仅 true 不另加 reasoning，其余另加（unknown 多算）；`model_request.outputTokens` 按此折成含思考量。`usageScope` 标 `run.metrics` 本运行（`run`）/会话累计（`session`）；旧转录缺字段按 backend 类 `legacyUsageScope`（未声明取 `usageScope`）解释，解析不出按记下的数。`firstRequest` 仅看得到逐请求用量时出现，记首个请求 input/cacheRead。
 
-**assistant message 分段**：一条 assistant message 事件对应上游一**段逻辑发言**，按发生先后发出——工具调用之间的叙述与最终回答分开；传输层流式分片（如 ACP 的多个 `agent_message_chunk`）先在适配器合并成整段。**最后一条非空** assistant message 就是运行回答，读取端（会审最终文本、compact 视图、`collect --final`）只取它。不承诺 message 与工具事件在转录里的穿插顺序；"completed 却没有回答"按整轮判——整轮没有一段非空发言才算，各 backend 按此收口，绝不伪造完成。运行被停止时，未落进转录的发言不保证记录：可能丢失，也可能落在终态之后，各后端一致。
+**assistant message 分段**：一条 assistant message 对应上游一**段逻辑发言**，按发生先后发出（叙述与最终回答分开；ACP 等流式分片先在适配器合并）。**最后一条非空** assistant message 即运行回答，读取端（会审、compact、`collect --final`）取它。不承诺 message 与工具事件穿插顺序；"completed 却没有回答"按整轮判（整轮无一段非空发言才算），各 backend 据此收口、不伪造。停止时未落盘发言不保证记录（可能丢失或在终态后），各后端一致。
 
 ### 2.3 AgentDef（registry 条目规范化后）
 
@@ -412,7 +410,7 @@ type RunState =
 
 **转移规则（代码判定，绝不依赖 LLM）**：
 - `pending→submitted`：`backend.spawn` 成功返回
-- `submitted→running`：收到首个非 `done` 的 backend 事件。`message` 记 `first_message`；其余事件（`metrics`/`thinking`/`runtime_activity`/`command`/`tool_use`/`tool_result`/`file_written`/`write_intent`）记 `first_event`。`metrics` 落 `run.metrics`，其余照常落 `run.event`。首个事件就是 `done` 时直接收口，不经过 running。
+- `submitted→running`：收到首个非 `done` 的 backend 事件。`message` 记 `first_message`；其余事件（`metrics`/`thinking`/`runtime_activity`/`command`/`tool_use`/`tool_result`/`file_written`/`write_intent`）记 `first_event`。`metrics` 落 `run.metrics`，其余落 `run.event`（`model_request` 不触发 running）。首个事件就是 `done` 时直接收口，不经过 running。
 - `running→completed`：收到 `done` 且 `reason==="completed"` **且 scorecard 通过**。scorecard 默认 warn：无 rules 时默认 `requireEvidence:warn`，不通过仅记 `scorecard.warn` 不转 failed（仍 completed）；`--scorecard-mode hard` 升级硬闸、`off` 关闭。
 - `running→failed`：`done` 且 `reason==="failed"`，或 scorecard 不通过（hard 模式），或硬安全线触发（`budget_exceeded`/`workdir_escape` 等）
 - `running→aborted`：`abort()` 调用
@@ -421,13 +419,13 @@ reason 写入侧闭集 SSOT：`STATE_CHANGE_REASONS`（`src/transcript.js`）。
 
 **每次转移写 `run.state_change` 事件**，含 `{ from, to, reason }`。
 
-**跨进程终态仲裁**：`JsonlTranscript.transitionState` 在 append lock 内原子完成（读事件 → 检查既有终态 → 分配 seq → 批量 append）。**first terminal wins**：本运行已有终态（本 runId 的 terminal `run.state_change` 或 legacy terminal fact；外来 runId 不算。本运行的事件 = 本 runId 的事件，加上首条带非空 runId 的事件之前的旧式无 runId 前缀；legacy terminal fact 只在这个范围里没有状态转移时兜底）时，任何后续转移（含 `running`/`submitted` 复活）被拒并写 `run.state_change_rejected`。写入侧另有 `expectedLastSeq`/`targetSinceSeq` 锁内守卫（`observed_seq_changed`/`target_changed`），被拒同落审计、不写终态。RunManager/Run 决定合法转移；Transcript 只管原子提交与终态不可逆。
+**跨进程终态仲裁**：`JsonlTranscript.transitionState` 在 append lock 内原子完成（读→查终态→分 seq→批 append）。**first terminal wins**：本运行已有终态（本 runId 的 terminal `run.state_change` 或 legacy terminal fact；外来 runId 不算；事件范围 = 本 runId 事件加首条非空 runId 前的无 runId 前缀，legacy terminal fact 只在该范围无状态转移时兜底）时，后续转移（含 `running`/`submitted` 复活）被拒并写 `run.state_change_rejected`。写入侧另有 `expectedLastSeq`/`targetSinceSeq` 锁内守卫（`observed_seq_changed`/`target_changed`），被拒同落审计。RunManager/Run 决定合法转移；Transcript 只管原子提交与终态不可逆。
 
-**stop 副作用所有权**：`stop` 先 `transitionState` claim `aborted`，只有 accepted winner 执行破坏性副作用（taskkill / backend.abort）；loser 零副作用。`run.stop_requested` 不在 claim 前单独 append，而经 `attemptEvents` 同批提交（accepted: stop_requested → run.aborted{verification:"pending"} → state_change；rejected: stop_requested → state_change_rejected）。winner 执行后追加 `run.stop_verified`（进程已死或服务端会话确认静默）或 `run.stop_unverified`（可能仍活 + raiseAlert）。`verified` 以后置 PID 存活检查为准（taskkill exitCode=0 不单独产生 verified=true——PID 可能复用/僵尸）：`isPidAlive` 仅 `ESRCH` 返回 false，`EPERM`/未知保守 true；taskkill 后 `waitForPidExit`（默认 5 轮 × 200ms，可注入）补偿 Windows PID 回收延迟，耗尽仍 alive → unverified + raiseAlert。两类事件写 `outcome`/`taskkillCalled`/`taskkillExitCode`/`processAliveBefore`/`processAliveAfter`（进程路径）或 `backend`/`method`/`taskkillCalled`（服务端路径），可重建"为何 verified"。
+**stop 副作用所有权**：`stop` 先 `transitionState` claim `aborted`，只有 accepted winner 做破坏性副作用（taskkill / backend.abort），loser 零副作用。`run.stop_requested` 经 `attemptEvents` 同批提交（accepted: stop_requested → run.aborted{verification:"pending"} → state_change；rejected: stop_requested → state_change_rejected），不提前单独 append。winner 后追加 `run.stop_verified`（进程死或服务端会话静默）或 `run.stop_unverified`（可能仍活 + raiseAlert）。`verified` 以后置 PID 存活检查为准（exitCode=0 不单独即 verified，PID 可复用/僵尸）：`isPidAlive` 仅 `ESRCH` 为 false，`EPERM`/未知为 true；taskkill 后 `waitForPidExit`（5 轮×200ms，可注入）补偿 PID 回收延迟，耗尽仍 alive → unverified + raiseAlert。两类事件记 `outcome`/`taskkillCalled`/`taskkillExitCode`/`processAliveBefore`/`processAliveAfter`（进程路径）或 `backend`/`method`/`taskkillCalled`（服务端路径）。
 
-**停止路由按会话事实决定**，不按 backend 名分支：`proc_<pid>` 占位 id 与"provider 原生会话 id + `session.created.hostPid`"走进程树击杀；有 `serveUrl` 的走服务端中止（目标解析不出不 claim）；resume 重放（`run.rerun` 晚于 `session.created`）后取新进程；三者皆无 → 拒绝并提示手动结束 worker。Lead 面 stop（MCP/CLI 共用）必须带 justification：`reason`（6–400 字符）与 `observedSeq`（决定时看到的转录位置）；位置之后落下的 worker 事件已超 2 分钟，或位置之后有续跑认领/重放 → 拒绝，零事件、零副作用；快照后、认领前的由锁内 `targetSinceSeq` 再挡（`target_changed`：有拒绝审计、零终态、零击杀）。不带 justification 的调用是内部/机制测试路径，不做这项检查。
+**停止路由按会话事实决定**（不按 backend 名）：`proc_<pid>` 占位 id 与"provider 原生会话 id + `session.created.hostPid`"走进程树击杀；有 `serveUrl` 的走服务端中止（解析不出不 claim）；resume 重放（`run.rerun` 晚于 `session.created`）后取新进程；三者皆无 → 拒绝并提示手动结束 worker。Lead 面 stop（MCP/CLI）必带 justification：`reason`（6–400 字符）与 `observedSeq`（决定时位置）；其后 worker 事件超 2 分钟或有续跑认领/重放 → 拒绝、零事件零副作用；快照后认领前由锁内 `targetSinceSeq` 再挡（`target_changed`：有审计、零终态、零击杀）。不带 justification 是内部/机制测试路径，不检查。
 
-**无效 PID 边界**：`stop` 在 claim 前验证 process session PID（`Number.isInteger(pid) && pid > 0`）。无效 PID（`proc_not-a-number` / `proc_0` / `proc_-1`）不进入 `processStop`、不 claim 终态、不 taskkill，保持原状态；记录 `stop_requested` + `stop_unverified{outcome:"invalid_pid"}` + raiseAlert。CLI 输出 `stopped:false / outcome:"invalid_pid" / terminalAccepted:false / terminalState:<原状态>`，据此区分 metadata 损坏与进程已退出（`already_exited`/verified）。`isPidAlive` 可注入（`probe=process.kill`），测试不依赖真实 PID。
+**无效 PID 边界**：`stop` 在 claim 前验证 process session PID（`Number.isInteger(pid) && pid > 0`）。无效 PID（`proc_not-a-number` / `proc_0` / `proc_-1`）不进 `processStop`、不 claim 终态、不 taskkill，保持原状态；记 `stop_requested` + `stop_unverified{outcome:"invalid_pid"}` + raiseAlert。CLI 输出 `stopped:false / outcome:"invalid_pid" / terminalAccepted:false / terminalState:<原状态>`，据此区分 metadata 损坏与进程已退出（`already_exited`/verified）。`isPidAlive` 可注入（`probe=process.kill`），测试不依赖真实 PID。
 ### 4.2 RunManager
 
 ```js

@@ -12,6 +12,7 @@ import {
   toolUseEvent,
   toolResultEvent,
   runtimeActivityEvent,
+  modelRequestEvent,
   boundedToolInput,
   boundedToolOutput,
   WRITE_INTENT_CORRELATION_STATUS,
@@ -312,6 +313,8 @@ export class AntigravityCliParser extends LineStreamParser {
       : ANTIGRAVITY_PERMISSION_MODE;
     // 第 311 批：只读工具输入/输出的精确值脱敏器（ProcessBackend 注入同一份 run 脱敏器）。
     this._redactor = opts?.redactor ?? null;
+    // 第 312 批修订：模型请求完成时刻（无线上绝对时间时用本地到达时刻）。
+    this._clock = typeof opts?.clock === "function" ? opts.clock : () => Date.now();
     // 未收口的写入意图：toolCallId → path（终态据此发 file_written / 失败收口）。
     this._pendingWrites = new Map();
     // 已发布过写入意图的工具步（重复帧不重发意图）。
@@ -337,6 +340,31 @@ export class AntigravityCliParser extends LineStreamParser {
     this._resultReceived = false;
     this._onResult = typeof opts?.onResult === "function" ? opts.onResult : null;
     this._activityCount = 0;
+    // 第 312 批：已产出 model_request 的步（同一 step_index 的重复帧只发一条）。
+    this._requestSteps = new Set();
+  }
+
+  /** 第 312 批：带 usage 与 duration_seconds 的 step_update → 一条 step 口径的模型请求事实。 */
+  _modelRequestEventForStep(step) {
+    const usage = step?.usage && typeof step.usage === "object" ? step.usage : null;
+    const output = usage?.output_tokens;
+    const durationSeconds = step?.duration_seconds;
+    if (typeof output !== "number" || !Number.isFinite(output) || output < 0) return null;
+    if (typeof durationSeconds !== "number" || !Number.isFinite(durationSeconds) || durationSeconds < 0) {
+      return null;
+    }
+    const key = Number.isInteger(step?.step_index) ? step.step_index : null;
+    if (key !== null) {
+      if (this._requestSteps.has(key)) return null;
+      this._requestSteps.add(key);
+    }
+    // output_tokens 已含 thinking_tokens（outputIncludesReasoning=true），不另加。
+    return modelRequestEvent({
+      basis: "step",
+      outputTokens: output,
+      generationMs: Math.round(durationSeconds * 1000),
+      endedAtMs: this._clock(),
+    });
   }
 
   /** 可选接口（见 LineStreamParser#failureReason）：运行时自报的失败原话。 */
@@ -638,7 +666,10 @@ export class AntigravityCliParser extends LineStreamParser {
         }
         const step = obj.step_update;
         if (!step || typeof step !== "object") return [];
-        return this._handleStep(step);
+        const events = this._handleStep(step);
+        const request = this._modelRequestEventForStep(step);
+        if (request !== null) events.push(request);
+        return events;
       }
       case "result":
         this._resultReceived = true;
