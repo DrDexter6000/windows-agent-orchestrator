@@ -187,6 +187,39 @@ test("runs prune removes old runs and keeps recent ones", async () => {
   }
 });
 
+test("第 312 批修订: runs prune 判龄含 model_request——较新 model_request 保护旧可见事件的转录不被删/归档", async () => {
+  const dir = await makeRunDir();
+  try {
+    const oldTs = new Date(Date.now() - 10 * 86_400_000).toISOString();
+    const freshTs = new Date().toISOString();
+    await writeJsonl(dir, "run_prune_guard", [
+      { type: "run.started", ts: oldTs },
+      { type: "run.event", kind: "command", command: "old visible", ts: oldTs },
+      { type: "run.event", kind: "model_request", basis: "step", outputTokens: 93, generationMs: 10, ts: freshTs },
+    ]);
+    const pruned = cli(["runs", "prune", "--older-than", "7d"], dir);
+    assert.ok(pruned.includes("Pruned 0, kept 1"), "较新 model_request 把判龄拉回窗内");
+    assert.ok(existsSync(join(dir, "run_prune_guard.jsonl")), "删除模式不删转录");
+
+    const { root, runDir, archiveRoot } = await makeRunTree();
+    try {
+      await writeJsonl(runDir, "run_prune_guard", [
+        { type: "run.started", ts: oldTs },
+        { type: "run.event", kind: "command", command: "old visible", ts: oldTs },
+        { type: "run.event", kind: "model_request", basis: "step", outputTokens: 93, generationMs: 10, ts: freshTs },
+      ]);
+      const archived = cli(["runs", "prune", "--older-than", "7d", "--archive"], runDir);
+      assert.ok(archived.includes("Archived 0, skipped 0 (conflict), kept 1"), "归档模式同样不动");
+      assert.ok(existsSync(join(runDir, "run_prune_guard.jsonl")), "归档模式保留原转录");
+      assert.ok(!existsSync(join(archiveRoot, freshTs.slice(0, 7), "run_prune_guard.jsonl")), "不进归档目录");
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test("runs prune requires --older-than", async () => {
   const dir = await makeRunDir();
   try {
@@ -522,6 +555,32 @@ test("runs grep finds matching runs by pattern", async () => {
     assert.ok(lines.some((l) => l.includes("run_aaa")));
     assert.ok(!lines.some((l) => l.includes("run_bbb")));
     assert.ok(lines.some((l) => l.includes("Matched 1")));
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("第 312 批修订: runs grep 不匹配只给 Owner 汇总的 model_request；dashboard 时长不计它", async () => {
+  const dir = await makeRunDir();
+  try {
+    await writeJsonl(dir, "run_owner_telemetry", [
+      { type: "run.started", ts: "2026-06-12T10:00:00.000Z", cwd: "D:/projects/alpha" },
+      { type: "run.state_change", from: "running", to: "completed", reason: "done", ts: "2026-06-12T10:00:05.000Z" },
+      { type: "run.event", kind: "command", command: "real-visible-needle", ts: "2026-06-12T10:00:10.000Z" },
+      { type: "run.event", kind: "model_request", basis: "step", outputTokens: 987654, generationMs: 123456789, ts: "2026-06-12T10:01:40.000Z" },
+    ]);
+    // 只出现在 model_request 里的字段/数字搜不到
+    const hidden = cli(["runs", "grep", "987654", "--format", "json"], dir);
+    assert.equal(JSON.parse(hidden).matched, 0, "model_request 不参与 runs grep 匹配");
+    const hiddenByKind = cli(["runs", "grep", "model_request", "--format", "json"], dir);
+    assert.equal(JSON.parse(hiddenByKind).matched, 0);
+    // 可见事件照常搜到
+    const visible = cli(["runs", "grep", "real-visible-needle", "--format", "json"], dir);
+    assert.equal(JSON.parse(visible).matched, 1);
+
+    const dash = JSON.parse(cli(["runs", "dashboard", "--format", "json"], dir));
+    const row = dash.rows.find((r) => r.runId === "run_owner_telemetry");
+    assert.equal(row.ageMs, 10_000, "dashboard 运行时长算到末条可见事件（10s），不含 model_request 的 100s");
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

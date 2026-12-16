@@ -27,6 +27,9 @@ export const RUN_EVENT_KINDS = [
   // 第 165 批（TD-394）：后端确认收到一条在途纠偏（provider-neutral；由
   // claude-code 的 --replay-user-messages 回显映射而来，payload-free）。
   "correction_acknowledged",
+  // 第 312 批：每次模型请求一条的计时/用量事实（只有数字；不是可用产出，
+  // 也不是活性体征——只读给 Owner 看板汇总生成速度）。
+  "model_request",
 ];
 
 export const RUNTIME_ACTIVITY_STATUSES = Object.freeze([
@@ -98,8 +101,9 @@ export function doneEvent(reason, error, marker) {
 /**
  * M12-21: does this RunEvent represent a USABLE model effect? Usable effect =
  * non-blank assistant text, a command, a file_written, a tool_use, or a
- * tool_result. Runtime activity (runtime_activity/thinking) and metrics are
- * TRANSPORT activity (the runtime initialized/streamed) but NOT usable effect.
+ * tool_result. Runtime activity (runtime_activity/thinking), metrics, and
+ * model_request timing/usage telemetry are TRANSPORT activity (the runtime
+ * initialized/streamed) but NOT usable effect.
  * ProcessBackend tracks this at the stream boundary to decide whether a
  * completion carries the completed_empty marker. Non-blank text (trim) matches
  * assessRunEvidence._hasNonEmptyTextPart, so the live marker decision and the
@@ -120,6 +124,42 @@ export function runEventIsUsableEffect(ev) {
     default:
       return false;
   }
+}
+
+/**
+ * 第 312 批：每次模型请求的计时/用量口径闭集。
+ * - decode：有首字时刻，generationMs = 首字到结束；firstTokenMs = 开始到首字。
+ * - step：只有整步耗时（含首字等待）。
+ * - turn：只有整轮耗时。
+ */
+export const MODEL_REQUEST_BASES = Object.freeze(["decode", "step", "turn"]);
+const MODEL_REQUEST_BASIS_VALUES = new Set(MODEL_REQUEST_BASES);
+
+/**
+ * 第 312 批：只给 Owner 汇总看的遥测事件（不是产出/活性体征/Lead 面内容）。
+ * 单一定义处：Lead 输出（tail/collect/status）、静默窗与 Owner 时间线等所有入口共用。
+ */
+export function isOwnerOnlyTelemetryEvent(ev) {
+  return Boolean(ev && typeof ev === "object" && ev.kind === "model_request");
+}
+
+/**
+ * 第 312 批：一次模型请求的计时/用量事实（provider-neutral）。
+ * outputTokens 是已按后端 outputIncludesReasoning 声明折成"含思考"的生成量；
+ * 事件只带非负有限数字，不带文本、模型 id 或会话 id。数字缺失/非法 → null
+ * （调用方不发这条）；basis 不在闭集 → 抛错。endedAtMs 是本地/上游请求完成
+ * 时刻（epoch ms；Owner 五分钟窗按它划，不按转录写入时间 ts）。
+ */
+export function modelRequestEvent({ basis, outputTokens, generationMs, firstTokenMs, endedAtMs } = {}) {
+  if (!MODEL_REQUEST_BASIS_VALUES.has(basis)) {
+    throw new Error("modelRequestEvent basis is invalid");
+  }
+  const okNumber = (value) => typeof value === "number" && Number.isFinite(value) && value >= 0;
+  if (!okNumber(outputTokens) || !okNumber(generationMs)) return null;
+  const event = { kind: "model_request", basis, outputTokens, generationMs };
+  if (okNumber(firstTokenMs)) event.firstTokenMs = firstTokenMs;
+  if (okNumber(endedAtMs)) event.endedAtMs = endedAtMs;
+  return event;
 }
 
 /**

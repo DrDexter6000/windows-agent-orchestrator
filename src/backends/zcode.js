@@ -1149,6 +1149,9 @@ export class ZcodeBackend {
   // 没写 usageScope 的旧转录记的是 session/usage 的会话累计。
   legacyUsageScope = "session";
   inputIncludesCacheRead = false;
+  // 本批不接 zcode（GLM 车道暂停，无法实测）：step-finish.tokens 同时带 output 与
+  // reasoning，但仓库样张不足以判定 output 是否已含思考——按 "unknown"（不猜）。
+  outputIncludesReasoning = "unknown";
 
   // 命令退出码：live 闭集（text|step-finish）无退出码；bundle 核证的 tool part
   // state schema（nor：pending|running|completed|error）也无退出码字段——无已证实

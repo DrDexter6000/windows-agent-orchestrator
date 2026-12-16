@@ -144,6 +144,8 @@ export class ProcessBackend {
     quietSampleAfterMs = QUIET_SAMPLE_AFTER_MS,
     quietSampleWindowMs = QUIET_SAMPLE_WINDOW_MS,
     killSpawnFn = null,
+    // 第 312 批：解析器侧逐请求计时用的可注入时钟（测试注入缝；缺省 Date.now）。
+    clock = null,
   } = {}) {
     if (!parserClass) throw new Error("parserClass is required");
     if (!buildArgs) throw new Error("buildArgs is required");
@@ -175,6 +177,7 @@ export class ProcessBackend {
     this._quietSampleWindowMs = quietSampleWindowMs;
     // 树杀用的 spawn（测试注入缝：taskkill 起不来时不该让承载命令崩掉）。
     this._killSpawnFn = killSpawnFn ?? spawn;
+    this._clock = typeof clock === "function" ? clock : null;
   }
 
   // M12-16: provider-neutral in-flight correction capability. The base
@@ -240,6 +243,12 @@ export class ProcessBackend {
   // 占比 = cacheRead ÷ input；false 时 = cacheRead ÷ (input + cacheRead)。
   // 基类 fail-closed 默认 unknown（声明未知 → 缓存占比未知，不猜口径）。
   inputIncludesCacheRead = "unknown";
+
+  // 上游 usage 的 output 是否已包含思考 token（与 inputIncludesCacheRead 同款三态
+  // 声明）：true = output 已含思考，false = 另加 reasoning，"unknown" = 核实不了。
+  // 预算/读侧在 true 时不再另加 reasoning，false/unknown 照加（宁多算）。基类 fail-closed
+  // 默认 unknown；子类按自己的 wire 形状声明。
+  outputIncludesReasoning = "unknown";
 
   // 决定 0086：backend 在每次调用时显式强制 OS 写沙箱（workspace-write）的
   // 声明轴。基类 fail-closed 默认 false——进程族默认没有 OS 沙箱，越界写拦截
@@ -435,7 +444,11 @@ export class ProcessBackend {
     // 共享层只调用这个钩子，不认识任何运行时（不变量 3）。
     // 第 311 批：解析器也拿同一份精确值脱敏器（思考正文在解析器侧就要先过精确值 →
     // 形状 → 截断；少了它截断会把跨截断点的密钥切碎，落盘前的精确脱敏就匹配不上了）。
-    const parser = new this.parserClass({ ...(this.parserOptions(agent, task) ?? {}), redactor });
+    const parser = new this.parserClass({
+      ...(this.parserOptions(agent, task) ?? {}),
+      redactor,
+      ...(this._clock ? { clock: this._clock } : {}),
+    });
     const pid = child.pid;
     const sessionId = `proc_${pid}`;
     const queue = new EventQueue();

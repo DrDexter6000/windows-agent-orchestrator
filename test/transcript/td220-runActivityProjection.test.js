@@ -132,3 +132,13 @@ test("TD-220: thinking preview redacted/bounded (legacy without text stays count
   assert.equal(JSON.stringify(r).includes(shapeSecret), false, "shape secret never crosses the thinking preview");
   for (const e of r.entries.slice(types.length + 2)) assert.equal(e.label, "[unknown_event]");
 });
+
+test("第 312 批: model_request 不进 run_activity 时间线（不计 counts/total/entries，不占一条 other）", () => {
+  const base = [{ kind: "message", role: "assistant", parts: [{ type: "text", text: "hi" }] }];
+  const before = project(base);
+  const after = project([...base, { kind: "model_request", basis: "decode", outputTokens: 10, generationMs: 5, firstTokenMs: 2 }]);
+  assert.deepEqual(after.entries, before.entries);
+  assert.deepEqual(after.counts, before.counts);
+  assert.equal(after.total, before.total);
+  assert.equal(after.entries.some((e) => e.category === "other"), false);
+});

@@ -214,6 +214,9 @@ export class MinimaxCodeBackend extends ProcessBackend {
   // 上游形状：totalTokens 含 cacheRead，但 inputTokens 是**不含缓存**的输入
   // （fixture：18535 + 716 + 25384 = 44635）。缓存占比 = cacheRead ÷ (input + cacheRead)。
   inputIncludesCacheRead = false;
+  // usage 只有 inputTokens/outputTokens/cacheReadTokens/cacheWriteTokens（仓库样张
+  // 未见 reasoning 字段可核实 output 是否已含思考）——按 "unknown"（不猜）。
+  outputIncludesReasoning = "unknown";
 
   reportsTokenUsage = true;
   // bash 子调用的 output.details.execution.exitCode（回退 processOutput.exitCode）是 wire

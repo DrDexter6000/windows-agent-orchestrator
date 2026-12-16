@@ -25,6 +25,7 @@ import { isValidRunId } from "../delivery.js";
 import { assertRunWorkspaceOwnership } from "./runWorkspaceOwnership.js";
 // R21（TD-128 W2 升格修复）：重建输入的绑定作用域——metrics.js 单一定义处。
 import { boundReportScope } from "../metrics.js";
+import { isOwnerOnlyTelemetryEvent } from "../runEvent.js";
 
 const DEFAULT_LIMIT = 50;
 
@@ -52,6 +53,7 @@ function reconstructProcessEvent(ev) {
     case "thinking":
       return null;
     default:
+      if (isOwnerOnlyTelemetryEvent(ev)) return null;
       return { kind: ev.kind ?? "unknown", ...ev };
   }
 }

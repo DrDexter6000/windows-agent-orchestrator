@@ -76,6 +76,8 @@ export class CodexBackend extends ProcessBackend {
   // cache_write_input_tokens 是其中的缓存子集（本机 codex.exe 的 TokenUsage
   // 字段形状）；input 轴保留上游原值，不减缓存子集。
   inputIncludesCacheRead = true;
+  // 上游 usage.output_tokens 已含 reasoning_output_tokens（后者是 output 的子集）。
+  outputIncludesReasoning = true;
 
   // ADR-0032 §8 批次（2026-09-21）：命令退出码证据可产出——codex --json 的
   // item.completed (command_execution) 帧 wire 原生携带 exit_code（parser 投影
@@ -126,6 +128,21 @@ export class CodexBackend extends ProcessBackend {
       throw new Error("codex backend cannot express model.contextWindow (no CLI flag for it)");
     }
     // model.id and reasoning.effort are fine.
+  }
+
+  // 第 312 批：明确区分新会话与续接；续接轮把上一轮会话累计 output 基线交给解析器，
+  // 基线缺失/不可比时解析器不发首条 model_request（绝不把历史累计整笔计入）。
+  parserOptions(agent, task) {
+    const base = super.parserOptions(agent, task) ?? {};
+    const prior = task?.priorSessionOutputTokens;
+    const options = { ...base };
+    if (task?.sessionReuse?.turn === "resume") {
+      options.continuation = true;
+      if (typeof prior === "number" && Number.isFinite(prior) && prior >= 0) {
+        options.priorCumulativeOutput = prior;
+      }
+    }
+    return options;
   }
 
   constructor(opts = {}) {

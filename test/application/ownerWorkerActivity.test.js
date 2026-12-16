@@ -1763,3 +1763,16 @@ test("修正5·Windows 盘符相对路径（C:outside/../src/a.txt、C:foo、c:�
   const { deriveRelativePath } = await import("../../src/application/runScopeObservation.js");
   assert.equal(deriveRelativePath("C:outside/../src/a.txt", "C:\\wt\\run"), "src/a.txt", "共用的 deriveRelativePath 照旧（Lead 侧不改）");
 });
+
+test("第 312 批：model_request 不进 Owner 时间线（不显示、不计总数/隐藏数、不制造缺口）", () => {
+  const b = builder("run_mr_owner");
+  b.add("run.started", { backend: "claude-code" });
+  say(b, "hello");
+  b.add("run.event", { kind: "model_request", basis: "turn", outputTokens: 10, generationMs: 100 });
+  const page = projectWorkerActivity({ runId: "run_mr_owner", events: b.events, env: {} });
+  assert.equal(page.rows.some((row) => JSON.stringify(row).includes("model_request")), false);
+  assert.equal(page.rows.length, 1, "只有 message 一条时间线行");
+  assert.equal(page.total, 2, "total 不计 model_request");
+  assert.equal(page.hidden.unlisted, 1, "隐藏的只有 run.started，model_request 不占隐藏数");
+  assert.equal(page.rows.some((row) => row.row === "gap"), false, "不制造 seq 缺口");
+});

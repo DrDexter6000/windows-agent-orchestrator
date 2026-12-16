@@ -77,6 +77,7 @@
 
 import { TERMINAL_STATES } from "../transcript.js";
 import { isValidRunId } from "../delivery.js";
+import { isOwnerOnlyTelemetryEvent } from "../runEvent.js";
 
 // ===== Closed-set stages (SSOT for the MCP run_status output schema) =====
 
@@ -194,6 +195,8 @@ export function projectExecutionStage(rawSnapshot, { runId, nowFn } = {}) {
       continue;
     }
     if (ACTIVE_BASIS_TYPES.has(type)) {
+      // 第 312 批：model_request 不是活性体征，不能让运行从 spawned 变成 active。
+      if (isOwnerOnlyTelemetryEvent(event)) continue;
       if (firstActive === null) firstActive = event;
       continue;
     }

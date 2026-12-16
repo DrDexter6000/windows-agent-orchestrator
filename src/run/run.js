@@ -31,10 +31,14 @@ import { classifyDeliveryError } from "../deliveryErrorClass.js";
 import { verifyDelivery as defaultVerifyDelivery, createCallerGate } from "../deliveryVerification.js";
 import { declaredScopeExpansion, WORKER_DECLARED_SCOPE_EXPANSION } from "../application/roleContract.js";
 import { PROVIDER_SESSION_BOUND_EVENT } from "../application/sessionReuse.js";
-import { WRITE_INTENT_CORRELATION_STATUS, DONE_MARKERS } from "../runEvent.js";
+import { WRITE_INTENT_CORRELATION_STATUS, DONE_MARKERS, modelRequestEvent } from "../runEvent.js";
 import { ISOLATION_VIOLATION_REASONS, ISOLATION_PHYSICAL_ERROR_CODES, ISOLATION_DESTINATIONS, isolationDisplayPath } from "../diagnosis.js";
 import { holdAwake } from "../keepAwake.js";
-import { normalizeUsageScope, normalizeFirstRequest } from "../metrics.js";
+import {
+  normalizeUsageScope,
+  normalizeFirstRequest,
+  normalizeOutputIncludesReasoning,
+} from "../metrics.js";
 import { worktreeOccupiedByOtherRuns, disposeReadOnlyClone } from "./worktreeOccupancy.js";
 
 const MAX_PENDING_DELIVERY_WRITE_INTENTS = 256;
@@ -43,6 +47,17 @@ function isConfirmableToolCallId(value) {
   return typeof value === "string"
     && value.trim().length > 0
     && value !== "unknown";
+}
+
+/**
+ * 第 312 批：预算闸门的逻辑用量（未乘 multiplier）。outputIncludesReasoning=true 时
+ * 上游 output 已含思考，不再加 reasoning；false 加；"unknown"（宁多算）加。
+ */
+export function budgetTokensUsed(tokens, outputIncludesReasoning = "unknown") {
+  const t = tokens && typeof tokens === "object" ? tokens : {};
+  const outputIncludes = normalizeOutputIncludesReasoning(outputIncludesReasoning);
+  return (t.input ?? 0) + (t.output ?? 0)
+    + (outputIncludes === true ? 0 : (t.reasoning ?? 0));
 }
 
 /**
@@ -614,14 +629,22 @@ export class Run {
             ...(firstRequest ? { firstRequest } : {}),
           });
           // 预算闸门检查：累计 effective tokens，超限即标记并打断循环。
+          // outputIncludesReasoning=true 时上游 output 已含思考，不再另加 reasoning；
+          // false 与 "unknown"（宁多算）保持加上 reasoning。
           if (typeof tokenBudget === "number" && ev.tokens) {
-            const t = ev.tokens;
-            budgetUsed = (t.input ?? 0) + (t.output ?? 0) + (t.reasoning ?? 0);
+            budgetUsed = budgetTokensUsed(ev.tokens, this.backend?.outputIncludesReasoning);
             const effective = budgetUsed * tokenBudgetMultiplier;
             if (effective > tokenBudget) {
               budgetExceeded = true;
               break;
             }
+          }
+        } else if (ev.kind === "model_request") {
+          // 第 312 批：模型请求计时/用量事实。落 run.event 供 Owner 看板读；
+          // 不是可用产出、不是活性体征：不转移状态、不进 evidence/messages。
+          const requestEvent = modelRequestEvent(ev);
+          if (requestEvent !== null) {
+            await this.transcript.append("run.event", requestEvent);
           }
         } else if (ev.kind === "done") {
           if (

@@ -5,11 +5,14 @@ import {
   aggregateRunUsages,
   aggregateSummary,
   inputIncludesCacheReadForBackend,
+  outputIncludesReasoningForBackend,
+  priorSessionCumulativeOutputTokens,
   runUsageFacts,
   selfUsages,
   usageScopeForBackend,
   usageTotals,
 } from "../../src/metrics.js";
+import { budgetTokensUsed } from "../../src/run/run.js";
 
 function sessionCreated(runId, providerSessionId = "sess_1", backend = "zcode") {
   return { type: "session.created", runId, backend, backendSessionId: providerSessionId };
@@ -448,27 +451,96 @@ test("selfUsages: 同一批事实反复算——前一轮出现、消失之后�
   assert.deepEqual([ofSecond([first, second]), ofSecond([second]), ofSecond([first, second])], [150, null, 150]);
 });
 
-test("usageTotals: 两种缓存口径——input 已含缓存读取减 cacheRead；不含则加 cacheWrite；reasoning 不另加", () => {
-  // inputIncludesCacheRead = true：fresh = input − cacheRead + output。
+test("usageTotals: 缓存口径 + outputIncludesReasoning 三态——true 不另加 reasoning，false/unknown 另加", () => {
+  // true：output 已含思考，reasoning 不另加。fresh = input − cacheRead + output。
   assert.deepEqual(
-    usageTotals({ input: 1000, cacheRead: 700, output: 50, reasoning: 10 }, true),
+    usageTotals({ input: 1000, cacheRead: 700, output: 50, reasoning: 10 }, true, true),
     { fresh: 350, cached: 700 },
   );
-  // inputIncludesCacheRead = false：fresh = input + cacheWrite + output。
+  // false：reasoning 另加。fresh = input + cacheWrite + output + reasoning。
   assert.deepEqual(
-    usageTotals({ input: 1000, cacheRead: 700, cacheWrite: 20, output: 50 }, false),
-    { fresh: 1070, cached: 700 },
+    usageTotals({ input: 1000, cacheRead: 700, cacheWrite: 20, output: 50, reasoning: 10 }, false, false),
+    { fresh: 1080, cached: 700 },
   );
-  // 声明读不出（"unknown"）按"否则"那条：不加不减。
+  // unknown（含缺省）：宁多算，另加 reasoning。inputIncludesCacheRead unknown 按"否则"那条。
   assert.deepEqual(
-    usageTotals({ input: 100, cacheRead: 30, output: 5 }, "unknown"),
-    { fresh: 105, cached: 30 },
+    usageTotals({ input: 100, cacheRead: 30, output: 5, reasoning: 7 }, "unknown"),
+    { fresh: 112, cached: 30 },
   );
   // flag true 而这份没有缓存读取：没有可减的，input 本来就是新读入。
-  assert.deepEqual(usageTotals({ input: 100, output: 5 }, true), { fresh: 105, cached: 0 });
+  assert.deepEqual(usageTotals({ input: 100, output: 5 }, true, true), { fresh: 105, cached: 0 });
   // 坏记录：缓存比 input 大、或没有 input——输出照算，不出负数。
-  assert.deepEqual(usageTotals({ input: 100, cacheRead: 200, output: 50 }, true), { fresh: 50, cached: 200 });
-  assert.deepEqual(usageTotals({ cacheRead: 700, output: 50 }, true), { fresh: 50, cached: 700 });
+  assert.deepEqual(usageTotals({ input: 100, cacheRead: 200, output: 50 }, true, true), { fresh: 50, cached: 200 });
+  assert.deepEqual(usageTotals({ cacheRead: 700, output: 50 }, true, true), { fresh: 50, cached: 700 });
+});
+
+test("第 312 批: 预算用量三种 outputIncludesReasoning 声明（true 不加 reasoning；false/unknown 加）", () => {
+  const tokens = { input: 100, output: 50, reasoning: 10 };
+  assert.equal(budgetTokensUsed(tokens, true), 150, "true: output 已含思考");
+  assert.equal(budgetTokensUsed(tokens, false), 160, "false: 另加 reasoning");
+  assert.equal(budgetTokensUsed(tokens, "unknown"), 160, "unknown: 宁多算");
+  assert.equal(budgetTokensUsed(tokens, undefined), 160, "缺声明按 unknown");
+});
+
+test("第 312 批: 后端类 outputIncludesReasoning 声明与旧转录读侧解释", () => {
+  assert.equal(outputIncludesReasoningForBackend("claude-code"), true);
+  assert.equal(outputIncludesReasoningForBackend("codex"), true);
+  assert.equal(outputIncludesReasoningForBackend("antigravity-cli"), true);
+  assert.equal(outputIncludesReasoningForBackend("deepseek-acp"), "unknown");
+  assert.equal(outputIncludesReasoningForBackend("kimi-web"), "unknown");
+  assert.equal(outputIncludesReasoningForBackend("minimax-code"), "unknown");
+  assert.equal(outputIncludesReasoningForBackend("zcode"), "unknown");
+  assert.equal(outputIncludesReasoningForBackend("no-such-backend"), "unknown");
+  const hardcoded = { type: "run.metrics", tokens: { input: 100, output: 50, reasoning: 10 } };
+  const claudeFacts = runUsageFacts([
+    { type: "run.started", backend: "claude-code", ts: "2026-06-15T10:00:00.000Z" },
+    hardcoded,
+  ]);
+  assert.equal(claudeFacts.outputIncludesReasoning, true, "旧转录无字段 → 按后端类声明");
+  const [claudeSelf] = selfUsages([claudeFacts]);
+  assert.equal(claudeSelf.outputIncludesReasoning, true);
+  const wechatFacts = runUsageFacts([
+    { type: "run.started", backend: "kimi-web", ts: "2026-06-15T10:00:00.000Z" },
+    hardcoded,
+  ]);
+  assert.equal(wechatFacts.outputIncludesReasoning, "unknown");
+  const [wechatSelf] = selfUsages([wechatFacts]);
+  assert.equal(wechatSelf.outputIncludesReasoning, "unknown");
+});
+
+test("第 312 批修订: priorSessionCumulativeOutputTokens 复用同会话/会话累计口径判断；不满足就不给基线", () => {
+  const ts = "2026-06-15T10:00:00.000Z";
+  const base = [
+    { type: "run.started", runId: "run_p", backend: "codex", ts },
+    { type: "run.provider_session_bound", runId: "run_p", providerSessionId: "thread_native", backend: "codex", backendSessionId: "proc_1", ts },
+    { type: "run.metrics", runId: "run_p", tokens: { input: 10, output: 500 }, usageScope: "session", ts },
+  ];
+  assert.equal(priorSessionCumulativeOutputTokens({
+    priorEvents: base, priorRunId: "run_p", providerSessionId: "thread_native",
+  }), 500);
+  assert.equal(priorSessionCumulativeOutputTokens({
+    priorEvents: base, priorRunId: "run_p", providerSessionId: "thread_other",
+  }), null, "不同 provider 会话不给基线");
+  const notCumulative = [
+    base[0], base[1],
+    { type: "run.metrics", runId: "run_p", tokens: { input: 10, output: 500 }, usageScope: "run", ts },
+  ];
+  assert.equal(priorSessionCumulativeOutputTokens({
+    priorEvents: notCumulative, priorRunId: "run_p", providerSessionId: "thread_native",
+  }), null, "非会话累计口径不给基线");
+  assert.equal(priorSessionCumulativeOutputTokens({
+    priorEvents: base.slice(0, 2), priorRunId: "run_p", providerSessionId: "thread_native",
+  }), null, "没有用量记录不给基线");
+});
+
+test("第 312 批修订: CLI 运行时长/最近事件统计排除只给 Owner 汇总的 model_request", () => {
+  const events = [
+    { type: "run.started", runId: "run_dur", agentId: "a", backend: "claude-code", ts: "2026-06-15T10:00:00.000Z" },
+    { type: "run.event", runId: "run_dur", kind: "command", command: "ls", ts: "2026-06-15T10:00:10.000Z" },
+    { type: "run.event", runId: "run_dur", kind: "model_request", basis: "step", outputTokens: 1, generationMs: 1, ts: "2026-06-15T10:01:40.000Z" },
+  ];
+  assert.equal(runUsageFacts(events, "run_dur").durationMs, 10_000, "duration 算到末条可见事件（不含 model_request）");
+  assert.equal(aggregateRunMetrics(events, "run_dur").durationMs, 10_000);
 });
 
 test("usageTotals: 一个数都没有才是 null；缺哪个按 0", () => {

@@ -28,6 +28,8 @@ const TERMINAL = new Set(["completed", "failed", "aborted", "timed_out"]);
 const isObject = (value) => value !== null && typeof value === "object";
 const text = (value) => (typeof value === "string" && value.length > 0 ? value : null);
 const count = (value) => (Number.isInteger(value) && value >= 0 ? value : null);
+// Batch 312: the running worker's tokens/s off /api/worker (a finite non-negative number, else null).
+const rate = (value) => (typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : null);
 
 // ===== the feed =====
 
@@ -487,6 +489,20 @@ export function buildSidebar({ feed, open, nowMs, attention = null, rows = null 
   const ownProject = text(identity.project?.slug);
   const note = base.note === "unlisted" && text(open.project) !== null && ownProject !== null && ownProject !== open.project ? "projectHidden" : base.note;
   const title = text(identity.title) ?? open.runId;
+  // 第 312 批修订：/api/worker 按 basis 分开给速度；页面只显示一个数时取
+  // decode → step → turn 的第一个有效值，并带上 basis（兼容旧数值字段）。
+  let tokensPerSec = rate(body.tokensPerSec);
+  let tokensPerSecBasis = null;
+  if (isObject(body.tokensPerSec) && !Array.isArray(body.tokensPerSec)) {
+    for (const basis of ["decode", "step", "turn"]) {
+      const value = rate(body.tokensPerSec[basis]);
+      if (value !== null) {
+        tokensPerSec = value;
+        tokensPerSecBasis = basis;
+        break;
+      }
+    }
+  }
   return {
     kind: "detail",
     ...base,
@@ -501,6 +517,8 @@ export function buildSidebar({ feed, open, nowMs, attention = null, rows = null 
     lane: text(identity.laneKey),
     projectName: text(identity.project?.name) ?? text(identity.project?.slug),
     elapsedMs: count(identity.elapsedMs),
+    tokensPerSec,
+    tokensPerSecBasis,
     refMs,
     health,
     status,

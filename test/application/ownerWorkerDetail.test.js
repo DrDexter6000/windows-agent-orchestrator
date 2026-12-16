@@ -875,7 +875,7 @@ test("写代码·验证通过：身份、健康、Run 轴、交付轴、交付�
 
 test("DTO 白名单：顶层与各块的键集固定，没有 deliveryRef / 工作树 / 仓库路径", async () => {
   const d = await W.worker("run_code_pass");
-  assert.deepEqual(Object.keys(d).sort(), ["brief", "consult", "deliverable", "delivery", "generatedAt", "health", "identity", "refSeq", "run", "runId", "status"]);
+  assert.deepEqual(Object.keys(d).sort(), ["brief", "consult", "deliverable", "delivery", "generatedAt", "health", "identity", "refSeq", "run", "runId", "status", "tokensPerSec"]);
   assert.deepEqual(Object.keys(d.identity).sort(), ["elapsedMs", "laneKey", "project", "roleId", "startedAt", "subtitle", "taskKey", "taskType", "title"]);
   assert.deepEqual(Object.keys(d.health).sort(), ["failure", "lastActiveAt", "lastEffectAt", "lastHeartbeatAt", "lastProcessActiveAt", "lastVitalAt", "liveness"]);
   assert.deepEqual(Object.keys(d.run).sort(), ["stage", "stageAgeMs", "stageSince", "state", "terminalAt"]);
@@ -997,6 +997,63 @@ test("最近动静（第 240e 批）：已结束的运行取它最后一条事�
   );
   // 事件时刻与实质动作都读不到：null（页面不写这一项；不拿读取时刻、文件 mtime 或现在兜底）。
   assert.equal((await detail([], { terminalAt: null, lastVitalAt: null })).health.lastActiveAt, null);
+});
+
+test("第 312 批修订 tokensPerSec：按 basis 分开；5 分钟窗按请求完成时刻（endedAtMs）划；generationMs≤0 成对排除", async () => {
+  const row = (runId) => ({
+    runId, availability: "ok", state: "completed", terminal: true, liveness: "terminal", stage: "terminal",
+    laneId: "glm-pro", agentId: "glm-pro", roleId: "coder", deliveryRequested: false,
+    title: "速度", titleBasis: "first_line", taskType: "code", typeBasis: "persisted",
+    startedAt: iso(T0), terminalAt: iso(T0 + 5000), stageSince: iso(T0),
+    lastEffectAt: iso(T0 + 4000), lastVitalAt: iso(T0 + 5000), lastHeartbeatAt: null, lastProcessActiveAt: null,
+    parentRunId: null, lineageRootRunId: runId, supersededByRunId: null, supersessionUndeterminable: false,
+    project: null, failure: null, delivery: null,
+  });
+  const detail = async (runId, events) => projectWorkerDetail({
+    run: row(runId), snapshot: { generatedAt: iso(NOW), consults: [], runs: [] }, runsById: new Map(), events, now: NOW, env: {},
+  });
+  const b = builder("run_rate");
+  head(b, W.ctx);
+  working(b, T0 + 3000);
+  terminal(b, T0 + 5000);
+  // 恰在 5 分钟窗沿（NOW − 300000）算内；早 1ms 不算；窗口看 endedAtMs，不看转录写入 ts。
+  b.clock(T0 + 4000).add("run.event", {
+    kind: "model_request", basis: "decode", outputTokens: 100, generationMs: 1000, firstTokenMs: 200,
+    endedAtMs: NOW - 300000,
+  });
+  b.clock(NOW - 1000).add("run.event", {
+    kind: "model_request", basis: "step", outputTokens: 999, generationMs: 1,
+    endedAtMs: NOW - 300001,
+  });
+  b.clock(T0 + 4100).add("run.event", {
+    kind: "model_request", basis: "turn", outputTokens: 50, generationMs: 500,
+    endedAtMs: NOW - 1000,
+  });
+  b.clock(T0 + 4200).add("run.event", {
+    kind: "model_request", basis: "step", outputTokens: 30, generationMs: 200,
+    endedAtMs: NOW - 500,
+  });
+  // generationMs ≤ 0 的样本成对排除：输出 token 与时长都不参与
+  b.clock(NOW - 500).add("run.event", {
+    kind: "model_request", basis: "decode", outputTokens: 999, generationMs: 0,
+    endedAtMs: NOW - 500,
+  });
+  const d = await detail("run_rate", b.events);
+  assert.deepEqual(d.tokensPerSec, { decode: 100, step: 150, turn: 100 }, "按 basis 分开：总输出÷总生成时长，零时长样本成对排除");
+  assert.equal(d.health.lastActiveAt, iso(T0 + 5000), "model_request 不影响最近动静");
+
+  const outside = builder("run_rate_out");
+  head(outside, W.ctx);
+  working(outside, T0 + 3000);
+  terminal(outside, T0 + 5000);
+  outside.clock(NOW - 1000).add("run.event", {
+    kind: "model_request", basis: "step", outputTokens: 10, generationMs: 100,
+    endedAtMs: NOW - 300001,
+  });
+  assert.deepEqual((await detail("run_rate_out", outside.events)).tokensPerSec,
+    { decode: null, step: null, turn: null }, "窗外 1ms 不算（即使转录写入 ts 在窗内）");
+  assert.deepEqual((await detail("run_rate_none", [])).tokensPerSec,
+    { decode: null, step: null, turn: null }, "没有请求 → 各 basis null");
 });
 
 test("Run 轴：启动阶段有依据给阶段与年龄；没有阶段依据写 stage_unknown，不编造起点", async () => {

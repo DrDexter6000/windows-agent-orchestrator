@@ -187,7 +187,9 @@ test("kimi 2.6.3 实测·工具轮：命令 + 写文件 + 回答 DONE → 证据
     "runtime_activity", // 拍 1：轮已开、只有开场消息
     "command", "tool_result", "file_written", "tool_result",
     "thinking", // 第 311 批：完成的 reasoning 落带正文 thinking（空白 reasoning 跳过）
-    "message", "message", "metrics", "done",
+    "message", "message",
+    "model_request", "model_request", "model_request", // 第 312 批：每步一条 step
+    "metrics", "done",
   ]);
   assert.deepEqual(events[1], { kind: "command", command: "echo wao-probe", toolCallId: "tool_3LvThrKMuayxMWgN4wCzNAFO" });
   assert.deepEqual(events[2], { kind: "tool_result", tool: "tool_3LvThrKMuayxMWgN4wCzNAFO", output: "wao-probe\n", isError: false });
@@ -199,12 +201,17 @@ test("kimi 2.6.3 实测·工具轮：命令 + 写文件 + 回答 DONE → 证据
   assert.equal(events[6].role, "user");
   assert.match(events[6].parts[0].text, /^Use your shell tool to run the command `echo wao-probe`/);
   assert.deepEqual(events[7], { kind: "message", role: "assistant", parts: [{ type: "text", text: "DONE" }] });
-  assert.deepEqual(events[8], {
+  assert.deepEqual(events.slice(8, 11), [
+    { kind: "model_request", basis: "step", outputTokens: 186, generationMs: 10651, endedAtMs: 1794958990192 },
+    { kind: "model_request", basis: "step", outputTokens: 67, generationMs: 3541, endedAtMs: 1794958993945 },
+    { kind: "model_request", basis: "step", outputTokens: 17, generationMs: 3294, endedAtMs: 1794958997286 },
+  ], "step 一律从请求开始计到模型完成（不含工具执行、含首字等待）；kimi output 口径未知，只用 output");
+  assert.deepEqual(events[11], {
     kind: "metrics",
     tokens: { input: 806, output: 270, cacheRead: 50432, cacheWrite: 0 },
     firstRequest: { input: 253, cacheRead: 16640 },
   }, "轮级 usage；firstRequest = index 最小那一步");
-  assert.equal(events[9].reason, "completed");
+  assert.equal(events[12].reason, "completed");
   assert.ok(!calls.some((c) => c.url.includes("transcript")), "2.6 已删除的 transcript 端点不再请求");
   // 录到的旧端点答复：路由级 404（不是信封错误）。
   await assert.rejects(
@@ -233,13 +240,16 @@ test("kimi 2.6.3 实测·续接轮：历史轮在提交前边界之内——只�
   });
   assert.ok(!calls.some((c) => c.method === "POST" && c.url.endsWith("/api/v1/sessions")), "续接不建新会话");
   const events = (await collect(handle)).filter((e) => e.kind !== "runtime_activity");
-  assert.deepEqual(events.map((e) => e.kind), ["thinking", "message", "message", "metrics", "done"],
+  assert.deepEqual(events.map((e) => e.kind), ["thinking", "message", "message", "model_request", "metrics", "done"],
     "历史轮的工具证据不重放；新一轮的完成 reasoning 落 thinking");
   assert.match(events[0].text, /^I need respond only ok\./, "只发新一轮的 reasoning，不重放历史轮");
   assert.equal(events[1].parts[0].text, "What single word did you write into probe.txt? Reply with only that word.");
   assert.equal(events[2].parts[0].text, "ok");
   assert.ok(!JSON.stringify(events).includes("DONE"), "前一轮的答案不重放");
-  assert.deepEqual(events[3], {
+  assert.equal(events[3].kind, "model_request");
+  assert.equal(events[3].basis, "step");
+  assert.equal(events[3].outputTokens, 37, "只计归属轮的步，不重放历史轮");
+  assert.deepEqual(events[4], {
     kind: "metrics",
     tokens: { input: 133, output: 37, cacheRead: 17152, cacheWrite: 0 },
     firstRequest: { input: 133, cacheRead: 17152 },
@@ -4222,8 +4232,15 @@ test("kimi 2.7.2 实测·t8: 两次叙述与最终回答 → 三条 assistant me
   assert.deepEqual(events.map((e) => e.kind), [
     "command", "tool_result", "command", "tool_result",
     "thinking", "thinking", "thinking", // 三次完成的 reasoning 各一条
-    "message", "message", "message", "message", "metrics", "done",
+    "message", "message", "message", "message",
+    "model_request", "model_request", "model_request", // 第 312 批：三步各一条 step
+    "metrics", "done",
   ]);
+  assert.deepEqual(
+    events.filter((e) => e.kind === "model_request").map((e) => [e.basis, e.outputTokens, e.generationMs]),
+    [["step", 93, 5530], ["step", 69, 5826], ["step", 45, 4064]],
+    "t8 三步：从 step.started_at 计到模型完成（有工具用工具开始，无工具用步结束）",
+  );
   const assistant = events.filter((e) => e.kind === "message" && e.role === "assistant");
   assert.deepEqual(
     assistant.map((e) => e.parts[0].text),
@@ -4245,6 +4262,60 @@ test("kimi 2.7.2 实测·t8: 两次叙述与最终回答 → 三条 assistant me
   // 跨后端约定（§2.2）：读取端只取最后一条 assistant message——会审最终文本投影取到 VERDICT。
   const finalText = extractFinalAssistantText(events.map((e) => ({ type: "run.event", ...e })));
   assert.equal(finalText, "VERDICT: OK\nOutputs: one, two");
+});
+
+test("第 312 批修订: kimi step 统一口径——含首字等待、不含工具执行；可信首字才 decode；边界不足不发", async () => {
+  // 2.7.2 实测形状：step 起止 + tool_call 起止（模型完成到工具开始收口）
+  const turn = kimiTurn({
+    turn_id: "t_geo",
+    steps: [
+      stepItem({ index: 1, started_at: "2026-11-20T23:39:02.977Z", ended_at: "2026-11-20T23:39:09.847Z", usage: { input_other: 4605, output: 133, input_cache_read: 12288, input_cache_creation: 0 } }),
+      stepItem({ index: 2, started_at: "2026-11-20T23:39:09.861Z", ended_at: "2026-11-20T23:39:13.242Z", usage: { input_other: 162, output: 67, input_cache_read: 16896, input_cache_creation: 0 } }),
+      stepItem({ index: 3, started_at: "2026-11-20T23:39:13.252Z", ended_at: "2026-11-20T23:39:15.926Z", usage: { input_other: 285, output: 25, input_cache_read: 16896, input_cache_creation: 0 } }),
+    ],
+    items: [
+      userMessageItem(["msg_q1"], "hi"),
+      toolCallItem({ item_id: "tc_1", step_index: 1, started_at: "2026-11-20T23:39:09.730Z", ended_at: "2026-11-20T23:39:09.843Z" }),
+      toolCallItem({ item_id: "tc_2", step_index: 2, started_at: "2026-11-20T23:39:13.210Z", ended_at: "2026-11-20T23:39:13.241Z" }),
+      assistantItem("DONE", 3),
+    ],
+  });
+  const { events } = await runScript("session_geo", { script: [[turn]] });
+  assert.deepEqual(
+    events.filter((e) => e.kind === "model_request").map((e) => [e.basis, e.outputTokens, e.generationMs]),
+    [["step", 133, 6753], ["step", 67, 3349], ["step", 25, 2674]],
+    "step1/2 计到工具开始（剔除工具执行）；step3 无工具计到步结束（含首字等待，保留 2674ms）",
+  );
+
+  const boundaries = kimiTurn({
+    turn_id: "t_bound",
+    steps: [
+      stepItem({ index: 1, started_at: "2026-11-20T23:40:00.000Z", ended_at: "2026-11-20T23:40:01.000Z", usage: { output: 1 } }),
+      stepItem({
+        index: 2, started_at: "2026-11-20T23:40:02.000Z", ended_at: "2026-11-20T23:40:03.000Z",
+        first_token_at: "2026-11-20T23:40:02.400Z", usage: { output: 2 },
+      }),
+      stepItem({
+        index: 3, started_at: "2026-11-20T23:40:04.000Z", ended_at: "2026-11-20T23:40:05.000Z",
+        first_token_at: "2026-11-20T23:40:03.000Z", usage: { output: 3 },
+      }),
+      stepItem({
+        index: 4, finish_reason: "tool_use",
+        started_at: "2026-11-20T23:40:06.000Z", ended_at: "2026-11-20T23:40:07.000Z", usage: { output: 4 },
+      }),
+    ],
+    items: [
+      userMessageItem(["msg_q1"], "hi"),
+      { type: "tool_call", item_id: "bad_tool", step_index: 1, status: "ended", outcome: "completed", name: "Bash", input: {}, output: "" },
+      assistantItem("ok", 2),
+    ],
+  });
+  const { events: boundaryEvents } = await runScript("session_bound", { script: [[boundaries]] });
+  assert.deepEqual(
+    boundaryEvents.filter((e) => e.kind === "model_request").map((e) => [e.basis, e.outputTokens, e.generationMs, e.firstTokenMs]),
+    [["decode", 2, 600, 400]],
+    "step1 工具缺开始边界不发；step3 首字不可信不发；step4 finish_reason=tool_use 但缺工具条目/起点不发；只有 step2 有可信首字+结束边界才归 decode",
+  );
 });
 
 // ===== 第 285 批（kimi 2.9.1，2026-12-13 实测）：主轮结束后的后台活与通知轮 =====

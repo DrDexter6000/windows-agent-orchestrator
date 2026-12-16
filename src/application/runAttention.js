@@ -25,7 +25,7 @@
 import { createHash } from "node:crypto";
 
 import { createSecretRedactor } from "../secretRedaction.js";
-import { RUN_EVENT_KINDS } from "../runEvent.js";
+import { RUN_EVENT_KINDS, isOwnerOnlyTelemetryEvent } from "../runEvent.js";
 import { isPathAllowed } from "../delivery.js";
 import { foldAbsolutePaths } from "./ownerReadModel.js";
 import { secondsSinceLastEffect } from "./runQuietAdvisory.js";
@@ -298,6 +298,8 @@ export function projectRunAttention(events, {
 
     if (event.type !== "run.event") continue;
     const kind = RUN_EVENT_KINDS.includes(event.kind) ? event.kind : "other";
+    // 第 312 批：模型请求计时/用量事实不进 attention 的近况/计数。
+    if (isOwnerOnlyTelemetryEvent(event)) continue;
 
     if (kind === "command") {
       commandsCount += 1;

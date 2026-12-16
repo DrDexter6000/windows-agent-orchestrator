@@ -86,7 +86,7 @@ import { createSecretRedactor, redactSecretShapes } from "../secretRedaction.js"
 import { boundReportScope } from "../metrics.js";
 import { LEGACY_STATE_CHANGE_REASONS, RUN_STATES, STATE_CHANGE_REASONS, TERMINAL_STATES, findLatestBound, findState } from "../transcript.js";
 import { EXIT_CODE_INFERENCE_PROVEN_BACKENDS, withInferredCommandExitCode } from "../scorecard.js";
-import { RUNTIME_ACTIVITY_STATUSES } from "../runEvent.js";
+import { RUNTIME_ACTIVITY_STATUSES, isOwnerOnlyTelemetryEvent } from "../runEvent.js";
 import { isolationViolationDetail } from "../diagnosis.js";
 import { foldAbsolutePaths } from "./ownerReadModel.js";
 import { OWNER_PATH_MAX_CHARS, OWNER_PATH_WITHHELD, displayPath, isolationBlock, safeBody } from "./ownerWorkerDetail.js";
@@ -474,6 +474,7 @@ function gapsOf(values, firstAt) {
 
 /** 一条事件进时间线时的类型；不进时间线给 null。 */
 function classify(event, commandIds) {
+  if (isOwnerOnlyTelemetryEvent(event)) return null;
   if (event.type === "run.event") {
     switch (event.kind) {
       case "message": return messageText(event).trim().length === 0 ? null : { code: "MSG" };
@@ -523,7 +524,12 @@ function prepare({ runId, events, env, onProcessText }) {
     else if (event.kind === "tool_result" && typeof event.tool === "string" && !resultByTool.has(event.tool)) resultByTool.set(event.tool, event);
   }
   const redactor = createSecretRedactor(env ?? process.env);
-  const items = numbered.map((entry) => ({ ...entry, cls: classify(entry.event, commandIds) }));
+  const items = numbered.map((entry) => ({
+    ...entry,
+    cls: classify(entry.event, commandIds),
+    // 第 312 批：模型请求计时/用量事实不进时间线、不计总数/隐藏数，也不制造事件号缺口。
+    telemetry: entry.event?.type === "run.event" && isOwnerOnlyTelemetryEvent(entry.event),
+  }));
   const commandByTool = new Map();
   for (const item of items) {
     if (item.event.type === "run.event" && item.event.kind === "command" && typeof item.event.toolCallId === "string") {
@@ -832,6 +838,7 @@ export function projectWorkerActivity({
     if (gap !== undefined && i > start) rows.push({ row: "gap", fromSeq: gap.fromSeq, toSeq: gap.toSeq, count: gap.toSeq - gap.fromSeq + 1 });
     if (i === cut) break;
     const item = items[i];
+    if (item.telemetry) continue;
     if (item.seqState === "ok") {
       fromSeq ??= item.seq;
       toSeq = item.seq;
@@ -905,7 +912,7 @@ export function projectWorkerActivity({
     terminal: TERMINAL_STATES.includes(view.state),
     filter,
     limit,
-    total: items.length,
+    total: items.filter((item) => !item.telemetry).length,
     range: { fromSeq, toSeq },
     older,
     hidden,

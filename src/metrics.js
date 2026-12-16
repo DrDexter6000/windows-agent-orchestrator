@@ -1,6 +1,7 @@
 import { findState, findLatest, findLatestBound, findFirstBound } from "./transcript.js";
 import { backendFor } from "./backends/factory.js";
 import { isProcessPlaceholderSessionId } from "./backends/processBackend.js";
+import { isOwnerOnlyTelemetryEvent } from "./runEvent.js";
 
 /**
  * 用量计量范围闭集（TD-333，决定 0114 §3）。
@@ -50,9 +51,16 @@ function normalizeCacheInclusion(value) {
   return "unknown";
 }
 
+/** 输出口径三态：true = output 已含思考，false = 另加 reasoning，其余 → "unknown"。 */
+export function normalizeOutputIncludesReasoning(value) {
+  if (value === true || value === false) return value;
+  return "unknown";
+}
+
 /**
- * 后端类声明快照：没写范围的旧转录怎么读（`legacyUsageScope`，没有就用 `usageScope`）与 `inputIncludesCacheRead`
- * （input 是否已含缓存读取）。`backendFor` 构造是纯静态的（各构造函数零副作用）；
+ * 后端类声明快照：没写范围的旧转录怎么读（`legacyUsageScope`，没有就用 `usageScope`）、
+ * `inputIncludesCacheRead`（input 是否已含缓存读取）与 `outputIncludesReasoning`
+ * （output 是否已含思考）。`backendFor` 构造是纯静态的（各构造函数零副作用）；
  * 后端不可解析 → null，由调用方保持历史读法。绝不在共享代码里按后端名分支。
  */
 function backendDeclaration(backendName) {
@@ -64,6 +72,7 @@ function backendDeclaration(backendName) {
     declaration = {
       usageScope: normalizeUsageScope(backend?.legacyUsageScope ?? backend?.usageScope),
       inputIncludesCacheRead: normalizeCacheInclusion(backend?.inputIncludesCacheRead),
+      outputIncludesReasoning: normalizeOutputIncludesReasoning(backend?.outputIncludesReasoning),
     };
   } catch {
     declaration = null;
@@ -80,6 +89,11 @@ export function usageScopeForBackend(backendName) {
 /** 后端类声明 input 是否已含缓存读取；不可解析 → unknown。 */
 export function inputIncludesCacheReadForBackend(backendName) {
   return backendDeclaration(backendName)?.inputIncludesCacheRead ?? "unknown";
+}
+
+/** 后端类声明 output 是否已含思考；不可解析 → unknown。 */
+export function outputIncludesReasoningForBackend(backendName) {
+  return backendDeclaration(backendName)?.outputIncludesReasoning ?? "unknown";
 }
 
 /**
@@ -224,6 +238,7 @@ export function runUsageFacts(events, runId = null) {
   }
   const usageScope = scopeState === "unresolved" ? "unknown" : scopeState;
   const inputIncludesCacheRead = declaration?.inputIncludesCacheRead ?? "unknown";
+  const outputIncludesReasoning = declaration?.outputIncludesReasoning ?? "unknown";
 
   const backgroundSubmittedContinuation = backgroundSubmitted?.continuation === true;
   const parentRunId = backgroundSubmittedContinuation
@@ -245,7 +260,9 @@ export function runUsageFacts(events, runId = null) {
   const continuation = sessionReuse?.turn === "resume"
     || backgroundSubmittedContinuation
     || (rootRunId !== null && rootRunId !== (typeof runId === "string" ? runId : first?.runId));
-  const last = scoped.at(-1);
+  // 第 312 批修订：运行时长/最近事件统计与 Lead 面同一可见范围——排除只给 Owner 汇总的遥测事件。
+  const visibleScoped = scoped.filter((event) => !isOwnerOnlyTelemetryEvent(event));
+  const last = visibleScoped.at(-1);
   const durationMs = started?.ts && last?.ts
     ? Math.max(0, new Date(last.ts).getTime() - new Date(started.ts).getTime())
     : 0;
@@ -265,6 +282,7 @@ export function runUsageFacts(events, runId = null) {
     usageScope,
     scopeState,
     inputIncludesCacheRead,
+    outputIncludesReasoning,
     continuation,
     providerSessionId: providerSessionIdFrom(scoped, scope, runId),
     firstRequest: normalizeFirstRequest(metricsEvent?.firstRequest),
@@ -344,6 +362,7 @@ function buildResult(facts, prior, isFirstInSession) {
     tokens: facts.tokens,
     usageScope: facts.usageScope,
     inputIncludesCacheRead: facts.inputIncludesCacheRead,
+    outputIncludesReasoning: facts.outputIncludesReasoning,
     selfTokens: self.selfTokens,
     cacheRatio: self.selfTokens
       ? ratioFromTokens(self.selfTokens, facts.inputIncludesCacheRead)
@@ -420,6 +439,25 @@ export function selfUsages(factsList) {
 }
 
 /**
+ * 第 312 批：续接轮（codex 等会话累计口径后端）从紧邻前轮取 model_request 的 output
+ * 基线。复用 runUsageFacts 的同一组判断：前轮必须可绑定、与本轮同一 provider 会话
+ * （native id 相同且非占位）、口径是会话累计（scopeState === "session"），且读得到
+ * 非负的累计 output；任一不满足或值倒退由调用方决定不发（返回 null，不拿原始累计值顶）。
+ */
+export function priorSessionCumulativeOutputTokens({ priorEvents, priorRunId, providerSessionId } = {}) {
+  if (!Array.isArray(priorEvents)
+    || typeof priorRunId !== "string" || priorRunId.length === 0
+    || typeof providerSessionId !== "string" || providerSessionId.length === 0) {
+    return null;
+  }
+  const facts = runUsageFacts(priorEvents, priorRunId);
+  if (facts.providerSessionId === null || facts.providerSessionId !== providerSessionId) return null;
+  if (facts.scopeState !== "session") return null;
+  const output = facts.tokens?.output;
+  return typeof output === "number" && Number.isFinite(output) && output >= 0 ? output : null;
+}
+
+/**
  * 给一组运行算自身用量（单运行 / --lineage / --summary 共用的唯一入口）。
  * 返回值按输入 runs 顺序，带 runId/agentId。
  *
@@ -445,18 +483,25 @@ export function aggregateRunUsages(runs, runIds = null) {
 /**
  * 一份自身用量（selfTokens）→ { fresh, cached }（token 数；读模型快照行用）；一个数都没有 → null。
  *
- * fresh = 新读入（含写缓存）+ 输出，cached = 缓存读取。input 已含缓存读写（true）时只减掉缓存读取，
- * 否则写缓存另加；缺的数按 0，坏记录（缓存比 input 还大）不许算出负数。reasoning 已含在 output 里。
+ * fresh = 新读入（含写缓存）+ 输出（按 outputIncludesReasoning 声明决定是否另加 reasoning），
+ * cached = 缓存读取。input 已含缓存读写（true）时只减掉缓存读取，否则写缓存另加；缺的数按 0，
+ * 坏记录（缓存比 input 还大）不许算出负数。output 已含思考（true）时不另加 reasoning；
+ * false 或 "unknown"（宁多算）时另加 reasoning。
  *
  * @param {object|null} selfTokens
  * @param {boolean|"unknown"} inputIncludesCacheRead
+ * @param {boolean|"unknown"} [outputIncludesReasoning]
  * @returns {{fresh: number, cached: number}|null}
  */
-export function usageTotals(selfTokens, inputIncludesCacheRead) {
+export function usageTotals(selfTokens, inputIncludesCacheRead, outputIncludesReasoning = "unknown") {
   if (!hasNumbers(selfTokens)) return null;
-  const [input, output, cached, written] = ["input", "output", "cacheRead", "cacheWrite"]
+  const [input, output, reasoning, cached, written] = ["input", "output", "reasoning", "cacheRead", "cacheWrite"]
     .map((key) => (Number.isFinite(selfTokens[key]) ? Math.max(0, selfTokens[key]) : 0));
-  return { fresh: output + (inputIncludesCacheRead === true ? Math.max(0, input - cached) : input + written), cached };
+  const effectiveOutput = outputIncludesReasoning === true ? output : output + reasoning;
+  return {
+    fresh: effectiveOutput + (inputIncludesCacheRead === true ? Math.max(0, input - cached) : input + written),
+    cached,
+  };
 }
 
 /**

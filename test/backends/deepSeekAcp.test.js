@@ -14,8 +14,10 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import zlib from "node:zlib";
-import { existsSync, mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { readFileSync } from "node:fs";
+import { open } from "node:fs/promises";
+import { randomBytes } from "node:crypto";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PassThrough } from "node:stream";
@@ -211,7 +213,7 @@ async function waitUntil(predicate, timeoutMs = 2000) {
  * wire 帧 → 收全事件。drive 结束后若 transport 仍开着且 prompt 已应答，
  * 终态路径会自行 session/close → child.end → 队列关闭。
  */
-async function runAcpScenario({ drive, task, agentOverrides = {}, containmentText = REFERENCE_CONTAINMENT, peerOptions = {}, platform }) {
+async function runAcpScenario({ drive, task, agentOverrides = {}, containmentText = REFERENCE_CONTAINMENT, peerOptions = {}, platform, backendOptions = {}, preCollect = false }) {
   const dir = mkdtempSync(join(tmpdir(), "wao-acp-test-"));
   const containmentPath = join(dir, "wao-contain.patch.yml");
   writeFileSync(containmentPath, containmentText, "utf8");
@@ -220,6 +222,7 @@ async function runAcpScenario({ drive, task, agentOverrides = {}, containmentTex
   const backend = new DeepSeekAcpBackend({
     containmentPatchPath: containmentPath,
     platform,
+    ...backendOptions,
     spawnFn: (binary, args, opts) => {
       spawnCalls.push({ binary, args, opts });
       return child;
@@ -228,8 +231,42 @@ async function runAcpScenario({ drive, task, agentOverrides = {}, containmentTex
   const peer = fakeAcpPeer(child, peerOptions);
   const handle = await backend.spawn(agent(agentOverrides), task ?? { prompt: "do the task" });
   const promptRequest = () => peer.clientRequests.find((m) => m.method === "session/prompt");
-  await drive?.({ peer, child, handle, promptRequest, spawnCalls, containmentPath, dir });
-  const events = await collect(handle);
+  let events;
+  if (preCollect) {
+    events = [];
+    const waiters = [];
+    const consumer = (async () => {
+      for await (const event of handle.events(new AbortController().signal)) {
+        events.push(event);
+        for (let i = waiters.length - 1; i >= 0; i -= 1) {
+          if (waiters[i].pred(event)) {
+            const [waiter] = waiters.splice(i, 1);
+            waiter.resolve(true);
+          }
+        }
+      }
+    })();
+    const waitForEvent = (pred, timeoutMs = 2000) => new Promise((resolve) => {
+      if (events.some(pred)) {
+        resolve(true);
+        return;
+      }
+      const waiter = { pred, resolve };
+      waiters.push(waiter);
+      setTimeout(() => {
+        const index = waiters.indexOf(waiter);
+        if (index >= 0) {
+          waiters.splice(index, 1);
+          resolve(false);
+        }
+      }, timeoutMs).unref?.();
+    });
+    await drive?.({ peer, child, handle, promptRequest, spawnCalls, containmentPath, dir, events, waitForEvent });
+    await consumer;
+  } else {
+    await drive?.({ peer, child, handle, promptRequest, spawnCalls, containmentPath, dir });
+    events = await collect(handle);
+  }
   rmSync(dir, { recursive: true, force: true });
   return { events, peer, child, handle, spawnCalls, backend, containmentPath };
 }
@@ -538,6 +575,212 @@ test("ACP 用量：prompt 之后写进 dsh 会话文件的用量成为本轮 met
     tokens: { input: 7, output: 3, cacheRead: 90, cacheWrite: 0 },
     firstRequest: { input: 7, cacheRead: 90 },
   });
+  assert.equal(events.at(-1).kind, "done");
+});
+
+test("第 312 批 ACP 逐请求 decode：会话文件 step/start + stream + assistant/message 时间 → model_request 先于 metrics/done", async (t) => {
+  const home = mkdtempSync(join(tmpdir(), "wao-acp-home-"));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  const { events } = await runAcpScenario({
+    agentOverrides: { env: { DSH_HOME: home } },
+    drive: ({ peer, promptRequest }) => {
+      const dir = join(home, "sessions", "--D-repo--", peer.sessionId);
+      mkdirSync(dir, { recursive: true });
+      const records = [
+        { type: "step/start", time: 1000, data: { turn: 1, step: 1 } },
+        {
+          type: "assistant/message",
+          time: 3000,
+          data: {
+            usage: { inputTokens: 7, outputTokens: 3, cacheReadTokens: 90 },
+            stream: [{ type: "block-start", time: 1200 }, { type: "text-chunks", time0: 1250 }],
+          },
+        },
+        { type: "turn/end", data: {} },
+      ];
+      writeFileSync(join(dir, "session.v4.jsonl.zstd"), zlib.zstdCompressSync(records.map((r) => JSON.stringify(r)).join("\n")));
+      peer.respond(promptRequest().id, { stopReason: "end_turn", usage: null });
+    },
+  });
+  const request = events.find((e) => e.kind === "model_request");
+  assert.deepEqual(request, {
+    kind: "model_request",
+    basis: "decode",
+    outputTokens: 3,
+    generationMs: 1800,
+    firstTokenMs: 200,
+    endedAtMs: 3000,
+  });
+  assert.equal(events.at(-2).kind, "metrics");
+  assert.equal(events.at(-1).kind, "done");
+  assert.ok(events.indexOf(request) < events.findIndex((e) => e.kind === "metrics"), "model_request 在 metrics 之前");
+});
+
+test("第 312 批修订 ACP 回合中增量读：回合结束响应之前收到 model_request，终局不重发、完整才发 metrics", async (t) => {
+  const home = mkdtempSync(join(tmpdir(), "wao-acp-home-"));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  let sessionDir = null;
+  const appendFrame = (records, trailingNewline = false) => {
+    const path = join(sessionDir, "session.v4.jsonl.zstd");
+    const body = records.map((r) => JSON.stringify(r)).join(trailingNewline ? "\n" : "") + (trailingNewline ? "\n" : "");
+    appendFileSync(path, zlib.zstdCompressSync(Buffer.from(body)));
+  };
+  const { events } = await runAcpScenario({
+    agentOverrides: { env: { DSH_HOME: home } },
+    backendOptions: { requestPollIntervalMs: 25 },
+    preCollect: true,
+    drive: async ({ peer, promptRequest, waitForEvent, events: seen }) => {
+      sessionDir = join(home, "sessions", "--D-repo--", peer.sessionId);
+      mkdirSync(sessionDir, { recursive: true });
+      // 相邻帧都不带行尾换行（夹具形状）；两帧写完就应识别出 decode 请求
+      appendFrame([{ type: "step/start", time: 1000, data: { turn: 1, step: 1 } }]);
+      appendFrame([{
+        type: "assistant/message",
+        time: 3000,
+        data: {
+          usage: { inputTokens: 7, outputTokens: 3, cacheReadTokens: 90 },
+          stream: [{ type: "block-start", time: 1200 }, { type: "text-chunks", time0: 1250 }],
+        },
+      }]);
+      assert.equal(await waitForEvent((e) => e.kind === "model_request", 800), true,
+        "回合结束响应之前（甚至在 turn/end 落盘之前）就收到 model_request");
+      assert.equal(seen.some((e) => e.kind === "metrics"), false, "未确认 turn/end 不发 metrics");
+      // turn/end 尾帧先写一半：此时仍不能确认完整；补齐后才发 metrics
+      const endFrame = zlib.zstdCompressSync(Buffer.from(`${JSON.stringify({ type: "turn/end", data: {} })}\n`));
+      appendFileSync(join(sessionDir, "session.v4.jsonl.zstd"), endFrame.subarray(0, Math.floor(endFrame.length / 2)));
+      await delay(80);
+      assert.equal(seen.some((e) => e.kind === "metrics"), false, "半截 turn/end 不算完整用量");
+      appendFileSync(join(sessionDir, "session.v4.jsonl.zstd"), endFrame.subarray(Math.floor(endFrame.length / 2)));
+      peer.respond(promptRequest().id, { stopReason: "end_turn", usage: null });
+    },
+  });
+  assert.equal(events.filter((e) => e.kind === "model_request").length, 1, "增量轮询与回合结束不重复发");
+  assert.deepEqual(events.find((e) => e.kind === "model_request"), {
+    kind: "model_request", basis: "decode", outputTokens: 3, generationMs: 1800, firstTokenMs: 200, endedAtMs: 3000,
+  });
+  assert.equal(events.filter((e) => e.kind === "metrics").length, 1, "确认完整后 metrics 只发一条");
+  assert.equal(events.at(-2).kind, "metrics");
+  assert.equal(events.at(-1).kind, "done");
+});
+
+test("第 312 批修订 ACP 残缺读数：坏 JSON/超限帧不交预算闸门；model_request 只发读全的", async (t) => {
+  const home = mkdtempSync(join(tmpdir(), "wao-acp-home-"));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  let sessionDir = null;
+  const frame = (text) => zlib.zstdCompressSync(Buffer.from(text));
+  const okPair = (turnStep, output) => [
+    JSON.stringify({ type: "step/start", time: 1000, data: { turn: 1, step: turnStep } }),
+    JSON.stringify({
+      type: "assistant/message", time: 3000,
+      data: { usage: { inputTokens: 7, outputTokens: output }, stream: [{ type: "block-start", time: 1200 }] },
+    }),
+  ].join("\n") + "\n";
+  const { events } = await runAcpScenario({
+    agentOverrides: { env: { DSH_HOME: home } },
+    backendOptions: { requestPollIntervalMs: 10 },
+    drive: async ({ peer, promptRequest }) => {
+      sessionDir = join(home, "sessions", "--D-repo--", peer.sessionId);
+      mkdirSync(sessionDir, { recursive: true });
+      const path = join(sessionDir, "session.v4.jsonl.zstd");
+      // 帧1：完整请求对（output 90）；帧2：整帧解压输出超 1 MiB（含假请求 pair + 大文本），
+      // 不能裁剪后把前面/后面拼成部分总量；帧3：turn/end。
+      const huge = [
+        ...okPair(2, 900).trim().split("\n"),
+        JSON.stringify({ type: "assistant/message", time: 5000, data: { text: "x".repeat(2 * 1024 * 1024), usage: { outputTokens: 900 } } }),
+      ].join("\n") + "\n";
+      writeFileSync(path, Buffer.concat([
+        frame(okPair(1, 90)),
+        frame(huge),
+        frame(`${JSON.stringify({ type: "turn/end", data: {} })}\n`),
+      ]));
+      peer.respond(promptRequest().id, { stopReason: "end_turn", usage: null });
+    },
+  });
+  const requests = events.filter((e) => e.kind === "model_request");
+  assert.equal(requests.length, 1, "超限帧里的请求没读全，不发；完整帧的请求照发");
+  assert.equal(requests[0].outputTokens, 90);
+  assert.equal(events.some((e) => e.kind === "metrics"), false, "残缺读数不发部分总量（宁可没有）");
+  assert.equal(events.at(-1).kind, "done");
+
+  const home2 = mkdtempSync(join(tmpdir(), "wao-acp-home-"));
+  t.after(() => rmSync(home2, { recursive: true, force: true }));
+  let sessionDir2 = null;
+  const { events: badEvents } = await runAcpScenario({
+    agentOverrides: { env: { DSH_HOME: home2 } },
+    backendOptions: { requestPollIntervalMs: 10 },
+    drive: async ({ peer, promptRequest }) => {
+      sessionDir2 = join(home2, "sessions", "--D-repo--", peer.sessionId);
+      mkdirSync(sessionDir2, { recursive: true });
+      const path = join(sessionDir2, "session.v4.jsonl.zstd");
+      writeFileSync(path, Buffer.concat([
+        frame(okPair(1, 90)),
+        frame(`${'{"broken":}'}\n${JSON.stringify({ type: "turn/end", data: {} })}\n`),
+      ]));
+      peer.respond(promptRequest().id, { stopReason: "end_turn", usage: null });
+    },
+  });
+  assert.equal(badEvents.filter((e) => e.kind === "model_request").length, 1);
+  assert.equal(badEvents.some((e) => e.kind === "metrics"), false, "坏 JSON 残缺同样不发 metrics");
+  assert.equal(badEvents.at(-1).kind, "done");
+});
+
+test("第 312 批修订 ACP 读盘一次 EIO：偏移/记录一起回滚，终局重试仍报 93 不少算", async (t) => {
+  const home = mkdtempSync(join(tmpdir(), "wao-acp-home-"));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  let sessionDir = null;
+  const frame = (text) => zlib.zstdCompressSync(Buffer.from(text));
+  let readCalls = 0;
+  let injected = false;
+  const dshOpenFn = async (path, flags) => {
+    const handle = await open(path, flags);
+    return {
+      stat: (...args) => handle.stat(...args),
+      close: (...args) => handle.close(...args),
+      async read(...args) {
+        readCalls += 1;
+        if (!injected && readCalls === 2) {
+          injected = true;
+          const error = new Error("injected EIO");
+          error.code = "EIO";
+          throw error;
+        }
+        return handle.read(...args);
+      },
+    };
+  };
+  const records = (step, output, start, end, first) => [
+    JSON.stringify({ type: `step/start`, time: first, data: { turn: 1, step } }),
+    JSON.stringify({
+      type: "assistant/message", time: end,
+      data: { usage: { inputTokens: 1, outputTokens: output }, stream: [{ type: "block-start", time: start }] },
+    }),
+  ];
+  const { events } = await runAcpScenario({
+    agentOverrides: { env: { DSH_HOME: home } },
+    backendOptions: { requestPollIntervalMs: 10, dshOpenFn },
+    drive: async ({ peer, promptRequest }) => {
+      sessionDir = join(home, "sessions", "--D-repo--", peer.sessionId);
+      mkdirSync(sessionDir, { recursive: true });
+      const path = join(sessionDir, "session.v4.jsonl.zstd");
+      // frame1: 90 token；frame2: 3 token + turn/end + 不可压缩大文本（让文件 > 64KiB，
+      // 第一拍读第一块后解出 90，读第二块时触发注入 EIO）。
+      const f1 = frame(`${records(1, 90, 1200, 3000, 1000).join("\n")}\n`);
+      const pad = randomBytes(80_000).toString("base64");
+      const f2 = frame([
+        ...records(2, 3, 4200, 5000, 3500),
+        JSON.stringify({ type: "turn/end", data: {} }),
+        JSON.stringify({ type: "pad", data: { text: pad } }),
+      ].join("\n") + "\n");
+      writeFileSync(path, Buffer.concat([f1, f2]));
+      assert.ok(existsSync(path));
+      peer.respond(promptRequest().id, { stopReason: "end_turn", usage: null });
+    },
+  });
+  assert.equal(injected, true, "注入的第一次 EIO 确实发生在读第二块时");
+  const metrics = events.find((e) => e.kind === "metrics");
+  assert.ok(metrics, "重试后确认完整仍发 metrics");
+  assert.equal(metrics.tokens.output, 93, "90 + 3 都在，不能只报 3");
+  assert.equal(events.filter((e) => e.kind === "model_request").length, 2, "两个完整请求对都交付");
   assert.equal(events.at(-1).kind, "done");
 });
 

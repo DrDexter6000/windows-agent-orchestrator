@@ -40,6 +40,7 @@ import { projectCollectResult, finalAssistantTextFromSnapshot } from "../applica
 // TD-319：collect 取回失败的"原报错 + 指路"两行有意分行——linesError 构造
 //（原错误带 lines 就沿用它的行，否则 message 算一行；.message 与改前逐字一致）。
 import { errorLines, linesError } from "../safeText.js";
+import { isOwnerOnlyTelemetryEvent } from "../runEvent.js";
 
 // M9-3A: describeActivity/summarizeToolInput/truncate were the local copy of the
 // status activity algorithm. They have been migrated to the shared application
@@ -186,11 +187,12 @@ export async function tailCommand(args, config) {
   const { transcript } = await loadRun(runId, options, config);
   const filePath = transcript.filePath;
   const limit = Number(options.limit ?? 20);
+  const printed = (event) => !(event?.type === "run.event" && isOwnerOnlyTelemetryEvent(event));
   if (options.follow) {
     let lastSize = 0;
     let lastLineCount = 0;
     const events = await readTranscript(filePath);
-    for (const event of events.slice(-limit)) {
+    for (const event of events.filter(printed).slice(-limit)) {
       console.log(JSON.stringify(event));
     }
     lastLineCount = events.length;
@@ -204,7 +206,8 @@ export async function tailCommand(args, config) {
           if (allLines.length > lastLineCount) {
             for (let i = lastLineCount; i < allLines.length; i += 1) {
               try {
-                console.log(JSON.stringify(JSON.parse(allLines[i])));
+                const parsed = JSON.parse(allLines[i]);
+                if (printed(parsed)) console.log(JSON.stringify(parsed));
               } catch {
                 console.log(allLines[i]);
               }
@@ -222,7 +225,7 @@ export async function tailCommand(args, config) {
     });
   } else {
     const { events } = await loadRun(runId, options, config);
-    for (const event of events.slice(-limit)) {
+    for (const event of events.filter(printed).slice(-limit)) {
       console.log(JSON.stringify(event));
     }
   }

@@ -11,6 +11,7 @@ import {
   toolResultEvent,
   thinkingEvent,
   runtimeActivityEvent,
+  modelRequestEvent,
   boundedToolInput,
   boundedToolOutput,
   WRITE_INTENT_CORRELATION_STATUS,
@@ -149,6 +150,8 @@ export class MinimaxCodeParser extends LineStreamParser {
     super();
     // 第 311 批：思考正文的精确值脱敏器（ProcessBackend 注入同一份 run 脱敏器）。
     this._redactor = opts?.redactor ?? null;
+    // 第 312 批修订：模型请求完成时刻（优先帧上的 timestampMs，否则本地到达时刻）。
+    this._clock = typeof opts?.clock === "function" ? opts.clock : () => Date.now();
     // 未收口的写入意图：toolCallId → path（终态据此发 file_written / 失败收口）。
     this._pendingWrites = new Map();
     // 已发布过写入意图的子调用（含缺 id 的 "unknown" 桶）：重复帧不重发意图。
@@ -381,6 +384,16 @@ export class MinimaxCodeParser extends LineStreamParser {
             cacheWrite: numberOrUndefined(usage.cacheWriteTokens),
           });
           if (Object.keys(metrics.tokens).length > 0) events.push(metrics);
+          // 第 312 批：整轮一条 turn；outputIncludesReasoning="unknown" → 只用 output。
+          const endedAtMs = typeof obj.timestampMs === "number" && Number.isFinite(obj.timestampMs)
+            ? obj.timestampMs : this._clock();
+          const request = modelRequestEvent({
+            basis: "turn",
+            outputTokens: usage.outputTokens,
+            generationMs: obj.durationMs,
+            endedAtMs,
+          });
+          if (request !== null) events.push(request);
         }
         events.push(...this._complete());
         return events;

@@ -12,6 +12,7 @@ import {
   thinkingEvent,
   runtimeActivityEvent,
   correctionAcknowledgedEvent,
+  modelRequestEvent,
   WRITE_INTENT_CORRELATION_STATUS,
 } from "../../runEvent.js";
 
@@ -43,6 +44,39 @@ const RESULT_COUNTS = [
   ["cacheRead", "cache_read_input_tokens", "cacheReadInputTokens"],
   ["cacheWrite", "cache_creation_input_tokens", "cacheCreationInputTokens"],
 ];
+
+const NON_OUTPUT_USAGE_KEYS = [
+  "input_tokens", "inputTokens", "cache_read_input_tokens", "cacheReadInputTokens",
+  "cache_creation_input_tokens", "cacheCreationInputTokens", "reasoning_tokens", "reasoningTokens",
+  "total_tokens", "totalTokens", "contextWindow", "costUSD",
+];
+
+/** 从 usage / modelUsage / model_usage_since_last_result 形状里取 output 计数（求和或直取）。 */
+function outputTokensFromUsage(value) {
+  if (typeof value === "number" && Number.isFinite(value) && value >= 0) return value;
+  if (!value || typeof value !== "object") return null;
+  for (const key of ["output_tokens", "outputTokens"]) {
+    const direct = value[key];
+    if (typeof direct === "number" && Number.isFinite(direct) && direct >= 0) return direct;
+  }
+  if (value.usage !== undefined) {
+    const nested = outputTokensFromUsage(value.usage);
+    if (nested !== null) return nested;
+  }
+  // 单条 usage 记录但缺 output：返回 null，不能把 input/cache 数字当成 output。
+  if (NON_OUTPUT_USAGE_KEYS.some((key) => Object.prototype.hasOwnProperty.call(value, key))) return null;
+  let total = 0;
+  let any = false;
+  for (const entry of Array.isArray(value) ? value : Object.values(value)) {
+    if (!entry || typeof entry !== "object") continue;
+    const count = outputTokensFromUsage(entry);
+    if (count !== null) {
+      total += count;
+      any = true;
+    }
+  }
+  return any ? total : null;
+}
 
 function addCounts(totals, source, column) {
   for (const row of RESULT_COUNTS) {
@@ -115,13 +149,15 @@ export class ClaudeStreamParser extends LineStreamParser {
    *   provider 会话 id（核对 UUID，让转录里有"后端确认接回同一会话"的事实）；不等或没给
    *   = 不捕获，原始 session_id 绝不落盘。isResumeTurn：本进程以 --resume 起（见 _resultMetrics）。
    */
-  constructor({ expectedSessionId, isResumeTurn, redactor } = {}) {
+  constructor({ expectedSessionId, isResumeTurn, redactor, clock } = {}) {
     super();
     this._expectedSessionId = typeof expectedSessionId === "string" && expectedSessionId.length > 0
       ? expectedSessionId : null;
     this._isResumeTurn = isResumeTurn === true;
     // 第 311 批：思考正文的精确值脱敏器（ProcessBackend 注入同一份 run 脱敏器）。
     this._redactor = redactor ?? null;
+    // 第 312 批修订：每轮只从 result 帧取上游自己的计时；clock 只用来记请求完成时刻 endedAtMs。
+    this._clock = typeof clock === "function" ? clock : () => Date.now();
     this._usageTotals = {};
     // TD-12：claude-code stream-json 偶发重发同一 message.id 的 assistant 行。
     // 按 id 去重，避免 transcript 重复 message + scorecard 计数偏高。
@@ -156,6 +192,33 @@ export class ClaudeStreamParser extends LineStreamParser {
     // 非空）不是主会话请求，不算也不占"第一条"。
     this._firstRequest = null;
     this._firstRequestSeen = false;
+  }
+
+  /**
+   * 第 312 批修订：每轮一条 step 口径的 model_request，只用上游 result 帧自己的计时。
+   * outputTokens 取本轮输出（续接轮有 model_usage_since_last_result 就用它；否则
+   * result.usage.output_tokens）——Claude 的 output 已含思考，不另加 reasoning。
+   * generationMs = duration_api_ms（API 时间，含首字等待、不含工具）；firstTokenMs =
+   * ttft_ms（有才给）；endedAtMs = 本帧到达的本地时刻（只作请求完成时刻）。
+   */
+  _resultModelRequest(obj) {
+    const since = obj?.model_usage_since_last_result
+      ?? obj?.modelUsageSinceLastResult
+      ?? obj?.usage?.model_usage_since_last_result;
+    const output = outputTokensFromUsage(since)
+      ?? outputTokensFromUsage(obj?.usage);
+    const durationMs = obj?.duration_api_ms;
+    if (output === null || typeof durationMs !== "number" || !Number.isFinite(durationMs) || durationMs < 0) {
+      return null;
+    }
+    const ttftMs = obj?.ttft_ms;
+    return modelRequestEvent({
+      basis: "step",
+      outputTokens: output,
+      generationMs: durationMs,
+      ...(typeof ttftMs === "number" && Number.isFinite(ttftMs) && ttftMs >= 0 ? { firstTokenMs: ttftMs } : {}),
+      endedAtMs: this._clock(),
+    });
   }
 
   // 一个 result 帧 → 截至此帧的本运行用量（读侧取最后一条）。CLI 2.1.337 实测：
@@ -205,12 +268,13 @@ export class ClaudeStreamParser extends LineStreamParser {
       return [];
     }
     if (obj.type === "stream_event") {
+      const events = [];
       this._streamActivityCount += 1;
       if (this._streamActivityCount === 1
         || this._streamActivityCount % STREAM_ACTIVITY_SAMPLE_INTERVAL === 0) {
-        return [runtimeActivityEvent("streaming")];
+        events.push(runtimeActivityEvent("streaming"));
       }
-      return [];
+      return events;
     }
     if (obj.type === "assistant") {
       const content = obj.message?.content;
@@ -308,6 +372,11 @@ export class ClaudeStreamParser extends LineStreamParser {
         const metrics = this._resultMetrics(obj);
         if (this._firstRequest) metrics.firstRequest = this._firstRequest;
         events.push(metrics);
+      }
+      // 第 312 批修订：每轮一条 step 口径 model_request，只用 result 帧上游计时/本轮输出。
+      if (obj.num_turns !== 0 || isErrorResultFrame(obj)) {
+        const request = this._resultModelRequest(obj);
+        if (request !== null) events.push(request);
       }
       // 决定 0114：续修目标会话不存在——只在出错帧（is_error 或 subtype 以 error
       // 开头）且带这句原文时用固定句收口（provider 原话里的 opaque uuid 绝不进

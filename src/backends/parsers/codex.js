@@ -1,7 +1,7 @@
 import { LineStreamParser } from "./lineStream.js";
 import {
   messageEvent, doneEvent, metricsEvent, commandEvent, fileWrittenEvent, writeIntentEvent, toolUseEvent, toolResultEvent,
-  WRITE_INTENT_CORRELATION_STATUS,
+  modelRequestEvent, WRITE_INTENT_CORRELATION_STATUS,
 } from "../../runEvent.js";
 
 /**
@@ -99,7 +99,7 @@ function normalizeFailureMessage(message) {
 }
 
 export class CodexStreamParser extends LineStreamParser {
-  constructor() {
+  constructor({ clock, continuation, priorCumulativeOutput } = {}) {
     super();
     // 自报失败原话（没有则为 null）：turnFailure 是本轮终局（turn.failed），
     // transientError 是过程报错（type:error）。不进事件流：只在进程非零退出、
@@ -110,6 +110,16 @@ export class CodexStreamParser extends LineStreamParser {
     // （或回合/流结束收口）后留一个空数组而不删键——迟到的重复 item.started 不会再发意图。
     this._intentsByItem = new Map();
     this._openIntents = 0;
+    // 第 312 批：codex 帧没有时间戳，用 turn.started / turn.completed 的本地到达
+    // 时刻（可注入时钟）；usage 是会话累计口径，每轮减掉前一轮累计 output。
+    this._clock = typeof clock === "function" ? clock : () => Date.now();
+    this._turnStartedAt = null;
+    this._continuation = continuation === true;
+    this._firstTurn = true;
+    this._previousCumulativeOutput = typeof priorCumulativeOutput === "number"
+      && Number.isFinite(priorCumulativeOutput) && priorCumulativeOutput >= 0
+      ? priorCumulativeOutput
+      : null;
   }
 
   /** item.started 的 file_change：对每个写入类 change 发一条 TRACKED write_intent。 */
@@ -188,6 +198,10 @@ export class CodexStreamParser extends LineStreamParser {
     } else if (obj.type === "item.started" || obj.type === "item.completed") {
       this.transientError = null;
     }
+    if (obj.type === "turn.started") {
+      this._turnStartedAt = this._clock();
+      return [];
+    }
     if (obj.type === "item.started") {
       const item = obj.item;
       if (item?.type === "command_execution" && typeof item.command === "string") {
@@ -237,6 +251,9 @@ export class CodexStreamParser extends LineStreamParser {
       // TD-361: an announced patch that never got its item.completed must not
       // leave an open intent behind the completed done.
       const events = this._closeAllIntents();
+      const completedAt = this._turnStartedAt === null ? null : this._clock();
+      const startedAt = this._turnStartedAt;
+      this._turnStartedAt = null;
       const u = obj.usage;
       if (u) {
         // input 轴保留上游 input_tokens 原值（总输入，含缓存子集）——tokenBudget
@@ -250,6 +267,33 @@ export class CodexStreamParser extends LineStreamParser {
           cacheRead: typeof u.cached_input_tokens === "number" ? u.cached_input_tokens : undefined,
           cacheWrite: typeof u.cache_write_input_tokens === "number" ? u.cache_write_input_tokens : undefined,
         }));
+        // 第 312 批：整轮一条 turn（outputIncludesReasoning=true → output 已含
+        // reasoning）。usage 是会话累计：新会话首轮记原值；续接轮首轮必须减掉
+        // 前轮累计基线；后续轮减前一轮累计。缺基线或累计值倒退求不出差 → 不发这条。
+        const rawOutput = u.output_tokens;
+        if (typeof rawOutput === "number" && Number.isFinite(rawOutput) && rawOutput >= 0) {
+          let outputTokens = null;
+          if (this._firstTurn && this._continuation) {
+            if (this._previousCumulativeOutput !== null && rawOutput >= this._previousCumulativeOutput) {
+              outputTokens = rawOutput - this._previousCumulativeOutput;
+            }
+          } else if (this._previousCumulativeOutput === null) {
+            outputTokens = rawOutput;
+          } else if (rawOutput >= this._previousCumulativeOutput) {
+            outputTokens = rawOutput - this._previousCumulativeOutput;
+          }
+          this._previousCumulativeOutput = rawOutput;
+          this._firstTurn = false;
+          if (outputTokens !== null && startedAt !== null && completedAt !== null) {
+            const request = modelRequestEvent({
+              basis: "turn",
+              outputTokens,
+              generationMs: Math.max(0, completedAt - startedAt),
+              endedAtMs: completedAt,
+            });
+            if (request !== null) events.push(request);
+          }
+        }
       }
       events.push(doneEvent("completed"));
       return events;

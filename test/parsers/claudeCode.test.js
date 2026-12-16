@@ -135,6 +135,85 @@ test("system/api_retry 投影为闭集 provider_retry，不泄漏错误或重试
   assert.ok(!JSON.stringify(events).includes("9000"));
 });
 
+test("第 312 批修订: 每轮只从 result 帧发一条 step model_request（duration_api_ms/ttft_ms/usage.output_tokens）", () => {
+  const p = new ClaudeStreamParser({ redactor: createSecretRedactor({}), clock: () => 5000 });
+  const feed = (obj) => p.feed(`${JSON.stringify(obj)}\n`);
+  const streaming = [
+    ...feed({ type: "system", subtype: "init" }),
+    ...feed({ type: "stream_event", event: { type: "message_start", message: { id: "m1" } } }),
+    ...feed({ type: "stream_event", event: { type: "content_block_delta", delta: { type: "text_delta", text: "hi" } } }),
+    ...feed({ type: "assistant", parent_tool_use_id: "sub_1", message: { id: "sub_msg", content: [{ type: "text", text: "subagent text" }], usage: { output_tokens: 999 } } }),
+    ...feed({ type: "stream_event", event: { type: "message_delta", usage: { output_tokens: 42 } } }),
+    ...feed({ type: "stream_event", event: { type: "message_stop" } }),
+  ];
+  const resultEvents = feed({
+    type: "result",
+    subtype: "success",
+    is_error: false,
+    usage: { input_tokens: 10, output_tokens: 437, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 },
+    duration_api_ms: 4600,
+    ttft_ms: 1670,
+  });
+  assert.equal(streaming.some((e) => e.kind === "model_request"), false, "stream/assistant 帧不再逐请求发 model_request");
+  const requests = resultEvents.filter((e) => e.kind === "model_request");
+  assert.equal(requests.length, 1, "result 帧只发一条");
+  assert.deepEqual(requests[0], {
+    kind: "model_request",
+    basis: "step",
+    outputTokens: 437,
+    generationMs: 4600,
+    firstTokenMs: 1670,
+    endedAtMs: 5000,
+  }, "basis=step；duration_api_ms=API 时间（含首字等待、不含工具）；output=本轮输出");
+});
+
+test("第 312 批修订: result 缺 duration_api_ms 或 output 不发；ttft_ms 缺席不给 firstTokenMs；零回合不发", () => {
+  const runResult = (obj) => {
+    const p = new ClaudeStreamParser({ redactor: createSecretRedactor({}), clock: () => 777 });
+    return p.feed(`${JSON.stringify({ type: "result", subtype: "success", is_error: false, ...obj })}\n`);
+  };
+  const noDuration = runResult({ usage: { output_tokens: 10 } });
+  assert.equal(noDuration.some((e) => e.kind === "model_request"), false);
+  const noOutput = runResult({ usage: { input_tokens: 5 }, duration_api_ms: 100 });
+  assert.equal(noOutput.some((e) => e.kind === "model_request"), false);
+  const noTtft = runResult({ usage: { output_tokens: 8 }, duration_api_ms: 250 });
+  const req = noTtft.find((e) => e.kind === "model_request");
+  assert.deepEqual(req, {
+    kind: "model_request", basis: "step", outputTokens: 8, generationMs: 250, endedAtMs: 777,
+  });
+  assert.equal("firstTokenMs" in req, false, "ttft_ms 缺席才省略 firstTokenMs");
+  const zeroTurn = runResult({ num_turns: 0, usage: { output_tokens: 0 }, duration_api_ms: 0, ttft_ms: 0 });
+  assert.equal(zeroTurn.some((e) => e.kind === "model_request"), false, "零回合 result 不是一轮请求");
+});
+
+test("第 312 批修订: 续接轮 model_usage_since_last_result 若存在优先于 usage.output_tokens", () => {
+  const runResult = (extra, isResumeTurn = false) => {
+    const p = new ClaudeStreamParser({ redactor: createSecretRedactor({}), clock: () => 888, isResumeTurn });
+    return p.feed(`${JSON.stringify({
+      type: "result", subtype: "success", is_error: false, duration_api_ms: 900,
+      usage: { output_tokens: 10, input_tokens: 2 },
+      ...extra,
+    })}\n`);
+  };
+  const modelMap = runResult({
+    model_usage_since_last_result: {
+      "claude-sonnet-4-5": { outputTokens: 60, inputTokens: 1 },
+      "claude-haiku-4-5": { outputTokens: 33, inputTokens: 1 },
+    },
+  }, true).find((e) => e.kind === "model_request");
+  assert.equal(modelMap.outputTokens, 93, "modelUsage 形状逐模型求和");
+  const directSnake = runResult({
+    model_usage_since_last_result: { output_tokens: 12, input_tokens: 3 },
+  }, true).find((e) => e.kind === "model_request");
+  assert.equal(directSnake.outputTokens, 12, "usage 形状直取 output_tokens");
+  const fallback = runResult({}, true).find((e) => e.kind === "model_request");
+  assert.equal(fallback.outputTokens, 10, "没有该字段回落 result.usage.output_tokens");
+  const badMap = runResult({
+    model_usage_since_last_result: { "claude-sonnet-4-5": { inputTokens: 99 } },
+  }, true).find((e) => e.kind === "model_request");
+  assert.equal(badMap.outputTokens, 10, "字段存在但没报 output 时回落 usage，不把 input 当 output");
+});
+
 test("partial stream events are sampled into bounded payload-free streaming activity", () => {
   const p = new ClaudeStreamParser({ redactor: createSecretRedactor({}) });
   const lines = [];

@@ -21,7 +21,7 @@
 // Import discipline: transcript-shape helpers only. No src/commands/*, src/mcp/*,
 // MCP SDK, or zod.
 
-import { RUN_EVENT_KINDS, RUNTIME_ACTIVITY_STATUSES, runEventIsUsableEffect } from "../runEvent.js";
+import { RUN_EVENT_KINDS, RUNTIME_ACTIVITY_STATUSES, runEventIsUsableEffect, isOwnerOnlyTelemetryEvent } from "../runEvent.js";
 import { boundReportScope } from "../metrics.js";
 
 // 多久没有新的动作/正文才附 Lead advisory。
@@ -35,11 +35,11 @@ export const VITAL_SIGN_RECENT_SECONDS = 10 * 60;
 // MCP 面 leadAdvisory 的长度上界（模板 + 整数 + 闭集标签；schema 取同一常量）。
 export const LEAD_ADVISORY_WIRE_MAX_LEN = 480;
 
-/** 作用域内最后一条 worker `run.event`（任意 kind）的 ts 原值；没有则 undefined。 */
+/** 作用域内最后一条 worker `run.event`（任意 kind，第 312 批排除 model_request）的 ts 原值；没有则 undefined。 */
 function lastVitalSignTs(scopeEvents) {
   for (let i = scopeEvents.length - 1; i >= 0; i -= 1) {
     const e = scopeEvents[i];
-    if (e?.type === "run.event") return e.ts;
+    if (e?.type === "run.event" && !isOwnerOnlyTelemetryEvent(e)) return e.ts;
   }
   return undefined;
 }

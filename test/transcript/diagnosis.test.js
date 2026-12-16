@@ -1883,6 +1883,54 @@ test("0070（会审 sol）: 控制面自己观察到的体征事实不当作 pro
   assert.equal(diagnoseFailure(streamed).category, "provider_disconnect");
 });
 
+test("第 312 批：model_request 不计入 provider_disconnect 的事件数，也不改变 completed_empty", () => {
+  const base = [
+    { type: "session.created", backend: "process", backendSessionId: "proc_4321", ts: "2026-10-13T06:00:00.000Z" },
+    { type: "run.submitted", ts: "2026-10-13T06:00:00.100Z" },
+  ];
+  const observed = (status, ts) => ({ type: "run.event", kind: "runtime_activity", status, ts });
+  const exit = [
+    { type: "run.error", phase: "wait", error: "process exited with code 1", ts: "2026-10-13T06:30:00.000Z" },
+    { type: "run.state_change", to: "failed", reason: "backend_error", ts: "2026-10-13T06:30:00.010Z" },
+  ];
+  const modelReq = (ts) => ({
+    type: "run.event", kind: "model_request", basis: "turn", outputTokens: 5, generationMs: 10, ts,
+  });
+  const twoReal = [
+    ...base,
+    observed("streaming", "2026-10-13T06:05:30.000Z"),
+    observed("streaming", "2026-10-13T06:06:30.000Z"),
+    modelReq("2026-10-13T06:07:00.000Z"),
+    modelReq("2026-10-13T06:07:10.000Z"),
+    modelReq("2026-10-13T06:07:20.000Z"),
+    ...exit,
+  ];
+  assert.equal(diagnoseFailure(twoReal).category, "crash",
+    "model_request 不计入死前 run.event 条数（仍只有 2 条真活动 → 不判 provider_disconnect）");
+  const completedEvents = (extra) => [
+    { type: "run.submitted", agentId: "coder_low", ts: "2026-08-12T10:00:00.000Z" },
+    { type: "run.event", kind: "runtime_activity", status: "initialized", ts: "2026-08-12T10:00:01.000Z" },
+    { type: "run.event", kind: "metrics", tokens: { input: 1, output: 1 }, ts: "2026-08-12T10:00:02.000Z" },
+    ...extra,
+    { type: "run.state_change", from: "running", to: "completed", reason: "done", ts: "2026-08-12T10:00:04.000Z" },
+  ];
+  const without = diagnoseFailure(completedEvents([]));
+  const withReq = diagnoseFailure(completedEvents([modelReq("2026-08-12T10:00:03.000Z")]));
+  assert.deepEqual(withReq, without, "model_request 不改变 completed_empty 判定/证据");
+  assert.equal(withReq.category, "no_effect");
+  assert.equal(withReq.code, "completed_empty");
+  const minimal = [
+    { type: "run.submitted", agentId: "coder_low", ts: "2026-08-12T10:00:00.000Z" },
+    { type: "run.state_change", from: "running", to: "completed", reason: "done", ts: "2026-08-12T10:00:04.000Z" },
+  ];
+  const minimalWithReq = diagnoseFailure([
+    ...minimal.slice(0, 1),
+    modelReq("2026-08-12T10:00:01.000Z"),
+    minimal[1],
+  ]);
+  assert.deepEqual(minimalWithReq, diagnoseFailure(minimal), "最小 stub completed 仍是 none，model_request 不把它变成 completed_empty");
+});
+
 test("zcode 静默收口证据: 只写原文能证的事——无取样结论不写「无生命体征」，也不断言转录里没有上游信号（会审 sol / deepseek-flash Q5）", () => {
   const runId = "run_zcode_closeout_facts";
   const events = [

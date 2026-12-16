@@ -871,13 +871,40 @@ const topUsageRows = (rows) => (rows.length <= USAGE_TOP_ROWS + 1 ? { rows, rest
   },
 });
 
+/** Batch 312: speed lanes/bases closed set (mirrors runEvent.MODEL_REQUEST_BASES). */
+const PERIOD_SPEED_BASES = Object.freeze(["decode", "step", "turn"]);
+
+/** Batch 312: the lane × basis speed rows, malformed entries dropped (never repaired). */
+const speedRows = (list) => (Array.isArray(list) ? list : []).flatMap((raw) => {
+  if (raw === null || typeof raw !== "object" || Array.isArray(raw)) return [];
+  if (!PERIOD_SPEED_BASES.includes(raw.basis)) return [];
+  const lane = raw.lane === null ? null : (typeof raw.lane === "string" && raw.lane !== "" ? raw.lane : undefined);
+  if (lane === undefined) return [];
+  const tokensPerSec = typeof raw.tokensPerSec === "number" && Number.isFinite(raw.tokensPerSec) && raw.tokensPerSec >= 0
+    ? raw.tokensPerSec : null;
+  if (tokensPerSec === null) return [];
+  const requests = countOf(raw.requests);
+  if (requests === null || requests === 0) return [];
+  const ttftP50Ms = raw.basis === "decode" && typeof raw.ttftP50Ms === "number"
+    && Number.isFinite(raw.ttftP50Ms) && raw.ttftP50Ms >= 0 ? raw.ttftP50Ms : null;
+  return [{
+    key: `${lane ?? ""}|${raw.basis}`,
+    lane,
+    basis: raw.basis,
+    tokensPerSec,
+    ...(raw.basis === "decode" && ttftP50Ms !== null ? { ttftP50Ms } : {}),
+    requests,
+  }];
+});
+
 /**
  * The /api/period answer, normalized — the History usage card's whole view model (the words are the
  * views'). A body without a publication (ready or stale, like the lists), or that does not carry the five counts and the four
  * usage numbers as plain non-negative integers, is not a card: null (the card is not drawn). The
  * lists drop their malformed entries, never repair them. `usage` counts runs by their END time (fresh = new reads, writes
- * and output; cached = cache reads; a continued round counts its own share only); `subscriptions`
- * answers in /api/quota's own order.
+ * and output; cached = cache reads; a continued round counts its own share only); `speed` is the
+ * per-lane × basis generation speed (`tokensPerSec` = total output ÷ total generation time, not an
+ * average of averages; `ttftP50Ms` only for decode); `subscriptions` answers in /api/quota's own order.
  */
 export function buildPeriod(body) {
   if (body === null || typeof body !== "object" || (body.status !== "ready" && body.status !== "stale")) return null;
@@ -903,6 +930,7 @@ export function buildPeriod(body) {
       subscriptions: subscriptionUsageRows(body.subscriptions),
       quotaRead: Array.isArray(body.subscriptions) && body.subscriptions.length > 0,
     },
+    speed: speedRows(body.speed),
   };
 }
 

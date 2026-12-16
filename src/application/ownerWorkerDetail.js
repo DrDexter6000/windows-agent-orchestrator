@@ -55,6 +55,8 @@ import {
   isolationViolationDetail,
 } from "../diagnosis.js";
 import { extractCanonicalAgentId, findLatestBound, projectCorrections, validateDeliveryFacts } from "../transcript.js";
+import { boundReportScope } from "../metrics.js";
+import { MODEL_REQUEST_BASES, isOwnerOnlyTelemetryEvent } from "../runEvent.js";
 import { isCanonicalCommitId, isValidRepoRelativePath, isValidRunId } from "../delivery.js";
 import { extractFinalAssistantText, stripConsultSeatContract } from "./consultService.js";
 import {
@@ -119,6 +121,57 @@ const CONTROL_CHAR_RE = /[\x00-\x1f\x7f-\x9f]/;
 const text = (value) => (typeof value === "string" ? value : null);
 const memberOf = (set, value) => (typeof value === "string" && set.includes(value) ? value : null);
 const nonNegativeInt = (value) => (Number.isInteger(value) && value >= 0 ? value : null);
+const nonNegativeFinite = (value) => (typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : null);
+/** 第 312 批：运行中 tps 只统计最近 5 分钟内结束的模型请求。 */
+export const OWNER_WORKER_SPEED_WINDOW_MS = 5 * 60_000;
+
+function requestCompletedAtMs(event) {
+  const raw = event?.endedAtMs ?? event?.completedAtMs ?? event?.endedAt;
+  if (typeof raw === "number" && Number.isFinite(raw) && raw >= 0) return raw;
+  if (typeof raw === "string") {
+    const ms = Date.parse(raw);
+    return Number.isFinite(ms) && ms >= 0 ? ms : null;
+  }
+  return null;
+}
+
+/**
+ * 最近 5 分钟内结束的 model_request 按 basis 分开算：总输出 ÷ 总生成时长，没有该 basis
+ * 就是 null。窗口按请求完成时刻（endedAtMs，不是转录写入 ts）划；generationMs ≤ 0 的
+ * 样本成对排除（输出 token 与时长一起不参与）。
+ */
+function recentTokensPerSec(events, runId, now) {
+  const rates = Object.fromEntries(MODEL_REQUEST_BASES.map((basis) => [basis, null]));
+  if (typeof now !== "number" || !Number.isFinite(now)) return rates;
+  const scope = boundReportScope(events, runId) ?? (Array.isArray(events) ? events : []);
+  const sums = new Map();
+  for (const event of scope) {
+    if (!event || event.type !== "run.event" || !isOwnerOnlyTelemetryEvent(event)) continue;
+    if (!MODEL_REQUEST_BASES.includes(event.basis)) continue;
+    const completedAt = requestCompletedAtMs(event);
+    if (completedAt === null) continue;
+    const age = now - completedAt;
+    if (age < 0 || age > OWNER_WORKER_SPEED_WINDOW_MS) continue;
+    const output = nonNegativeFinite(event.outputTokens);
+    const generationMs = nonNegativeFinite(event.generationMs);
+    if (output === null || generationMs === null || generationMs <= 0) continue;
+    let bucket = sums.get(event.basis);
+    if (bucket === undefined) {
+      bucket = { outputTokens: 0, generationMs: 0, requests: 0 };
+      sums.set(event.basis, bucket);
+    }
+    bucket.outputTokens += output;
+    bucket.generationMs += generationMs;
+    bucket.requests += 1;
+  }
+  for (const basis of MODEL_REQUEST_BASES) {
+    const bucket = sums.get(basis);
+    if (bucket && bucket.requests > 0 && bucket.generationMs > 0) {
+      rates[basis] = bucket.outputTokens / (bucket.generationMs / 1000);
+    }
+  }
+  return rates;
+}
 
 function msOf(value) {
   if (typeof value !== "string") return null;
@@ -805,11 +858,13 @@ function failureBlock(run, events, redactor, env) {
 
 // ===== 最近动静（第 240e 批） =====
 
-/** 转录里最后一条带可读 ts 的事件的时刻（epoch ms；按事件顺序取最后一条，读不到就是 null）。 */
+/** 转录里最后一条带可读 ts 的事件的时刻（epoch ms；第 312 批跳过 model_request；读不到就是 null）。 */
 function lastEventMs(events) {
   if (!Array.isArray(events)) return null;
   for (let index = events.length - 1; index >= 0; index -= 1) {
-    const ms = msOf(events[index]?.ts);
+    const event = events[index];
+    if (event?.type === "run.event" && isOwnerOnlyTelemetryEvent(event)) continue;
+    const ms = msOf(event?.ts);
     if (ms !== null) return ms;
   }
   return null;
@@ -959,6 +1014,8 @@ export async function projectWorkerDetail({
     // The Copy ref's event number: the greatest bound snapshot fact of THIS run (see boundRefSeq). It is
     // independent of the attention item, which may have left the 24-hour window already.
     refSeq: boundRefSeq(run),
+    // 第 312 批修订：最近 5 分钟内结束的请求按 basis 分开给生成速度（tokens/s）；没有为 null。
+    tokensPerSec: recentTokensPerSec(events, run.runId, now),
     identity: {
       title: titles.title,
       subtitle: titles.subtitle,

@@ -33,6 +33,7 @@ import { executeStopWithVerification } from "../backends/serveStopVerify.js";
 // registry 句柄由入口合成一次往下传（停止目标解析不读盘；读取失败在入口按
 // "不可读"降级成 null，与改前同一个失败面）。
 import { assessWorkerReadiness, createEnvResolver } from "./credentialReadiness.js";
+import { isOwnerOnlyTelemetryEvent } from "../runEvent.js";
 import { raiseAlert } from "../alerts.js";
 import { isValidRunId } from "../delivery.js";
 // R21（TD-128 W3）：已拒路径回显 terminalState 的绑定作用域——metrics.js
@@ -133,7 +134,7 @@ function checkStopJustification(justification, scope, nowMs) {
       || (e.type === "run.state_change" && e.reason === STATE_CHANGE_REASON.resume_claimed)))) {
     return { ok: false, code: "target_changed" };
   }
-  const workerEvents = scope.filter((e) => e.type === "run.event");
+  const workerEvents = scope.filter((e) => e.type === "run.event" && !isOwnerOnlyTelemetryEvent(e));
   const newer = workerEvents.filter((e) => Number.isInteger(e.seq) && e.seq > observedSeq);
   if (newer.length > 0) {
     const oldestNewerMs = new Date(newer[0].ts).getTime();

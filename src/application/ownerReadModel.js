@@ -142,7 +142,7 @@ import { PACKAGING_FAILURE_CODES, UNKNOWN_PACKAGING_CODE, safeProjectPackagingCo
 import { boundReportScope, runUsageFacts, selfUsages, usageTotals } from "../metrics.js";
 import { createSecretRedactor, redactSecretShapes } from "../secretRedaction.js";
 import { ID_RE, isValidCanonicalAgentId } from "../canonicalAgentId.js";
-import { RUNTIME_ACTIVITY_STATUSES } from "../runEvent.js";
+import { MODEL_REQUEST_BASES, RUNTIME_ACTIVITY_STATUSES, isOwnerOnlyTelemetryEvent } from "../runEvent.js";
 import {
   attributeReply,
   compareFields,
@@ -936,6 +936,8 @@ function extractFacts(events, runId, redactString) {
     // 全部与时间无关）：随这份事实缓存一起按文件身份缓存，不重读。自身用量在 snapshot()
     // 里对同一代事实统一算（会话链要跨运行分组）。
     usageFacts: runUsageFacts(events, runId),
+    // 第 312 批：逐请求计时/用量事实（run.event kind=model_request）按 basis 分组累计。
+    modelRequests: modelRequestsFromScope(scope),
     // 第 238 批：本转录里有绑定本 runId 的 run.lineage_closed 时，给出那条事件的时间
     // （主控关掉这条谱系）。成员运行的这个事实在根转录里——projectRun 从根的 facts 取。
     lineageClosedAtMs: safeFact(() => tsMs(findLatestBound(events, "run.lineage_closed", runId)?.ts), null),
@@ -1138,6 +1140,81 @@ export function projectDelivery(runId, delivery, branches, containment = null, v
 /** "在窗口内"：年龄（未来时间钳成 0）不超过窗口；atMs 为 null（无从观测）→ false。 */
 function withinWindow(atMs, now, windowSeconds) {
   return atMs !== null && Math.max(0, now - atMs) <= windowSeconds * 1000;
+}
+
+function nonNegativeFinite(value) {
+  return typeof value === "number" && Number.isFinite(value) && value >= 0;
+}
+
+function medianOf(values) {
+  if (!Array.isArray(values) || values.length === 0) return null;
+  const sorted = [...values].sort((a, b) => a - b);
+  const middle = Math.floor(sorted.length / 2);
+  return sorted.length % 2 === 1 ? sorted[middle] : (sorted[middle - 1] + sorted[middle]) / 2;
+}
+
+/**
+ * 第 312 批：从绑定作用域的 run.event kind=model_request 按 basis 分组累计。
+ * 坏字段（非闭集 basis / 非负有限数缺失）丢弃；decode 组另记首字中位数。
+ */
+function modelRequestsFromScope(scope) {
+  const groups = new Map();
+  for (const e of Array.isArray(scope) ? scope : []) {
+    if (!e || e.type !== "run.event" || !isOwnerOnlyTelemetryEvent(e)) continue;
+    if (!MODEL_REQUEST_BASES.includes(e.basis)) continue;
+    if (!nonNegativeFinite(e.outputTokens)) continue;
+    // 第 312 批修订：generationMs ≤ 0 的样本成对排除（token 和时长一起排除）。
+    if (!nonNegativeFinite(e.generationMs) || e.generationMs <= 0) continue;
+    let group = groups.get(e.basis);
+    if (group === undefined) {
+      group = { outputTokens: 0, generationMs: 0, requests: 0, ttftMs: [] };
+      groups.set(e.basis, group);
+    }
+    group.outputTokens += e.outputTokens;
+    group.generationMs += e.generationMs;
+    group.requests += 1;
+    if (e.basis === "decode" && nonNegativeFinite(e.firstTokenMs)) group.ttftMs.push(e.firstTokenMs);
+  }
+  if (groups.size === 0) return null;
+  const out = {};
+  for (const basis of MODEL_REQUEST_BASES) {
+    const group = groups.get(basis);
+    if (group === undefined) continue;
+    const entry = {
+      outputTokens: group.outputTokens,
+      generationMs: group.generationMs,
+      requests: group.requests,
+    };
+    if (basis === "decode") {
+      entry.ttftP50Ms = medianOf(group.ttftMs);
+      Object.defineProperty(entry, "ttftMs", { value: group.ttftMs, enumerable: false });
+    }
+    out[basis] = entry;
+  }
+  return out;
+}
+
+/** 快照行每次新建对象（不交出缓存里的对象）；保留 decode 的非枚举 ttftMs 样本供时段 P50。 */
+function copyModelRequests(source) {
+  if (source === null || typeof source !== "object") return null;
+  const out = {};
+  for (const basis of MODEL_REQUEST_BASES) {
+    const group = source[basis];
+    if (!group || typeof group !== "object") continue;
+    const entry = {
+      outputTokens: group.outputTokens,
+      generationMs: group.generationMs,
+      requests: group.requests,
+    };
+    if (basis === "decode") {
+      entry.ttftP50Ms = group.ttftP50Ms ?? null;
+      if (Array.isArray(group.ttftMs)) {
+        Object.defineProperty(entry, "ttftMs", { value: [...group.ttftMs], enumerable: false });
+      }
+    }
+    out[basis] = entry;
+  }
+  return Object.keys(out).length > 0 ? out : null;
 }
 
 /**
@@ -2494,12 +2571,17 @@ export function createOwnerReadModel({ runDir, nowFn = Date.now, batchSize = 200
       superseded,
       supersededByRunId: derivedForRoot?.superseded.get(run.runId) ?? null,
       // 时段统计（/api/period 经 ownerPeriod）读的自身用量：fresh = 新读入（含写缓存）+
-      // 输出，cached = 缓存读取，单位 token；自身用量未知（转录没记、会话链减不出、
-      // 不是 ok 的运行）就是 null。别的接口的 DTO 按各自白名单挑字段，不带它出去。
+      // 输出（按 outputIncludesReasoning 声明决定是否另加 reasoning），cached = 缓存读取，
+      // 单位 token；自身用量未知（转录没记、会话链减不出、不是 ok 的运行）就是 null。
+      // 别的接口的 DTO 按各自白名单挑字段，不带它出去。
       usage: usageTotals(
         f?.usageFacts?.selfResult?.selfTokens ?? null,
         f?.usageFacts?.selfResult?.inputIncludesCacheRead ?? "unknown",
+        f?.usageFacts?.selfResult?.outputIncludesReasoning ?? "unknown",
       ),
+      // 第 312 批：按 basis 分组的模型请求累计（outputTokens/generationMs/requests/
+      // ttftP50Ms）；没有 model_request 的运行是 null（ownerPeriod 不计入、不当 0）。
+      modelRequests: copyModelRequests(f?.modelRequests ?? null),
     };
   }
 

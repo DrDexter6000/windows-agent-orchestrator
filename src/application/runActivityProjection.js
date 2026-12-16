@@ -62,7 +62,7 @@ import { createSecretRedactor, redactSecretShapes } from "../secretRedaction.js"
 import { safeProjectAgentId } from "../canonicalAgentId.js";
 import { TERMINAL_STATES, assertEventsBoundToRunId } from "../transcript.js";
 import { isValidRunId } from "../delivery.js";
-import { RUNTIME_ACTIVITY_STATUSES } from "../runEvent.js";
+import { RUNTIME_ACTIVITY_STATUSES, isOwnerOnlyTelemetryEvent } from "../runEvent.js";
 // M12-14: advisory scope observation. The pure projector derives the
 // scopeObservation fact from the SAME frozenEvents prefix that drives the
 // activity page/cursor, so a continuation cursor never sees later appends
@@ -668,6 +668,8 @@ function classifyEvent(event) {
     if (k === "runtime_activity") return "runtime_status";
     if (k === "message" || k === "command" || k === "tool_use"
       || k === "tool_result" || k === "file_written" || k === "thinking") return k;
+    // 第 312 批：模型请求计时/用量事实不是活动/产出，不进 Lead 活动时间线（与不含它的输出逐字节同）。
+    if (isOwnerOnlyTelemetryEvent(event)) return null;
     return "other";
   }
   if (typeof t === "string" && SKIP_TYPES.has(t)) return null;

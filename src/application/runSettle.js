@@ -67,6 +67,7 @@ import { resolveTranscriptPath, listTranscriptsDeep } from "../projectBuckets.js
 import { isValidRunId } from "../delivery.js";
 import { readOwnerLease, checkOwnerLiveness, identifyProcessIdentity, machineBootTimeMs, rebootedSinceLastActivity } from "./ownerLiveness.js";
 import { parseProcPid } from "./processRecovery.js";
+import { isOwnerOnlyTelemetryEvent } from "../runEvent.js";
 
 /** 候选筛用的静默窗：最后一条绑定事件须早于该时长之前。 */
 export const SETTLE_QUIET_WINDOW_MS = 15 * 60 * 1000;
@@ -91,7 +92,8 @@ export const QUIET_WINDOW_IGNORED_EVENT_TYPES = Object.freeze(["run.delivery_rep
 export function lastQuietWindowBoundMs(bound) {
   for (let index = bound.length - 1; index >= 0; index -= 1) {
     const event = bound[index];
-    if (event && !QUIET_WINDOW_IGNORED_EVENT_TYPES.includes(event.type)) {
+    if (event && !QUIET_WINDOW_IGNORED_EVENT_TYPES.includes(event.type)
+      && !isOwnerOnlyTelemetryEvent(event)) {
       return Date.parse(event.ts);
     }
   }
@@ -321,6 +323,7 @@ function _lastBoundEventMs(bound) {
   if (!Array.isArray(bound) || bound.length === 0) return NaN;
   let latest = NaN;
   for (const event of bound) {
+    if (isOwnerOnlyTelemetryEvent(event)) continue;
     const ts = Date.parse(event?.ts);
     if (Number.isFinite(ts) && (!Number.isFinite(latest) || ts > latest)) latest = ts;
   }
