@@ -19,7 +19,7 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync, writeFileSync, mkdirSync } from "node:fs";
+import { mkdtempSync, realpathSync, rmSync, writeFileSync, mkdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { execFileSync } from "node:child_process";
@@ -224,6 +224,95 @@ test("X3: backward compat — run_wait old fields still present and typed", asyn
     }
     assert.equal(typeof out.cursor, "number");
     assert.equal(typeof out.activityEventCount, "number");
+  } finally { cleanupDir(dir); rmrfRetry(runDir); }
+});
+
+// =====================================================================
+// 第 310 批：run_await_result 成功回执末尾附一次"等 Lead 收口"（注入候选 + 进程内
+// 一次性状态；content[0] / structuredContent / 工具面都不动）。
+// =====================================================================
+
+test("第 310 批：run_await_result 成功回执末尾附一次提醒；content[0] / structuredContent 不变；错误回执不变", async () => {
+  const { createLeadReminder } = await import("../../src/application/leadReminder.js");
+  const dir = mkdtempSync(join(tmpdir(), "wao-310-await-"));
+  const runDir = mkdtempSync(join(tmpdir(), "wao-310-await-rd-"));
+  try {
+    makeGitRepo(dir);
+    seedTranscript(runDir, "run_310_await", { workspaceCwd: dir, messages: ["FINAL"], terminal: "completed" });
+    const candidate = {
+      id: "delivery:run_old",
+      runId: "run_old",
+      kind: "verification_pending",
+      since: new Date(Date.now() - 4 * 3_600_000).toISOString(),
+    };
+    const reminder = createLeadReminder({
+      listFn: async () => ({ attention: [candidate] }),
+      workerContextFn: () => null,
+    });
+    const server = createWaoMcpServer({ registryPath: "/r.json", runDir, workspaceRoot: dir, leadReminder: reminder });
+    const client = await buildClient(server);
+    try {
+      const args = { runId: "run_310_await", waitMs: 0 };
+      const cold = await client.callTool({ name: "run_await_result", arguments: args });
+      assert.equal(cold.isError, undefined, `等待成功：${cold.content?.[0]?.text ?? ""}`);
+      assert.equal(cold.content.length, 1, "冷缓存：这一次不带提醒（回执绝不等刷新）");
+      await new Promise((resolve) => setImmediate(resolve));
+      const res = await client.callTool({ name: "run_await_result", arguments: args });
+      assert.equal(res.isError, undefined);
+      assert.equal(res.content.length, 2, "成功回执末尾多一个 text 项");
+      assert.deepEqual(res.content[0], cold.content[0], "第一项（JSON）不变");
+      assert.deepEqual(res.structuredContent, JSON.parse(res.content[0].text), "structuredContent 不变");
+      assert.match(res.content[1].text, /run_old 验证长期没结果/);
+      assert.ok(Buffer.byteLength(res.content[1].text, "utf8") <= 600);
+
+      const again = await client.callTool({ name: "run_await_result", arguments: args });
+      assert.equal(again.content.length, 1, "同一件事只提一次");
+
+      const refused = await client.callTool({ name: "run_await_result", arguments: { runId: "not a run id", waitMs: 0 } });
+      assert.equal(refused.isError, true, "非法 runId：固定错误");
+      assert.equal(refused.content.length, 1, "错误回执不变");
+    } finally { await client.close(); await server.close(); }
+  } finally { cleanupDir(dir); rmrfRetry(runDir); }
+});
+
+test("第 310 批：run_await_result 读失败（read_failure）不附提醒、也不消耗提醒", async () => {
+  const { createLeadReminder } = await import("../../src/application/leadReminder.js");
+  const dir = mkdtempSync(join(tmpdir(), "wao-310-await-readfail-"));
+  const runDir = mkdtempSync(join(tmpdir(), "wao-310-await-readfail-rd-"));
+  try {
+    makeGitRepo(dir);
+    const candidate = {
+      id: "delivery:run_old",
+      runId: "run_old",
+      kind: "verification_pending",
+      since: new Date(Date.now() - 4 * 3_600_000).toISOString(),
+    };
+    const reminder = createLeadReminder({
+      listFn: async () => ({ attention: [candidate], complete: true }),
+      workerContextFn: () => null,
+    });
+    // 先把缓存烘热（不 markShown：这一行还没真附到任何回执上）。
+    const warmRoot = realpathSync(dir);
+    assert.equal(reminder.take(warmRoot), null, "冷缓存");
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.ok(reminder.take(warmRoot), "前提：缓存已就绪、行还没记账");
+    const server = createWaoMcpServer({ registryPath: "/r.json", runDir, workspaceRoot: dir, leadReminder: reminder });
+    const client = await buildClient(server);
+    try {
+      // 转录不存在 → 服务如实返回 read_failure（语义失败，不是干净观测）。
+      const readFailed = await client.callTool({ name: "run_await_result", arguments: { runId: "run_missing_transcript", waitMs: 0 } });
+      assert.equal(readFailed.isError, undefined, readFailed.content?.[0]?.text ?? "");
+      const parsed = JSON.parse(readFailed.content[0].text);
+      assert.equal(parsed.observationOutcome, "read_failure");
+      assert.equal(readFailed.content.length, 1, "读失败不附提醒");
+
+      // 没有消耗提醒：下一次干净观测（observed）仍会附同一行。
+      seedTranscript(runDir, "run_310_after_read_failure", { workspaceCwd: dir, messages: ["FINAL"], terminal: "completed" });
+      const observed = await client.callTool({ name: "run_await_result", arguments: { runId: "run_310_after_read_failure", waitMs: 0 } });
+      assert.equal(observed.isError, undefined, observed.content?.[0]?.text ?? "");
+      assert.equal(observed.content.length, 2, "干净观测才附提醒");
+      assert.match(observed.content[1].text, /run_old 验证长期没结果/);
+    } finally { await client.close(); await server.close(); }
   } finally { cleanupDir(dir); rmrfRetry(runDir); }
 });
 

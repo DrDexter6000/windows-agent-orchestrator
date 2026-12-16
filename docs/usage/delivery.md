@@ -217,7 +217,7 @@ npm run cli -- runs delivery reverify <runId> --reason tooling_invalid [--attemp
 
 ## MCP `run_delivery_decide`（持久 Lead 决策）
 
-`run_delivery_decide` 让 MCP host 记录一个 Lead 决策（accept/reject）。不可逆（首决策 wins，后续 lose）。调用共享 service 委托 `tryAppendDecision` 的锁内原子 first-decision-wins 语义。
+`run_delivery_decide` 让 MCP host 记录一个 Lead 决策（accept/reject）。不可逆（首决策 wins，后续 lose）。调用共享 service 委托 `tryAppendDecision` 的锁内原子 first-decision-wins 语义。回执提醒规则见 [host](host.md) 的「等 Lead 收口提醒」一节。
 
 - 输入（strict）：`reason` 上限 2000 字符；runDir/force/merge/push/raw/includeReason 等控制面参数被拒绝。
 - 安全输出：不返回 reason/DeliveryRef（字段形状与闭集见生成层）。

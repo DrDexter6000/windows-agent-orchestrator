@@ -49,6 +49,7 @@ import {
   SEMANTIC_NOTES,
   WORKSPACE_NOT_BOUND_TEXT,
   COLLECT_COMPACT_TOO_LARGE_GUIDANCE,
+  appendLeadReminderLine,
 } from "./shared.js";
 import { isValidRunId } from "../../delivery.js";
 import { safeProjectAgentId } from "../../canonicalAgentId.js";
@@ -260,7 +261,7 @@ export const RUN_AWAIT_RESULT_DESCRIPTION =
 // 注册块（纯搬迁，行为不变）；ctx 携带 createWaoMcpServer 的局部接线，server.js
 // 按原注册顺序调用本函数。 =====
 export function registerRunAwaitResult(ctx) {
-  const { register, runDir, resolveReadWorkspaceBinding, runAwaitResultFn } = ctx;
+  const { register, runDir, resolveReadWorkspaceBinding, runAwaitResultFn, leadReminder } = ctx;
   const runAwaitResultService = runAwaitResultFn ?? runAwaitResult;
   // ===== run_await_result (M12-3 read-only composite; 批 119 起是 MCP 面唯一的
   // 等待工具——重复调用（单次 waitMs 用缺省值，TD-364）直到终态；长等待走 CLI
@@ -422,8 +423,13 @@ export function registerRunAwaitResult(ctx) {
         });
 
         const parsed = RUN_AWAIT_RESULT_OUTPUT.parse(payload);
+        // 第 310 批：成功回执末尾附一次"等 Lead 收口"提醒；根=本次调用已证明的绑定根。
+        // 只有干净观测到快照（observationOutcome === "observed"）才附：读失败（read_failure）
+        // 的语义失败不附、也不消耗提醒。
+        const content = [{ type: "text", text: JSON.stringify(parsed) }];
+        if (parsed.observationOutcome === "observed") appendLeadReminderLine(content, { leadReminder, root: binding.root });
         return {
-          content: [{ type: "text", text: JSON.stringify(parsed) }],
+          content,
           structuredContent: parsed,
         };
       } catch (e) {

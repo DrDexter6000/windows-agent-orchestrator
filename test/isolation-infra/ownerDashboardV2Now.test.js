@@ -1397,7 +1397,7 @@ test("X4l (240f, narrow review) a running review seat keeps the Lead's turn OFF 
 
 /** 240f (narrow review): an OLD round still verifying (its reminder already handled by the server — a newer round
  *  exists) and the NEWER round delivered 30 minutes ago with verification PASSED, settled, not taken yet (its own
- *  decision item is not due before two hours). */
+ *  decision item is not due before 60 minutes). */
 function oldPendingNewPassedSnapshot() {
   return snapshotOf({
     runs: [
@@ -1474,7 +1474,7 @@ function oldPendingNewUnpackagedSnapshot() {
   });
 }
 
-/** 240f: a delivery that passed and settled 15 minutes ago, nobody has taken it — no item is due before two hours. */
+/** 240f: a delivery that passed and settled 15 minutes ago, nobody has taken it — no item is due before 60 minutes. */
 function freshDeliverySnapshot() {
   return snapshotOf({ runs: [snapRun("run_fresh", { title: "Not taken yet", deliveryRequested: true, startedAt: ago(2 * HOUR), terminalAt: ago(20 * MIN), delivery: snapDelivery({ commit: COMMIT("c"), settledAt: ago(15 * MIN), settledSeq: 3 }) })] });
 }

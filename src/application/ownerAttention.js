@@ -3,7 +3,7 @@
 // 决定 0131 §7（第 140c 批）：Owner 看板的事项推导。从一份快照（ownerReadModel.snapshot
 // 的返回值）算出三栏事项与各处计数：
 //   - decide：    值得你拿主意——交付会审结论不一致、交付验证没过 / 没验成 / 收口判定不清、
-//                 等裁决超过 2 小时、车道额度耗尽；
+//                 等裁决超过 60 分钟、车道额度耗尽；
 //   - anomalies： 异常——24 小时内失败且没有后续成功的运行、静默超过 30 分钟的运行、
 //                 只剩进程体征超过 30 分钟的运行、车道被限流 / 上游过载、车道额度用尽
 //                 （quota_exhausted 是 decide 那一件的镜像，两栏各一件，见下"额度"）；
@@ -51,7 +51,7 @@
 //   - verification_failed / verification_unavailable：有效验证状态是 failed / unavailable；
 //     since 与证据是 settledAt（收口时刻 = 终态与有效验证结果事件里较晚的那个）。
 //   - verification_pending（第 240f 批）：交付已打包（commit 读得到）、未裁决、未落地、分支还在，
-//     但有效验证状态一直是 pending，且运行终态已超过 2 小时（"长期没有结果"）。这类运行不失败也
+//     但有效验证状态一直是 pending，且运行终态已超过 60 分钟（"长期没有结果"）。这类运行不失败也
 //     不收口，本来没有任何事项，终态一过 24 小时连默认列表都不在；这条事项让这一轮有一行可找。
 //     since 与证据是终态时刻（与"已等"同一个计时起点）。
 //   - delivery_ambiguous：收口判定为 undeterminable，或理由是 terminal_delivery_ambiguous，
@@ -59,9 +59,9 @@
 //     引用了不同提交"的交付故意不给 commit、只给 ambiguous）。没有交付记录的失败 / 中止
 //     运行（commit 与 ambiguous 都读不出）不算交付事项。since 与证据是终态时刻
 //     （undeterminable 没有收口时刻）。
-//   - awaiting_decision：delivery_settled、待裁决、等了超过 2 小时；since 与证据是 settledAt。
+//   - awaiting_decision：delivery_settled、待裁决、等了超过 60 分钟；since 与证据是 settledAt。
 //     "等了多久"算到解除那一刻：仍待裁决算到现在，已裁决 / 已被取代 / 谱系已关的算到 resolvedAt。所以
-//     收口后不到 2 小时就被裁决的交付哪一栏都不在；等过 3 小时才被裁决的，裁决当下就进
+//     收口后不到 60 分钟就被裁决的交付哪一栏都不在；等过 3 小时才被裁决的，裁决当下就进
 //     "已了结"栏（resolvedAt 在 24 小时内）。
 //   - quota_exhausted：额度耗尽，进 decide；Owner 已定额度用尽也计入 Alerts，所以异常栏再列
 //     一件镜像（id 为 capacity_alert:<车道键>，其余字段相同；已了结的镜像不进 resolved，
@@ -79,7 +79,7 @@
 //   - 真在等：未了结、handling 为 null 的主控事项；
 //   - 主控在处理：未了结，且（1）同一个 taskKey 里有一个 startedAt 晚于 since、并且**还挂着**的
 //     "新动静"——更新的一轮工作还在跑，或它自己还挂着未了结的主控事项（第 240f 批：已打包、未裁决、
-//     没落地的交付事实也算挂着——验证还在跑或验证失败都算，不等 2 小时的待裁决提醒生成）；或一场还没结束的会审
+//     没落地的交付事实也算挂着——验证还在跑或验证失败都算，不等 60 分钟的待裁决提醒生成）；或一场还没结束的会审
 //     （席位 / 审查续修还在跑；已经结束的席位与续修不算证据），或（2）交付提交是某个别的本地
 //     分支头的祖先（快照 delivery.branches.mergedBranch，不含本运行的 wao/<runId>、也不含任何
 //     wao/run_* 分支）。
@@ -147,7 +147,7 @@
 // 交付类事项的前提（consult_split、三个交付验证类、awaiting_decision）：只看
 // delivery.branchPresent === true 的运行。false 说明交付已回收，不再列（已了结的也不进
 // "已了结"栏）；null（仓库不可观测）不列，但计入 counts.deliveryUnobservable，不当作 0。
-// 验证还在跑（有效状态 pending）通常只计入 counts.verifying；超过 2 小时还没有结果的那批
+// 验证还在跑（有效状态 pending）通常只计入 counts.verifying；超过 60 分钟还没有结果的那批
 // 另列 verification_pending 事项（第 240f 批，见上），让这一轮有一行可找。
 //
 // 车道键：laneId，没有时回退 agentId（会审席没有 laneId）。两者都没有的额度证据成不了组，
@@ -190,10 +190,11 @@ import { TERMINAL_STATES } from "../transcript.js";
 
 /**
  * 等裁决：交付收口后待裁决超过这么久才列。这是给 Owner 的催办线，不是"交付在等裁决"的事实：
- * 12-08 实测（11 月起 642 次裁决）验证通过到裁决中位 22 分钟、87% 在 2 小时内，所以只催最慢的约一成。
+ * 12-08 实测（11 月起 642 次裁决）验证通过到裁决中位 22 分钟、87% 在 2 小时内；现在按 Owner 12-16
+ * 定的 60 分钟取这个门槛（看板与 Lead 的"等 Lead 收口"提醒用同一个时钟）。
  * 要判断"这份交付是否还在等主控"，读交付本身（见 deliveryStillWithLead），不要读这条事项在不在。
  */
-export const OWNER_ATTENTION_DECIDE_AFTER_MS = 2 * 60 * 60 * 1000;
+export const OWNER_ATTENTION_DECIDE_AFTER_MS = 60 * 60 * 1000;
 /** 额度证据：最后一次观测之后这么久没有后续成功，就说不清现在是否仍然耗尽（待校准）。 */
 export const OWNER_ATTENTION_CAPACITY_FRESH_MS = 6 * 60 * 60 * 1000;
 /** 静默：非终态运行没有实质动作超过这么久才列（待校准）。 */
@@ -743,7 +744,7 @@ export function deriveOwnerAttention(snapshot, { now } = {}) {
       // —— 第 240f 批（sol 必改 4）：交付已打包、验证长期不出结果 ——
       // 这种交付既不"失败"也不"收口"，本来没有任何事项；运行终态一过 24 小时，它连默认列表都不在——
       // 新一轮会从看板上消失（旧一轮的事项却还在"主控在处理"）。超过主控宽限（与"等裁决"同一条
-      // 2 小时）还没有验证结果，就列成一条 decide 事项：这一轮因此有一行可找，带上它的等待时长与"验证中"。
+      // 60 分钟）还没有验证结果，就列成一条 decide 事项：这一轮因此有一行可找，带上它的等待时长与"验证中"。
       const endedMs = msOf(run.terminalAt);
       const verificationPendingTooLong = effective === "pending" && !decided
         && text(delivery.commit) !== null
@@ -960,8 +961,8 @@ export function deriveOwnerAttention(snapshot, { now } = {}) {
    * 因为"已落地"被拿掉（已落地的交付不是"在等主控"，它只是没记收下）。第 240b 批：
    * 更新的一轮工作只有自己还挂着事项，才算"主控在处理"的证据。
    * 第 240f 批：交付事实本身也算"还挂着"——交付已打包（有交付提交）、还没裁决、也没落地，就有一件事
-   * 在主控手上（验证还在跑或验证失败都算）；待裁决提醒要满 2 小时才生成，不能让它生出来之前旧事项先变回
-   * "真在等"（满 2 小时再变回"在处理"）。
+   * 在主控手上（验证还在跑或验证失败都算）；待裁决提醒要满 60 分钟才生成，不能让它生出来之前旧事项先变回
+   * "真在等"（满 60 分钟再变回"在处理"）。
    */
   const pendingOwnerRuns = new Set();
   for (const item of [...decide, ...anomalies]) {
@@ -978,7 +979,7 @@ export function deriveOwnerAttention(snapshot, { now } = {}) {
    * 自己的运行与证据（它们是这件事本身）。第 240b 批：只认三种证据——
    *   - 更新的一轮**工作**还在跑（非终态）；
    *   - 更新的一轮**工作**自己还挂着未了结的主控事项（它那件事还在等主控）；第 240f 批：它自己的
-   *     交付已打包、还没裁决、也没落地，也算挂着（验证在跑或失败都算；待裁决提醒要满 2 小时才生成）；
+   *     交付已打包、还没裁决、也没落地，也算挂着（验证在跑或失败都算；待裁决提醒要满 60 分钟才生成）；
    *   - **还没结束**的会审席位（审查正在进行），以及它的续修（谱系根是席位：还在跑才算）。
    * 结束了、自己也没有未了结事项的一轮不算：被停 / 失败超过 24 小时 / 没有交付 / 交付被拒之后，
    * 旧事项要回到"等主控处理"，不能被一条早已结束的运行永远停在"主控在处理"。
@@ -1032,6 +1033,9 @@ export function deriveOwnerAttention(snapshot, { now } = {}) {
   };
   decide = annotateHandling(decide);
   anomalies = annotateHandling(anomalies);
+  // 第 310 批：expired（过窗口的未收尾失败）同样带 handling——"已有新运行在跟进 / 已在别处合入"
+  // 的旧失败不该被 Lead 提醒再提一次（failed 不会因落地被丢，只补字段）。
+  expired = annotateHandling(expired);
 
   decide.sort(bySince);
   anomalies.sort(bySince);

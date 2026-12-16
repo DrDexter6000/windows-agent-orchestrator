@@ -7,12 +7,14 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync, readFileSync, writeFileSync, mkdirSync } from "node:fs";
+import { mkdtempSync, realpathSync, rmSync, readFileSync, writeFileSync, mkdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { execFileSync } from "node:child_process";
 
 import { createWaoMcpServer } from "../../src/mcp/server.js";
+// 第 310 批：run_delivery 成功回执末尾的"等 Lead 收口"提醒（真实工厂 + 注入候选）。
+import { createLeadReminder } from "../../src/application/leadReminder.js";
 // TD-168: run_delivery 输出键集合 SSOT（安全字段边界合同——缺键/多键都该红）。
 import { RUN_DELIVERY_OUTPUT_KEYS } from "../fixtures/mcpWireKeySets.js";
 
@@ -1904,5 +1906,119 @@ test("TD-324: run_delivery point-in-time cross-workspace → ownership-refusal f
     rmSync(dirA, { recursive: true, force: true });
     rmSync(dirB, { recursive: true, force: true });
     rmSync(runDir, { recursive: true, force: true });
+  }
+});
+
+// =====================================================================
+// 第 310 批：run_delivery 成功回执末尾附一次"等 Lead 收口"（注入候选 + 进程内
+// 一次性状态；content[0] / structuredContent / 工具面都不动）。
+// =====================================================================
+
+test("第 310 批：run_delivery 成功回执末尾附一次提醒；content[0] / structuredContent 不变；错误回执不变", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "wao-310-delivery-"));
+  try {
+    await makeGitRepo(dir);
+    const candidate = {
+      id: "delivery:run_old",
+      runId: "run_old",
+      kind: "delivery_ambiguous",
+      since: new Date(Date.now() - 5 * 3_600_000).toISOString(),
+    };
+    const reminder = createLeadReminder({
+      listFn: async () => ({ attention: [candidate] }),
+      workerContextFn: () => null,
+    });
+    const server = createWaoMcpServer({
+      registryPath: "/r.json", runDir: dir, workspaceRoot: dir,
+      getRunDeliveryFn: async () => sensitiveDeliveryResult(),
+      leadReminder: reminder,
+    });
+    const client = await buildInMemoryClient(server);
+    try {
+      const args = { runId: "run_x" };
+      const cold = await client.callTool({ name: "run_delivery", arguments: args });
+      assert.equal(cold.isError, undefined, `查询成功：${cold.content?.[0]?.text ?? ""}`);
+      assert.equal(cold.content.length, 1, "冷缓存：这一次不带提醒（回执绝不等刷新）");
+      await new Promise((resolve) => setImmediate(resolve));
+      const res = await client.callTool({ name: "run_delivery", arguments: args });
+      assert.equal(res.isError, undefined);
+      assert.equal(res.content.length, 2, "成功回执末尾多一个 text 项");
+      assert.deepEqual(res.content[0], cold.content[0], "第一项（JSON）不变");
+      assert.deepEqual(res.structuredContent, JSON.parse(res.content[0].text), "structuredContent 不变");
+      assert.match(res.content[1].text, /run_old 交付收口判不清/);
+      assert.ok(Buffer.byteLength(res.content[1].text, "utf8") <= 600);
+
+      const again = await client.callTool({ name: "run_delivery", arguments: args });
+      assert.equal(again.content.length, 1, "同一件事只提一次");
+    } finally { await client.close(); await server.close(); }
+
+    // 错误回执：不附（复用已热的提醒实例，证明错误分支根本没取这一行）。
+    const failingServer = createWaoMcpServer({
+      registryPath: "/r.json", runDir: dir, workspaceRoot: dir,
+      getRunDeliveryFn: async () => { throw new Error("boom C:\\secret\\path"); },
+      leadReminder: reminder,
+    });
+    const failingClient = await buildInMemoryClient(failingServer);
+    try {
+      const failed = await failingClient.callTool({ name: "run_delivery", arguments: { runId: "run_x" } });
+      assert.equal(failed.isError, true);
+      assert.equal(failed.content.length, 1, "错误回执不变");
+      assert.equal(failed.content[0].text, "run_delivery failed");
+    } finally { await failingClient.close(); await failingServer.close(); }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("第 310 批：run_delivery 读失败（服务内部 readFailed）不附提醒、也不消耗提醒", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "wao-310-delivery-readfail-"));
+  try {
+    await makeGitRepo(dir);
+    const candidate = {
+      id: "delivery:run_old",
+      runId: "run_old",
+      kind: "delivery_ambiguous",
+      since: new Date(Date.now() - 5 * 3_600_000).toISOString(),
+    };
+    const reminder = createLeadReminder({
+      listFn: async () => ({ attention: [candidate], complete: true }),
+      workerContextFn: () => null,
+    });
+    // 先烘热缓存（不记账）：读失败这一轮不能把它消耗掉。
+    const warmRoot = realpathSync(dir);
+    assert.equal(reminder.take(warmRoot), null, "冷缓存");
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.ok(reminder.take(warmRoot), "前提：缓存已就绪、行还没记账");
+    let readFailed = true;
+    const readiness = () => ({
+      runId: "run_x",
+      readiness: "ambiguous",
+      waitReturnedEarly: true,
+      terminalState: "completed",
+      deliveryAvailable: true,
+      deliveryRef: sensitiveDeliveryResult().deliveryRef,
+      deliveryFailure: null,
+      verification: { status: "passed" },
+      acceptance: { status: "pending" },
+      ...(readFailed ? { readFailed: true } : {}),
+    });
+    const server = createWaoMcpServer({
+      registryPath: "/r.json", runDir: dir, workspaceRoot: dir,
+      getRunDeliveryReadinessFn: async () => readiness(),
+      leadReminder: reminder,
+    });
+    const client = await buildInMemoryClient(server);
+    try {
+      const readFailure = await client.callTool({ name: "run_delivery", arguments: { runId: "run_x", waitMs: 1000 } });
+      assert.equal(readFailure.isError, undefined, readFailure.content?.[0]?.text ?? "");
+      assert.equal(readFailure.content.length, 1, "读失败不附提醒");
+      readFailed = false;
+      const ambiguous = await client.callTool({ name: "run_delivery", arguments: { runId: "run_x", waitMs: 1000 } });
+      assert.equal(ambiguous.isError, undefined);
+      assert.equal(ambiguous.content.length, 2, "成功读到但收口不明：照常附（提醒没被读失败消耗）");
+      assert.match(ambiguous.content[1].text, /run_old 交付收口判不清/);
+    } finally { await client.close(); await server.close(); }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
   }
 });

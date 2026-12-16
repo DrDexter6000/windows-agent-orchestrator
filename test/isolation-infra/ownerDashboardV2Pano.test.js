@@ -952,7 +952,7 @@ test("C2 an open card: its band folds it, its title row opens the run, every rev
 function sevenRounds() {
   const runs = [];
   for (let i = 1; i <= 7; i += 1) {
-    // Round 7 settles more than the 2 hours an undecided delivery must wait before its item is raised.
+    // Round 7 settles more than the 60 minutes an undecided delivery must wait before its item is raised.
     const back = (9 - i) * HOUR;
     runs.push(snapRun(`run_r${i}`, {
       title: "第 242b 批：看板",
@@ -1188,7 +1188,7 @@ test("S1 (242b round 10) the newest round has no item of its own and an older ro
   const bodies = await chain(freshNewestRound());
   const items = [...bodies.attention.decide, ...bodies.attention.anomalies];
   assert.deepEqual(items.map((item) => [item.runIds[0], item.kind, item.handling]), [["run_s1", "awaiting_decision", { kind: "newer_run", evidence: "run_s2" }]], "fixture: the only item hangs on round 1 and names round 2 as newer");
-  assert.equal(items.some((item) => item.runIds[0] === "run_s2"), false, "fixture: round 2 has no item of its own (delivered 30 min ago, the reminder needs 2 hours)");
+  assert.equal(items.some((item) => item.runIds[0] === "run_s2"), false, "fixture: round 2 has no item of its own (delivered 30 min ago, the reminder needs 60 minutes)");
   const map = await mapVm(bodies);
   const task = taskOfMap(map, "run_s2");
   assert.equal(task.runId, "run_s2", "the representative round is the newest");
@@ -1318,7 +1318,7 @@ test("第 262 批：已关线、交付未裁决的任务不画在全景页、不
   const closedAt = ago(HOUR);
   const settledAt = ago(3.5 * HOUR);
   const bodies = await chain(snapshotOf({ runs: [
-    // 关线前就开的一轮：交付已收口、待裁决超过 2 小时——关线把这件事了结。
+    // 关线前就开的一轮：交付已收口、待裁决超过 60 分钟——关线把这件事了结。
     snapRun("run_closed_delivery", {
       title: "Closed lineage delivery", deliveryRequested: true,
       startedAt: ago(5 * HOUR), terminalAt: ago(4 * HOUR), lineageClosedAt: closedAt,

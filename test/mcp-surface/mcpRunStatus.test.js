@@ -18,6 +18,8 @@ import { join, resolve } from "node:path";
 import { execSync } from "node:child_process";
 
 import { createWaoMcpServer } from "../../src/mcp/server.js";
+// 第 310 批：run_status 成功回执末尾的"等 Lead 收口"提醒（真实工厂 + 注入候选）。
+import { createLeadReminder } from "../../src/application/leadReminder.js";
 // TD-153: 检查名闭集 SSOT —— wire fail-closed 兄弟用例的成员逐一透传数据源。
 import { SCORECARD_CHECK_NAMES } from "../../src/scorecard.js";
 // TD-168: run_status 输出键集合 SSOT（安全字段边界合同——缺键/多键都该红）。
@@ -1267,4 +1269,68 @@ test("第 149 批修正一 M5: 极端整数（最长闭集活动回显 + 最大�
   assert.match(parsed.leadAdvisory, /^No new worker action or text in the transcript for \d{9,} min \(last activity: runtime_activity\/provider_retry, \d{9,}s ago\)\. The owner heartbeat stopped \d{9,} min ago\. /);
   assert.ok(!parsed.leadAdvisory.includes("e+") && !parsed.leadAdvisory.includes("e-"), "无科学计数法");
   assert.ok(parsed.leadAdvisory.length <= 480, `${parsed.leadAdvisory.length}`);
+});
+
+// =====================================================================
+// 第 310 批：成功回执末尾附一次"等 Lead 收口"（注入候选 + 进程内一次性状态）。
+// =====================================================================
+
+test("第 310 批：run_status 成功回执末尾附一次提醒；content[0] / structuredContent 不变；错误回执不变", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "wao-310-status-"));
+  const sub = join(dir, "sub");
+  try {
+    makeGitRepo(dir);
+    mkdirSync(sub, { recursive: true });
+    const candidate = {
+      id: "failed:run_old",
+      runId: "run_old",
+      kind: "failed",
+      since: new Date(Date.now() - 3 * 3_600_000).toISOString(),
+    };
+    const reminder = createLeadReminder({
+      listFn: async () => ({ attention: [candidate] }),
+      workerContextFn: () => null,
+    });
+    const fakeStatus = async (input) => ({
+      runId: input.runId, agentId: "w", state: "completed", terminal: true,
+      last: null, lastActivityTs: null, secondsSinceActivity: null,
+      lastActivityKind: null, lastActivitySummary: null,
+      lastEventType: null, lastEventTs: null, lastActivityEventKind: null,
+      executionStage: { phase: "terminal", sinceTs: null, secondsSince: null },
+    });
+    const server = createWaoMcpServer({
+      registryPath: "/server/r.json",
+      runDir: "/server/runs",
+      getRunStatusFn: fakeStatus,
+      leadReminder: reminder,
+    });
+    const client = await buildInMemoryClient(server);
+    try {
+      const args = { runId: "run_status_310", expectedWorkspaceRoot: dir };
+      const cold = await client.callTool({ name: "run_status", arguments: args });
+      assert.equal(cold.isError, undefined);
+      assert.equal(cold.content.length, 1, "冷缓存：这一次不带提醒（回执绝不等刷新）");
+      await new Promise((resolve) => setImmediate(resolve));
+      const res = await client.callTool({ name: "run_status", arguments: args });
+      assert.equal(res.isError, undefined);
+      assert.equal(res.content.length, 2, "成功回执末尾多一个 text 项");
+      assert.deepEqual(res.content[0], cold.content[0], "第一项（JSON）不变");
+      assert.deepEqual(res.structuredContent, JSON.parse(res.content[0].text), "structuredContent 不变");
+      assert.match(res.content[1].text, /run_old 失败未处理/);
+      assert.ok(Buffer.byteLength(res.content[1].text, "utf8") <= 600);
+
+      const again = await client.callTool({ name: "run_status", arguments: args });
+      assert.equal(again.content.length, 1, "同一件事只提一次");
+
+      // 错误 / 拒绝回执：不附（这里用无法证明的子目录目标）。
+      const refused = await client.callTool({ name: "run_status", arguments: { runId: "run_status_310", expectedWorkspaceRoot: sub } });
+      assert.equal(refused.isError, true);
+      assert.equal(refused.content.length, 1, "错误回执不变");
+    } finally {
+      await client.close();
+      await server.close();
+    }
+  } finally {
+    cleanupDir(dir);
+  }
 });

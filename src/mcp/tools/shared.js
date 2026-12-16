@@ -594,3 +594,28 @@ export function dispatchLabelForReceipt(input) {
     return null;
   }
 }
+
+/**
+ * 第 310 批：成功回执末尾附一次"等 Lead 收口"提醒（content 的最后一个 text 项；第一项
+ * 与 structuredContent 都不动）。leadReminder 缺席、root 没有证明结果、worker 上下文、
+ * 没有新候选或构造出错 → 原样返回。只有行真正进了回执才 markShown——同一进程同一件事
+ * 只提一次（缓存/在途刷新/已提集合都在 leadReminder 实例里）。
+ *
+ * @param {object[]} content — MCP content 数组（就地追加）
+ * @param {{leadReminder?: object|null, root?: string|null}} input
+ * @returns {object[]} 同一个 content
+ */
+export function appendLeadReminderLine(content, { leadReminder, root } = {}) {
+  if (leadReminder === null || leadReminder === undefined) return content;
+  if (typeof root !== "string" || root.length === 0) return content;
+  if (!Array.isArray(content)) return content;
+  try {
+    const taken = leadReminder.take(root);
+    if (taken === null || typeof taken.text !== "string" || taken.text.length === 0) return content;
+    content.push({ type: "text", text: taken.text });
+    if (typeof leadReminder.markShown === "function") leadReminder.markShown(taken.ids);
+  } catch {
+    // advisory：提醒面任何失败都不影响成功回执（不放宽任何既有输出）。
+  }
+  return content;
+}

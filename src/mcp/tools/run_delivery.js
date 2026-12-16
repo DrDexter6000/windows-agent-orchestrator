@@ -48,6 +48,7 @@ import {
   SEMANTIC_NOTES,
   ISOLATION_FAILURE_SCHEMA,
   WORKSPACE_NOT_BOUND_TEXT,
+  appendLeadReminderLine,
 } from "./shared.js";
 
 // ===== run_delivery (read-only query) constants =====
@@ -696,6 +697,7 @@ export function registerRunDelivery(ctx) {
     getRunDeliveryReadinessFn,
     createVerificationGateFn,
     computeCandidateInventoryFn,
+    leadReminder,
   } = ctx;
   const deliveryQueryService = getRunDeliveryFn ?? getRunDelivery;
   const deliveryReadinessService = getRunDeliveryReadinessFn ?? getRunDeliveryReadiness;
@@ -828,8 +830,13 @@ export function registerRunDelivery(ctx) {
             });
           }
           const parsed = RUN_DELIVERY_OUTPUT.parse(payload);
+          // 第 310 批：成功回执末尾附一次"等 Lead 收口"提醒；根=等待路径已证明的绑定根。
+          // 服务内部 readFailed（初始读成功后某次重读失败，已 fail-closed 成 ambiguous）不算
+          // "成功读到但收口不明"：读失败不附、也不消耗提醒。
+          const content = [{ type: "text", text: JSON.stringify(parsed) }];
+          if (result.readFailed !== true) appendLeadReminderLine(content, { leadReminder, root: binding.root });
           return {
-            content: [{ type: "text", text: JSON.stringify(parsed) }],
+            content,
             structuredContent: parsed,
           };
         }
@@ -880,8 +887,12 @@ export function registerRunDelivery(ctx) {
           });
         }
         const parsed = RUN_DELIVERY_OUTPUT.parse(payload);
+        // 第 310 批：成功回执末尾附一次"等 Lead 收口"提醒；即时查询只在本次调用确实
+        // 证明了绑定根时才有根（未绑定照旧查询，不附）。
+        const content = [{ type: "text", text: JSON.stringify(parsed) }];
+        appendLeadReminderLine(content, { leadReminder, root: binding.bound === true ? binding.root : null });
         return {
-          content: [{ type: "text", text: JSON.stringify(parsed) }],
+          content,
           structuredContent: parsed,
         };
       } catch (e) {
