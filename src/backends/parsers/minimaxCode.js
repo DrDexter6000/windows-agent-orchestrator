@@ -1,4 +1,5 @@
 import { LineStreamParser } from "./lineStream.js";
+import { boundThinkingText } from "../../secretRedaction.js";
 import {
   messageEvent,
   doneEvent,
@@ -6,9 +7,12 @@ import {
   commandEvent,
   fileWrittenEvent,
   writeIntentEvent,
+  toolUseEvent,
   toolResultEvent,
   thinkingEvent,
   runtimeActivityEvent,
+  boundedToolInput,
+  boundedToolOutput,
   WRITE_INTENT_CORRELATION_STATUS,
 } from "../../runEvent.js";
 
@@ -21,7 +25,8 @@ import {
 //   session.started                          → runtimeActivityEvent("initialized")
 //   item.started / item.updated / item.completed，item.type 分三种：
 //     reasoning      → 增量（contentDelta）有界采样 runtimeActivity("streaming")；
-//                       completed 落 thinkingEvent()（不存内容，与 claude-code 同口径）
+//                       completed 的全文落一条带正文的 thinkingEvent（精确值 → 形状
+//                       脱敏 → 截断，有界）
 //     agent_message  → completed 的 content 才是助手正文（增量帧只采样体征，不拼一半的话）
 //     tool_call      → 见下
 //   turn.completed                           → metricsEvent(usage) + doneEvent("completed")
@@ -51,7 +56,9 @@ import {
 //     file_written，也绝不让意图挂到运行收尾（那会被判 write_intent_pending_at_completion）。
 //   - `bash` 的子调用：终态发 command（wire 上的数值退出码取自
 //     output.details.execution.exitCode / output.details.processOutput.exitCode）。
-//   - 其它工具名（read/grep/glob/task/...）：只作体征，不产证据事件（不猜语义）。
+//   - 其它工具名（read/grep/glob/task/...）：非写、非命令的只读工具步，按
+//     toolUseEvent(name, 有界 input) 发出；终态有结果时补一条有界 tool_result
+//     （同一 toolCallId，失败标 isError）——不产生写入意图，隔离门看不到它们。
 //   - 同一子调用的多个终态帧（updated 的终态 + 随后的 completed）只产出一条事实。
 //
 // 已知例外（如实登记，不猜着实现）：
@@ -138,8 +145,10 @@ function exitCodeOf(output) {
 }
 
 export class MinimaxCodeParser extends LineStreamParser {
-  constructor(_opts = {}) {
+  constructor(opts = {}) {
     super();
+    // 第 311 批：思考正文的精确值脱敏器（ProcessBackend 注入同一份 run 脱敏器）。
+    this._redactor = opts?.redactor ?? null;
     // 未收口的写入意图：toolCallId → path（终态据此发 file_written / 失败收口）。
     this._pendingWrites = new Map();
     // 已发布过写入意图的子调用（含缺 id 的 "unknown" 桶）：重复帧不重发意图。
@@ -148,6 +157,9 @@ export class MinimaxCodeParser extends LineStreamParser {
     this._settledWrites = new Set();
     // 已产出 command 的子调用（同上，去重）。
     this._commandCalls = new Set();
+    // 只读工具步：已发 tool_use / 已发终态 tool_result 的子调用（重复帧去重）。
+    this._announcedTools = new Set();
+    this._resultedTools = new Set();
     // 失败原话（turn.failed 的 error.message / exec.completed 的失败状态），
     // 只在 ProcessBackend 非零退出兜底路径读（脱敏与截断由共享层做）。
     this._failure = null;
@@ -236,13 +248,59 @@ export class MinimaxCodeParser extends LineStreamParser {
     return [ev];
   }
 
+  /** 只读工具步（非写、非命令）：tool_use 一次 + 有结果的终态 tool_result 一次。 */
+  _handleReadOnlyToolCall({ toolCallId, stableId, name, input, status, output, phase }) {
+    const events = [];
+    const terminal = isTerminalToolFrame(phase, status);
+    const hasInput = input && typeof input === "object" && Object.keys(input).length > 0;
+    if (!stableId) {
+      // 没有稳定 id 的调用无法跨帧关联：只在 item.completed 那一帧记一次
+      // tool_use + tool_result（started/updated 帧只作体征），避免多帧重复记录；
+      // 也不共用 "unknown" 去重键（否则第二个无 id 调用会被吞）。
+      if (phase !== "item.completed") return this._sampleActivity();
+      events.push(toolUseEvent(name, boundedToolInput(input ?? {}, this._redactor)));
+      const isError = status !== COMPLETED_STATUS || toolCallHasError({ output });
+      const text = boundedToolOutput(output, this._redactor);
+      events.push(toolResultEvent(
+        toolCallId,
+        text.length > 0 ? text : (isError ? "tool call did not complete" : ""),
+        isError,
+      ));
+      return events;
+    }
+    if (!this._announcedTools.has(toolCallId) && (hasInput || terminal || phase === "item.completed")) {
+      this._announcedTools.add(toolCallId);
+      events.push(toolUseEvent(name, boundedToolInput(input ?? {}, this._redactor)));
+    }
+    if (terminal && !this._resultedTools.has(toolCallId)) {
+      const isError = status !== COMPLETED_STATUS || toolCallHasError({ output });
+      const hasOutput = output !== undefined && output !== null;
+      if (hasOutput || isError) {
+        this._resultedTools.add(toolCallId);
+        const text = boundedToolOutput(output, this._redactor);
+        events.push(toolResultEvent(
+          toolCallId,
+          text.length > 0 ? text : "tool call did not complete",
+          isError,
+        ));
+      }
+    }
+    if (events.length === 0 && phase !== "item.completed") {
+      return this._sampleActivity();
+    }
+    return events;
+  }
+
   _handleItem(obj) {
     const item = obj.item;
     if (!item || typeof item !== "object") return [];
     const phase = obj.type;
     if (item.type === "reasoning") {
-      // completed 的 content 是这段推理的全文——thinking 事件不存内容，只记"在思考"。
-      if (phase === "item.completed" && isNonBlankString(item.content)) return [thinkingEvent()];
+      // completed 的 content 是这段推理的全文——带正文的 thinking 事件（有界）。
+      if (phase === "item.completed" && isNonBlankString(item.content)) {
+        const bounded = boundThinkingText(item.content, this._redactor);
+        return [thinkingEvent(bounded ?? {}, this._redactor)];
+      }
       return this._sampleActivity();
     }
     if (item.type === "agent_message") {
@@ -278,7 +336,16 @@ export class MinimaxCodeParser extends LineStreamParser {
           phase,
         });
       }
-      return phase === "item.completed" ? [] : this._sampleActivity();
+      // 其它工具（read/grep/glob/…）：非写、非命令的只读工具步照实记录。
+      return this._handleReadOnlyToolCall({
+        toolCallId,
+        stableId,
+        name: typeof toolCall.name === "string" && toolCall.name.length > 0 ? toolCall.name : "unknown",
+        input,
+        status,
+        output: toolCall.output,
+        phase,
+      });
     }
     // 未知 item.type：安全跳过（不猜语义、不产事件）。
     return [];

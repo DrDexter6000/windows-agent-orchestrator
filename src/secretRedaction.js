@@ -71,6 +71,56 @@ export function redactSecretShapes(text) {
   return out;
 }
 
+// 第 311 批：思考正文有界化。顺序固定：精确值（调用方 redactor）→ 形状
+// redactSecretShapes → 截断——脱敏必须在截断之前，否则跨截断点的密钥被切碎漏过。
+// 上限 4000 字符：保留开头 1000 + 结尾 3000，中间插固定省略标记（不计入 4000
+// 正文预算），truncated=true。
+export const THINKING_TEXT_MAX_CHARS = 4000;
+export const THINKING_TEXT_HEAD_CHARS = 1000;
+export const THINKING_TEXT_TAIL_CHARS = 3000;
+export const THINKING_TRUNCATION_MARKER = "\n…[truncated]…\n";
+
+function safeSliceUtf16(str, start, end) {
+  let s = start;
+  let e = end;
+  if (e < str.length) {
+    const cc = str.charCodeAt(e - 1);
+    if (cc >= 0xd800 && cc <= 0xdbff) e -= 1; // 不切开代理对
+  }
+  if (s > 0) {
+    const first = str.charCodeAt(s);
+    if (first >= 0xdc00 && first <= 0xdfff) s += 1; // 不从代理对的后半个开始
+  }
+  return str.slice(s, e);
+}
+
+/**
+ * 有界思考正文：精确值脱敏（redactor.redactString）→ 形状脱敏 → 截断。
+ * 返回 { text, truncated }；空串/非字符串返回 null（调用方退回无载荷 thinking 心跳）。
+ * 四个后端共用这一条路径，保证思考正文落盘前两层脱敏都做过、且脱敏先于截断。
+ *
+ * @param {unknown} raw
+ * @param {{redactString?: (value: string) => string}|null} [redactor]
+ * @returns {{text: string, truncated: boolean}|null}
+ */
+export function boundThinkingText(raw, redactor = null) {
+  if (typeof raw !== "string" || raw.length === 0) return null;
+  // 缺精确值脱敏器 → fail-closed：调用方退回无正文的 thinking 心跳，不冒险只做截断。
+  if (!redactor || typeof redactor.redactString !== "function") return null;
+  const exact = redactor.redactString(raw);
+  const shaped = redactSecretShapes(exact);
+  if (shaped.length <= THINKING_TEXT_MAX_CHARS) {
+    return { text: shaped, truncated: false };
+  }
+  const head = safeSliceUtf16(shaped, 0, THINKING_TEXT_HEAD_CHARS);
+  const tail = safeSliceUtf16(
+    shaped,
+    shaped.length - THINKING_TEXT_TAIL_CHARS,
+    shaped.length,
+  );
+  return { text: `${head}${THINKING_TRUNCATION_MARKER}${tail}`, truncated: true };
+}
+
 export function createSecretRedactor(env = process.env, additionalNames = []) {
   const explicitNames = new Set(additionalNames.map((name) => String(name).toUpperCase()));
   const byValue = new Map();

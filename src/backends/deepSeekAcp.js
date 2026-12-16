@@ -67,7 +67,15 @@ import {
   WRITE_INTENT_CORRELATION_STATUS,
 } from "../runEvent.js";
 import { inheritedEnvNames } from "../envPolicy.js";
-import { createSecretRedactor, isSecretEnvName } from "../secretRedaction.js";
+import {
+  boundThinkingText,
+  createSecretRedactor,
+  isSecretEnvName,
+  redactSecretShapes,
+  THINKING_TEXT_HEAD_CHARS,
+  THINKING_TEXT_TAIL_CHARS,
+  THINKING_TRUNCATION_MARKER,
+} from "../secretRedaction.js";
 import { buildChildEnv, compileInvocation } from "./processBackend.js";
 import { dshSessionSize, readDshTurnUsage } from "./dshSessionUsage.js";
 import { QUOTA_SOURCE, httpQuotaContext, quotaBrandOfSource, readHttpQuota } from "./httpQuota.js";
@@ -186,6 +194,31 @@ const ROLE_PATCH_FILE = "role.patch.yml";
 const PATCH_SWEEP_STALE_MS = 60 * 60 * 1000;
 
 const SHUTDOWN_TIMEOUT_MS = 1000;
+// 第 311 批：思考分段内的无载荷活性采样节拍（与 minimax-code 的 streaming 采样同款）。
+const THOUGHT_ACTIVITY_SAMPLE_INTERVAL = 32;
+// 思考分段缓冲上限（256 KiB 字符量级）：超限后改为「开头 + 滚动尾窗」——保留
+// 前段供取头 1000，尾窗比落盘尾 3000 多留 512 字符余量，收口时对开头与尾窗分别
+// 先做精确值 + 形状脱敏、再取头 1000 / 尾 3000 并标 truncated（跨 256 KiB 边界
+// 的密钥仍在尾窗里整段命中，不会被切碎漏出）。
+const THOUGHT_SEGMENT_MAX_CHARS = 256 * 1024;
+const THOUGHT_SEGMENT_TAIL_CHARS = THINKING_TEXT_TAIL_CHARS + 512;
+const THOUGHT_SEGMENT_HEAD_CHARS = THOUGHT_SEGMENT_MAX_CHARS - THOUGHT_SEGMENT_TAIL_CHARS;
+
+function thoughtHeadSlice(text, max) {
+  if (text.length <= max) return text;
+  let end = max;
+  const cc = text.charCodeAt(end - 1);
+  if (cc >= 0xd800 && cc <= 0xdbff) end -= 1;
+  return text.slice(0, end);
+}
+
+function thoughtTailSlice(text, max) {
+  if (text.length <= max) return text;
+  let start = text.length - max;
+  const cc = text.charCodeAt(start);
+  if (cc >= 0xdc00 && cc <= 0xdfff) start += 1;
+  return text.slice(start);
+}
 // 非 prompt 请求（initialize、建会话、恢复、设配置）的时限。dsh 空闲时约 5.5 秒应答
 // initialize，几个 worker 同时跑测试时要 16–18 秒；时限要留出这段余量。
 const HANDSHAKE_TIMEOUT_MS = 60000;
@@ -605,7 +638,8 @@ export class DeepSeekAcpBackend {
     // 同一 N1 口径：最后一条非空 assistant message 才是回答，纯空白尾段绝不能成为
     // "回答"）。活性核查（第 130 批）：本 backend 无停滞/活性门（无 stallTracker、
     // 轮生命周期由 waitTimeout/abort 治理），控制面按事件新鲜度只产 advisory
-    // （runQuietAdvisory，决定 0067/0068/0069）——缓冲期间不需要补流式活性事件。
+    // （runQuietAdvisory，决定 0067/0068/0069）。发言缓冲期本身不补流式活性事件；
+    // 第 311 批起思考段内有自己的有界 streaming 采样（见下）。
     let segmentText = "";
     const flushSegment = () => {
       if (segmentText.trim().length === 0) {
@@ -615,6 +649,74 @@ export class DeepSeekAcpBackend {
       const text = segmentText;
       segmentText = "";
       queue.push(messageEvent("assistant", [{ type: "text", text }]));
+    };
+    // 第 311 批：思考分段缓冲（与发言分段同一纪律）。agent_thought_chunk 是流式分片，
+    // 连续分片累积成一段，在工具调用、助手正文开始、回合结束处整段落一条带正文的
+    // thinking 事件（精确值 → 形状脱敏 → 截断；分段脱敏让跨片密钥整段命中）。段内
+    // 保留有界无载荷活性采样（第一条与每 32 条一条 streaming），思考期不会被当成没有
+    // 体征。纯空白段丢弃（不伪造"思考过"）。
+    let thoughtHead = "";
+    let thoughtTail = "";
+    let thoughtSegmentLength = 0;
+    let thoughtSegmentOverflow = false;
+    let thoughtChunkCount = 0;
+    const appendThoughtText = (text) => {
+      if (typeof text !== "string" || text.length === 0) return;
+      if (!thoughtSegmentOverflow) {
+        if (thoughtSegmentLength + text.length <= THOUGHT_SEGMENT_MAX_CHARS) {
+          thoughtHead += text;
+          thoughtSegmentLength += text.length;
+          return;
+        }
+        thoughtSegmentOverflow = true;
+        const combined = thoughtHead + text;
+        thoughtHead = combined.slice(0, THOUGHT_SEGMENT_HEAD_CHARS);
+        thoughtTail = combined.slice(-THOUGHT_SEGMENT_TAIL_CHARS);
+        thoughtSegmentLength = combined.length;
+        return;
+      }
+      thoughtSegmentLength += text.length;
+      const nextTail = thoughtTail + text;
+      thoughtTail = nextTail.length <= THOUGHT_SEGMENT_TAIL_CHARS
+        ? nextTail
+        : nextTail.slice(-THOUGHT_SEGMENT_TAIL_CHARS);
+    };
+    const flushThought = () => {
+      const overflow = thoughtSegmentOverflow;
+      const headText = thoughtHead;
+      const tailText = thoughtTail;
+      thoughtHead = "";
+      thoughtTail = "";
+      thoughtSegmentLength = 0;
+      thoughtSegmentOverflow = false;
+      thoughtChunkCount = 0;
+      if (!overflow) {
+        if (headText.trim().length === 0) return;
+        const bounded = boundThinkingText(headText, redactor);
+        queue.push(thinkingEvent(bounded ?? {}, redactor));
+        return;
+      }
+      if ((headText + tailText).trim().length === 0) return;
+      if (!redactor || typeof redactor.redactString !== "function") {
+        // 缺精确值脱敏器：fail-closed，只发无正文心跳。
+        queue.push(thinkingEvent({}, null));
+        return;
+      }
+      const redact = (text) => redactSecretShapes(redactor.redactString(text));
+      const safeHead = redact(headText);
+      const safeTail = redact(tailText);
+      const head = thoughtHeadSlice(safeHead, THINKING_TEXT_HEAD_CHARS);
+      const tail = thoughtTailSlice(safeTail, THINKING_TEXT_TAIL_CHARS);
+      queue.push(thinkingEvent(
+        { text: `${head}${THINKING_TRUNCATION_MARKER}${tail}`, truncated: true },
+        redactor,
+      ));
+    };
+    const sampleThoughtActivity = () => {
+      thoughtChunkCount += 1;
+      if (thoughtChunkCount === 1 || thoughtChunkCount % THOUGHT_ACTIVITY_SAMPLE_INTERVAL === 0) {
+        queue.push(runtimeActivityEvent("streaming"));
+      }
     };
 
     const request = (method, params, timeoutMs = HANDSHAKE_TIMEOUT_MS) => new Promise((resolve, reject) => {
@@ -647,7 +749,8 @@ export class DeepSeekAcpBackend {
     const queueTerminal = (event) => {
       if (terminalQueued) return;
       terminalQueued = true;
-      // 回合结束（含失败/未知形状的提前终态）：缓冲里的尾段发言先于终态事件发出。
+      // 回合结束（含失败/未知形状的提前终态）：缓冲里的尾段思考与发言先于终态事件发出。
+      flushThought();
       flushSegment();
       queue.push(event);
       void this._shutdown(child, request, acpSessionId).finally(cleanup);
@@ -671,20 +774,25 @@ export class DeepSeekAcpBackend {
       if (type === "agent_message_chunk") {
         const text = update?.content?.text;
         if (typeof text === "string" && text.length > 0) {
+          // 助手正文开始：先收口当前思考段。
+          flushThought();
           segmentText += text;
         }
         return;
       }
       if (type === "agent_thought_chunk") {
-        queue.push(thinkingEvent());
+        appendThoughtText(update?.content?.text);
+        sampleThoughtActivity();
         return;
       }
       if (type === "tool_call") {
+        flushThought();
         flushSegment();
         handleToolCall(update);
         return;
       }
       if (type === "tool_call_update") {
+        flushThought();
         flushSegment();
         handleToolCallUpdate(update);
         return;
@@ -921,7 +1029,8 @@ export class DeepSeekAcpBackend {
       }
       pending.clear();
       if (!terminalQueued) {
-        // 传输先断：缓冲里的尾段发言仍先于失败终态发出（终态前最后说过的话是事实）。
+        // 传输先断：缓冲里的尾段思考与发言仍先于失败终态发出（终态前最后说过的话是事实）。
+        flushThought();
         flushSegment();
         queue.push(doneEvent(
           "failed",
@@ -1152,8 +1261,9 @@ export class DeepSeekAcpBackend {
       }, 0);
       promptPromise.then(async (result) => {
         if (terminalQueued) return;
-        // 回合正常结束：尾段发言（最后一条非空 assistant message 即回答）先于终局
+        // 回合正常结束：尾段思考与发言（最后一条非空 assistant message 即回答）先于终局
         // usage 与 done 发出。
+        flushThought();
         flushSegment();
         turnEnded = true;
         const usage = await readDshTurnUsage({ home: dshHome, sessionId: acpSessionId, offset: usageOffset });

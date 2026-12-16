@@ -52,11 +52,11 @@ read_when: run 在跑时：等待、看状态和活动、停止
 
 - 输入：`categories` 闭集（含 `correction`）与 `afterSeq`/`cursor` 形状以生成层为准；`pageSize` 为 1..50；`cursor` 是由上一页返回的 opaque token。
 - 输出：当前 state/terminal、各类别总计、当前页 entries、`truncated`/`nextCursor` 和 `availableDrilldowns`。条目缺省最新在前（`order:"asc"` 按时间顺读；cursor 往更早翻）。各条目给的内容：
-  - message：脱敏后的有界文本。command：命令原文（`text`）与 `ok|failed|unknown`——先做环境密钥值整段替换，再过形状兜底（名字像密钥的赋值/参数、`Authorization`/`Bearer`、URL 与 `curl -u` 口令、PEM 私钥块、常见令牌形状），清控制字符、截到 400 字符保留开头（`truncated`）。没有形状的秘密不在覆盖范围；绝对路径照原样。
+  - message：两层脱敏（精确值 → 形状）后的有界文本。thinking：可选 `text`（同序两层脱敏，截到 500 字符保留开头）与 `truncated`；旧转录无正文时缺席。command：命令原文（`text`）与 `ok|failed|unknown`——同序两层脱敏后清控制字符、截到 400 字符保留开头（`truncated`）；形状兜底覆盖密钥名赋值/参数、`Authorization`/`Bearer`、URL/`curl -u` 口令、PEM 私钥块、常见令牌形状，没有形状的秘密不在覆盖范围，绝对路径照原样。
   - tool_use：工具名 + 输入里最能说明"在对什么动手"的字段（`detail`：命令/文件/模式/查询/URL/任务 id，脱敏、200 字符；无则缺席），脱敏同命令原文。tool_result：错误布尔与输出尾部（`tail`，脱敏后取最后 400 字符，`truncated` = 清洗后长于 400）；失败工具的尾部可含报错正文。
   - 文件：只给安全 repo-relative path。`runtime_status`：闭集（`initialized|streaming|provider_retry|process_active|files_changed|serve_active|unknown`），不返回 stream delta/retry error/session/model；未知事件用固定 sentinel。
-- 安全顺序：动态文本先 exact-secret redaction，再清洗 C0/C1/DEL，再截断/分页；绝不返回完整 tool input/output、error text、credential、PID、provider session。
-- cursor 绑定 runId、冻结快照前缀、audience/filter/afterSeq 视图与位置；append-only 增长可继续。历史变更/收缩、跨 run/view/audience、malformed 或越界 cursor 返回有界结构化恢复结果：`status:"cursor_rejected"` + 静态 `choices`（`isError:true`、带 `structuredContent`、无首页 entries/counts/nextCursor），需显式重新请求——重新请求无 cursor 的第一页，或用已知序列中的 `afterSeq`（如 `run_await_result` 的数值 cursor）重入。WAO 只呈现事实与选择，不自动重试/停止/决策，不回显 raw cursor 或动态错误。归属不明的运行见下文 `run_await_result` 节的归属拒绝；无效 envelope、畸形输出返回固定通用错误（`run_activity failed`，无 structuredContent）。
+- 安全顺序：动态文本先 exact-secret，再形状脱敏，再清洗 C0/C1/DEL，再截断/分页；绝不返回完整 tool input/output、error text、credential、PID、provider session。
+- cursor 绑定 runId、冻结前缀、视图与位置，append-only 可续。历史变更/收缩、跨 run/view、malformed/越界返回结构化恢复 `status:"cursor_rejected"` + 静态 `choices`（`isError:true`、带 `structuredContent`、无 entries/counts/nextCursor），须显式重请求首页或用已知 `afterSeq`（如 `run_await_result` 数值 cursor）。WAO 只呈现事实与选择，不自动重试/停止/决策，不回显 raw cursor 或动态错误。归属不明的归属拒绝见 `run_await_result` 节；无效 envelope/畸形输出固定 `run_activity failed`，无 structuredContent。
 - `scopeObservation`（advisory、additive）：闭集 `within_declared_paths | outside_declared_paths | unknown`；字段（`observedFileCount`、上限 25 条的脱敏 `outsidePaths` 等）与 `complete:true` 的准确语义——只说明快照已终态且每条确认的 `file_written` 都能在有效合同权威下求值，不证明文件系统完整性、语义、验收，也不表示 worker 仍在运行——见[架构](../02-architecture.md)的 scope 投影段（该口径的唯一完整家）。
 - `readOnlyObservation`（advisive、additive、仅声明过只读的 run 才出现）：闭集 `no_writes_observed | writes_observed | unknown`。权威、fail-closed 与诚实读法（`writes_observed` 是运行中告警、`no_writes_observed` 不是"没写"、观察到越界写不自动停止——终审归 Lead）见[架构](../02-architecture.md)的只读声明段；cursor 续页从冻结前缀投影（append-only 稳定），新读第一页可观察后追加的写。
 

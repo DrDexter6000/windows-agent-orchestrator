@@ -134,13 +134,13 @@ test("TD-76: WAO_RAW_CAPTURE env 也启用 raw-capture（默认关）", async ()
   }
 });
 
-test("TD-76: thinking 块 → emit thinking 心跳事件（不存内容，消除思考假死）", async () => {
+test("TD-76 + 第 311 批: thinking 块 → 带有界正文的 thinking 事件（signature 不落），text 仍正常产出", async () => {
   const dir = await mkdtemp(path.join(os.tmpdir(), "wao-think-"));
   const capturePath = path.join(dir, "raw.log");
   try {
     // 真实 schema（GLM-5.2 网关实测）：thinking 单独成行，content 只有 thinking 块
     const THINKING_LINES = [
-      '{"type":"assistant","message":{"id":"msg_x","content":[{"type":"thinking","thinking":"reasoning here","signature":""}]}}',
+      '{"type":"assistant","message":{"id":"msg_x","content":[{"type":"thinking","thinking":"reasoning here","signature":"sig-NEVER-STORE"}]}}',
       '{"type":"assistant","message":{"id":"msg_x","content":[{"type":"text","text":"answer"}]}}',
       '{"type":"result","subtype":"success","is_error":false}',
     ];
@@ -153,7 +153,10 @@ test("TD-76: thinking 块 → emit thinking 心跳事件（不存内容，消除
     }
     const thinking = events.filter((e) => e.kind === "thinking");
     assert.equal(thinking.length, 1, "thinking 块应 emit 一个 thinking 事件");
-    assert.ok(!("thinking" in thinking[0]), "thinking 事件不存内容（方案 A：只记存在）");
+    assert.equal(thinking[0].text, "reasoning here", "思考正文落进事件");
+    assert.equal("signature" in thinking[0], false, "signature 绝不存");
+    assert.equal("thinking" in thinking[0], false, "不是旧的 thinking 字段形状");
+    assert.ok(!JSON.stringify(events).includes("sig-NEVER-STORE"));
     // text 仍正常产出（thinking 和 text 分行不互相吞）
     assert.ok(events.some((e) => e.kind === "message"), "text 行仍产出 message");
   } finally {
@@ -1313,6 +1316,13 @@ test("M12-21: runEventIsUsableEffect — five effect kinds + non-blank assistant
   // NOT usable: transport-only signals (runtime activity / thinking / metrics).
   assert.equal(runEventIsUsableEffect(runtimeActivityEvent("streaming")), false);
   assert.equal(runEventIsUsableEffect(thinkingEvent()), false);
+  const bodyThinking = thinkingEvent(
+    { text: "thinking with bounded body" },
+    { redactString: (value) => value },
+  );
+  assert.equal(bodyThinking.text, "thinking with bounded body");
+  assert.equal(runEventIsUsableEffect(bodyThinking), false,
+    "第 311 批：带正文的 thinking 仍不是可用产出");
   assert.equal(runEventIsUsableEffect(metricsEvent({ input: 1 })), false);
   // NOT usable: write_intent is containment telemetry, not a confirmed write.
   assert.equal(runEventIsUsableEffect({ kind: "write_intent", path: "/p", toolCallId: "t1", correlationStatus: "tracked" }), false);

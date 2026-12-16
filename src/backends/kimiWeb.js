@@ -107,6 +107,7 @@ import {
   writeIntentEvent,
   toolUseEvent,
   toolResultEvent,
+  thinkingEvent,
   runtimeActivityEvent,
   WRITE_INTENT_CORRELATION_STATUS,
 } from "../runEvent.js";
@@ -117,7 +118,7 @@ import { kimiServerTokenFile, isValidKimiHome, isValidServeWorkspaceDir } from "
 import { createEnvResolver } from "../application/credentialReadiness.js";
 import { ensureServeRunning } from "./kimiServeStart.js";
 import { IDLE_WATCH_IDLE_THRESHOLD_MS, startServeIdleWatch } from "./kimiServeIdleWatch.js";
-import { createSecretRedactor } from "../secretRedaction.js";
+import { boundThinkingText, createSecretRedactor } from "../secretRedaction.js";
 import { createStallTracker } from "./stallBudget.js";
 import { projectSessionActivity } from "./kimiServeOps.js";
 
@@ -434,6 +435,8 @@ export class KimiWebBackend {
         silentTimeout: opts?.silentTimeout,
         onPollTick: opts?.onPollTick,
         runPrompts,
+        // 第 311 批：思考正文与正文共用同一份精确值脱敏器（含本 run 的 bearer 值）。
+        redactor: runRedactor,
         // TD-197① test seam: injectable monotonic clock for the stall budget.
         stallClock: opts?.stallClock,
         // 第 129 批测试缝：可注入的结算时钟（steeredAt/heldAt/到界与按住上限的 epoch ms）。
@@ -1026,7 +1029,7 @@ export class KimiWebBackend {
    *     静默 return（终态归 RunManager）。
    */
   async *streamEvents(agent, sessionId, {
-    signal, interval = 1000, silentTimeout, onPollTick, runPrompts, stallClock, settleClock, serveStartNote,
+    signal, interval = 1000, silentTimeout, onPollTick, runPrompts, stallClock, settleClock, serveStartNote, redactor,
   } = {}) {
     // 决定 0075：本次派发拉起过（或等过）worker serve——告诉 Lead。
     if (typeof serveStartNote === "string" && serveStartNote.length > 0) {
@@ -1084,6 +1087,31 @@ export class KimiWebBackend {
         ...(echo === null ? [] : [messageEvent("user", [{ type: "text", text: echo }])]),
         ...segments.map((text) => messageEvent("assistant", [{ type: "text", text }])),
       ];
+    };
+    // 第 311 批：完成的 reasoning 条目各落一条带正文的 thinking 事件（有界；按条目身份
+    // 去重，轮询重放不重复）。在途（status 非 ended）的 reasoning 等下一拍；空正文跳过。
+    const reasonedItems = new Set();
+    const newReasoning = (turns) => {
+      const events = [];
+      for (const turn of turns) {
+        const items = arrayOf(turn?.items);
+        for (let index = 0; index < items.length; index += 1) {
+          const item = items[index];
+          if (item?.type !== "reasoning") continue;
+          const completed = item.status === "ended"
+            || (item.status === undefined && turn?.status === "ended");
+          if (!completed) continue;
+          if (typeof item.text !== "string" || item.text.trim().length === 0) continue;
+          const key = typeof item.item_id === "string" && item.item_id.length > 0
+            ? `item:${item.item_id}`
+            : `turn:${String(turn?.turn_id)}:${String(item.step_index)}:${index}`;
+          if (reasonedItems.has(key)) continue;
+          reasonedItems.add(key);
+          const bounded = boundThinkingText(item.text, redactor);
+          events.push(thinkingEvent(bounded ?? {}, redactor));
+        }
+      }
+      return events;
     };
     while (!signal?.aborted) {
       if (typeof onPollTick === "function") {
@@ -1194,6 +1222,8 @@ export class KimiWebBackend {
       const ourPromptListed = [...run.prompts.keys()].some((id) => listed.statusById.has(id));
       if (final.status === "ended" && !pending && !ourPromptListed) {
         if (final.outcome !== "completed") {
+          // 失败收口前也把已完成的思考段落出来，别丢最后一段思考。
+          for (const ev of newReasoning(attributed)) yield ev;
           yield doneEvent("failed", redact(turnFailureText(final)));
           return;
         }
@@ -1211,6 +1241,7 @@ export class KimiWebBackend {
           && (busy ? observeNow() - backgroundWait.since < LIVENESS_ATTESTED_SILENT_CAP_MS : busy === false && backgroundWait.recheck)) {
           if (!busy) backgroundWait.recheck = false;
           stallTracker.resetSilent();
+          for (const ev of newReasoning(attributed)) yield ev;
           for (const ev of newMessages(attributed)) yield ev;
           for (const ev of projectKimiToolCalls(attributed, toolLedger)) yield ev;
           await sleep(interval);
@@ -1219,7 +1250,8 @@ export class KimiWebBackend {
         if (answerOfTurn(final).length === 0) {
           // N1 教训：传输成功不是可用答案——completed 轮没有回答按 failed 收口（全部段
           // 为空才算没有回答）。这里不补发证据（在途已落的命令 / 工具调用留着；写文件
-          // 证据只在成功路径落）。
+          // 证据只在成功路径落）；已完成的思考段照落，别丢最后一段思考。
+          for (const ev of newReasoning(attributed)) yield ev;
           yield doneEvent(
             "failed",
             "kimi turn completed without assistant text (outcome=completed, no assistant_message text — refusing to fabricate completion)",
@@ -1230,12 +1262,14 @@ export class KimiWebBackend {
         for (const ev of projectKimiToolCalls(attributed, toolLedger, { final: true })) yield ev;
         // TD-361：收口快照里找不到的写意图在 done 之前收口。
         for (const ev of closeKimiOpenWriteIntents(toolLedger)) yield ev;
+        for (const ev of newReasoning(attributed)) yield ev;
         for (const ev of newMessages(attributed)) yield ev;
         const metrics = metricsEventFromTurns(attributed);
         if (metrics !== null) yield metrics;
         yield doneEvent("completed");
         return;
       }
+      for (const ev of newReasoning(attributed)) yield ev;
       for (const ev of newMessages(attributed)) yield ev;
       // 决定 0071：在途的工具调用就绪即落证据（命令 / 工具调用在输入就绪时，结果在
       // 条目 ended 时）；写文件类只预告路径（决定 0072）。

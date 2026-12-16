@@ -8,6 +8,8 @@ import { ENVELOPE_ACTIVITY_LABELS } from "../../src/application/runActivityProje
 test("TD-220: MCP discovery and response carry strict count-only categories and command sources", async () => {
   const runId = "run_td220_mcp";
   const ts = "2026-10-07T00:00:00Z";
+  const thinkingSecret = `sk-${"t".repeat(24)}`;
+  const messageSecret = `sk-${"u".repeat(24)}`;
   const items = [
     { kind: "command", exitCode: 0 },
     { kind: "command", exitCode: 2 },
@@ -16,10 +18,11 @@ test("TD-220: MCP discovery and response carry strict count-only categories and 
     { kind: "command" },
     { kind: "tool_result", tool: "ok", isError: false },
     { kind: "tool_result", tool: "fail", isError: true },
-    { kind: "thinking", text: "SECRET", payload: "SECRET" },
+    { kind: "thinking", text: thinkingSecret, payload: "SECRET" },
     { type: "prompt.sent", prompt: "SECRET", kind: "SECRET" },
     { type: "messages.collected", payload: "SECRET" },
     { type: "future", payload: "SECRET" },
+    { kind: "message", role: "assistant", parts: [{ type: "text", text: `key ${messageSecret} end` }] },
   ];
   const server = createWaoMcpServer({
     workspaceRoot: process.cwd(), registryPath: "unused.json", runDir: process.cwd(),
@@ -38,7 +41,9 @@ test("TD-220: MCP discovery and response carry strict count-only categories and 
     const variant = (category) => variants.find((v) => v.properties.category.const === category);
     const thinking = variant("thinking");
     assert.equal(thinking.additionalProperties, false);
-    assert.deepEqual(Object.keys(thinking.properties).sort(), ["category", "seq", "ts"]);
+    assert.deepEqual(Object.keys(thinking.properties).sort(), ["category", "seq", "text", "truncated", "ts"]);
+    assert.equal(thinking.required.includes("text"), false);
+    assert.equal(thinking.required.includes("truncated"), false);
     const envelope = variant("envelope");
     assert.equal(envelope.additionalProperties, false);
     assert.deepEqual(Object.keys(envelope.properties).sort(), ["category", "kind", "seq", "ts"]);
@@ -55,11 +60,19 @@ test("TD-220: MCP discovery and response carry strict count-only categories and 
       ["ok", "wire"], ["failed", "wire"], ["ok", "inferred"], ["failed", "inferred"], ["unknown", undefined],
     ]);
     assert.equal(Object.hasOwn(data.entries[4], "exitStatusSource"), false);
-    assert.deepEqual(data.entries[7], { category: "thinking", ts, seq: 8 });
+    assert.deepEqual(data.entries[7], { category: "thinking", ts, seq: 8, text: "[REDACTED]", truncated: false });
     assert.deepEqual(data.entries[8], { category: "envelope", ts, seq: 9, kind: "prompt" });
+    const messageEntry = data.entries.find((e) => e.category === "message");
+    assert.ok(messageEntry, "message entry projected");
+    assert.ok(!messageEntry.text.includes(messageSecret), "message sk- shape string never crosses the MCP output");
+    assert.ok(messageEntry.text.includes("[REDACTED]"));
     assert.equal(data.counts.other, 1);
-    assert.equal(data.total, 10);
-    assert.equal(JSON.stringify(res).includes("SECRET"), false);
+    assert.equal(data.counts.message, 1);
+    assert.equal(data.total, 11);
+    const resText = JSON.stringify(res);
+    assert.equal(resText.includes("SECRET"), false);
+    assert.equal(resText.includes(thinkingSecret), false);
+    assert.equal(resText.includes(messageSecret), false);
     const filtered = await client.callTool({ name: "run_activity", arguments: { runId, categories: ["thinking", "envelope"], order: "asc" } });
     assert.deepEqual(filtered.structuredContent.entries.map((e) => e.category), ["thinking", "envelope"]);
   } finally {

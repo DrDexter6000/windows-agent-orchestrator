@@ -87,7 +87,7 @@ test("TD-220 验收修: inference gated to proven backends — kimi-web tool_don
   );
 });
 
-test("TD-220: thinking is count-only; envelope labels fixed; collect audits skipped; unknown remains opaque", () => {
+test("TD-220: thinking preview redacted/bounded (legacy without text stays count-only); envelope labels fixed; collect audits skipped; unknown remains opaque", () => {
   const types = ["run.error", "prompt.sent", "run.wait_policy", "run.metrics", "scorecard.checked", "run.stop_verified",
     "run.cleanup_done", "run.session_reuse", "run.provider_session_bound",
     // 0056（TD-250）：终态上游会话卫生事件族（additive）。
@@ -109,22 +109,26 @@ test("TD-220: thinking is count-only; envelope labels fixed; collect audits skip
     "worktree_branch_recycled", "worktree_branch_kept",
     "isolation_violation"];
   assert.deepEqual([...ENVELOPE_ACTIVITY_LABELS], labels);
-  const payload = { text: "SECRET", payload: "SECRET", prompt: "SECRET", parts: [{ text: "SECRET" }], kind: "SECRET" };
+  const shapeSecret = `sk-${"s".repeat(24)}`;
+  const payload = { text: shapeSecret, payload: "SECRET", prompt: "SECRET", parts: [{ text: "SECRET" }], kind: "SECRET" };
   const r = project([
-    { ...payload, kind: "thinking" },
+    { ...payload, kind: "thinking" }, // 第 311 批：带正文 thinking → 脱敏后的有界预览
+    { kind: "thinking" }, // 旧转录无正文 → 保持 count-only 形状
     ...types.map((type) => ({ type, ...payload })),
     { type: "messages.collected", ...payload },
     { type: "unrecognized", ...payload },
     { kind: "future_worker_kind", payload: "SECRET" },
     { type: "toString", ...payload },
   ], {});
-  assert.deepEqual(r.entries[0], { category: "thinking", ts, seq: 1 });
-  assert.deepEqual(r.entries.slice(1, types.length + 1).map((e) => e.kind), labels);
-  for (const e of r.entries.slice(1, types.length + 1)) assert.deepEqual(Object.keys(e).sort(), ["category", "kind", "seq", "ts"]);
-  assert.equal(r.counts.thinking, 1);
+  assert.deepEqual(r.entries[0], { category: "thinking", ts, seq: 1, text: "[REDACTED]", truncated: false });
+  assert.deepEqual(r.entries[1], { category: "thinking", ts, seq: 2 });
+  assert.deepEqual(r.entries.slice(2, types.length + 2).map((e) => e.kind), labels);
+  for (const e of r.entries.slice(2, types.length + 2)) assert.deepEqual(Object.keys(e).sort(), ["category", "kind", "seq", "ts"]);
+  assert.equal(r.counts.thinking, 2);
   assert.equal(r.counts.envelope, types.length);
   assert.equal(r.counts.other, 3);
-  assert.equal(r.total, 1 + types.length + 3);
+  assert.equal(r.total, 2 + types.length + 3);
   assert.equal(JSON.stringify(r).includes("SECRET"), false);
-  for (const e of r.entries.slice(types.length + 1)) assert.equal(e.label, "[unknown_event]");
+  assert.equal(JSON.stringify(r).includes(shapeSecret), false, "shape secret never crosses the thinking preview");
+  for (const e of r.entries.slice(types.length + 2)) assert.equal(e.label, "[unknown_event]");
 });

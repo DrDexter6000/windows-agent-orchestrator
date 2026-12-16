@@ -433,7 +433,9 @@ export class ProcessBackend {
     // 解析器构造选项经 parserOptions 取得：缺省语义逐字节同上；后端可覆写它注入自己
     // 需要在解析阶段 fail-closed 核对的期望值（如运行时回显的工作树/模型身份）。
     // 共享层只调用这个钩子，不认识任何运行时（不变量 3）。
-    const parser = new this.parserClass(this.parserOptions(agent, task));
+    // 第 311 批：解析器也拿同一份精确值脱敏器（思考正文在解析器侧就要先过精确值 →
+    // 形状 → 截断；少了它截断会把跨截断点的密钥切碎，落盘前的精确脱敏就匹配不上了）。
+    const parser = new this.parserClass({ ...(this.parserOptions(agent, task) ?? {}), redactor });
     const pid = child.pid;
     const sessionId = `proc_${pid}`;
     const queue = new EventQueue();

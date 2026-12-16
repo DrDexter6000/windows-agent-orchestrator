@@ -9,9 +9,23 @@ import {
   writeIntentEvent,
   toolUseEvent,
   toolResultEvent,
+  thinkingEvent,
   runtimeActivityEvent,
+  boundedToolInput,
+  boundedToolOutput,
+  TOOL_INPUT_TEXT_CAP,
+  TOOL_OUTPUT_TEXT_CAP,
+  TOOL_OUTPUT_TRUNCATION_SUFFIX,
+  TOOL_TEXT_WITHHELD_PLACEHOLDER,
   RUN_EVENT_KINDS,
 } from "../../src/runEvent.js";
+import {
+  boundThinkingText,
+  createSecretRedactor,
+  THINKING_TRUNCATION_MARKER,
+} from "../../src/secretRedaction.js";
+
+const NO_ENV_REDACTOR = createSecretRedactor({});
 
 test("messageEvent constructs correct shape", () => {
   const ev = messageEvent("assistant", [{ type: "text", text: "hello" }]);
@@ -195,4 +209,117 @@ test("toolResultEvent rejects missing isError", () => {
   assert.throws(() => toolResultEvent("Bash", "out"), /isError/);
   assert.throws(() => toolResultEvent("Bash", "out", undefined), /isError/);
   assert.throws(() => toolResultEvent("Bash", "out", "yes"), /isError/);
+});
+
+// ===== 第 311 批：thinking 事件带有界正文 =====
+
+test("thinkingEvent() 不带参数保持旧形状（payload-free）", () => {
+  assert.deepEqual(thinkingEvent(), { kind: "thinking" });
+  assert.deepEqual(thinkingEvent({}), { kind: "thinking" });
+});
+
+test("thinkingEvent 缺精确值脱敏器 → 退回无正文心跳；有 redactor 时形状脱敏、不标 truncated", () => {
+  assert.deepEqual(thinkingEvent({ text: "would-be body" }), { kind: "thinking" },
+    "缺 redactor 时 fail-closed：不存思考正文");
+  const token = `sk-${"a".repeat(24)}`;
+  const ev = thinkingEvent({ text: `before ${token} after` }, NO_ENV_REDACTOR);
+  assert.equal(ev.kind, "thinking");
+  assert.ok(!ev.text.includes(token), "shape secret redacted");
+  assert.ok(ev.text.includes("[REDACTED]"));
+  assert.equal("truncated" in ev, false);
+  assert.equal("signature" in ev, false);
+});
+
+test("boundThinkingText 形状脱敏发生在截断之前（构造跨 1000 字符截断点的 sk- 密钥）", () => {
+  const token = `sk-${"b".repeat(24)}`;
+  // 形状规则要求词边界：token 前放一个空格；token 从下标 990 起，横跨 1000 字符截断点。
+  const raw = `${"x".repeat(989)} ${token} ${"y".repeat(5000)}`;
+  assert.equal(boundThinkingText(raw, null), null, "缺 redactor 时不返回思考正文");
+  const bounded = boundThinkingText(raw, NO_ENV_REDACTOR);
+  assert.equal(bounded.truncated, true);
+  assert.ok(!bounded.text.includes(token));
+  assert.ok(!bounded.text.includes("sk-bbb"), "no chopped secret prefix");
+  assert.ok(bounded.text.includes("[REDACTED]"), "redaction marker survives the head cut");
+  assert.ok(bounded.text.startsWith(`${"x".repeat(989)} `));
+  assert.ok(bounded.text.endsWith("y".repeat(3000)));
+  assert.equal(bounded.text.includes(THINKING_TRUNCATION_MARKER), true, "explicit omission marker");
+});
+
+test("boundThinkingText 精确值脱敏先于形状与截断（跨截断点的环境密钥整段替换）", () => {
+  const secret = `exact-secret-value-${"z".repeat(120)}`;
+  const redactor = createSecretRedactor({ MY_API_KEY: secret });
+  const raw = `${"h".repeat(995)}${secret}${"t".repeat(5000)}`;
+  const bounded = boundThinkingText(raw, redactor);
+  assert.equal(bounded.truncated, true);
+  assert.ok(!bounded.text.includes(secret));
+  assert.ok(!bounded.text.includes("exact-secret-value-"), "no truncated exact-secret prefix leaks");
+  assert.ok(bounded.text.includes("t".repeat(3000)));
+});
+
+test("thinkingEvent 对未截断输入补做有界截断（头 1000 + 标记 + 尾 3000，truncated=true）", () => {
+  const raw = `${"A".repeat(1500)}${"B".repeat(5000)}`;
+  const ev = thinkingEvent({ text: raw }, NO_ENV_REDACTOR);
+  assert.equal(ev.truncated, true);
+  assert.ok(ev.text.startsWith("A".repeat(1000)));
+  assert.ok(ev.text.endsWith("B".repeat(3000)));
+  assert.ok(ev.text.includes(THINKING_TRUNCATION_MARKER));
+});
+
+// ===== 第 311 批修订：只读工具输入/输出的脱敏必须先于截断 =====
+
+test("缺 redactor 的工具路径：短文本做形状脱敏，超限文本不保留内容改固定占位", () => {
+  const token = `sk-${"t".repeat(24)}`;
+  assert.deepEqual(boundedToolInput({ path: `prefix ${token} suffix` }, null),
+    { path: "prefix [REDACTED] suffix" }, "short input shape-redacted");
+  const inputRaw = `${"a".repeat(TOOL_INPUT_TEXT_CAP - 6)} ${token} ${"b".repeat(500)}`;
+  const input = boundedToolInput({ path: inputRaw }, null);
+  assert.equal(input.path, TOOL_TEXT_WITHHELD_PLACEHOLDER,
+    "over-limit input without redactor: fixed placeholder, no content kept");
+  assert.ok(!JSON.stringify(input).includes("sk-ttt"));
+  const outputRaw = `${"c".repeat(TOOL_OUTPUT_TEXT_CAP - 6)} ${token} ${"d".repeat(500)}`;
+  const output = boundedToolOutput(outputRaw, null);
+  assert.equal(output, TOOL_TEXT_WITHHELD_PLACEHOLDER,
+    "over-limit output without redactor: fixed placeholder, no content kept");
+  assert.ok(!output.includes(token));
+  assert.equal(boundedToolOutput(`prefix ${token} suffix`, null), "prefix [REDACTED] suffix",
+    "short output shape-redacted");
+});
+
+test("boundedToolOutput 对象输出先逐个字符串脱敏再 JSON.stringify（引号/反斜杠密钥不漏）", () => {
+  const secret = 'obj"quote\\\\slash-secret';
+  const redactor = createSecretRedactor({ MY_API_KEY: secret });
+  const output = boundedToolOutput({
+    note: `before ${secret} after`,
+    nested: [{ raw: `x${secret}y` }, "plain"],
+    "key-ok": 7,
+  }, redactor);
+  assert.ok(!output.includes(secret), "raw secret absent");
+  assert.ok(!output.includes(JSON.stringify(secret).slice(1, -1)), "escaped secret absent");
+  assert.ok(output.includes("[REDACTED:MY_API_KEY]"));
+  const parsed = JSON.parse(output);
+  assert.equal(parsed.note, "before [REDACTED:MY_API_KEY] after");
+  assert.deepEqual(parsed.nested, [{ raw: "x[REDACTED:MY_API_KEY]y" }, "plain"]);
+});
+
+test("boundedToolInput 精确值脱敏先于截断：密钥跨 2000 字符截断点不漏前缀", () => {
+  const secret = `tool-input-secret-${"z".repeat(60)}`;
+  const redactor = createSecretRedactor({ MY_API_KEY: secret });
+  const raw = `${"a".repeat(TOOL_INPUT_TEXT_CAP - 10)}${secret}${"b".repeat(500)}`;
+  const input = boundedToolInput({ path: raw, other: "keep" }, redactor);
+  assert.ok(!input.path.includes(secret));
+  assert.ok(!input.path.includes("tool-input-secret-"), "no truncated exact-secret prefix");
+  assert.equal(input.other, "keep");
+  assert.ok(input.path.endsWith("…[truncated]"));
+  assert.equal(input.path.length, TOOL_INPUT_TEXT_CAP + "…[truncated]".length);
+});
+
+test("boundedToolOutput 精确值脱敏先于截断：密钥跨 4000 字符截断点不漏前缀", () => {
+  const secret = `tool-output-secret-${"z".repeat(60)}`;
+  const redactor = createSecretRedactor({ MY_API_KEY: secret });
+  const raw = `${"c".repeat(TOOL_OUTPUT_TEXT_CAP - 10)}${secret}${"d".repeat(500)}`;
+  const output = boundedToolOutput(raw, redactor);
+  assert.ok(!output.includes(secret));
+  assert.ok(!output.includes("tool-output-secret-"), "no truncated exact-secret prefix");
+  assert.ok(output.endsWith(TOOL_OUTPUT_TRUNCATION_SUFFIX));
+  assert.equal(output.length, TOOL_OUTPUT_TEXT_CAP + TOOL_OUTPUT_TRUNCATION_SUFFIX.length);
 });

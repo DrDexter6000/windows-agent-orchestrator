@@ -57,7 +57,7 @@ npm run cli -- run glm-flash --prompt "..." --format json
 
 派发前看目标车道有没有 `dispatchHold`：那是 Owner 的暂停派发原话，只提示、不拦截，派不派由 Lead 决定；在哪里看得到见[车道](lanes.md)。
 
-各后端什么时候会被控制面自动收口，判据、读数与边界见[监督](supervise.md)与 [troubleshooting §6.9](../troubleshooting.md#69-zcode-运行什么时候会被控制面自动收口生命体征口径)；转录静默时的提示与去留判断见[监督的安静监督节](supervise.md#lead-quiet-supervision)。工具证据随轮询节拍增量落盘（CLI 缺省 5s）；纯文本/纯思考段（无工具活动）零事件，在途监督靠生命体征观察与终态事实。kimi-web 失败的轮会留下在途已落的命令、工具调用及其结果，诊断可能因此是 `no_effect` 而非 `crash`；写文件证据仍只在整轮带着正文完成时落。
+各后端什么时候会被控制面自动收口，判据、读数与边界见[监督](supervise.md)与 [troubleshooting §6.9](../troubleshooting.md#69-zcode-运行什么时候会被控制面自动收口生命体征口径)；转录静默时的提示与去留判断见[监督的安静监督节](supervise.md#lead-quiet-supervision)。工具证据随轮询节拍增量落盘（CLI 缺省 5s）；纯思考段落有界 thinking 正文与 streaming 采样，在途监督靠体征与终态。kimi-web 失败的轮会留下在途已落的命令、工具调用及其结果，诊断可能因此是 `no_effect` 而非 `crash`；写文件证据仍只在整轮带着正文完成时落。
 
 ## 场景 1b：单次派发换模型（--model）
 

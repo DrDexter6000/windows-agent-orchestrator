@@ -9,8 +9,11 @@ import {
   commandEvent,
   fileWrittenEvent,
   writeIntentEvent,
+  toolUseEvent,
   toolResultEvent,
   runtimeActivityEvent,
+  boundedToolInput,
+  boundedToolOutput,
   WRITE_INTENT_CORRELATION_STATUS,
 } from "../../runEvent.js";
 
@@ -51,6 +54,9 @@ import {
 //                                             `Command exited with code N.` 取；ERROR 发
 //                                             isError 的 tool_result）；命令文本取
 //                                             tool_info.parameters.CommandLine
+//   step_update 其它工具名（read_file 等只读工具）→ ACTIVE/首见发 tool_use(name, 有界输入)；
+//                                             DONE 有结果 / ERROR 发有界 tool_result（不产生
+//                                             写入意图，隔离门不把只读工具当写入）
 //   result                                  → (缓存的写入事实) + metrics(usage) + done(completed|failed)
 //   未知 event / step_type / 工具名 / 非 JSON 行 → 安全跳过（只作有界 streaming 采样）
 //
@@ -304,12 +310,17 @@ export class AntigravityCliParser extends LineStreamParser {
     this._expectedPermissionMode = typeof opts?.expectedPermissionMode === "string"
       ? opts.expectedPermissionMode
       : ANTIGRAVITY_PERMISSION_MODE;
+    // 第 311 批：只读工具输入/输出的精确值脱敏器（ProcessBackend 注入同一份 run 脱敏器）。
+    this._redactor = opts?.redactor ?? null;
     // 未收口的写入意图：toolCallId → path（终态据此发 file_written / 失败收口）。
     this._pendingWrites = new Map();
     // 已发布过写入意图的工具步（重复帧不重发意图）。
     this._announcedSteps = new Set();
     // 已产出终态事实的工具步（ACTIVE 之后的 DONE/ERROR 只收口一次）。
     this._settledSteps = new Set();
+    // 只读工具步（非写、非 run_command）：已发 tool_use / 已发终态 tool_result 的步骤。
+    this._announcedTools = new Set();
+    this._resultedTools = new Set();
     // agent_response 增量按步累积（步 DONE 落一条消息）。
     this._textByStep = new Map();
     // 已 DONE、等 result 才结算的写入步（p16：被拒轮的写入步骤也是 DONE）。
@@ -480,6 +491,43 @@ export class AntigravityCliParser extends LineStreamParser {
     return this._sampleActivity();
   }
 
+  /** 只读工具步（read_file/list_dir/…）：tool_use 一次 + 终态有结果时 tool_result 一次。 */
+  _handleReadOnlyStep(step, state, identity) {
+    const name = isNonBlankString(step.tool_name) ? step.tool_name : "unknown";
+    const parameters = step.tool_info && typeof step.tool_info === "object"
+      ? step.tool_info.parameters
+      : undefined;
+    const input = parameters && typeof parameters === "object" && !Array.isArray(parameters)
+      ? parameters
+      : {};
+    const events = [];
+    if (!this._announcedTools.has(identity.toolCallId)) {
+      this._announcedTools.add(identity.toolCallId);
+      events.push(toolUseEvent(name, boundedToolInput(input, this._redactor)));
+    }
+    const toolRef = identity.stable ? identity.toolCallId : name;
+    if (state === "DONE" || state === "ERROR") {
+      if (!this._resultedTools.has(identity.toolCallId)) {
+        this._resultedTools.add(identity.toolCallId);
+        if (state === "ERROR") {
+          events.push(toolResultEvent(
+            toolRef,
+            boundedToolOutput(toolErrorText(step.tool_info, "tool call did not complete"), this._redactor),
+            true,
+          ));
+        } else {
+          const output = step.tool_info && typeof step.tool_info === "object" ? step.tool_info.output : undefined;
+          if (output !== undefined && output !== null) {
+            events.push(toolResultEvent(toolRef, boundedToolOutput(output, this._redactor), false));
+          }
+        }
+      }
+      return events;
+    }
+    if (events.length === 0) return this._sampleActivity();
+    return events;
+  }
+
   _handleStep(step) {
     const state = typeof step.state === "string" ? step.state : "";
     if (step.step_type === "agent_response") {
@@ -507,8 +555,8 @@ export class AntigravityCliParser extends LineStreamParser {
       if (errorText.startsWith("permission check failed")) this._denialText = errorText.split("\n")[0];
       if (WRITE_TOOLS.has(step.tool_name)) return this._handleWriteStep(step, state, identity);
       if (step.tool_name === COMMAND_TOOL) return this._handleCommandStep(step, state, identity);
-      // 其它工具（read_file / list_dir / …）：只作体征，不产证据事件（不猜语义）。
-      return state === "ACTIVE" ? this._sampleActivity() : [];
+      // 其它工具（read_file / list_dir / …）：只读工具步照实记录（不产生写意图）。
+      return this._handleReadOnlyStep(step, state, identity);
     }
     // user_input / system_message / checkpoint / 未知 step_type：安全跳过（只作体征）。
     return state === "ACTIVE" ? this._sampleActivity() : [];

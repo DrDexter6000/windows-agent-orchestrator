@@ -32,7 +32,8 @@ const DEFAULT_LIMIT = 50;
 
 /**
  * TD-77: Reconstruct a single run.event into a collect timeline entry.
- * Unknown kinds pass through (forward-compat). thinking is not persisted → null.
+ * Unknown kinds pass through (forward-compat). thinking (persisted with a
+ * bounded text preview since batch 311) is still dropped → null.
  * @param {object} ev
  * @returns {object|null}
  */

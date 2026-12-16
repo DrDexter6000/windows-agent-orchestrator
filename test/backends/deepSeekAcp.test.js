@@ -492,7 +492,9 @@ test("ACP 投影表：message/thinking/write_intent/file_written/tool_result/com
   const messages = events.filter((e) => e.kind === "message" && e.role === "assistant");
   assert.equal(messages.length, 1);
   assert.deepEqual(messages[0].parts, [{ type: "text", text: "hello world" }], "两个 agent_message_chunk 合并成一段（§2.2：流式分片在适配器里合并成整段再发）");
-  assert.ok(events.some((e) => e.kind === "thinking"));
+  const thinking = events.filter((e) => e.kind === "thinking");
+  assert.equal(thinking.length, 1, "第 311 批：连续 thought chunk 成段，落一条 thinking");
+  assert.equal(thinking[0].text, "pondering", "thinking 正文落进事件");
   // user_message_chunk 回显不投影
   assert.ok(!events.some((e) => JSON.stringify(e).includes("task echo")));
   // write：tool_use + write_intent（tracked）；关联成功 → tool_result + file_written
@@ -574,7 +576,9 @@ test("ACP 分段②: agent_thought_chunk 与 usage_update 不切断一段发言�
   const assistant = events.filter((e) => e.kind === "message" && e.role === "assistant");
   assert.equal(assistant.length, 1, "思考片段与计量不是发言边界");
   assert.equal(assistant[0].parts[0].text, "part one part two");
-  assert.ok(events.some((e) => e.kind === "thinking"), "thought chunk 照发 thinking 心跳");
+  const thinking = events.filter((e) => e.kind === "thinking");
+  assert.equal(thinking.length, 1, "thought chunk 成段落一条 thinking");
+  assert.equal(thinking[0].text, "pondering");
   assert.equal(events.at(-1).reason, "completed");
 });
 
@@ -691,10 +695,15 @@ test("ACP 0072: 消费方还在处理上一条事件时到达的调用不滞留�
     };
     peer.notify({ sessionUpdate: "agent_thought_chunk", content: { type: "text", text: "thinking" } });
     let event;
-    do { event = await nextEvent(); } while (event.kind !== "thinking");
-    // 生成器此刻挂在"思考"这条事件的 yield 上（消费方还没来要下一条）。
+    // 第 311 批：思考分段缓冲——第一条 thought chunk 立即落一条无载荷 streaming 体征；
+    // 生成器此刻挂在"streaming"这条事件的 yield 上（消费方还没来要下一条）。
+    do { event = await nextEvent(); } while (!(event.kind === "runtime_activity" && event.status === "streaming"));
     peer.notify({ sessionUpdate: "tool_call", toolCallId: "call_s1", title: "pwsh", kind: "other", status: "in_progress", rawInput: { command: "sleep 600" } });
     await delay(50); // 让这一帧在消费方"忙"的时候进队列
+    // 工具调用是思考段落的边界：先 flush thinking，再出 tool_use——都不需要新的推送。
+    const thinkingEvent = await nextEvent();
+    assert.equal(thinkingEvent.kind, "thinking");
+    assert.equal(thinkingEvent.text, "thinking");
     const inFlight = await nextEvent(); // 此后没有任何新的推送
     assert.equal(inFlight.kind, "tool_use");
     assert.equal(inFlight.tool, "pwsh");
@@ -703,6 +712,130 @@ test("ACP 0072: 消费方还在处理上一条事件时到达的调用不滞留�
     peer.closeTransport();
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+// ===== 第 311 批：思考正文分段缓冲（有界、脱敏）=====
+
+test("第 311 批: ACP 连续 N 个思考片段 → 一条带正文的 thinking；段内保留有界无载荷活性采样", async () => {
+  const chunks = Array.from({ length: 40 }, (_, i) => `chunk-${i};`);
+  const { events } = await runAcpScenario({
+    drive: ({ peer, promptRequest }) => {
+      for (const text of chunks) {
+        peer.notify({ sessionUpdate: "agent_thought_chunk", content: { type: "text", text } });
+      }
+      peer.respond(promptRequest().id, { stopReason: "end_turn", usage: null });
+    },
+  });
+  const thinking = events.filter((e) => e.kind === "thinking");
+  assert.equal(thinking.length, 1, "连续思考片段合成一段，只落一条 thinking");
+  assert.equal(thinking[0].text, chunks.join(""));
+  assert.equal(thinking[0].truncated, undefined);
+  const streaming = events.filter((e) => e.kind === "runtime_activity" && e.status === "streaming");
+  assert.equal(streaming.length, 2, "第一条与每 32 条各一条 payload-free streaming（40 条 → 1 与 32）");
+});
+
+test("第 311 批: ACP 工具调用打断思考 → 两段 thinking；助手正文开始也收口思考段", async () => {
+  const { events } = await runAcpScenario({
+    drive: ({ peer, promptRequest }) => {
+      peer.notify({ sessionUpdate: "agent_thought_chunk", content: { type: "text", text: "first thought" } });
+      peer.notify({ sessionUpdate: "tool_call", toolCallId: "call_r1", title: "read", rawInput: { file_path: "a.txt" } });
+      peer.notify({ sessionUpdate: "agent_thought_chunk", content: { type: "text", text: "second thought" } });
+      peer.notify({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "answer" } });
+      peer.respond(promptRequest().id, { stopReason: "end_turn", usage: null });
+    },
+  });
+  const thinking = events.filter((e) => e.kind === "thinking");
+  assert.deepEqual(thinking.map((e) => e.text), ["first thought", "second thought"]);
+  const kinds = events.filter((e) => ["thinking", "tool_use", "message"].includes(e.kind)).map((e) => e.kind);
+  assert.deepEqual(kinds, ["thinking", "tool_use", "thinking", "message"],
+    "工具调用与助手正文开始各切一段思考");
+});
+
+test("第 311 批: ACP thinking 超长有界（头 1000 + 尾 3000）；sk- 形状跨截断点先脱敏；精确值先于截断", async () => {
+  const token = `sk-${"a".repeat(24)}`;
+  const longRaw = `${"h".repeat(989)} ${token} ${"t".repeat(5000)}`;
+  {
+    const { events } = await runAcpScenario({
+      drive: ({ peer, promptRequest }) => {
+        // 跨片切在 token 中间：整段缓冲后脱敏才能命中。
+        peer.notify({ sessionUpdate: "agent_thought_chunk", content: { type: "text", text: longRaw.slice(0, 1000) } });
+        peer.notify({ sessionUpdate: "agent_thought_chunk", content: { type: "text", text: longRaw.slice(1000) } });
+        peer.respond(promptRequest().id, { stopReason: "end_turn", usage: null });
+      },
+    });
+    const ev = events.find((e) => e.kind === "thinking");
+    assert.equal(ev.truncated, true);
+    assert.ok(ev.text.startsWith(`${"h".repeat(989)} `));
+    assert.ok(ev.text.endsWith("t".repeat(3000)));
+    assert.ok(ev.text.includes("…[truncated]…"));
+    assert.ok(!ev.text.includes(token));
+    assert.ok(!ev.text.includes("sk-aaa"), "no chopped secret prefix");
+    assert.ok(ev.text.includes("[REDACTED]"), "redaction marker survives truncation");
+  }
+  const SECRET = `dsh-acp-think-secret-${"z".repeat(60)}`;
+  const secretRaw = `${"p".repeat(995)}${SECRET}${"q".repeat(5000)}`;
+  const { events, handle } = await runAcpScenario({
+    task: { prompt: "do the task", resolvedCredentials: { DEEPSEEK_API_KEY: SECRET } },
+    drive: ({ peer, promptRequest }) => {
+      peer.notify({ sessionUpdate: "agent_thought_chunk", content: { type: "text", text: secretRaw } });
+      peer.respond(promptRequest().id, { stopReason: "end_turn", usage: null });
+    },
+  });
+  const ev = events.find((e) => e.kind === "thinking");
+  assert.equal(ev.truncated, true);
+  assert.ok(!JSON.stringify(events).includes(SECRET), "exact credential never crosses the event boundary");
+  assert.ok(!ev.text.includes("dsh-acp-think-secret-"), "exact redaction happened before truncation");
+  assert.equal(handle.redact(ev).text.includes(SECRET), false);
+});
+
+test("第 311 批修订: ACP thoughtSegment 有 256 KiB 上限，超限停止累积并标 truncated", async () => {
+  const huge = `h${"x".repeat(300 * 1024)}`;
+  const { events } = await runAcpScenario({
+    drive: ({ peer, promptRequest }) => {
+      peer.notify({ sessionUpdate: "agent_thought_chunk", content: { type: "text", text: huge } });
+      peer.respond(promptRequest().id, { stopReason: "end_turn", usage: null });
+    },
+  });
+  const thinking = events.filter((e) => e.kind === "thinking");
+  assert.equal(thinking.length, 1);
+  assert.equal(thinking[0].truncated, true);
+  assert.ok(thinking[0].text.length < 5000, "落盘前仍被截到头 1000 + 尾 3000 量级");
+  assert.ok(thinking[0].text.startsWith("h"));
+});
+
+test("第 311 批修订: 思考缓冲超 256 KiB 用开头+滚动尾窗——密钥跨 262144 字符处仍被精确脱敏", async () => {
+  const SECRET = `dsh-boundary-secret-${"z".repeat(60)}`;
+  const raw = `${"a".repeat(262144 - 5)}${SECRET}${"b".repeat(500)}`;
+  const { events } = await runAcpScenario({
+    task: { prompt: "do the task", resolvedCredentials: { DEEPSEEK_API_KEY: SECRET } },
+    drive: ({ peer, promptRequest }) => {
+      // 跨片切在边界附近：滚动尾窗在收口时合并尾段，仍能整段命中密钥。
+      peer.notify({ sessionUpdate: "agent_thought_chunk", content: { type: "text", text: raw.slice(0, 262144) } });
+      peer.notify({ sessionUpdate: "agent_thought_chunk", content: { type: "text", text: raw.slice(262144) } });
+      peer.respond(promptRequest().id, { stopReason: "end_turn", usage: null });
+    },
+  });
+  const thinking = events.filter((e) => e.kind === "thinking");
+  assert.equal(thinking.length, 1);
+  assert.equal(thinking[0].truncated, true);
+  assert.ok(thinking[0].text.startsWith("a".repeat(1000)));
+  assert.ok(thinking[0].text.endsWith("b".repeat(500)));
+  assert.ok(!JSON.stringify(events).includes(SECRET), "secret never in events");
+  assert.ok(!thinking[0].text.includes("dsh-boundary-secret-"), "no secret prefix leak at 256 KiB boundary");
+});
+
+test("第 311 批: 思考有正文但没有助手正文和产出 → completed_empty / no_effect", async () => {
+  const { events } = await runAcpScenario({
+    drive: ({ peer, promptRequest }) => {
+      peer.notify({ sessionUpdate: "agent_thought_chunk", content: { type: "text", text: "reasoning body only" } });
+      peer.respond(promptRequest().id, { stopReason: "end_turn", usage: null });
+    },
+  });
+  assert.equal(events.find((e) => e.kind === "thinking")?.text, "reasoning body only");
+  const done = events.at(-1);
+  assert.equal(done.kind, "done");
+  assert.equal(done.reason, "completed");
+  assert.equal(done.marker, "completed_empty", "thinking 正文仍不算可用产出");
 });
 
 test("ACP 0073: 沙箱在工作目录上建不起来（grantWrite 被拒）→ 每次启动提示一次症状、常见原因与修法；别的失败不提示", async () => {

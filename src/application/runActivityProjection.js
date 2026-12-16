@@ -14,18 +14,19 @@
 //     of activity categories (NO backend/runtime branching);
 //   - uniform dynamic-string safety: EVERY transcript-derived dynamic string
 //     that crosses output (ts, role, message text, tool name, relative path,
-//     backend, state, unknown-event label) goes through ONE redact -> sanitize
-//     -> bound path, or a stricter closed-set/sentinel (terminal target is
-//     TERMINAL_STATES-gated; unknown event labels are a fixed sentinel and
-//     never echo arbitrary kind/type text);
-//   - exact-secret redaction of each full text/payload BEFORE sanitization,
-//     excerpt, and pagination (a secret spanning an excerpt or page boundary is
-//     already [REDACTED] before any slice);
+//     backend, state, unknown-event label) goes through ONE exact -> shape
+//     redaction -> sanitize -> bound path, or a stricter closed-set/sentinel
+//     (terminal target is TERMINAL_STATES-gated; unknown event labels are a
+//     fixed sentinel and never echo arbitrary kind/type text);
+//   - exact-secret AND shape redaction of each full text/payload BEFORE
+//     sanitization, excerpt, and pagination (a secret spanning an excerpt or
+//     page boundary is already [REDACTED] before any slice);
 //   - C0/C1/DEL control sanitization (LF/TAB preserved);
 //   - closed-set safe activity facts — plus, since decision 0069, the command
-//     text of command entries and, since decision 0070, a one-field summary of
-//     a tool call's input and the tail of a tool result's output (all redacted,
-//     sanitized, bounded) — these free-text fields can carry an absolute path
+//     text of command entries, since decision 0070, a one-field summary of a
+//     tool call's input and the tail of a tool result's output, and since batch
+//     311 a bounded thinking-text preview (all redacted, sanitized, bounded) —
+//     these free-text fields can carry an absolute path
 //     or the text of an error, as the worker wrote it. Never the full tool
 //     input or output, the run.error text, credentials, PID/session id, an
 //     absolute path in the file_written path field, or unknown payload; NO
@@ -210,6 +211,8 @@ export const ACTIVITY_COMMAND_CAP = 400;
 // 输出的尾部（最近吐出的是什么）。
 export const ACTIVITY_TOOL_DETAIL_CAP = 200;
 export const ACTIVITY_OUTPUT_TAIL_CAP = 400;
+// 第 311 批：thinking 条目给有界思考正文预览（先两层脱敏再截断，取开头）。
+export const ACTIVITY_THINKING_TEXT_CAP = 500;
 // 按这个顺序取第一个非空字符串字段（真实转录里各后端工具输入的常见键）。
 export const TOOL_DETAIL_KEYS = Object.freeze([
   "command", "file_path", "pattern", "query", "url", "task_id", "skill", "path", "description",
@@ -455,9 +458,14 @@ function safeDynamicText(raw, redactor, max) {
   return boundText(raw, redactor, max).text;
 }
 
-/** Same path, but also reports whether the bound truncated the safe text. */
+/**
+ * Same path, but also reports whether the bound truncated the safe text.
+ * Order is fixed: exact-value redaction → shape redaction → control sanitize →
+ * bound. Shape redaction MUST run before truncation (a secret straddling the
+ * cap boundary would otherwise be cut into an unrecognizable fragment).
+ */
 function boundText(raw, redactor, max) {
-  const redacted = redactor.redactString(raw);
+  const redacted = redactSecretShapes(redactor.redactString(raw));
   const sanitized = sanitizeControls(redacted);
   const truncated = sanitized.length > max;
   return { text: truncated ? safeSliceUtf16(sanitized, 0, max) : sanitized, truncated };
@@ -471,7 +479,7 @@ function toolInputDetail(input, redactor) {
   for (const key of TOOL_DETAIL_KEYS) {
     const value = input[key];
     if (typeof value === "string" && value.length > 0) {
-      return boundText(redactSecretShapes(redactor.redactString(value)), redactor, ACTIVITY_TOOL_DETAIL_CAP).text;
+      return boundText(value, redactor, ACTIVITY_TOOL_DETAIL_CAP).text;
     }
   }
   return null;
@@ -692,10 +700,9 @@ function buildEntry(event, category, redactor, textCap, toolResultsById, pending
       return { category, ts, seq, role, text: safe, truncated };
     }
     case "command": {
-      // 命令原文：先做环境密钥值的整段替换，再按形状兜底（顺序反过来，形状替换会
-      // 把环境值切碎、尾巴漏出），最后清控制字符并截断。
+      // 命令原文：boundText 统一走精确值 → 形状脱敏 → 清控制字符 → 截断。
       const { text, truncated } = boundText(
-        typeof event.command === "string" ? redactSecretShapes(redactor.redactString(event.command)) : "",
+        typeof event.command === "string" ? event.command : "",
         redactor, ACTIVITY_COMMAND_CAP,
       );
       const fact = commandExitFact(event, toolResultsById);
@@ -704,8 +711,14 @@ function buildEntry(event, category, redactor, textCap, toolResultsById, pending
         ...(fact.source !== null ? { exitStatusSource: fact.source } : {}),
       };
     }
-    case "thinking":
-      return { category, ts, seq };
+    case "thinking": {
+      // 第 311 批：thinking 事件可带有界正文（旧转录无 text → 保持旧形状）。
+      if (typeof event.text !== "string" || event.text.length === 0) {
+        return { category, ts, seq };
+      }
+      const { text, truncated } = boundText(event.text, redactor, ACTIVITY_THINKING_TEXT_CAP);
+      return { category, ts, seq, text, truncated: truncated || event.truncated === true };
+    }
     case "envelope":
       return { category, ts, seq, kind: ENVELOPE_TYPE_TO_LABEL[event.type] };
     case "tool_use": {
