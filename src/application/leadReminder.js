@@ -76,7 +76,7 @@ export function normalizeLeadReminderCandidates(candidates) {
 }
 
 /**
- * 一行提醒（给 CLI 与工厂共用）。只列前 LEAD_REMINDER_ITEM_MAX 件；整行超过
+ * 一行提醒（工厂与测试共用）。只列前 LEAD_REMINDER_ITEM_MAX 件；整行超过
  * LEAD_REMINDER_LINE_MAX_BYTES 就少列一件、把剩下的算进"另有 N 件"；一件都放不下 → null。
  * 排序与候选取数同一份（交付类在前、失败在后，同类从老到新）；"最老 N 天"按全部候选里
  * 最老的那件算。
@@ -176,7 +176,7 @@ export function createLeadReminder({ listFn, nowFn = Date.now, workerContextFn }
       }, () => {
         // 读不出：不更新缓存（保持冷，下一次取数再刷）；这一轮照旧不提醒。
       }).catch(() => {
-        // 记账/裁剪的意外错误同样只丢这一轮提醒。
+        // 写缓存时的意外错误同样只丢这一轮提醒。
       }).finally(() => inFlight.delete(key));
     });
   }

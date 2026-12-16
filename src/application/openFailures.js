@@ -14,8 +14,8 @@
 //     读模型实例（createOwnerReadModel 的 scope），同一项目的并发调用串行。项目身份用仓库
 //     现有的判定（identifyProjectFromCwd：链接工作树归主仓），桶名从仓库索引取。
 //   - leadAttentionCandidates(attention, items, { now, projectSlug })：第 310 批——本项目"等 Lead
-//     收口"的候选（交付类 decide 事项 + 满 60 分钟、还没在处理的失败），leadReminder 与 CLI 的
-//     一行提醒共用这一份取数；判法全部复用 deriveOwnerAttention / openFailuresOf，不另写。
+//     收口"的候选（交付类 decide 事项 + 满 60 分钟、还没在处理的失败），MCP 回执的一行提醒
+//     （leadReminder）用这一份取数；判法全部复用 deriveOwnerAttention / openFailuresOf，不另写。
 //
 // 架构契约：只读；不 import src/commands/*、src/mcp/*、MCP SDK 或 zod。
 
