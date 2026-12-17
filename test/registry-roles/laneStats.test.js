@@ -3039,3 +3039,214 @@ test("第 315 批：zcode session 口径续接保留 cacheRead 增量，run/sess
   } finally { cleanupDir(dir); }
 });
 
+test("第 316 批：审查覆盖（有/无绑定审查、多席位、续修轮被审、无席位绑定也算覆盖、已拒收不计、原型键安全）", () => {
+  const mediumFiles = ["src/m1.js", "src/m2.js", "src/m3.js", "src/m4.js"];
+  const largeFiles = Array.from({ length: 11 }, (_, i) => `src/l${i + 1}.js`);
+  const runs = runsOf(
+    // hydrogen：2 条小改动已落地谱系，没有任何绑定审查（只有方案会审与无关运行会审）。
+    runFact("run_h1", { lane: "hydrogen", dispatchAt: "2026-12-10T01:00:00.000Z", decision: "accepted" }),
+    runFact("run_h2", { lane: "hydrogen", dispatchAt: "2026-12-10T02:00:00.000Z", decision: "accepted" }),
+    // deepseek-flash：
+    //   1) small #1（根轮被 sol + opus + sonnet 多席位审 1 场，且同场重复 sol 不双计）
+    runFact("run_df1", { lane: "deepseek-flash", dispatchAt: "2026-12-10T03:00:00.000Z", decision: "accepted" }),
+    //   2) small #2（根轮没绑审查，仅续修轮被 sol + opus 审 1 场 → 也算覆盖）
+    runFact("run_df2_root", { lane: "deepseek-flash", dispatchAt: "2026-12-10T04:00:00.000Z", decision: "rejected", verification: "failed" }),
+    runFact("run_df2_child", {
+      lane: "deepseek-flash", rootRunId: "run_df2_root", parentRunId: "run_df2_root", parentEdge: "proven",
+      dispatchAt: "2026-12-10T05:00:00.000Z", decision: "accepted",
+    }),
+    //   3) small #3（已落地、无任何绑定审查）
+    runFact("run_df3", { lane: "deepseek-flash", dispatchAt: "2026-12-10T06:00:00.000Z", decision: "accepted" }),
+    //   4) small #4（已拒收谱系，虽然绑定了 kimi 审查，但未落地不进审查覆盖分子或席位场次）
+    runFact("run_df_rej", { lane: "deepseek-flash", dispatchAt: "2026-12-10T07:00:00.000Z", decision: "rejected", verification: "failed" }),
+    //   5) medium #1（两轮分别开 2 场会审，sol 各审 1 场共 2 场）
+    runFact("run_df4_root", { lane: "deepseek-flash", dispatchAt: "2026-12-10T08:00:00.000Z", decision: "rejected", verification: "failed", changedFiles: mediumFiles }),
+    runFact("run_df4_child", {
+      lane: "deepseek-flash", rootRunId: "run_df4_root", parentRunId: "run_df4_root", parentEdge: "proven",
+      dispatchAt: "2026-12-10T09:00:00.000Z", decision: "accepted", changedFiles: mediumFiles,
+    }),
+    //   6) large #1（有 --reviewed-run 绑定记录但整场没有可计数席位 → 覆盖分子算 1/1 且无席位场次）
+    runFact("run_df_empty", { lane: "deepseek-flash", dispatchAt: "2026-12-10T09:30:00.000Z", decision: "accepted", changedFiles: largeFiles }),
+    //   7) unknown #1（整条无 changedFiles 事实，被 constructor / __proto__ 席位审查）
+    runFact("run_df5_unk", { lane: "deepseek-flash", dispatchAt: "2026-12-10T10:00:00.000Z", decision: "accepted", changedFiles: null }),
+  );
+  const consults = [
+    consultOf("c_plan", null, [seat("sol", "PASS")]),
+    consultOf("c_other", "run_not_in_runs", [seat("sol", "PASS")]),
+    consultOf("c_df1", "run_df1", [
+      seat("sonnet", "PASS"), seat("opus", "PASS_WITH_NOTES"), seat("sol", "PASS"), seat("sol", "PASS_WITH_NOTES"),
+    ]),
+    consultOf("c_df2_child", "run_df2_child", [seat("opus", "PASS"), seat("sol", null)]),
+    consultOf("c_df_empty", "run_df_empty", []),
+    consultOf("c_df_rej", "run_df_rej", [seat("kimi", "FIX_FIRST")]),
+    consultOf("c_df4_a", "run_df4_root", [seat("sol", "FIX_FIRST", "2026-12-10T08:30:00.000Z")]),
+    consultOf("c_df4_b", "run_df4_child", [seat("sol", "PASS")]),
+    consultOf("c_df5_proto", "run_df5_unk", [seat("constructor", "PASS"), seat("__proto__", "PASS")]),
+  ];
+
+  const { lineages } = buildLineages({ runs, consults });
+  const code = summarizeCodeLineages(lineages);
+
+  const hy = code.lanes.hydrogen;
+  assert.equal(hy.small.accepted, 2);
+  assert.equal(hy.small.reviewedAccepted, 0);
+  assert.deepEqual(hy.small.reviewedBySeat, {});
+  assert.equal(hy.total.accepted, 2);
+  assert.equal(hy.total.reviewedAccepted, 0);
+  assert.deepEqual(hy.total.reviewedBySeat, {});
+
+  const df = code.lanes["deepseek-flash"];
+  assert.equal(df.small.lineages, 4, "3 条已落地 + 1 条已拒收");
+  assert.equal(df.small.accepted, 3);
+  assert.equal(df.small.reviewedAccepted, 2, "run_df1 + 续修轮被审的 run_df2；无绑定与已拒收不计");
+  assert.deepEqual(df.small.reviewedBySeat, { opus: 2, sol: 2, sonnet: 1 });
+  assert.equal(df.medium.accepted, 1);
+  assert.equal(df.medium.reviewedAccepted, 1);
+  assert.deepEqual(df.medium.reviewedBySeat, { sol: 2 });
+  assert.equal(df.large.accepted, 1);
+  assert.equal(df.large.reviewedAccepted, 1, "整场没有可计数席位但带 --reviewed-run 绑定时仍算覆盖");
+  assert.deepEqual(df.large.reviewedBySeat, {}, "没有有效席位时席位场次为空");
+  assert.equal(df.unknown.accepted, 1);
+  assert.equal(df.unknown.reviewedAccepted, 1);
+  assert.equal(df.unknown.reviewedBySeat.constructor, 1);
+  assert.equal(df.unknown.reviewedBySeat.__proto__, 1);
+  assert.equal(df.total.accepted, 6);
+  assert.equal(df.total.reviewedAccepted, 5);
+  assert.equal(df.total.reviewedBySeat.sol, 4);
+  assert.equal(df.total.reviewedBySeat.opus, 2);
+  assert.equal(df.total.reviewedBySeat.sonnet, 1);
+  assert.equal(df.total.reviewedBySeat.kimi, undefined, "已拒收谱系的审查不进已落地覆盖");
+
+  const text = renderLaneStats({
+    codeStats: code,
+    skipped: {},
+    consults: [],
+    standaloneReviews: [],
+    lanes: {},
+    proxies: {},
+    candidates: { writeCode: [], writeCodeUncomparable: [], firstFix: [], pass: [] },
+  });
+  assert.match(text, /^写代码（按谱系；归属于根运行的车道；审查覆盖斜杠两边是谱系数，括号内是各车道参与的会审场次，同场同车道算一次）$/m);
+  const hyBlock = text.slice(text.indexOf("\nhydrogen\n"), text.indexOf("\n会审席位"));
+  const dfBlock = text.slice(text.indexOf("\ndeepseek-flash\n"), text.indexOf("\nhydrogen\n"));
+  assert.match(hyBlock, /小（1–3 文件）：[^\n]*审查覆盖 0\/2(?!（)/);
+  assert.match(hyBlock, /中（4–10 文件）：[^\n]*审查覆盖 0\/0(?!（)/);
+  assert.match(hyBlock, /大（>10 文件）：[^\n]*审查覆盖 0\/0(?!（)/);
+  assert.match(hyBlock, /合计：[^\n]*审查覆盖 0\/2(?!（)/);
+  assert.match(dfBlock, /小（1–3 文件）：[^\n]*审查覆盖 2\/3（opus 2 · sol 2 · sonnet 1）/);
+  assert.match(dfBlock, /中（4–10 文件）：[^\n]*审查覆盖 1\/1（sol 2）/);
+  assert.match(dfBlock, /大（>10 文件）：[^\n]*审查覆盖 1\/1(?!（)/);
+  assert.match(dfBlock, /规模未知：[^\n]*审查覆盖 1\/1（__proto__ 1 · constructor 1）/);
+  assert.match(dfBlock, /合计：[^\n]*审查覆盖 5\/6（sol 4 · opus 2 · __proto__ 1 · constructor 1 · sonnet 1）/);
+});
+
+test("第 316 批 CLI：窗口外会审记录仍参与审查覆盖归属，文本与 --json 一致", () => {
+  const dir = mkdtempSync(join(tmpdir(), "wao-lane-cov-cli-"));
+  const runDir = join(dir, "runs");
+  const consultsDir = join(dir, "consults");
+  try {
+    mkdirSync(runDir, { recursive: true });
+    mkdirSync(consultsDir, { recursive: true });
+
+    // lane-cov（全部根运行在 2026-12-05 ~ 2026-12-10 窗内）：
+    //   1) small #1（根轮在窗后 2026-12-20 被 sol + opus 审）
+    writeJsonl(runDir, "run_cov_s1", [
+      deliveryStartedLine("run_cov_s1", "lane-cov", "2026-12-05T01:00:00.000Z"),
+      ...deliveryLines("run_cov_s1", "lane-cov", "2026-12-05T01:05:00.000Z", { verdict: "accepted" }),
+      stateLine("run_cov_s1", "lane-cov", "2026-12-05T01:06:00.000Z", "running", "completed", "done"),
+    ]);
+    //   2) small #2（根轮没绑审查；续修轮在窗前时间 2026-11-25 的会审记录里被 sol + sonnet 审）
+    writeJsonl(runDir, "run_cov_s2_root", [
+      deliveryStartedLine("run_cov_s2_root", "lane-cov", "2026-12-06T01:00:00.000Z"),
+      sessionReuseLine("run_cov_s2_root", "lane-cov", "2026-12-06T01:00:01.000Z", "run_cov_s2_root", "first"),
+      ...deliveryLines("run_cov_s2_root", "lane-cov", "2026-12-06T01:05:00.000Z", { verdict: "rejected" }),
+      stateLine("run_cov_s2_root", "lane-cov", "2026-12-06T01:06:00.000Z", "running", "completed", "done"),
+    ]);
+    writeJsonl(runDir, "run_cov_s2_child", [
+      submittedLine("run_cov_s2_child", "lane-cov", "2026-12-06T02:00:00.000Z", {
+        parentRunId: "run_cov_s2_root", rootRunId: "run_cov_s2_root",
+      }),
+      stateLine("run_cov_s2_child", "lane-cov", "2026-12-06T02:00:01.000Z", null, "pending", "background_spawned"),
+      sessionReuseLine("run_cov_s2_child", "lane-cov", "2026-12-06T02:00:02.000Z", "run_cov_s2_root", "resume"),
+      deliveryStartedLine("run_cov_s2_child", "lane-cov", "2026-12-06T02:00:05.000Z"),
+      ...deliveryLines("run_cov_s2_child", "lane-cov", "2026-12-06T02:05:00.000Z", { verdict: "accepted" }),
+      stateLine("run_cov_s2_child", "lane-cov", "2026-12-06T02:06:00.000Z", "running", "completed", "done"),
+    ]);
+    //   3) medium #1（无绑定审查）
+    writeJsonl(runDir, "run_cov_m1", [
+      deliveryStartedLine("run_cov_m1", "lane-cov", "2026-12-07T01:00:00.000Z"),
+      ...deliveryLines("run_cov_m1", "lane-cov", "2026-12-07T01:05:00.000Z", {
+        changedFiles: ["a.js", "b.js", "c.js", "d.js"], verdict: "accepted",
+      }),
+      stateLine("run_cov_m1", "lane-cov", "2026-12-07T01:06:00.000Z", "running", "completed", "done"),
+    ]);
+    // lane-none：1 条已落地谱系，无绑定审查
+    writeJsonl(runDir, "run_none_1", [
+      deliveryStartedLine("run_none_1", "lane-none", "2026-12-08T01:00:00.000Z"),
+      ...deliveryLines("run_none_1", "lane-none", "2026-12-08T01:05:00.000Z", { verdict: "accepted" }),
+      stateLine("run_none_1", "lane-none", "2026-12-08T01:06:00.000Z", "running", "completed", "done"),
+    ]);
+
+    // 席位转录 + 两条均落在窗口外（--since 2026-12-01 --until 2026-12-15）的会审记录
+    for (const [seatId, seatLane] of [
+      ["seat_s1_sol", "sol"], ["seat_s1_opus", "opus"], ["seat_s2_sol", "sol"], ["seat_s2_sonnet", "sonnet"],
+    ]) {
+      writeJsonl(runDir, seatId, [
+        startedLine(seatId, seatLane, "2026-12-05T02:00:00.000Z"),
+        replyLine(seatId, seatLane, "2026-12-05T02:01:00.000Z", "Q1: PASS\n通过"),
+        stateLine(seatId, seatLane, "2026-12-05T02:02:00.000Z", "running", "completed", "done"),
+      ]);
+    }
+    writeFileSync(join(consultsDir, "consult_after.json"), JSON.stringify({
+      consultId: "consult_after",
+      createdAt: "2026-12-20T08:00:00.000Z", // 晚于 --until
+      reviewedRunId: "run_cov_s1",
+      declaredFields: { Q1: MERGE_Q1 },
+      seats: [{ agentId: "sol", runId: "seat_s1_sol" }, { agentId: "opus", runId: "seat_s1_opus" }],
+    }));
+    writeFileSync(join(consultsDir, "consult_before.json"), JSON.stringify({
+      consultId: "consult_before",
+      createdAt: "2026-11-25T08:00:00.000Z", // 早于 --since
+      reviewedRunId: "run_cov_s2_child",
+      declaredFields: { Q1: MERGE_Q1 },
+      seats: [{ agentId: "sol", runId: "seat_s2_sol" }, { agentId: "sonnet", runId: "seat_s2_sonnet" }],
+    }));
+
+    const baseArgs = ["scripts/lane-stats-cli.mjs", "--run-dir", runDir, "--since", "2026-12-01", "--until", "2026-12-15", consultsDir];
+    const cliJson = JSON.parse(execFileSync(process.execPath, [...baseArgs, "--json"], { encoding: "utf8" }));
+    const cliText = execFileSync(process.execPath, baseArgs, { encoding: "utf8" });
+
+    assert.equal(cliJson.seats.consults, 0, "会审席位段受 --since/--until 截断");
+    const cov = cliJson.code.lanes["lane-cov"];
+    assert.equal(cov.small.accepted, 2);
+    assert.equal(cov.small.reviewedAccepted, 2);
+    assert.deepEqual(cov.small.reviewedBySeat, { sol: 2, opus: 1, sonnet: 1 });
+    assert.equal(cov.medium.accepted, 1);
+    assert.equal(cov.medium.reviewedAccepted, 0);
+    assert.deepEqual(cov.medium.reviewedBySeat, {});
+    assert.equal(cov.large.accepted, 0);
+    assert.equal(cov.large.reviewedAccepted, 0);
+    assert.deepEqual(cov.large.reviewedBySeat, {});
+    assert.equal(cov.total.accepted, 3);
+    assert.equal(cov.total.reviewedAccepted, 2);
+    assert.deepEqual(cov.total.reviewedBySeat, { sol: 2, opus: 1, sonnet: 1 });
+
+    const none = cliJson.code.lanes["lane-none"];
+    assert.equal(none.small.accepted, 1);
+    assert.equal(none.small.reviewedAccepted, 0);
+    assert.deepEqual(none.small.reviewedBySeat, {});
+    assert.equal(none.total.accepted, 1);
+    assert.equal(none.total.reviewedAccepted, 0);
+    assert.deepEqual(none.total.reviewedBySeat, {});
+
+    const covBlock = cliText.slice(cliText.indexOf("lane-cov"), cliText.indexOf("lane-none"));
+    const noneBlock = cliText.slice(cliText.indexOf("lane-none"), cliText.indexOf("会审席位"));
+    assert.match(covBlock, /小（1–3 文件）：[^\n]*审查覆盖 2\/2（sol 2 · opus 1 · sonnet 1）/);
+    assert.match(covBlock, /中（4–10 文件）：[^\n]*审查覆盖 0\/1(?!（)/);
+    assert.match(covBlock, /大（>10 文件）：[^\n]*审查覆盖 0\/0(?!（)/);
+    assert.match(covBlock, /合计：[^\n]*审查覆盖 2\/3（sol 2 · opus 1 · sonnet 1）/);
+    assert.match(noneBlock, /小（1–3 文件）：[^\n]*审查覆盖 0\/1(?!（)/);
+    assert.match(noneBlock, /合计：[^\n]*审查覆盖 0\/1(?!（)/);
+  } finally { cleanupDir(dir); }
+});
+

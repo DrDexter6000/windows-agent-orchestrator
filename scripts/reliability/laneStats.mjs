@@ -16,7 +16,10 @@
 //      review-forced continuation rounds (a FIX_FIRST verdict bound to the
 //      parent must PREDATE the continuation dispatch; average + distribution);
 //      re-review-still-FIX_FIRST split BY REVIEWING SEAT LANE (denominator =
-//      distinct review-forced continuation rounds per lane); landed cost &
+//      distinct review-forced continuation rounds per lane); review coverage of
+//      accepted lineages (at least one round bound via --reviewed-run, plus
+//      per-seat consult counts from full consult records regardless of --since,
+//      deduplicating same-lane seats within one consult); landed cost &
 //      duration medians across accepted lineages (per-round self usage via
 //      src/metrics.js so session-cumulative continuations do not double-count,
 //      split into fresh tokens and cache reads per backend class declarations;
@@ -907,6 +910,17 @@ export function formatDurationShort(ms) {
  */
 export function buildLineages({ runs, consults }) {
   const times = fixFirstVerdictTimes(consults);
+  const consultsByReviewedRun = new Map();
+  for (const consult of consults ?? []) {
+    const reviewedRunId = consult?.reviewedRunId ?? null;
+    if (typeof reviewedRunId !== "string" || reviewedRunId.length === 0) continue;
+    let list = consultsByReviewedRun.get(reviewedRunId);
+    if (list === undefined) {
+      list = [];
+      consultsByReviewedRun.set(reviewedRunId, list);
+    }
+    list.push(consult);
+  }
   const groups = new Map();
   let relationIncomplete = 0;
   let transcriptIncomplete = 0;
@@ -961,8 +975,7 @@ export function buildLineages({ runs, consults }) {
       // 复审仍 FIX_FIRST：分母只算审查逼出的续修轮，按做复审的席位车道分开计；
       // 同一车道对同一轮复审多次只算一轮（该车道在这轮里只要有一次判 FIX_FIRST 就算）。
       const reviewerVerdicts = new Map();
-      for (const consult of consults ?? []) {
-        if (consult?.reviewedRunId !== round.runId) continue;
+      for (const consult of consultsByReviewedRun.get(round.runId) ?? []) {
         for (const s of consult.seats ?? []) {
           if (typeof s?.q1 !== "string" || !Object.hasOwn(VERDICT_RANK, s.q1)) continue;
           reviewerVerdicts.set(s.lane, (reviewerVerdicts.get(s.lane) ?? false) || s.q1 === "FIX_FIRST");
@@ -972,6 +985,20 @@ export function buildLineages({ runs, consults }) {
         const L = reReviewedBy[reviewerLane] ?? (reReviewedBy[reviewerLane] = { reviewed: 0, fixFirst: 0 });
         L.reviewed += 1;
         if (fixFirst) L.fixFirst += 1;
+      }
+    }
+    // 审查覆盖：--reviewed-run 指向本谱系任一轮的绑定会审（全量记录、不受 --since 截断）；
+    // 只要有绑定会审记录即计入覆盖分子，席位场次只累计其中有效席位（同场会审同一席位只算 1 场）。
+    let reviewed = false;
+    const reviewedBySeatMap = new Map();
+    for (const round of ordered) {
+      for (const consult of consultsByReviewedRun.get(round.runId) ?? []) {
+        reviewed = true;
+        const seatLanes = new Set();
+        for (const s of consult.seats ?? []) {
+          if (typeof s?.lane === "string" && s.lane.length > 0) seatLanes.add(s.lane);
+        }
+        for (const seatLane of seatLanes) tally(reviewedBySeatMap, seatLane);
       }
     }
     // 规模取各轮交付改动文件的并集大小（父轮已收下后的续修只带增量）。
@@ -1044,6 +1071,8 @@ export function buildLineages({ runs, consults }) {
       rounds: roundFacts,
       forcedRounds,
       reReviewedBy,
+      reviewed,
+      reviewedBySeat: Object.fromEntries(reviewedBySeatMap),
     };
     if (relationReadIncomplete) relationIncomplete += 1;
     if (transcriptReadIncomplete) transcriptIncomplete += 1;
@@ -1066,17 +1095,26 @@ export function buildLineages({ runs, consults }) {
  * firstPassVerified（首轮验证一次通过：分母只算根轮有可比验证结果 passed/failed 的）、
  * rootNoDelivery / rootNoComparableVerification（缺记录或明确没有可跑验证的谱系单列，
  * 不进对应分母）、forcedRounds（审查逼出的续修轮数）、forcedAverage、
- * forcedDistribution、reReviewedBy（复审席位车道 → {reviewed, fixFirst}，按轮去重）。
+ * forcedDistribution、reReviewedBy（复审席位车道 → {reviewed, fixFirst}，按轮去重）、
+ * reviewedAccepted（已落地且至少有一轮被绑定审查的谱系数）、reviewedBySeat
+ * （已落地谱系按席位车道分的绑定会审场次）。
  * 规模档按整条谱系各轮交付改动文件的并集大小。
  *
  * @param {Array<object>} lineages — buildLineages 的输出
  * @returns {{settledLineages: number, unsettledLineages: number,
  *   lanes: Record<string, Record<string, object>>}}
  */
+function sortSeatCountEntries(entries) {
+  return [...entries].sort(([laneA, countA], [laneB, countB]) => (
+    countB !== countA ? countB - countA : (laneA < laneB ? -1 : laneA > laneB ? 1 : 0)
+  ));
+}
+
 export function summarizeCodeLineages(lineages) {
   const tiers = [...SIZE_TIERS, "total"];
   const emptyTier = () => ({
-    lineages: 0, accepted: 0, rootWithDelivery: 0, firstRoundLanded: 0,
+    lineages: 0, accepted: 0, reviewedAccepted: 0, reviewedBySeat: new Map(),
+    rootWithDelivery: 0, firstRoundLanded: 0,
     rootWithComparableVerification: 0, firstPassVerified: 0,
     rootNoDelivery: 0, rootNoComparableVerification: 0,
     forcedRounds: 0, forcedDistribution: new Map(), reReviewedBy: new Map(),
@@ -1128,6 +1166,14 @@ export function summarizeCodeLineages(lineages) {
       c.lineages += 1;
       if (lineage.accepted) {
         c.accepted += 1;
+        if (lineage.reviewed === true) {
+          c.reviewedAccepted += 1;
+          for (const [seatLane, count] of Object.entries(lineage.reviewedBySeat ?? {})) {
+            if (typeof count === "number" && Number.isFinite(count) && count > 0) {
+              c.reviewedBySeat.set(seatLane, (c.reviewedBySeat.get(seatLane) ?? 0) + count);
+            }
+          }
+        }
         if (hasUsage) {
           c.freshValues.push(lineage.freshTokens);
           c.cachedValues.push(lineage.cachedTokens);
@@ -1167,6 +1213,7 @@ export function summarizeCodeLineages(lineages) {
       const { freshValues, cachedValues, durationValues, ...rest } = c;
       return [key, {
         ...rest,
+        reviewedBySeat: Object.fromEntries(sortSeatCountEntries(c.reviewedBySeat)),
         forcedAverage: c.lineages === 0 ? 0 : Math.round((c.forcedRounds / c.lineages) * 100) / 100,
         forcedDistribution: Object.fromEntries(c.forcedDistribution),
         reReviewedBy: Object.fromEntries(c.reReviewedBy),
@@ -1940,8 +1987,18 @@ export function renderLaneStats({
     const valueText = hasMedian ? formatDurationShort(t.medianDurationMs) : "-";
     return withSampleAndMissing("用时中位", hasMedian ? n : 0, valueText, "缺用时", t.missingDuration ?? 0);
   };
-  const metricsText = (t) => `谱系 ${t.lineages}，落地 ${ratio(t.accepted, t.lineages)}，一次落地 ${ratio(t.firstRoundLanded, t.rootWithDelivery)}，首轮验证一次通过 ${ratio(t.firstPassVerified, t.rootWithComparableVerification)}，审查逼出续修平均 ${average(t.forcedRounds, t.lineages)} 轮（分布 ${distribution(t.forcedDistribution)}），复审仍 FIX_FIRST：${reviewers(t.reReviewedBy)}，${costText(t)}，${durationText(t)}`;
-  const lines = ["写代码（按谱系；归属于根运行的车道）"];
+  const reviewCoverageText = (t) => {
+    const reviewed = t.reviewedAccepted ?? 0;
+    const accepted = t.accepted ?? 0;
+    const base = `审查覆盖 ${ratio(reviewed, accepted)}`;
+    const seatEntries = sortSeatCountEntries(
+      Object.entries(t.reviewedBySeat ?? {}).filter(([, count]) => typeof count === "number" && count > 0),
+    );
+    if (seatEntries.length === 0) return base;
+    return `${base}（${seatEntries.map(([id, count]) => `${id} ${count}`).join(" · ")}）`;
+  };
+  const metricsText = (t) => `谱系 ${t.lineages}，落地 ${ratio(t.accepted, t.lineages)}，一次落地 ${ratio(t.firstRoundLanded, t.rootWithDelivery)}，首轮验证一次通过 ${ratio(t.firstPassVerified, t.rootWithComparableVerification)}，审查逼出续修平均 ${average(t.forcedRounds, t.lineages)} 轮（分布 ${distribution(t.forcedDistribution)}），复审仍 FIX_FIRST：${reviewers(t.reReviewedBy)}，${reviewCoverageText(t)}，${costText(t)}，${durationText(t)}`;
+  const lines = ["写代码（按谱系；归属于根运行的车道；审查覆盖斜杠两边是谱系数，括号内是各车道参与的会审场次，同场同车道算一次）"];
   const laneIds = Object.keys(codeStats?.lanes ?? {}).sort();
   if ((codeStats?.settledLineages ?? 0) === 0) {
     lines.push("（没有已收口的交付谱系）");
