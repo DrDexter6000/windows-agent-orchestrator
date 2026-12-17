@@ -5,11 +5,11 @@
 // buildDashboard/parseDuration/runsDashboardCommand/runsGateCommand 由 runs.js
 // re-export 保持原导出面。
 
-import { mkdir, rename, stat, unlink } from "node:fs/promises";
+import { mkdir, readdir, rename, rm, stat, unlink } from "node:fs/promises";
 import { existsSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
-import { readTranscript, findState, findFirstBound, findLatest } from "../transcript.js";
-import { resolveTranscriptPath } from "../projectBuckets.js";
+import { readTranscript, findState, findFirstBound, findLatest, listTranscriptFiles } from "../transcript.js";
+import { resolveTranscriptPath, listTranscriptsDeep } from "../projectBuckets.js";
 import {
   formatDuration,
   boundReportScope,
@@ -37,6 +37,7 @@ import { RUNS_DASHBOARD_WEB_RETIRED_MESSAGE } from "../cliHelp.js";
 import { parseOptions, resolveTargetCwd } from "./shared.js";
 import { isOwnerOnlyTelemetryEvent } from "../runEvent.js";
 import { loadRunFiles, loadRunOnlyFiles } from "./runsFiles.js";
+import { RUN_OUTPUTS_DIRNAME, runOutputsDir } from "../run/runOutputs.js";
 // 第 270b 批：prune 的"不能清"挡板——与看板 / lead_preflight 同一份推导（读模型 → 事项 → 清单）。
 import { pruneBlockedRunIdsForRunDir } from "../application/openFailures.js";
 
@@ -400,6 +401,109 @@ async function mtimeMonth(filePath) {
   return new Date(st.mtimeMs).toISOString().slice(0, 7);
 }
 
+// 归档根目录里找某个 runId 已归档转录所在的月份目录（runs-archive/<yyyy-mm>/<runId>.jsonl）。
+async function findArchivedMonthForRun(archiveRoot, runId) {
+  let entries;
+  try {
+    entries = await readdir(archiveRoot, { withFileTypes: true });
+  } catch (err) {
+    if (err?.code === "ENOENT") return null;
+    throw err;
+  }
+  const monthDirs = entries
+    .filter((entry) => entry.isDirectory() && /^\d{4}-\d{2}$/.test(entry.name))
+    .map((entry) => entry.name)
+    .sort();
+  for (const month of monthDirs) {
+    try {
+      const files = listTranscriptFiles(join(archiveRoot, month));
+      if (files.some((name) => basename(name, ".jsonl") === runId)) return month;
+    } catch (err) {
+      if (err?.code !== "ENOENT") throw err;
+    }
+  }
+  return null;
+}
+
+// 列出 <runDir>/outputs/ 下全部合法 <runId> 目录（跳过符号链接与非 runId 条目）。
+async function listOutputDirRunIds(runDir) {
+  const outputsRoot = join(runDir, RUN_OUTPUTS_DIRNAME);
+  let entries;
+  try {
+    entries = await readdir(outputsRoot, { withFileTypes: true });
+  } catch (err) {
+    if (err?.code === "ENOENT") return [];
+    throw err;
+  }
+  return entries
+    .filter((entry) => entry.isDirectory() && isValidRunId(entry.name))
+    .map((entry) => entry.name)
+    .sort();
+}
+
+// 严格原始枚举（根层 + 全部 projects/* 桶，不按文件名去重；non-ENOENT stat/readdir 一律失败）：
+// 口径与"读不出不当作没有"一致，孤儿清理与 twins 保护以此为准。
+function scanStrictTranscriptRunIds(runDir, hostDeps) {
+  try {
+    const listDeepFn = hostDeps.listTranscriptsDeepFn
+      ?? ((dir) => listTranscriptsDeep(dir, { strict: true, io: hostDeps.bucketIo }));
+    const entries = listDeepFn(runDir);
+    return { ok: true, runIds: new Set(entries.map((entry) => basename(entry.name, ".jsonl"))) };
+  } catch (error) {
+    return { ok: false, error: error?.message ?? error?.code ?? "unknown error" };
+  }
+}
+
+async function disposeRunOutputsIfNoTranscriptLeft({
+  runDir, hostDeps, pruneRunId, outputsPath, archiveMode, archiveRoot, month, rmFn, renameFn,
+}) {
+  const scan = scanStrictTranscriptRunIds(runDir, hostDeps);
+  if (!scan.ok) {
+    console.log(`Skipped ${RUN_OUTPUTS_DIRNAME}/${pruneRunId} (incomplete transcript scan: ${scan.error})`);
+    return;
+  }
+  if (scan.runIds.has(pruneRunId)) {
+    console.log(`Skipped ${RUN_OUTPUTS_DIRNAME}/${pruneRunId} (another transcript copy still exists on disk)`);
+    return;
+  }
+  await disposeRunOutputsDir({
+    outputsPath, archiveMode, archiveRoot, month, runId: pruneRunId, rmFn, renameFn,
+  });
+}
+
+async function disposeRunOutputsDir({ outputsPath, archiveMode, archiveRoot, month, runId, rmFn, renameFn }) {
+  if (!archiveMode) {
+    try {
+      await rmFn(outputsPath, { recursive: true });
+      console.log(`Pruned ${RUN_OUTPUTS_DIRNAME}/${runId}`);
+    } catch (err) {
+      if (err?.code !== "ENOENT") {
+        console.log(`Failed to remove ${RUN_OUTPUTS_DIRNAME}/${runId}: ${err?.code ?? "error"}`);
+      }
+    }
+    return;
+  }
+  if (!month) {
+    console.log(`Skipped ${RUN_OUTPUTS_DIRNAME}/${runId} (archived transcript not found in runs-archive)`);
+    return;
+  }
+  const outputsTargetDir = join(archiveRoot, month, RUN_OUTPUTS_DIRNAME);
+  const outputsTarget = join(outputsTargetDir, runId);
+  if (existsSync(outputsTarget)) {
+    console.log(`Skipped ${RUN_OUTPUTS_DIRNAME}/${runId} (conflict: runs-archive/${month}/${RUN_OUTPUTS_DIRNAME}/${runId} already exists)`);
+    return;
+  }
+  try {
+    await mkdir(outputsTargetDir, { recursive: true });
+    await renameFn(outputsPath, outputsTarget);
+    console.log(`Archived ${RUN_OUTPUTS_DIRNAME}/${runId} -> runs-archive/${month}/${RUN_OUTPUTS_DIRNAME}/${runId}`);
+  } catch (err) {
+    if (err?.code !== "ENOENT") {
+      console.log(`Failed to archive ${RUN_OUTPUTS_DIRNAME}/${runId}: ${err?.code ?? "error"}`);
+    }
+  }
+}
+
 export async function runsPruneCommand(args, config, hostDeps = {}) {
   const options = parseOptions(args);
   if (!options.olderThan) {
@@ -409,19 +513,25 @@ export async function runsPruneCommand(args, config, hostDeps = {}) {
   const runDir = resolve(options.runDir ?? config.runDir);
   // R23-B1：--archive 归档模式——判龄、扫描面、legacy 语义与删除路径完全一致
   // （下方同一段 R20-C 判龄代码，本函数内分支，无第二份判龄分叉）；差别只在
-  // 超龄后的处置：移动到归档目录而非 unlink。没有 runner stderr 文件的 run，
-  // 输出与行为逐字节不变（既有 prune 测试钉住；第 90 批起超龄转录的 stderr
-  // 文件随转录一并删除/归档，各多一行报告）。
+  // 超龄后的处置：移动到归档目录而非 unlink。
   // truthy 判定（非严格 === true）：parseOptions 对 `--archive 值` 形状会给
   // options.archive 赋字符串值——若严格比对会静默落回删除路径（与用户意图相
   // 反）。--archive 是布尔 flag，只要出现即归档（fail-safe 方向：宁可归档，
   // 不可误删）。
   const archiveMode = Boolean(options.archive);
-  const jsonlFiles = await loadRunFiles(runDir);
+  const jsonlFiles = await loadRunFiles(runDir, hostDeps.bucketIo ? { io: hostDeps.bucketIo } : undefined);
+  const liveRunIds = new Set(jsonlFiles.map((file) => basename(file, ".jsonl")));
+  const attemptedOutputsThisRun = new Set();
   if (jsonlFiles.length === 0) {
-    console.log("No runs found.");
-    return;
+    const initialOutputs = await listOutputDirRunIds(runDir);
+    if (initialOutputs.length === 0) {
+      console.log("No runs found.");
+      return;
+    }
   }
+  const archiveRoot = join(dirname(runDir), "runs-archive");
+  const rmFn = hostDeps.rmFn ?? rm;
+  const renameFn = hostDeps.renameFn ?? rename;
   // 第 270b 批：未收尾失败所在的整件事（同一 taskKey 的全部运行）与读不出/孪生冲突的运行不清走。
   // 只在真遇到第一份超龄转录时取一次集合（没有超龄运行就不花这次冷读）；取不出来就拒绝清理，
   // 此时还没动过任何文件。
@@ -456,77 +566,106 @@ export async function runsPruneCommand(args, config, hostDeps = {}) {
     // 只有 Lead 查询/显示面（grep/统计）才过滤它。删除/归档不能被过滤提前。
     const last = scope.at(-1);
     const ts = last?.ts ? new Date(last.ts).getTime() : 0;
-    // 第 90 批：runner stderr 文件（runnerStderrPath——基础 runDir 下，不在
-    // projects/<slug>/ 桶里）随它的转录一并处置：判龄与转录相同（转录超龄才动），
-    // 没有对应转录的 stderr 文件不碰。计数行只数转录。会审修正：stderr 先于转录
-    // 处置——它删不掉、移不动（别的进程不带删除共享地开着它）或归档目标已存在时，
-    // 这一对都不动，下次 prune 仍能找到；绝不留下没有转录可认领的 stderr 文件。
-    // ENOENT（runner 的退出钩子刚删掉它）按已不在处理。
+    // 先处置转录（删除或归档），成功后再处置该运行的 stderr 与 outputs/<runId>/；
+    // 附属清理/归档失败或目标冲突时不回滚转录，只在输出里报告；outputs/<runId>/ 下
+    // 失去对应转录的孤儿目录在下方（及下次 runs prune）按同一模式补处置。计数行只数转录。
     const stderrPath = runnerStderrPath(runDir, pruneRunId);
     const stderrName = basename(stderrPath);
     const hasStderr = existsSync(stderrPath);
+    const outputsPath = isValidRunId(pruneRunId) ? runOutputsDir(runDir, pruneRunId) : null;
+    const hasOutputs = outputsPath !== null && existsSync(outputsPath);
     if (ts < cutoff) {
-      // 命中的留下并单独计数（转录与它的 `.runner-<runId>.stderr` 都不动）；未超龄的照旧计入 kept。
+      // 命中的留下并单独计数（转录与它的 `.runner-<runId>.stderr`、产出目录都不动）；未超龄的照旧计入 kept。
       if ((await blocked()).has(pruneRunId)) {
         left += 1;
         continue;
       }
       if (!archiveMode) {
+        await unlink(file);
+        console.log(`Pruned ${basename(file)}`);
+        pruned += 1;
+        liveRunIds.delete(pruneRunId);
         if (hasStderr) {
           try {
             await unlink(stderrPath);
             console.log(`Pruned ${stderrName}`);
           } catch (err) {
             if (err?.code !== "ENOENT") {
-              console.log(`Kept ${basename(file)} (${stderrName} could not be removed: ${err?.code ?? "error"}; neither file was deleted)`);
-              kept += 1;
-              continue;
+              console.log(`Failed to remove ${stderrName}: ${err?.code ?? "error"}`);
             }
           }
         }
-        await unlink(file);
-        console.log(`Pruned ${basename(file)}`);
-        pruned += 1;
+        if (hasOutputs) {
+          attemptedOutputsThisRun.add(pruneRunId);
+          await disposeRunOutputsIfNoTranscriptLeft({
+            runDir, hostDeps, pruneRunId, outputsPath, archiveMode: false, archiveRoot, month: null, rmFn, renameFn,
+          });
+        }
       } else {
         // R23-B1 归档：<dirname(runDir)>/runs-archive/<yyyy-mm>/<原文件名>。
         // 文件名原样保留（法医锚：大量 TD/friction 以 runId 文件名为证据锚，
-        // 改名=锚灭失）。冲突 fail-safe：目标同名文件已存在 → 不移动、不覆盖，
-        // 输出一行冲突报告并计入 skipped——宁可不动，不可丢数据。
+        // 改名=锚灭失）。转录目标冲突 fail-safe：目标同名文件已存在 → 不移动、不覆盖，
+        // 输出一行冲突报告并计入 skipped；附属 stderr/outputs 不动。
         const month = archiveMonthFromTs(ts) ?? await mtimeMonth(file);
         // 决定 0050：归档根从基础 runDir 推导（file 现为绝对路径——目标名取 basename，原文件名锚不变）。
-        const targetDir = join(dirname(runDir), "runs-archive", month);
+        const targetDir = join(archiveRoot, month);
         const target = join(targetDir, basename(file));
-        // stderr 文件与转录同月同目录、文件名不变；它的目标冲突也算这一对冲突。
         const stderrTarget = join(targetDir, stderrName);
         if (existsSync(target)) {
           console.log(`Skipped ${basename(file)} (conflict: runs-archive/${month}/${basename(file)} already exists)`);
           skipped += 1;
-        } else if (hasStderr && existsSync(stderrTarget)) {
-          console.log(`Skipped ${basename(file)} (conflict: runs-archive/${month}/${stderrName} already exists)`);
-          skipped += 1;
         } else {
           await mkdir(targetDir, { recursive: true });
-          let stderrStuck = null;
+          await renameFn(file, target);
+          console.log(`Archived ${basename(file)} -> runs-archive/${month}/${basename(file)}`);
+          archived += 1;
+          liveRunIds.delete(pruneRunId);
           if (hasStderr) {
-            try {
-              await rename(stderrPath, stderrTarget);
-              console.log(`Archived ${stderrName} -> runs-archive/${month}/${stderrName}`);
-            } catch (err) {
-              if (err?.code !== "ENOENT") stderrStuck = err?.code ?? "error";
+            if (existsSync(stderrTarget)) {
+              console.log(`Skipped ${stderrName} (conflict: runs-archive/${month}/${stderrName} already exists)`);
+            } else {
+              try {
+                await renameFn(stderrPath, stderrTarget);
+                console.log(`Archived ${stderrName} -> runs-archive/${month}/${stderrName}`);
+              } catch (err) {
+                if (err?.code !== "ENOENT") {
+                  console.log(`Failed to archive ${stderrName}: ${err?.code ?? "error"}`);
+                }
+              }
             }
           }
-          if (stderrStuck !== null) {
-            console.log(`Skipped ${basename(file)} (${stderrName} could not be moved: ${stderrStuck}; neither file was moved)`);
-            skipped += 1;
-          } else {
-            await rename(file, target);
-            console.log(`Archived ${basename(file)} -> runs-archive/${month}/${basename(file)}`);
-            archived += 1;
+          if (hasOutputs) {
+            attemptedOutputsThisRun.add(pruneRunId);
+            await disposeRunOutputsIfNoTranscriptLeft({
+              runDir, hostDeps, pruneRunId, outputsPath, archiveMode: true, archiveRoot, month, rmFn, renameFn,
+            });
           }
         }
       }
     } else {
       kept += 1;
+    }
+  }
+  // 孤儿 outputs/<runId>/ 补处置：按原始严格枚举（根层 + 全部桶，不按文件名去重）确认盘面上
+  // 已没有任何该 runId 的 .jsonl 转录（含未超龄、被挡住、孪生副本、冲突跳过）；任一桶读不出则
+  // 整轮跳过孤儿补处置并报告原因（读不出不当作没有）。
+  const orphanCandidates = (await listOutputDirRunIds(runDir))
+    .filter((id) => !attemptedOutputsThisRun.has(id));
+  if (orphanCandidates.length > 0) {
+    const strictScan = scanStrictTranscriptRunIds(runDir, hostDeps);
+    if (!strictScan.ok) {
+      console.log(`Skipped orphan outputs cleanup (incomplete transcript scan: ${strictScan.error})`);
+    } else {
+      const protectedRunIds = new Set([...liveRunIds, ...strictScan.runIds, ...(blockedRunIds ?? [])]);
+      const orphanRunIds = orphanCandidates.filter((id) => !protectedRunIds.has(id));
+      for (const orphanId of orphanRunIds) {
+        const outputsPath = runOutputsDir(runDir, orphanId);
+        if (!outputsPath) continue;
+        const month = archiveMode ? await findArchivedMonthForRun(archiveRoot, orphanId) : null;
+        await disposeRunOutputsDir({
+          outputsPath, archiveMode, archiveRoot, month, runId: orphanId, rmFn, renameFn,
+        });
+      }
     }
   }
   // 第 270b 批：留下件数与收尾办法（没有留下时汇总行与原来逐字相同）。

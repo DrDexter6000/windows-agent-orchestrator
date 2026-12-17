@@ -508,6 +508,14 @@ async function gitDeliverable({ kind, runId, delivery, redactor, repoRoot, prove
   };
 }
 
+function outputImageItems(outputs, redactor) {
+  return outputs.files.slice(0, OWNER_IMAGES_MAX).map((file, index) => ({
+    index,
+    path: safeText(file.originalName.length > 0 ? file.originalName : file.name, redactor, OWNER_PATH_MAX_CHARS),
+    output: file.name,
+  }));
+}
+
 /**
  * 生图运行的产出清单交付物（转录里的 run.outputs）：没有提交、没有验证；每张图带 WAO 起的文件名 `output`，
  * 取图接口用它（`/api/artifact?runId=&output=`）。path 显示原始文件名（走自由文本出口链）。
@@ -520,11 +528,7 @@ function outputsDeliverable(outputs, redactor) {
     commit: null,
     files: null,
     verification: null,
-    images: outputs.files.slice(0, OWNER_IMAGES_MAX).map((file, index) => ({
-      index,
-      path: safeText(file.originalName.length > 0 ? file.originalName : file.name, redactor, OWNER_PATH_MAX_CHARS),
-      output: file.name,
-    })),
+    images: outputImageItems(outputs, redactor),
   };
 }
 
@@ -950,11 +954,18 @@ export async function projectWorkerDetail({
   if (seatOf !== null) {
     deliverable = { kind: "consult", state: "bound", consultId: text(seatOf.consultId), reviewedRunId: safeRunId(seatOf.reviewedRunId), ...consultRows(seatOf, runsById) };
   } else if (run.taskType === "image") {
-    // 生图运行：先读收口时记下的产出清单（run.outputs），没有就退回交付提交的 changedFiles 路径。
+    // 生图运行：读收口时记下的产出清单（run.outputs）。同时有 Git 交付时保留提交、文件与验证信息，
+    // 只用新清单展示图片；没有交付才单独用产出清单；没有产出清单才退回交付提交路径。
     const outputs = readRunOutputs(events, run.runId);
-    deliverable = outputs !== null && outputs.files.length > 0
-      ? outputsDeliverable(outputs, redactor)
-      : await gitDeliverable({ kind: "image", runId: run.runId, delivery, redactor, repoRoot, proveDelivery, reviews });
+    const hasOutputs = outputs !== null && outputs.files.length > 0;
+    if (delivery.state !== "none") {
+      deliverable = await gitDeliverable({ kind: "image", runId: run.runId, delivery, redactor, repoRoot, proveDelivery, reviews });
+      if (hasOutputs) deliverable = { ...deliverable, images: outputImageItems(outputs, redactor) };
+    } else {
+      deliverable = hasOutputs
+        ? outputsDeliverable(outputs, redactor)
+        : await gitDeliverable({ kind: "image", runId: run.runId, delivery, redactor, repoRoot, proveDelivery, reviews });
+    }
   } else if (delivery.state !== "none") {
     deliverable = await gitDeliverable({ kind: "code", runId: run.runId, delivery, redactor, repoRoot, proveDelivery, reviews });
   } else if (run.taskType === "research") {

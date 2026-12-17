@@ -40,7 +40,7 @@ import {
   normalizeOutputIncludesReasoning,
 } from "../metrics.js";
 import { worktreeOccupiedByOtherRuns, disposeReadOnlyClone } from "./worktreeOccupancy.js";
-import { collectRunOutputs } from "./runOutputs.js";
+import { collectRunOutputs, readRunOutputs } from "./runOutputs.js";
 
 const MAX_PENDING_DELIVERY_WRITE_INTENTS = 256;
 
@@ -102,6 +102,7 @@ export class Run {
     containmentDeps = null,
     taskType = null,
     outputsBaseline = null,
+    resolvedCredentials = null,
   }) {
     this.runId = runId;
     this.agentId = agentId;
@@ -225,6 +226,7 @@ export class Run {
     this.taskType = typeof taskType === "string" ? taskType : null;
     this._outputsBaseline = outputsBaseline;
     this._outputsCollected = false;
+    this._resolvedCredentials = resolvedCredentials && typeof resolvedCredentials === "object" ? resolvedCredentials : null;
     // TD-150 批A（T3）：no_effect 告警每 run 至多一次的防重标志（双失败出口共用）。
     this._noEffectAlertRaised = false;
     // TD-163（ADR-0030 收口）：本 Run 所有在飞 waitForCompletion 的 wait 控制器。
@@ -1583,6 +1585,7 @@ export class Run {
   /**
    * 生图产出清单的收口调用（规则见 run/runOutputs.js）。任务类型不是 image、backend 没声明生图目录
    * 时什么都不做；单发防重；任何失败吞掉，绝不影响已定的终态。
+   * 已知局限：终态写入后、清单写入前崩溃，恢复时不补记清单（这一轮无产出清单，看板退回读交付）。
    */
   async _collectRunOutputs() {
     if (this._outputsCollected) return;
@@ -1592,7 +1595,9 @@ export class Run {
       let events = [];
       try {
         events = (await readTranscript(this.transcript.filePath)).filter((e) => e && e.runId === this.runId);
-      } catch { /* 读不到转录：按没有子会话处理 */ }
+      } catch { /* 读不到转录：按尚无已落盘清单与绑定会话处理 */ }
+      // 已落盘过 run.outputs 的运行不再覆盖写第二条（例如终态后崩溃恢复再进清理）。
+      if (readRunOutputs(events, this.runId) !== null) return;
       let providerSessionId = null;
       for (const reader of [this.handle?.observedSessionId, this.handle?.providerSessionId]) {
         try {
@@ -1604,9 +1609,13 @@ export class Run {
         const bound = events.filter((e) => e.type === PROVIDER_SESSION_BOUND_EVENT).at(-1);
         if (typeof bound?.providerSessionId === "string") providerSessionId = bound.providerSessionId;
       }
+      const effectiveAgent = this.agent && typeof this.agent === "object"
+        ? { ...this.agent, ...(this.effectiveCwd ? { cwd: this.effectiveCwd } : {}) }
+        : (this.effectiveCwd ? { cwd: this.effectiveCwd } : undefined);
       await collectRunOutputs({
         backend: this.backend,
-        agent: this.agent,
+        agent: effectiveAgent,
+        resolvedCredentials: this._resolvedCredentials,
         providerSessionId,
         events,
         baseline: this._outputsBaseline,

@@ -331,9 +331,9 @@ export const RUN_DISPATCH_DESCRIPTION =
   "not consulted; expectedGitHead/expectedDirty are optional assertions. " +
   "Delivery and read-only runs are usually continuable (backend and environment permitting; the " +
   "receipt reports continuable / continuableOff). Runs whose backend declares in-flight " +
-  "correction keep one live process so run_correct can queue an in-flight turn. taskType:\"image\" " +
-  "marks an image task (run_collect lists outputs); inputs = repo files for a readOnly " +
-  "clone. WAO never infers continuation, correction delivery, scope, retry, or acceptance.";
+  "correction keep one live process so run_correct can queue an in-flight turn. taskType:\"image\": " +
+  "outputs via run_collect. inputs: repo files for readOnly. WAO never infers continuation, " +
+  "correction delivery, scope, retry, or acceptance.";
 
 // ===== registerRunDispatch(ctx)：第 230 批（TD-410）自 src/mcp/server.js 原样搬入的
 // 注册块（纯搬迁，行为不变）；ctx 携带 createWaoMcpServer 的局部接线，server.js

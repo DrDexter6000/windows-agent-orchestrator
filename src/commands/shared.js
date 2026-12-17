@@ -45,6 +45,9 @@ export function parseOptions(args) {
       if (key === "registry") {
         throw new Error("--registry 后面缺文件路径（不落到默认注册表）");
       }
+      if (key === "input") {
+        throw new Error("--input needs a file path (repeat --input FILE for more files)");
+      }
       options[key] = true;
       continue;
     }

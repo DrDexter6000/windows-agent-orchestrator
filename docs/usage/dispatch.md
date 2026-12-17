@@ -193,7 +193,7 @@ resume 的两种姿态：
 
 ## MCP `run_dispatch`（受监督的后台派发）
 
-`run_dispatch` 让 MCP host 派发一个受监督的后台任务，与 CLI `run --background` 共用 application service `dispatchRun()`（不 shell-out）。WAO 拥有派发、detached runner 与转录，模型只提供 worker 与有界 prompt。可选 `taskType:"image"`（CLI `--tag type=image`）标生图任务：agy、codex 车道收口时，WAO 把本会话新生成的 png / jpeg / webp 拷进 `<runs>/outputs/<runId>/` 并写一条 `run.outputs` 事件，`run_collect` 列清单（文件名、尺寸、sha256），`run_status` 给张数，看板直接显示，不必再从最终答复里找路径。参考图用 `inputs`（CLI `--input`，可重复）：只读运行把仓库内文件（含被 gitignore 的）拷进私有克隆的 `.wao-inputs/`，不存在、越界、超 16 个或 32 MB、带交付都在派发前被拒（交付会把未跟踪文件算作改动）；要让图进交付提交，仍可带交付派发、让 worker 把图放进 `allowedPaths`（codex 车道已验证，agy 车道未验证）。
+`run_dispatch` 让 MCP host 派发一个受监督的后台任务，与 CLI `run --background` 共用 application service `dispatchRun()`（不 shell-out）。WAO 拥有派发、detached runner 与转录，模型只提供 worker 与有界 prompt。可选 `taskType:"image"`（CLI `--tag type=image`）标生图任务：agy、codex 车道收口时，WAO 把本会话新生成的 png / jpeg / webp 拷进 `<runs>/outputs/<runId>/` 并写一条 `run.outputs` 事件（agy 只收主会话目录，子代理另存的图不收），`run_collect` 列清单（文件名、尺寸、sha256），`run_status` 给张数，看板直接显示（同时有 Git 交付时保留提交、文件与验证信息），不必再从最终答复里找路径。参考图用 `inputs`（CLI `--input`，可重复）：只读运行把仓库内文件（含被 gitignore 的）拷进私有克隆的 `.wao-inputs/` 并在 `run.started` 记下清单，只读续接或同 run 重放时按同一规则重验并重拷/重注说明（源仓文件缺失或校验不过则起 worker 前拒绝；已知局限：同一 run 重放时，参考文件在认领之前就拷进了私有克隆，认领被拒时克隆里多了参考文件，不影响源仓库与权限），不存在、越界、超 16 个或 32 MB、带交付都在派发前被拒（交付会把未跟踪文件算作改动）；要让图进交付提交，仍可带交付派发、让 worker 把图放进 `allowedPaths`（codex 车道已验证，agy 车道未验证）。
 
 参数与形状见 `docs/surface/mcp-tools.md`（生成层，随代码再生成）。输入是 strict schema（拒绝额外字段）；schema 未列的一切（`registryPath`、`runDir`、`runId`、`cwd`、`workspaceRoot`、`requireCertified`、timeout、`isolate` 等）都是 server-owned 配置，模型不能传。
 

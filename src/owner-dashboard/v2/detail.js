@@ -388,12 +388,13 @@ function deliverableOf(body, decision) {
 export function imagesWanted(sidebar, tab) {
   if (sidebar === null || sidebar.kind !== "detail" || tab !== "deliverable") return [];
   const d = sidebar.deliverable;
-  if (d.kind !== "image" || d.state !== "bound") return [];
-  // The run.outputs list: each image is read by its file name (no commit behind it).
+  if (d.kind !== "image") return [];
+  // The run.outputs list: each image is read by its file name (independent of Git commit state).
   const outputs = d.images.filter((image) => image.index !== null && image.output !== undefined);
-  if (outputs.length > 0) {
+  if (outputs.length > 0 && (d.state === "bound" || d.state === "unavailable")) {
     return outputs.map((image) => ({ id: `${sidebar.runId}|out|${image.output}`, runId: sidebar.runId, output: image.output, fileIndex: image.index }));
   }
+  if (d.state !== "bound") return [];
   if (d.commit === null || d.commit.hash === null) return [];
   return d.images
     .filter((image) => image.index !== null)

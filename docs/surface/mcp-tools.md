@@ -43,7 +43,7 @@ Output:
 
 ## run_dispatch
 
-Dispatch a supervised background run by agentId (or lane + role) + prompt; WAO owns runner/transcript and returns a runId. expectedWorkspaceRoot (absolute Git worktree top-level) is this call's target — the default binding is not consulted; expectedGitHead/expectedDirty are optional assertions. Delivery and read-only runs are usually continuable (backend and environment permitting; the receipt reports continuable / continuableOff). Runs whose backend declares in-flight correction keep one live process so run_correct can queue an in-flight turn. taskType:"image" marks an image task (run_collect lists outputs); inputs = repo files for a readOnly clone. WAO never infers continuation, correction delivery, scope, retry, or acceptance.
+Dispatch a supervised background run by agentId (or lane + role) + prompt; WAO owns runner/transcript and returns a runId. expectedWorkspaceRoot (absolute Git worktree top-level) is this call's target — the default binding is not consulted; expectedGitHead/expectedDirty are optional assertions. Delivery and read-only runs are usually continuable (backend and environment permitting; the receipt reports continuable / continuableOff). Runs whose backend declares in-flight correction keep one live process so run_correct can queue an in-flight turn. taskType:"image": outputs via run_collect. inputs: repo files for readOnly. WAO never infers continuation, correction delivery, scope, retry, or acceptance.
 
 Annotations: readOnlyHint=false, destructiveHint=true, idempotentHint=false, openWorldHint=true
 
@@ -204,7 +204,7 @@ Output:
 | agentId | string\|null | yes |  |
 | rootRunId | string\|null | yes |  |
 | state | string\|null | yes |  |
-| rejectionReason | string\|null | yes | enum: malformed_input \| invalid_delivery \| parent_not_found \| parent_not_terminal \| parent_resumed \| parent_stop_unverified \| parent_accepted \| read_only_delivery_conflict \| lineage_closed \| not_continuable \| no_provider_session \| workspace_mismatch \| no_delivery \| worker_configuration_changed \| role_contract_drift \| legacy_dispatch_continuable_unsupported \| unsupported_backend \| missing_worktree \| worktree_drift \| continuation_scope_incomplete \| busy |
+| rejectionReason | string\|null | yes | enum: malformed_input \| invalid_delivery \| parent_not_found \| parent_not_terminal \| parent_resumed \| parent_stop_unverified \| parent_accepted \| read_only_delivery_conflict \| lineage_closed \| not_continuable \| no_provider_session \| workspace_mismatch \| no_delivery \| worker_configuration_changed \| role_contract_drift \| inputs_unavailable \| legacy_dispatch_continuable_unsupported \| unsupported_backend \| missing_worktree \| worktree_drift \| continuation_scope_incomplete \| busy |
 | label | string | no |  |
 | nextStep | string | no |  |
 | inheritedChangedPaths | array<string>\|null | no |  |
@@ -242,7 +242,7 @@ Output:
 | reason | string\|null | yes | enum: malformed_input \| unknown_run \| workspace_mismatch \| not_correctable \| not_ready \| terminal_run \| duplicate \| already_delivered \| terminal_race \| stdin_closed \| send_failed |
 | stop | object\|null | yes |  |
 | childRunId | string\|null | yes |  |
-| continueRejectionReason | string\|null | yes | enum: malformed_input \| invalid_delivery \| parent_not_found \| parent_not_terminal \| parent_resumed \| parent_stop_unverified \| parent_accepted \| read_only_delivery_conflict \| lineage_closed \| not_continuable \| no_provider_session \| workspace_mismatch \| no_delivery \| worker_configuration_changed \| role_contract_drift \| legacy_dispatch_continuable_unsupported \| unsupported_backend \| missing_worktree \| worktree_drift \| continuation_scope_incomplete \| busy |
+| continueRejectionReason | string\|null | yes | enum: malformed_input \| invalid_delivery \| parent_not_found \| parent_not_terminal \| parent_resumed \| parent_stop_unverified \| parent_accepted \| read_only_delivery_conflict \| lineage_closed \| not_continuable \| no_provider_session \| workspace_mismatch \| no_delivery \| worker_configuration_changed \| role_contract_drift \| inputs_unavailable \| legacy_dispatch_continuable_unsupported \| unsupported_backend \| missing_worktree \| worktree_drift \| continuation_scope_incomplete \| busy |
 | stopThenContinue | string\|null | yes | enum: not_needed \| performed \| refused_before_stop |
 | nextStep | string | no |  |
 

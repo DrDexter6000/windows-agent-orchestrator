@@ -1,5 +1,5 @@
-import { mkdtemp, mkdir, writeFile, readFile, readdir } from "node:fs/promises";
-import { existsSync } from "node:fs";
+import { mkdtemp, mkdir, writeFile, readFile, readdir, rename } from "node:fs/promises";
+import { existsSync, statSync } from "node:fs";
 import { rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -398,7 +398,7 @@ test("B90: runs prune 删超龄转录时一并删它的 runner stderr 文件；�
     await writeFile(join(dir, ".runner-run_orphan.stderr"), "no transcript\n", "utf8");
 
     const lines = cli(["runs", "prune", "--older-than", "7d"], dir).split(/\r?\n/);
-    assert.deepEqual(lines, ["Pruned .runner-run_old.stderr", "Pruned run_old.jsonl", "Pruned 1, kept 1"]);
+    assert.deepEqual(lines, ["Pruned run_old.jsonl", "Pruned .runner-run_old.stderr", "Pruned 1, kept 1"]);
     assert.ok(!existsSync(join(dir, ".runner-run_old.stderr")));
     assert.ok(existsSync(join(dir, ".runner-run_recent.stderr")), "未超龄的留下");
     assert.ok(existsSync(join(dir, ".runner-run_orphan.stderr")), "没有转录的不碰");
@@ -407,7 +407,7 @@ test("B90: runs prune 删超龄转录时一并删它的 runner stderr 文件；�
   }
 });
 
-test("B90: runs prune --archive 把 runner stderr 文件先于转录移进同一月份目录；stderr 目标冲突时这一对都不动", async () => {
+test("B90: runs prune --archive 先归档转录再移 runner stderr；stderr 目标冲突时不回滚转录并报告跳过", async () => {
   const { root, runDir, archiveRoot } = await makeRunTree();
   try {
     await writeJsonl(runDir, "run_a", [{ type: "run.started", ts: "2026-03-15T00:00:00.000Z" }]);
@@ -419,12 +419,14 @@ test("B90: runs prune --archive 把 runner stderr 文件先于转录移进同一
 
     const lines = cli(["runs", "prune", "--older-than", "7d", "--archive"], runDir).split(/\r?\n/);
     assert.deepEqual(lines, [
-      "Archived .runner-run_a.stderr -> runs-archive/2026-03/.runner-run_a.stderr",
       "Archived run_a.jsonl -> runs-archive/2026-03/run_a.jsonl",
-      "Skipped run_b.jsonl (conflict: runs-archive/2026-03/.runner-run_b.stderr already exists)",
-      "Archived 1, skipped 1 (conflict), kept 0",
+      "Archived .runner-run_a.stderr -> runs-archive/2026-03/.runner-run_a.stderr",
+      "Archived run_b.jsonl -> runs-archive/2026-03/run_b.jsonl",
+      "Skipped .runner-run_b.stderr (conflict: runs-archive/2026-03/.runner-run_b.stderr already exists)",
+      "Archived 2, skipped 0 (conflict), kept 0",
     ]);
-    assert.ok(existsSync(join(runDir, "run_b.jsonl")), "转录也留在原处，下次清扫仍能找到这一对");
+    assert.ok(!existsSync(join(runDir, "run_b.jsonl")));
+    assert.ok(existsSync(join(archiveRoot, "2026-03", "run_b.jsonl")), "转录已归档不回滚");
     assert.equal(await readFile(join(archiveRoot, "2026-03", ".runner-run_a.stderr"), "utf8"), "a\n");
     assert.ok(!existsSync(join(runDir, ".runner-run_a.stderr")));
     assert.equal(await readFile(join(runDir, ".runner-run_b.stderr"), "utf8"), "b\n", "冲突时原处保留");
@@ -434,7 +436,7 @@ test("B90: runs prune --archive 把 runner stderr 文件先于转录移进同一
   }
 });
 
-test("B90: runs prune 删不掉 runner stderr 文件时转录也不删（Kept 行写明原因），绝不留下孤立的 stderr 文件", async () => {
+test("B90: runs prune 删超龄转录后 runner stderr 删不掉时，不回滚转录并报告失败", async () => {
   const dir = await makeRunDir();
   try {
     const oldTs = new Date(Date.now() - 8 * 86_400_000).toISOString();
@@ -444,11 +446,12 @@ test("B90: runs prune 删不掉 runner stderr 文件时转录也不删（Kept �
     await mkdir(join(dir, ".runner-run_held.stderr"));
 
     const lines = cli(["runs", "prune", "--older-than", "7d"], dir).split(/\r?\n/);
-    assert.equal(lines.length, 2);
-    assert.match(lines[0], /^Kept run_held\.jsonl \(\.runner-run_held\.stderr could not be removed: E[A-Z]+; neither file was deleted\)$/);
-    assert.equal(lines[1], "Pruned 0, kept 1");
-    assert.ok(existsSync(join(dir, "run_held.jsonl")), "转录留着");
-    assert.ok(existsSync(join(dir, ".runner-run_held.stderr")), "stderr 留着");
+    assert.equal(lines.length, 3);
+    assert.equal(lines[0], "Pruned run_held.jsonl");
+    assert.match(lines[1], /^Failed to remove \.runner-run_held\.stderr: E[A-Z]+$/);
+    assert.equal(lines[2], "Pruned 1, kept 0");
+    assert.ok(!existsSync(join(dir, "run_held.jsonl")), "转录已删不回滚");
+    assert.ok(existsSync(join(dir, ".runner-run_held.stderr")), "stderr 仍留原处");
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -464,8 +467,8 @@ test("B90: runs prune --archive 对 projects/<slug>/ 桶里的转录，从基础
 
     const lines = cli(["runs", "prune", "--older-than", "7d", "--archive"], runDir).split(/\r?\n/);
     assert.deepEqual(lines, [
-      "Archived .runner-run_d.stderr -> runs-archive/2026-03/.runner-run_d.stderr",
       "Archived run_d.jsonl -> runs-archive/2026-03/run_d.jsonl",
+      "Archived .runner-run_d.stderr -> runs-archive/2026-03/.runner-run_d.stderr",
       "Archived 1, skipped 0 (conflict), kept 0",
     ]);
     assert.equal(await readFile(join(archiveRoot, "2026-03", ".runner-run_d.stderr"), "utf8"), "d\n");
@@ -1752,6 +1755,305 @@ test("B270 prune: 读模型取不出来时拒绝清理——一份文件都不�
       pruneBlockedRunIdsForRunDirFn: async () => { throw new Error("read model boom"); },
     }), /runs prune refused: the unresolved-failure list could not be read \(read model boom\)/);
     assert.ok(existsSync(join(dir, "run_old.jsonl")), "一份文件都不动");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("B323 prune: 删除模式随转录一并清理 <runs>/outputs/<runId>/（含收集写到一半的残余文件），被挡住或未超龄的保留", async () => {
+  const dir = await makeRunDir();
+  try {
+    const oldIso = new Date(Date.now() - 8 * DAY_MS).toISOString();
+    const newIso = new Date().toISOString();
+    // 只有写到一半的残余文件、没有 run.outputs 事件的超龄运行也要清掉 outputs/<runId>/。
+    await writeJsonl(dir, "run_partial_out", [
+      { type: "run.started", ts: oldIso, taskType: "image" },
+      { type: "run.completed", ts: oldIso },
+    ]);
+    await mkdir(join(dir, "outputs", "run_partial_out", "nested"), { recursive: true });
+    await writeFile(join(dir, "outputs", "run_partial_out", "01-deadbeef.png.partial"), "half", "utf8");
+    await writeFile(join(dir, "outputs", "run_partial_out", "nested", "extra.png"), "x", "utf8");
+
+    // 没超龄的：转录和 outputs/<runId>/ 都留着。
+    await writeJsonl(dir, "run_fresh_out", [
+      { type: "run.started", ts: newIso, taskType: "image" },
+      { type: "run.completed", ts: newIso },
+    ]);
+    await mkdir(join(dir, "outputs", "run_fresh_out"), { recursive: true });
+    await writeFile(join(dir, "outputs", "run_fresh_out", "01-11223344.png"), "keep", "utf8");
+
+    const lines = cli(["runs", "prune", "--older-than", "7d"], dir).split(/\r?\n/);
+    assert.deepEqual(lines, [
+      "Pruned run_partial_out.jsonl",
+      "Pruned outputs/run_partial_out",
+      "Pruned 1, kept 1",
+    ]);
+    assert.equal(existsSync(join(dir, "outputs", "run_partial_out")), false, "产出目录连同半途文件一起删掉");
+    assert.equal(existsSync(join(dir, "outputs", "run_fresh_out", "01-11223344.png")), true, "未超龄产出不动");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("B323 prune --archive: 先归档转录再移 <runs>/outputs/<runId>/；产出目标冲突时不回滚转录并报告跳过", async () => {
+  const { root, runDir, archiveRoot } = await makeRunTree();
+  try {
+    const bucket = join(runDir, "projects", "demo-0000aaaa");
+    await mkdir(bucket, { recursive: true });
+    await writeJsonl(bucket, "run_img_ok", [
+      { type: "run.started", ts: "2026-03-15T00:00:00.000Z", taskType: "image" },
+      { type: "run.completed", ts: "2026-03-15T00:05:00.000Z" },
+    ]);
+    await mkdir(join(runDir, "outputs", "run_img_ok"), { recursive: true });
+    await writeFile(join(runDir, "outputs", "run_img_ok", "01-abcd1234.png"), "img-ok", "utf8");
+    await writeFile(join(runDir, ".runner-run_img_ok.stderr"), "err\n", "utf8");
+
+    await writeJsonl(runDir, "run_img_conflict", [
+      { type: "run.started", ts: "2026-03-16T00:00:00.000Z", taskType: "image" },
+      { type: "run.completed", ts: "2026-03-16T00:05:00.000Z" },
+    ]);
+    await mkdir(join(runDir, "outputs", "run_img_conflict"), { recursive: true });
+    await writeFile(join(runDir, "outputs", "run_img_conflict", "01-ffff0000.png"), "src", "utf8");
+    await mkdir(join(archiveRoot, "2026-03", "outputs", "run_img_conflict"), { recursive: true });
+    await writeFile(join(archiveRoot, "2026-03", "outputs", "run_img_conflict", "existing.png"), "dst", "utf8");
+
+    const lines = cli(["runs", "prune", "--older-than", "7d", "--archive"], runDir).split(/\r?\n/);
+    assert.deepEqual(lines, [
+      "Archived run_img_conflict.jsonl -> runs-archive/2026-03/run_img_conflict.jsonl",
+      "Skipped outputs/run_img_conflict (conflict: runs-archive/2026-03/outputs/run_img_conflict already exists)",
+      "Archived run_img_ok.jsonl -> runs-archive/2026-03/run_img_ok.jsonl",
+      "Archived .runner-run_img_ok.stderr -> runs-archive/2026-03/.runner-run_img_ok.stderr",
+      "Archived outputs/run_img_ok -> runs-archive/2026-03/outputs/run_img_ok",
+      "Archived 2, skipped 0 (conflict), kept 0",
+    ]);
+    assert.equal(await readFile(join(archiveRoot, "2026-03", "outputs", "run_img_ok", "01-abcd1234.png"), "utf8"), "img-ok");
+    assert.equal(existsSync(join(runDir, "outputs", "run_img_ok")), false);
+    assert.equal(existsSync(join(runDir, "run_img_conflict.jsonl")), false, "转录先归档且不回滚");
+    assert.equal(existsSync(join(archiveRoot, "2026-03", "run_img_conflict.jsonl")), true);
+    assert.equal(await readFile(join(runDir, "outputs", "run_img_conflict", "01-ffff0000.png"), "utf8"), "src");
+    assert.equal(await readFile(join(archiveRoot, "2026-03", "outputs", "run_img_conflict", "existing.png"), "utf8"), "dst");
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("B323 prune: 产出处置失败时不回滚转录并报告；下次 runs prune 补删孤儿 outputs/<runId>/", async () => {
+  const dir = await makeRunDir();
+  try {
+    const oldIso = new Date(Date.now() - 8 * DAY_MS).toISOString();
+    const newIso = new Date().toISOString();
+    await writeJsonl(dir, "run_fail_out", [
+      { type: "run.started", ts: oldIso, taskType: "image" },
+      { type: "run.completed", ts: oldIso },
+    ]);
+    await mkdir(join(dir, "outputs", "run_fail_out"), { recursive: true });
+    await writeFile(join(dir, "outputs", "run_fail_out", "01-abcd1234.png"), "orphan-soon", "utf8");
+
+    await writeJsonl(dir, "run_kept_out", [
+      { type: "run.started", ts: newIso, taskType: "image" },
+      { type: "run.completed", ts: newIso },
+    ]);
+    await mkdir(join(dir, "outputs", "run_kept_out"), { recursive: true });
+    await writeFile(join(dir, "outputs", "run_kept_out", "01-eeeeffff.png"), "keep", "utf8");
+
+    const first = await capturePrune(["--older-than", "7d"], dir, {
+      rmFn: async () => {
+        const err = new Error("locked");
+        err.code = "EBUSY";
+        throw err;
+      },
+    });
+    assert.deepEqual(first.lines, [
+      "Pruned run_fail_out.jsonl",
+      "Failed to remove outputs/run_fail_out: EBUSY",
+      "Pruned 1, kept 1",
+    ]);
+    assert.equal(existsSync(join(dir, "run_fail_out.jsonl")), false, "产出失败不回滚转录");
+    assert.equal(existsSync(join(dir, "outputs", "run_fail_out")), true, "产出目录暂留原处");
+
+    // 下次 prune 发现 outputs/run_fail_out 无对应活转录：删除模式补删，仍不动未超龄的 outputs/run_kept_out。
+    const second = cli(["runs", "prune", "--older-than", "7d"], dir).split(/\r?\n/);
+    assert.deepEqual(second, [
+      "Pruned outputs/run_fail_out",
+      "Pruned 0, kept 1",
+    ]);
+    assert.equal(existsSync(join(dir, "outputs", "run_fail_out")), false, "孤儿产出已被补删");
+    assert.equal(existsSync(join(dir, "outputs", "run_kept_out", "01-eeeeffff.png")), true, "活转录产出不动");
+
+    // 零活转录时也要能补删孤儿 outputs/<runId>/。
+    rmSync(join(dir, "run_kept_out.jsonl"));
+    const third = cli(["runs", "prune", "--older-than", "7d"], dir).split(/\r?\n/);
+    assert.deepEqual(third, [
+      "Pruned outputs/run_kept_out",
+      "Pruned 0, kept 0",
+    ]);
+    assert.equal(existsSync(join(dir, "outputs", "run_kept_out")), false);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("B323 prune --archive: 产出处置失败后下次归档补搬到对应转录所在的月份目录", async () => {
+  const { root, runDir, archiveRoot } = await makeRunTree();
+  try {
+    await writeJsonl(runDir, "run_arch_retry", [
+      { type: "run.started", ts: "2026-03-10T00:00:00.000Z", taskType: "image" },
+      { type: "run.completed", ts: "2026-03-10T00:05:00.000Z" },
+    ]);
+    await mkdir(join(runDir, "outputs", "run_arch_retry"), { recursive: true });
+    await writeFile(join(runDir, "outputs", "run_arch_retry", "01-12345678.png"), "retry-img", "utf8");
+
+    // 另放一个归档里找不到转录的孤儿目录，验证归档模式不误删无归档锚的目录。
+    await mkdir(join(runDir, "outputs", "run_no_archive"), { recursive: true });
+    await writeFile(join(runDir, "outputs", "run_no_archive", "01-00000000.png"), "stay", "utf8");
+
+    const first = await capturePrune(["--older-than", "7d", "--archive"], runDir, {
+      renameFn: async (src, dst) => {
+        if (src.endsWith(join("outputs", "run_arch_retry"))) {
+          const err = new Error("busy");
+          err.code = "EBUSY";
+          throw err;
+        }
+        return rename(src, dst);
+      },
+    });
+    assert.deepEqual(first.lines, [
+      "Archived run_arch_retry.jsonl -> runs-archive/2026-03/run_arch_retry.jsonl",
+      "Failed to archive outputs/run_arch_retry: EBUSY",
+      "Skipped outputs/run_no_archive (archived transcript not found in runs-archive)",
+      "Archived 1, skipped 0 (conflict), kept 0",
+    ]);
+    assert.equal(existsSync(join(runDir, "run_arch_retry.jsonl")), false);
+    assert.equal(existsSync(join(archiveRoot, "2026-03", "run_arch_retry.jsonl")), true, "转录已归档不回滚");
+    assert.equal(existsSync(join(runDir, "outputs", "run_arch_retry")), true);
+
+    const second = cli(["runs", "prune", "--older-than", "7d", "--archive"], runDir).split(/\r?\n/);
+    assert.deepEqual(second, [
+      "Archived outputs/run_arch_retry -> runs-archive/2026-03/outputs/run_arch_retry",
+      "Skipped outputs/run_no_archive (archived transcript not found in runs-archive)",
+      "Archived 0, skipped 0 (conflict), kept 0",
+    ]);
+    assert.equal(await readFile(join(archiveRoot, "2026-03", "outputs", "run_arch_retry", "01-12345678.png"), "utf8"), "retry-img");
+    assert.equal(existsSync(join(runDir, "outputs", "run_arch_retry")), false);
+    assert.equal(existsSync(join(runDir, "outputs", "run_no_archive", "01-00000000.png")), true);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("B323 round3: 平铺与桶内存在同名孪生转录时，删掉一份后只要盘上还有另一份就不删 outputs/<runId>/；全删完再清", async () => {
+  const dir = await makeRunDir();
+  try {
+    const oldIso = new Date(Date.now() - 8 * DAY_MS).toISOString();
+    const events = [
+      { type: "run.started", ts: oldIso, taskType: "image" },
+      { type: "run.completed", ts: oldIso },
+    ];
+    await writeJsonl(dir, "run_twin_img", events);
+    const bucket = join(dir, "projects", "shop-aaaa1111");
+    await mkdir(bucket, { recursive: true });
+    await writeJsonl(bucket, "run_twin_img", events);
+    await mkdir(join(dir, "outputs", "run_twin_img"), { recursive: true });
+    await writeFile(join(dir, "outputs", "run_twin_img", "01-12345678.png"), "twin-img", "utf8");
+
+    // 第一次 prune 只取到去重后的桶内那份并删掉，平铺副本仍在盘上：主循环与孤儿扫描都不得动 outputs/。
+    const first = cli(["runs", "prune", "--older-than", "7d"], dir).split(/\r?\n/);
+    assert.deepEqual(first, [
+      "Pruned run_twin_img.jsonl",
+      "Skipped outputs/run_twin_img (another transcript copy still exists on disk)",
+      "Pruned 1, kept 0",
+    ]);
+    assert.equal(existsSync(join(dir, "run_twin_img.jsonl")), true, "平铺副本还在");
+    assert.equal(existsSync(join(bucket, "run_twin_img.jsonl")), false);
+    assert.equal(await readFile(join(dir, "outputs", "run_twin_img", "01-12345678.png"), "utf8"), "twin-img");
+
+    // 第二次 prune 删掉最后一份转录后，产出目录才会随之一并清掉。
+    const second = cli(["runs", "prune", "--older-than", "7d"], dir).split(/\r?\n/);
+    assert.deepEqual(second, [
+      "Pruned run_twin_img.jsonl",
+      "Pruned outputs/run_twin_img",
+      "Pruned 1, kept 0",
+    ]);
+    assert.equal(existsSync(join(dir, "run_twin_img.jsonl")), false);
+    assert.equal(existsSync(join(dir, "outputs", "run_twin_img")), false);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("B323 round3: 任一项目桶 stat 读不出（非 ENOENT）时整轮跳过孤儿补处置并报告原因", async () => {
+  const dir = await makeRunDir();
+  try {
+    const newIso = new Date().toISOString();
+    await writeJsonl(dir, "run_recent", [{ type: "run.started", ts: newIso }]);
+    const brokenBucket = join(dir, "projects", "shop-broken");
+    await mkdir(brokenBucket, { recursive: true });
+    await writeJsonl(brokenBucket, "run_hidden", [{ type: "run.started", ts: newIso, taskType: "image" }]);
+    await mkdir(join(dir, "outputs", "run_hidden"), { recursive: true });
+    await writeFile(join(dir, "outputs", "run_hidden", "01-aaaaaaaa.png"), "keep-hidden", "utf8");
+    await mkdir(join(dir, "outputs", "run_other_orphan"), { recursive: true });
+    await writeFile(join(dir, "outputs", "run_other_orphan", "01-bbbbbbbb.png"), "keep-safe", "utf8");
+
+    const brokenIo = {
+      statSync: (p) => {
+        if (String(p).includes("shop-broken")) {
+          const err = new Error("access denied");
+          err.code = "EACCES";
+          throw err;
+        }
+        return statSync(p);
+      },
+    };
+    const first = await capturePrune(["--older-than", "7d"], dir, { bucketIo: brokenIo });
+    assert.equal(first.lines.length, 2);
+    assert.match(first.lines[0], /^Skipped orphan outputs cleanup \(incomplete transcript scan: .*access denied\)$/);
+    assert.equal(first.lines[1], "Pruned 0, kept 1");
+    assert.equal(existsSync(join(dir, "outputs", "run_hidden", "01-aaaaaaaa.png")), true, "枚举不全时不得误删看不到的桶内运行产出");
+    assert.equal(existsSync(join(dir, "outputs", "run_other_orphan", "01-bbbbbbbb.png")), true, "整轮跳过孤儿补处置");
+
+    // 连唯一可见的非桶转录都没有时（loadRunFiles 只看到空），有桶读不出也不能直接当成没转录而删 outputs/。
+    rmSync(join(dir, "run_recent.jsonl"));
+    const second = await capturePrune(["--older-than", "7d"], dir, { bucketIo: brokenIo });
+    assert.equal(second.lines.length, 2);
+    assert.match(second.lines[0], /^Skipped orphan outputs cleanup \(incomplete transcript scan: .*access denied\)$/);
+    assert.equal(second.lines[1], "Pruned 0, kept 0");
+    assert.equal(existsSync(join(dir, "outputs", "run_hidden", "01-aaaaaaaa.png")), true);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("B323 round3: 被未收尾失败挡住（blocked）的超龄运行，它的 outputs/<runId>/ 不被当成孤儿清理", async () => {
+  const dir = await makeRunDir();
+  try {
+    const oldMs = Date.now() - 8 * DAY_MS;
+    const oldIso = new Date(oldMs).toISOString();
+    await writeJsonl(dir, "run_blocked_img", oldFailedEvents(oldMs));
+    await mkdir(join(dir, "outputs", "run_blocked_img"), { recursive: true });
+    await writeFile(join(dir, "outputs", "run_blocked_img", "01-deadbeef.png"), "blocked-img", "utf8");
+
+    await writeJsonl(dir, "run_done_img", [
+      { type: "run.started", ts: oldIso, taskType: "image" },
+      { type: "run.completed", ts: oldIso },
+    ]);
+    await mkdir(join(dir, "outputs", "run_done_img"), { recursive: true });
+    await writeFile(join(dir, "outputs", "run_done_img", "01-11112222.png"), "done-img", "utf8");
+
+    await mkdir(join(dir, "outputs", "run_orphan_ok"), { recursive: true });
+    await writeFile(join(dir, "outputs", "run_orphan_ok", "01-33334444.png"), "orphan-img", "utf8");
+
+    const lines = cli(["runs", "prune", "--older-than", "7d"], dir).split(/\r?\n/);
+    assert.equal(lines.length, 4);
+    assert.deepEqual(lines.slice(0, 3), [
+      "Pruned run_done_img.jsonl",
+      "Pruned outputs/run_done_img",
+      "Pruned outputs/run_orphan_ok",
+    ]);
+    assert.match(lines[3], /^Pruned 1, kept 0, 1 left: unresolved failures or unreadable records/);
+    assert.equal(existsSync(join(dir, "run_blocked_img.jsonl")), true);
+    assert.equal(await readFile(join(dir, "outputs", "run_blocked_img", "01-deadbeef.png"), "utf8"), "blocked-img");
+    assert.equal(existsSync(join(dir, "outputs", "run_done_img")), false);
+    assert.equal(existsSync(join(dir, "outputs", "run_orphan_ok")), false);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

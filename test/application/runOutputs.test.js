@@ -7,15 +7,15 @@
 // 后端用注入的假主目录），绝不碰真实的 ~/.codex、~/.gemini、~/.wao 与仓库的 runs/。
 //
 // 覆盖面：快照只认本轮新增或变化；拒链接与重解析点；超限拒收（单文件 / 张数 / 总字节）；伪装成
-// 图片的文本拒收；png / jpeg / webp 宽高读对；事件形状与落盘文件；子代理会话 id 只取自本运行
-// 转录；后端没有声明就没有产出清单；Run 收口钩子只对 image 类型运行跑、只跑一次。
+// 图片的文本拒收；png / jpeg / webp 宽高读对；事件形状与落盘文件；agy 只收主会话目录 / codex
+// 按子进程 CODEX_HOME；后端没有声明就没有产出清单；Run 收口钩子只对 image 类型运行跑、只跑一次。
 
 import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 
 import {
   RUN_OUTPUT_MAX_FILES,
@@ -26,10 +26,11 @@ import {
   readRunOutputImage,
   readRunOutputs,
   runOutputFilePath,
+  runOutputsDir,
   snapshotOutputDirs,
 } from "../../src/run/runOutputs.js";
 import { readImageDimensions, sniffImageContentType } from "../../src/run/imageSniff.js";
-import { AntigravityCliBackend, antigravitySubagentConversationIds } from "../../src/backends/antigravityCli.js";
+import { AntigravityCliBackend } from "../../src/backends/antigravityCli.js";
 import { CodexBackend } from "../../src/backends/codex.js";
 import { Run } from "../../src/run/run.js";
 
@@ -125,10 +126,13 @@ function fakeTranscript() {
 /** 声明固定目录的假后端（共享代码只读 generatedImageDirs）。 */
 const backendFor = (dirs, skipDirNames = []) => ({ generatedImageDirs: () => ({ dirs, skipDirNames }) });
 
-async function collect({ dirs, baseline = null, runsRoot = freshDir("runs"), skipDirNames = [] }) {
+/** 已拍照确认当时没有目录/文件的空白基线。 */
+const emptyBaseline = () => ({ dirs: new Map(), dirErrors: new Map(), uncertainReason: null });
+
+async function collect({ dirs, baseline = emptyBaseline(), runsRoot = freshDir("runs"), skipDirNames = [], fsOps }) {
   const transcript = fakeTranscript();
   const payload = await collectRunOutputs({
-    backend: backendFor(dirs, skipDirNames), providerSessionId: MAIN_ID, events: [], baseline, runsRoot, runId: RUN_ID, transcript,
+    backend: backendFor(dirs, skipDirNames), providerSessionId: MAIN_ID, events: [], baseline, runsRoot, runId: RUN_ID, transcript, fsOps,
   });
   return { payload, transcript, runsRoot };
 }
@@ -181,7 +185,7 @@ test("快照只认本轮新增：派发时已有的图不收，新增的与被�
   assert.deepEqual(payload.files.find((f) => f.originalName === "changed.png").width, 7);
 });
 
-test("快照：同大小但修改时间变了的文件算变化；没有快照（首轮）时目录里的全部算新增", async () => {
+test("快照：同大小但修改时间变了的文件算变化；无基线（null）时不收集，只记 baseline_missing", async () => {
   const dir = freshDir("snap-mtime");
   const file = join(dir, "same-size.png");
   writeFileSync(file, png(8, 8));
@@ -189,7 +193,89 @@ test("快照：同大小但修改时间变了的文件算变化；没有快照�
   const later = new Date(Date.now() + 60_000);
   utimesSync(file, later, later);
   assert.equal((await collect({ dirs: [dir], baseline })).payload.files.length, 1, "mtime 变了");
-  assert.equal((await collect({ dirs: [dir], baseline: null })).payload.files.length, 1, "无快照 = 全部新增");
+  const missingRunsRoot = freshDir("no-baseline-runs");
+  const noBase = await collect({ dirs: [dir], baseline: null, runsRoot: missingRunsRoot });
+  assert.deepEqual(noBase.payload, { files: [], rejected: [{ reason: "baseline_missing", count: 1 }] });
+  assert.equal(readdirSync(missingRunsRoot).length, 0, "无基线不建输出目录也不拷文件");
+});
+
+test("快照与收口：目录读失败 / 扫描截断记为不确定，对该目录不收且记 snapshot_uncertain（区分目录确认不存在）", async () => {
+  const missingDir = join(root, "confirmed-absent");
+  const okDir = freshDir("clean-sibling");
+  const lockedDir = freshDir("locked-dir");
+  const truncatedEntriesDir = freshDir("too-many-entries");
+  const deepTruncatedDir = freshDir("too-deep");
+
+  // 1) 目录不存在（ENOENT）：快照成功（uncertainReason=null，dirErrors 无错）。
+  const absentSnap = snapshotOutputDirs(backendFor([missingDir]), {});
+  assert.equal(absentSnap.uncertainReason, null);
+  assert.equal(absentSnap.dirErrors.size, 0);
+
+  // 2) 非 ENOENT lstat 错误 & readdir 错误：快照记 uncertain，收口对该目录不收（干净兄弟目录照收）。
+  writeFileSync(join(lockedDir, "secret-img.png"), png(5, 5));
+  const snapWithErr = snapshotOutputDirs(backendFor([lockedDir, okDir]), {
+    fsOps: {
+      lstatSync: (p) => {
+        if (p === lockedDir) {
+          const e = new Error("EACCES"); e.code = "EACCES"; throw e;
+        }
+        return fsReal().lstatSync(p);
+      },
+      readdirSync: (p, opts) => fsReal().readdirSync(p, opts),
+    },
+  });
+  writeFileSync(join(okDir, "ok.png"), png(6, 6));
+  assert.equal(snapWithErr.dirErrors.get(lockedDir), "snapshot_uncertain");
+  assert.equal(snapWithErr.dirErrors.has(okDir), false);
+  const resErr = await collect({ dirs: [lockedDir, okDir], baseline: snapWithErr });
+  assert.deepEqual(resErr.payload.files.map((f) => f.originalName), ["ok.png"]);
+  assert.deepEqual(reasons(resErr.payload), { snapshot_uncertain: 1 });
+
+  // 收口阶段 readdir 失败：不收，记 snapshot_uncertain。
+  const readdirFailRes = await collect({
+    dirs: [lockedDir],
+    fsOps: {
+      readdirSync: (p, opts) => {
+        if (p === lockedDir) { const e = new Error("EIO"); e.code = "EIO"; throw e; }
+        return fsReal().readdirSync(p, opts);
+      },
+    },
+  });
+  assert.deepEqual(readdirFailRes.payload, { files: [], rejected: [{ reason: "snapshot_uncertain", count: 1 }] });
+
+  // 3) 真实条目超 WALK_MAX_ENTRIES (2000) 或深度超 4 层：截断即 uncertain，收口不收。
+  for (let i = 0; i < 2005; i += 1) writeFileSync(join(truncatedEntriesDir, `f-${i}.txt`), "x");
+  writeFileSync(join(truncatedEntriesDir, "0000.png"), png(7, 7));
+  const snapMany = snapshotOutputDirs(backendFor([truncatedEntriesDir]), {});
+  assert.equal(snapMany.dirErrors.get(truncatedEntriesDir), "snapshot_uncertain");
+  const manyRes = await collect({ dirs: [truncatedEntriesDir], baseline: snapMany });
+  assert.deepEqual(manyRes.payload, { files: [], rejected: [{ reason: "snapshot_uncertain", count: 1 }] });
+
+  mkdirSync(join(deepTruncatedDir, "d1", "d2", "d3", "d4", "d5"), { recursive: true });
+  writeFileSync(join(deepTruncatedDir, "top.png"), png(8, 8));
+  const deepRes = await collect({ dirs: [deepTruncatedDir] });
+  assert.deepEqual(deepRes.payload, { files: [], rejected: [{ reason: "snapshot_uncertain", count: 1 }] });
+});
+
+test("落盘不覆盖（独占创建）：目标已存在就跳过并记 already_exists，原文件字节保留", async () => {
+  const dir = freshDir("exclusive-wx");
+  const bytes1 = png(21, 21);
+  const bytes2 = png(22, 22);
+  writeFileSync(join(dir, "a.png"), bytes1);
+  utimesSync(join(dir, "a.png"), new Date(10000), new Date(10000));
+  writeFileSync(join(dir, "b.png"), bytes2);
+  utimesSync(join(dir, "b.png"), new Date(20000), new Date(20000));
+
+  const runsRoot = freshDir("exclusive-runs");
+  const existingName = `01-${sha(bytes1).slice(0, 8)}.png`;
+  const existingPath = runOutputFilePath(runsRoot, RUN_ID, existingName);
+  mkdirSync(runOutputsDir(runsRoot, RUN_ID), { recursive: true });
+  writeFileSync(existingPath, Buffer.from("do-not-overwrite"));
+
+  const { payload } = await collect({ dirs: [dir], runsRoot });
+  assert.deepEqual(payload.files.map((f) => f.originalName), ["b.png"]);
+  assert.deepEqual(reasons(payload), { already_exists: 1 });
+  assert.equal(readFileSync(existingPath, "utf8"), "do-not-overwrite");
 });
 
 test("快照：后端没有声明生图目录 → 返回 null；声明了但目录还不存在 → 空快照", () => {
@@ -278,7 +364,7 @@ test("超限拒收：单文件超 8 MB、超张数、超总字节各记各的原
   assert.deepEqual(reasons(heavy.payload), { over_total_limit: 1 });
 });
 
-test("同一张图出现在两个目录（主会话与子会话）只收一次", async () => {
+test("同一张图出现在多个声明目录里只收一次", async () => {
   const a = freshDir("dup-a");
   const b = freshDir("dup-b");
   const bytes = png(40, 40, 5);
@@ -387,36 +473,23 @@ test("读面：取图校验——名字形状、大小、文件头类型、sha25
   assert.equal(isRunOutputName("01-ABCDEF12.png"), false);
 });
 
-// ===== 后端声明（agy 的子代理 id 取自转录；codex 的 thread 目录） =====
+// ===== 后端声明（agy 主会话目录；codex thread 目录） =====
 
-const toolResult = (output) => ({ type: "run.event", kind: "tool_result", tool: "call_1", output, isError: false });
-
-test("agy：子代理会话 id 只取自本运行转录里工具结果的 conversationId 字段；形状不合格的 id 不要", () => {
-  const events = [
-    toolResult(JSON.stringify({ subagents: [{ conversationId: SUB_ID, status: "done" }, { conversationId: "../../escape" }, { conversationId: "short" }] })),
-    toolResult(`{"subagents":[{"conversationId":"${OTHER_ID}","note":"output was cut at 4000 chars...`), // 截断，退回字段正则
-    toolResult("plain text with conversationId: nope"),
-    { type: "run.event", kind: "message", role: "assistant", parts: [{ type: "text", text: `{"conversationId":"${"9".repeat(36)}"}` }] },
-  ];
-  assert.deepEqual(antigravitySubagentConversationIds(events), [SUB_ID, OTHER_ID]);
-  assert.deepEqual(antigravitySubagentConversationIds(undefined), []);
-});
-
-test("agy：生图目录 = <注入主目录>/.wao/runtimes/antigravity-cli/home/.gemini/antigravity-cli/brain/<id>，主会话 + 转录里的子会话", () => {
+test("agy：生图目录 = <注入主目录>/.wao/runtimes/antigravity-cli/home/.gemini/antigravity-cli/brain/<主会话 id>，只收主会话目录", () => {
   const home = freshDir("agy-home");
   const backend = new AntigravityCliBackend({ homeDirFn: () => home });
   const declared = backend.generatedImageDirs({
     providerSessionId: MAIN_ID,
-    events: [toolResult(JSON.stringify({ conversationId: SUB_ID }))],
+    events: [{ type: "run.event", kind: "tool_result", tool: "antigravity-step-1", output: "{}", isError: false, subagentConversationIds: [SUB_ID] }],
   });
   const brain = join(home, ".wao", "runtimes", "antigravity-cli", "home", ".gemini", "antigravity-cli", "brain");
-  assert.deepEqual(declared.dirs, [join(brain, MAIN_ID), join(brain, SUB_ID)]);
+  assert.deepEqual(declared.dirs, [join(brain, MAIN_ID)]);
   assert.deepEqual(declared.skipDirNames, [".system_generated"]);
   assert.deepEqual(backend.generatedImageDirs({ providerSessionId: null, events: [] }).dirs, [], "没有会话 id 就没有目录");
   assert.deepEqual(backend.generatedImageDirs({ providerSessionId: "../x", events: [] }).dirs, [], "形状不合格的会话 id 不用");
 });
 
-test("agy 端到端：主会话与子会话目录里的新图都收，.system_generated 与转录里没出现过的会话目录不收", async () => {
+test("agy 端到端：只收主会话目录里的图，.system_generated 与子代理/其它会话目录都不收", async () => {
   const home = freshDir("agy-e2e");
   const backend = new AntigravityCliBackend({ homeDirFn: () => home });
   const brain = join(home, ".wao", "runtimes", "antigravity-cli", "home", ".gemini", "antigravity-cli", "brain");
@@ -430,37 +503,70 @@ test("agy 端到端：主会话与子会话目录里的新图都收，.system_ge
   const payload = await collectRunOutputs({
     backend,
     providerSessionId: MAIN_ID,
-    events: [toolResult(JSON.stringify({ conversationId: SUB_ID }))],
+    events: [],
+    baseline: emptyBaseline(),
     runsRoot: freshDir("agy-e2e-runs"),
     runId: RUN_ID,
     transcript,
   });
-  assert.deepEqual(payload.files.map((f) => [f.originalName, f.mime, f.width, f.height]).sort(), [
+  assert.deepEqual(payload.files.map((f) => [f.originalName, f.mime, f.width, f.height]), [
     ["main.png", "image/png", 11, 11],
-    ["sub.webp", "image/webp", 22, 22],
   ]);
 });
 
-test("codex：生图目录 = <CODEX_HOME，缺省 <主目录>/.codex>/generated_images/<thread id>", () => {
+test("codex：生图目录与实际启动子进程 env 同源（合并 resolvedCredentials 与 agent.env，相对路径按 cwd 解析）", () => {
   const home = freshDir("codex-home");
-  const viaDefault = new CodexBackend({ homeDirFn: () => home, env: {} });
-  assert.deepEqual(viaDefault.generatedImageDirs({ providerSessionId: MAIN_ID }), {
-    dirs: [join(home, ".codex", "generated_images", MAIN_ID)], skipDirNames: [],
-  });
-  const codexHome = freshDir("codex-custom");
-  const viaEnv = new CodexBackend({ homeDirFn: () => home, env: { CODEX_HOME: codexHome } });
-  assert.deepEqual(viaEnv.generatedImageDirs({ providerSessionId: MAIN_ID }).dirs, [join(codexHome, "generated_images", MAIN_ID)]);
-  assert.deepEqual(viaEnv.generatedImageDirs({ providerSessionId: null }).dirs, []);
-  assert.deepEqual(viaEnv.generatedImageDirs({ providerSessionId: "a/b" }).dirs, [], "thread id 不能带路径分隔符");
+  const backend = new CodexBackend({ homeDirFn: () => home });
+  const prevEnv = process.env.CODEX_HOME;
+  delete process.env.CODEX_HOME;
+  try {
+    assert.deepEqual(backend.generatedImageDirs({ providerSessionId: MAIN_ID }), {
+      dirs: [join(home, ".codex", "generated_images", MAIN_ID)], skipDirNames: [],
+    });
+    const credHome = freshDir("codex-cred");
+    const agentHome = freshDir("codex-agent");
+    assert.deepEqual(
+      backend.generatedImageDirs({ providerSessionId: MAIN_ID, resolvedCredentials: { CODEX_HOME: credHome } }).dirs,
+      [join(credHome, "generated_images", MAIN_ID)],
+      "采用 resolvedCredentials.CODEX_HOME",
+    );
+    assert.deepEqual(
+      backend.generatedImageDirs({
+        providerSessionId: MAIN_ID,
+        resolvedCredentials: { CODEX_HOME: credHome },
+        agent: { backend: "codex", cwd: home, env: { CODEX_HOME: agentHome } },
+      }).dirs,
+      [join(agentHome, "generated_images", MAIN_ID)],
+      "agent.env.CODEX_HOME 压过 resolvedCredentials（与 spawn buildChildEnv 同序）",
+    );
+    const workCwd = freshDir("codex-rel-cwd");
+    assert.deepEqual(
+      backend.generatedImageDirs({
+        providerSessionId: MAIN_ID,
+        agent: { backend: "codex", cwd: workCwd, env: { CODEX_HOME: ".codex-local" } },
+      }).dirs,
+      [join(resolve(workCwd, ".codex-local"), "generated_images", MAIN_ID)],
+      "相对 CODEX_HOME 按子进程 cwd 解析",
+    );
+    assert.deepEqual(backend.generatedImageDirs({ providerSessionId: null }).dirs, []);
+    assert.deepEqual(backend.generatedImageDirs({ providerSessionId: "a/b" }).dirs, [], "thread id 不能带路径分隔符");
+  } finally {
+    if (prevEnv === undefined) delete process.env.CODEX_HOME;
+    else process.env.CODEX_HOME = prevEnv;
+  }
 });
 
 // ===== Run 收口钩子 =====
 
-function makeRun({ taskType, backend, handle, transcript, runsRoot, outputsBaseline = null, transcriptFile }) {
+function makeRun({
+  taskType, backend, agent = {}, handle, transcript, runsRoot,
+  outputsBaseline = null, transcriptFile, resolvedCredentials = null, effectiveCwd = null,
+}) {
   const run = Object.create(Run.prototype);
   Object.assign(run, {
     runId: RUN_ID,
-    agent: {},
+    agent,
+    effectiveCwd: effectiveCwd ?? agent.cwd,
     backend,
     handle,
     transcript: { ...transcript, filePath: transcriptFile },
@@ -468,38 +574,74 @@ function makeRun({ taskType, backend, handle, transcript, runsRoot, outputsBasel
     taskType,
     _outputsBaseline: outputsBaseline,
     _outputsCollected: false,
+    _resolvedCredentials: resolvedCredentials,
   });
   return run;
 }
 
-test("Run 收口钩子：只对 image 类型的运行跑；会话 id 取运行时观察到的；子会话 id 取自本运行转录；只跑一次", async () => {
+test("Run 收口钩子：只对 image 类型的运行跑；带有效基线才收、传递 resolvedCredentials；无基线恢复不收集且不覆写已有 run.outputs", async () => {
   const dir = freshDir("run-hook");
   writeFileSync(join(dir, "pic.png"), png(15, 15));
   const sessionFile = join(freshDir("run-hook-transcript"), `${RUN_ID}.jsonl`);
-  writeFileSync(sessionFile, `${JSON.stringify({ ...toolResult(JSON.stringify({ conversationId: SUB_ID })), runId: RUN_ID, seq: 1 })}\n`);
+  writeFileSync(sessionFile, `${JSON.stringify({ type: "run.event", kind: "tool_result", tool: "antigravity-step-1", output: "{}", isError: false, runId: RUN_ID, seq: 1 })}\n`);
   const seen = [];
   const backend = { generatedImageDirs: (input) => { seen.push(input); return { dirs: [dir], skipDirNames: [] }; } };
 
   const image = makeRun({
-    taskType: "image", backend, handle: { observedSessionId: () => MAIN_ID }, transcript: fakeTranscript(),
-    runsRoot: freshDir("run-hook-runs"), transcriptFile: sessionFile,
+    taskType: "image",
+    backend,
+    agent: { env: { CODEX_HOME: dir } },
+    resolvedCredentials: { CODEX_HOME: dir },
+    handle: { observedSessionId: () => MAIN_ID },
+    transcript: fakeTranscript(),
+    runsRoot: freshDir("run-hook-runs"),
+    outputsBaseline: emptyBaseline(),
+    transcriptFile: sessionFile,
   });
   await image._collectRunOutputs();
   await image._collectRunOutputs();
   assert.equal(image.transcript.appended.length, 1, "单发防重");
   assert.equal(seen[0].providerSessionId, MAIN_ID);
+  assert.deepEqual(seen[0].resolvedCredentials, { CODEX_HOME: dir });
   assert.equal(readRunOutputs(image.transcript.appended.map((e) => ({ ...e, runId: RUN_ID })), RUN_ID).files.length, 1);
   assert.ok(seen[0].events.some((e) => e.kind === "tool_result"), "后端拿到的是本运行转录事件");
 
+  // 无基线恢复（如同 run 重放 / 终态后崩溃恢复）：不收集图片、记 baseline_missing。
+  const recoveryRuns = freshDir("run-hook-recovery-runs");
+  const recovered = makeRun({
+    taskType: "image",
+    backend,
+    handle: { observedSessionId: () => MAIN_ID },
+    transcript: fakeTranscript(),
+    runsRoot: recoveryRuns,
+    outputsBaseline: null,
+    transcriptFile: sessionFile,
+  });
+  await recovered._collectRunOutputs();
+  assert.equal(recovered.transcript.appended.length, 1);
+  assert.deepEqual(recovered.transcript.appended[0], { type: "run.outputs", files: [], rejected: [{ reason: "baseline_missing", count: 1 }] });
+  assert.equal(readdirSync(recoveryRuns).length, 0, "无基线不写输出文件");
+
+  // 若转录里已有 run.outputs（例如正常收口后崩溃在 cleanup_done 前），再进 _collectRunOutputs 不追加覆盖。
+  const alreadyRecordedFile = join(freshDir("run-hook-already"), `${RUN_ID}.jsonl`);
+  writeFileSync(alreadyRecordedFile, `${JSON.stringify({ type: "run.outputs", runId: RUN_ID, seq: 1, files: [], rejected: [] })}\n`);
+  const already = makeRun({
+    taskType: "image", backend, handle: { observedSessionId: () => MAIN_ID }, transcript: fakeTranscript(),
+    runsRoot: freshDir("run-hook-already-runs"), outputsBaseline: null, transcriptFile: alreadyRecordedFile,
+  });
+  await already._collectRunOutputs();
+  assert.deepEqual(already.transcript.appended, [], "已有 run.outputs 不再写第二条");
+
   const research = makeRun({
     taskType: "research", backend, handle: { observedSessionId: () => MAIN_ID }, transcript: fakeTranscript(),
-    runsRoot: freshDir("run-hook-runs2"), transcriptFile: sessionFile,
+    runsRoot: freshDir("run-hook-runs2"), outputsBaseline: emptyBaseline(), transcriptFile: sessionFile,
   });
   await research._collectRunOutputs();
   assert.deepEqual(research.transcript.appended, [], "非 image 类型不收");
 
   const untyped = makeRun({
-    taskType: null, backend, handle: {}, transcript: fakeTranscript(), runsRoot: freshDir("run-hook-runs3"), transcriptFile: sessionFile,
+    taskType: null, backend, handle: {}, transcript: fakeTranscript(), runsRoot: freshDir("run-hook-runs3"),
+    outputsBaseline: emptyBaseline(), transcriptFile: sessionFile,
   });
   await untyped._collectRunOutputs();
   assert.deepEqual(untyped.transcript.appended, []);
@@ -516,7 +658,7 @@ test("Run 收口钩子：运行时没报会话 id 时退回转录里的 provider
   const backend = { generatedImageDirs: (input) => { seen.push(input.providerSessionId); return { dirs: [dir], skipDirNames: [] }; } };
   const run = makeRun({
     taskType: "image", backend, handle: { observedSessionId: () => { throw new Error("parser gone"); } },
-    transcript: fakeTranscript(), runsRoot: freshDir("run-hook-runs4"), transcriptFile: sessionFile,
+    transcript: fakeTranscript(), runsRoot: freshDir("run-hook-runs4"), outputsBaseline: emptyBaseline(), transcriptFile: sessionFile,
   });
   await run._collectRunOutputs();
   assert.deepEqual(seen, [MAIN_ID]);
@@ -524,7 +666,10 @@ test("Run 收口钩子：运行时没报会话 id 时退回转录里的 provider
 
   const broken = makeRun({
     taskType: "image", backend: { generatedImageDirs: () => { throw new Error("boom"); } }, handle: {},
-    transcript: fakeTranscript(), runsRoot: freshDir("run-hook-runs5"), transcriptFile: join(root, "missing.jsonl"),
+    transcript: fakeTranscript(), runsRoot: freshDir("run-hook-runs5"), outputsBaseline: emptyBaseline(), transcriptFile: join(root, "missing.jsonl"),
   });
   await assert.doesNotReject(() => broken._collectRunOutputs());
 });
+
+import * as realFs from "node:fs";
+function fsReal() { return realFs; }

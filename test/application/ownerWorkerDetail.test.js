@@ -1726,10 +1726,14 @@ test("生图产出清单：详情的交付物取自 run.outputs（原名展示�
   assertSafeBody(await W.get("/api/worker?runId=run_image_outputs"));
 });
 
-test("生图产出清单：同时有交付提交时先读清单；清单是空的（收过口、没有图）→ 退回交付路径，没有交付就是 none", async () => {
+test("生图产出清单：同时有交付提交与 run.outputs 时用新清单展示图片并保留提交、文件与验证信息；清单是空的→退回交付路径，没有交付就是 none", async () => {
   const both = await W.worker("run_image_both");
+  assert.equal(both.deliverable.kind, "image");
+  assert.equal(both.deliverable.state, "bound");
   assert.deepEqual(both.deliverable.images, [{ index: 0, path: W.outputs[0].originalName, output: W.outputs[0].name }]);
-  assert.equal(both.deliverable.commit, null, "清单优先：不再展示交付提交");
+  assert.equal(both.deliverable.commit.hash, commitOf("run_image_both", W), "保留交付提交");
+  assert.ok(Array.isArray(both.deliverable.files?.items) && both.deliverable.files.items.length > 0, "保留文件列表");
+  assert.equal(both.deliverable.verification?.status, "passed", "保留验证信息");
   const empty = await W.worker("run_image_empty");
   assert.equal(empty.deliverable.kind, "image");
   assert.equal(empty.deliverable.state, "none");

@@ -304,6 +304,32 @@ export class ProcessBackend {
   }
 
   /**
+   * 构造本次启动子进程实际使用的环境变量表（继承、已解析配置/凭据、agent.env 与运行时段）。
+   * spawn 与生图目录声明共用这同一套合并结果（CODEX_HOME 等不另读其它来源）。
+   */
+  buildSpawnEnv(agent = {}, task = {}) {
+    const agentObj = agent && typeof agent === "object" ? agent : {};
+    const taskObj = task && typeof task === "object" ? task : {};
+    const agentEnv = agentObj.env ?? {};
+    const forbiddenAgentEnv = forbiddenAgentEnvKey(agentEnv);
+    if (forbiddenAgentEnv !== null) {
+      throw new Error(`secret-like agent.env key is not allowed: ${forbiddenAgentEnv}`);
+    }
+    const inheritedNames = this.credentialEnvNames(agentObj);
+    const resolvedCredentials = taskObj.resolvedCredentials ?? {};
+    const backendRuntimeEnv = this.runtimeEnv(agentObj, taskObj) ?? {};
+    assertRuntimeEnv(backendRuntimeEnv);
+    return buildChildEnv(inheritedNames, agentEnv, {
+      ...backendRuntimeEnv,
+      ...(this.waoCliPath ? { WAO_CLI: this.waoCliPath } : {}),
+      ...(agentObj.cwd !== undefined ? { WAO_TARGET_CWD: agentObj.cwd } : {}),
+      // 0047 L1：worker 血统标记——WAO 派生的 harness 子进程携带，其 shell/
+      // 子进程/会话拉起的 MCP 服务实例全链继承；派发入口据此拒绝向下派发。
+      WAO_IN_WORKER: "1",
+    }, resolvedCredentials);
+  }
+
+  /**
    * Shared binary+argv resolution for spawn and preflightInvocation. For the
    * configured process backends, buildArgs and binary resolution are
    * deterministic and cwd-independent, so preflight (pre-worktree) and spawn
@@ -379,11 +405,6 @@ export class ProcessBackend {
     const binary = compiled.binary;
     const args = compiled.args;
     const windowsVerbatimArguments = compiled.windowsVerbatimArguments;
-    const agentEnv = agent.env ?? {};
-    const forbiddenAgentEnv = forbiddenAgentEnvKey(agentEnv);
-    if (forbiddenAgentEnv !== null) {
-      throw new Error(`secret-like agent.env key is not allowed: ${forbiddenAgentEnv}`);
-    }
     const inheritedNames = this.credentialEnvNames(agent);
     // M11-7: resolvedCredentials carries credential VALUES resolved from the
     // Windows user env (when not present in process.env). Passed in by the
@@ -391,16 +412,7 @@ export class ProcessBackend {
     // both cover them — preventing both "credential missing" crashes and
     // stdout/stderr secret leaks of the fallback values.
     const resolvedCredentials = task.resolvedCredentials ?? {};
-    const backendRuntimeEnv = this.runtimeEnv(agent, task) ?? {};
-    assertRuntimeEnv(backendRuntimeEnv);
-    const childEnv = buildChildEnv(inheritedNames, agentEnv, {
-      ...backendRuntimeEnv,
-      ...(this.waoCliPath ? { WAO_CLI: this.waoCliPath } : {}),
-      WAO_TARGET_CWD: agent.cwd,
-      // 0047 L1：worker 血统标记——WAO 派生的 harness 子进程携带，其 shell/
-      // 子进程/会话拉起的 MCP 服务实例全链继承；派发入口据此拒绝向下派发。
-      WAO_IN_WORKER: "1",
-    }, resolvedCredentials);
+    const childEnv = this.buildSpawnEnv(agent, task);
     // Build the redactor over process.env MERGED with the resolved fallback
     // credentials, so fallback values are scrubbed from worker output too.
     const redactorEnv = { ...process.env, ...resolvedCredentials };

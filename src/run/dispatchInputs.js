@@ -440,6 +440,7 @@ export function resolveDispatchInputs({ sourceRoot, inputs, readOnly, delivery }
  * 把已校验过的输入文件拷进私有克隆的 `.wao-inputs/`（保留仓库相对路径），并把这个目录写进克隆
  * 自己的 `.git/info/exclude`。源文件每个再核一遍（派发到起跑之间文件可能变了）：复用
  * resolveDispatchInputs 的同一套规则，失败照样抛 DispatchInputsError。
+ * 已知局限：同一 run 重放时，参考文件在认领之前就拷进了私有克隆；认领被拒时克隆里多了参考文件，不影响源仓库与权限。
  *
  * @param {object} input
  * @param {string} input.sourceRoot
@@ -489,4 +490,23 @@ export function composeDispatchInputsNote(rels) {
     + `into \`${DISPATCH_INPUTS_DIRNAME}/\` in your working folder (same relative paths). They are read-only context, `
     + "not part of the repository's tracked files; read them from there and do not modify or commit them: "
     + rels.map((rel) => `${DISPATCH_INPUTS_DIRNAME}/${rel}`).join(", ");
+}
+
+/**
+ * 续接与重放时复验转录（run.started.inputs）记下的参考文件清单：
+ *   - 缺席（undefined）→ 空数组（旧运行/无参考文件）
+ *   - 存在 → 必须是只读运行且为非空字符串数组，按同一套 resolveDispatchInputs 规则重验源仓文件。
+ *
+ * @param {unknown} rawInputs
+ * @param {{sourceRoot: string|null, readOnly: boolean}} opts
+ * @returns {string[]} 归一化后的仓库相对路径（正斜杠）
+ */
+export function validatePersistedDispatchInputs(rawInputs, { sourceRoot, readOnly }) {
+  if (rawInputs === undefined) return [];
+  if (!readOnly) throw new DispatchInputsError("dispatch_inputs_read_only_required");
+  if (!Array.isArray(rawInputs) || rawInputs.length === 0) {
+    throw new DispatchInputsError("dispatch_input_invalid");
+  }
+  return resolveDispatchInputs({ sourceRoot, inputs: rawInputs, readOnly: true, delivery: false })
+    .files.map((file) => file.rel);
 }

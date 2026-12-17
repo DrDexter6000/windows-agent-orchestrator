@@ -90,6 +90,7 @@ export const CONTINUATION_REFUSAL_NEXT_STEP_REASONS = Object.freeze([
   "lineage_closed",
   "worker_configuration_changed",
   "role_contract_drift",
+  "inputs_unavailable",
   "parent_not_terminal",
   "parent_stop_unverified",
   "read_only_delivery_conflict",
@@ -371,6 +372,9 @@ function renderOnce(surface, situation, runId, extras, maxLen) {
           break;
         case "role_contract_drift":
           text = `The role contract changed since this ${label} started; a continuation would run the same conversation under a different role. Dispatch a new run instead.`;
+          break;
+        case "inputs_unavailable":
+          text = `The reference input files pinned for this ${label} are missing or failed validation in the repository, so it cannot be continued. Dispatch a new run with valid inputs instead.`;
           break;
         case "parent_not_terminal":
           text = "The parent is still running; one provider session must not be driven by two turns. Wait for it to reach terminal, then call again.";

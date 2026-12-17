@@ -44,6 +44,7 @@ import {
   isValidReasoningOverride, assertValidReasoningOverride,
   selectCertRecord, matchedCertRecord, validateAgentPolicyWithOverrideHint,
   resolveDispatchInputs, copyDispatchInputsIntoClone, composeDispatchInputsNote,
+  validatePersistedDispatchInputs,
 } from "./run/dispatchInputs.js";
 import { ResumeClaimConflictError, RESUME_CLEANUP_SERVE_PROBE_DEADLINE_MS, _abandonResumeSpawn } from "./run/resumeCleanup.js";
 import { disposeReadOnlyClone } from "./run/worktreeOccupancy.js";
@@ -1288,6 +1289,7 @@ export class RunManager {
       scorecardConfigured: Boolean(scorecardRules),
       ...(tagsPayload ? { tags: tagsPayload } : {}),
       ...(persistedTaskType !== null ? { taskType: persistedTaskType } : {}),
+      ...(dispatchInputFiles.length > 0 ? { inputs: dispatchInputFiles } : {}),
       ...(retryOf ? { retryOf } : {}),
       // TD-190 D2-②a：首事件落档有界桶归属事实（与 run.background_submitted
       // 同款；worktree 派发的 cwd 经 R4 回溯到所属仓根）。
@@ -1469,10 +1471,14 @@ export class RunManager {
     // findLatestBound 取最后一条绑定记录（resume 流取 messageId 的同一纪律）。
     await transcript.append("prompt.sent", { prompt });
 
-    // 生图产出清单：派发时记一次生图目录快照（spawn 之前，之后 worker 才能往里写）。
-    // 续接轮的会话目录已有前任轮的图，靠它区分；首轮会话 id 还没有，快照为空。
+    // 生图产出清单：派发时记一次生图目录快照（spawn 之前，之后 worker 才能往里写）；
+    // 首轮会话 id 还没有，快照为空（各后端只收自身声明的主目录/会话目录）。
     const outputsBaseline = persistedTaskType === "image"
-      ? snapshotOutputDirs(backend, { providerSessionId: priorProviderSessionId ?? null, events: [], agent: effectiveAgent })
+      ? snapshotOutputDirs(backend, {
+          providerSessionId: priorProviderSessionId ?? null,
+          agent: effectiveAgent,
+          resolvedCredentials,
+        })
       : null;
 
     let result;
@@ -1577,6 +1583,7 @@ export class RunManager {
       runsRoot: dir,
       ...(persistedTaskType !== null ? { taskType: persistedTaskType } : {}),
       ...(outputsBaseline !== null ? { outputsBaseline } : {}),
+      resolvedCredentials,
     });
     this.activeRuns.set(finalRunId, run);
     this._ensureSigintHandler();
@@ -1780,6 +1787,12 @@ export class RunManager {
         agent = { ...agent, cwd: predictedResumeCwd.path };
       }
     }
+    // 同一 run 重放时的参考文件：从 run.started.inputs 取回并按同一套规则重验（缺失 / 校验不过在认领前拒）。
+    const resumeInputsSourceRoot = runStarted.inputs !== undefined ? resolveSourceTopOrNull(agent.cwd) : null;
+    const resumeInputFiles = validatePersistedDispatchInputs(runStarted.inputs, {
+      sourceRoot: resumeInputsSourceRoot,
+      readOnly: resumeReadOnlyDeclared,
+    });
     // R10-C C-1: rebuild the per-dispatch model override from run.started — the
     // SAME authoritative source the delivery context above is rebuilt from.
     // run.started.modelOverride is the durable fact that THIS dispatch carried
@@ -1999,6 +2012,9 @@ export class RunManager {
       resumeRoleContract = resumeRoleContract
         ? `${readOnlyContract}\n\n---\n\n${resumeRoleContract}`
         : readOnlyContract;
+      if (resumeInputFiles.length > 0) {
+        resumeRoleContract = `${resumeRoleContract}\n\n---\n\n${composeDispatchInputsNote(resumeInputFiles)}`;
+      }
     }
 
     // M11-7 (CTO closeout): credential availability check on resume too — same
@@ -2076,6 +2092,15 @@ export class RunManager {
         });
       }
       // TD-377：起进程之前原子认领（expectedLastSeq = 读取快照的最后 seq）。
+      // 已知局限：同一 run 重放时，参考文件在认领之前就拷进了私有克隆；认领被拒时克隆里多了参考文件，不影响源仓库与权限。
+      const resumeCwdOverride = ephemeralWorktree ?? readOnlyWorktree;
+      if (resumeInputFiles.length > 0 && resumeCwdOverride) {
+        copyDispatchInputsIntoClone({
+          sourceRoot: resumeInputsSourceRoot,
+          clonePath: resumeCwdOverride,
+          rels: resumeInputFiles,
+        });
+      }
       // 认领被拒 = 具名冲突：读与认领之间转录长过（observed_seq_changed），或
       // 本 run 已有终态（terminal）。两种都不起进程、只 dispose，抛
       // ResumeClaimConflictError；拒绝审计由 transitionState 照常落盘。旧实现把
@@ -2103,7 +2128,6 @@ export class RunManager {
       // TD-262（0063）：ephemeral 轮的执行 cwd=隔离树——spawnAgent 只覆写 cwd，
       // Run 收到的 agent 保持源仓解析（分支回收的 git 操作落在源仓）。
       // 只读 persistent 树（复用轮）同款：执行 cwd=run.started 记下的那棵树。
-      const resumeCwdOverride = ephemeralWorktree ?? readOnlyWorktree;
       const spawnAgent = resumeCwdOverride ? { ...agent, cwd: resumeCwdOverride } : agent;
       // TD-441：只读轮的执行树是隔离树时，源仓根按 run.started 记下的源工作区（agent.cwd
       // 已按 run.started 归一）重新解析成 Git 顶层——派发 cwd 是子目录时这里也得到根。
@@ -2191,6 +2215,7 @@ export class RunManager {
           verifyDeliveryFn: this.verifyDeliveryFn,
           runsRoot: dir,
           ...(isPersistableOwnerTaskType(runStarted.taskType) ? { taskType: runStarted.taskType } : {}),
+          resolvedCredentials: resumeResolvedCredentials,
         });
         this.activeRuns.set(runId, run);
         this._ensureSigintHandler();
