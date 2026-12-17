@@ -94,7 +94,9 @@ import { AntigravityCliParser, ANTIGRAVITY_PERMISSION_MODE, normalizeWorkspacePa
 //    手动命令）。威胁模型：要防的是被放进仓库根的 junction/符号链接诱使控制面给仓库外目录（如
 //    用户主目录）授 AppContainer 读权限；不防沙箱读到 `node_modules` 内容（这正是目的，且授权只有
 //    RX 没有写）。已知局限：monorepo 子包各自的 `node_modules`、pnpm 全局存储等其他依赖位置
-//    本批不处理。
+//    本批不处理；核对与 icacls 之间按路径重开（与 git 公共目录授权同一类竞态），非链接类重解析点
+//    只靠真实路径比较兜底——能在这段时间改动仓库根的进程本来就有用户权限（沙箱进程写不到仓库根），
+//    不在威胁模型内（sol 第 317 批审查，Lead 按口径收口）。
 // 10. 无 result 的退出（复核收尾）：解析器**不为缺 result 发终态**（那会挡掉共享进程兜底的
 //    退出码/stderr 尾，诊断就认不出额度用尽或登录失效）。后端在 handle.events 包装里处理：
 //    收到共享兜底的 `done(completed)` 而本轮从未收到 result（说明是「退出码 0 却没有
