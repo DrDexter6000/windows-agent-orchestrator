@@ -33,7 +33,7 @@ import { renderRunSummary } from "../cliRunSummary.js";
 // R18 (TD-128 W1)：scorecard 报表事实读取的绑定作用域——metrics.js 单一定义处
 // （boundReportScope；commands → core 下向边，与 runs.js 既有 metrics import 同款）。
 import { boundReportScope } from "../metrics.js";
-import { parseOptions, loadPrompt, newRunManager, resolveIsolateFlag, resolveReadOnlyFlag, lanesDocForCall, cliWaitOptions } from "./shared.js";
+import { parseOptions, loadPrompt, newRunManager, resolveIsolateFlag, resolveReadOnlyFlag, resolveInputFlag, lanesDocForCall, cliWaitOptions } from "./shared.js";
 import { resolveDispatchTarget, listRoleLibrary, laneDispatchHold, dispatchHoldAdvisoryLine } from "../dispatchResolution.js";
 // 0097 §4：派发时回显所选车道一行事实（只陈列非推荐；fail-open——null 不打印）。
 import { laneFactsLine } from "../application/laneFactsLine.js";
@@ -230,6 +230,8 @@ async function spawnBackgroundRunner(agentId, options, config, delivery, resolve
       // the runner receives --isolate --read-only and RunManager.start persists
       // the exactly-once declaration fact.
       readOnly: resolveReadOnlyFlag(options),
+      // 参考文件（--input，可重复）：派发服务在任何副作用之前校验。
+      inputs: resolveInputFlag(options),
       // M9-7A: forward validated delivery request for background delivery runs.
       delivery,
       // 第 165 批（TD-394）：continuable / correctable 不再是派发入参——在途纠偏
@@ -675,6 +677,8 @@ export async function runCommand(args, config) {
     // isolation, fails closed without a worktree, and persists the
     // exactly-once run.read_only_declared fact.
     ...(readOnly ? { readOnly: true } : {}),
+    // 参考文件（--input，可重复）：RunManager.start 在任何副作用之前校验，克隆建好后拷入。
+    ...(resolveInputFlag(options) !== undefined ? { inputs: resolveInputFlag(options) } : {}),
     // R10-A: per-dispatch model override (shape-gated + certified-exclusive
     // above). RunManager.start synthesizes it over the registry model policy
     // (siblings preserved) and persists the explicit modelOverride fact.

@@ -147,7 +147,7 @@ async function boot() {
     onChange: () => render(),
   });
   const images = createImageStore({
-    load: (spec) => requestImage(artifactPath({ runId: spec.runId, commit: spec.commit, fileIndex: spec.fileIndex })),
+    load: (spec) => requestImage(artifactPath({ runId: spec.runId, commit: spec.commit, fileIndex: spec.fileIndex, output: spec.output })),
     createUrl: (blob) => URL.createObjectURL(blob),
     revokeUrl: (url) => URL.revokeObjectURL(url),
     onChange: () => render(),

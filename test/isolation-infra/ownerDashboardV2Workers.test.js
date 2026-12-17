@@ -1459,6 +1459,10 @@ test("B5 the closed request set: each route has only its own query keys, each of
   assert.throws(() => api.eventPath({ runId: "run_1", seq: 0, part: "output" }), /not one of the dashboard routes/);
   assert.throws(() => api.artifactPath({ runId: "run_1", commit: "abc", fileIndex: 0 }), /not one of the dashboard routes/);
   assert.throws(() => api.artifactPath({ runId: "run_1", commit: C0(), fileIndex: -1 }), /not one of the dashboard routes/);
+  // run.outputs image: named by the WAO-made file name alone; never mixed with commit/index, never a free name.
+  assert.equal(api.artifactPath({ runId: "run_1", output: "01-0123abcd.png" }), "/api/artifact?runId=run_1&output=01-0123abcd.png");
+  assert.throws(() => api.artifactPath({ runId: "run_1", output: "../x.png" }), /not one of the dashboard routes/);
+  assert.equal(api.isDataPath(`/api/artifact?runId=run_1&output=01-0123abcd.png&commit=${C0()}`), false, "output and commit never mix");
   function C0() { return COMMIT("c"); }
 });
 
@@ -2821,7 +2825,7 @@ test("G3 the closed request set and the single network call, with the panel's ro
   const app = codeOf("app.js");
   // 272：没有口令，请求直接走 api.js 的闭集构造器。
   assert.match(app, /fetchDetail: \(runId\) => request\(workerPath\(runId\)\)/, "the detail uses the closed builder");
-  assert.match(app, /requestImage\(artifactPath\(\{ runId: spec\.runId, commit: spec\.commit, fileIndex: spec\.fileIndex \}\)\)/, "an image is bound to commit and index");
+  assert.match(app, /requestImage\(artifactPath\(\{ runId: spec\.runId, commit: spec\.commit, fileIndex: spec\.fileIndex, output: spec\.output \}\)\)/, "an image is bound to commit and index (or to a run.outputs file name)");
   assert.match(app, /request\(activityPath\(query\), activitySignal\(\)\)/, "the Activity page goes through the closed builder");
   assert.match(app, /request\(eventPath\(query\), activitySignal\(\)\)/, "the full text goes through the closed builder");
   assert.match(app, /readStream\(streamPath\(query\), \{ signal: query\.signal, onFrame: query\.onFrame \}\)/, "the event stream goes through the closed builder too, with the feed's own cancel signal");

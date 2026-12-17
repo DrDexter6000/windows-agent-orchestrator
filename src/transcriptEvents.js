@@ -163,6 +163,10 @@ export const TRANSCRIPT_EVENT_REGISTRY = Object.freeze([
     description: "清理自身失败：只记账不抛错，不改变既定终态事实。两个写出点——派发失败后的清理写 {phase: \"spawn_fail\", error}；终态清理 _runCleanup 写 {error}，没有 phase。",
   },
   {
+    type: "run.outputs",
+    description: "生图任务（任务类型 `image`）收口时的产出清单，Backend 声明了本会话生图目录才写（其它后端零写出）。载荷 `files`（每项：WAO 起的 `name`=`NN-<sha256 前 8 位>.<png|jpg|webp>`、`originalName`、`bytes`、`mime`、`width`、`height`、`sha256`）与 `rejected`（`{reason, count}`，原因码闭集见 `src/run/runOutputs.js`，不记路径内容）。文件在 `<运行目录>/outputs/<runId>/`；只收派发后新增或变化的普通文件，按文件头判 png / jpeg / webp，单文件 8 MB、每运行 16 张 / 32 MB。读面：`run_collect`、`run_status`、看板。",
+  },
+  {
     type: "run.delivery_created",
     description: "delivery 打包成功，含完整 DeliveryRef。前台路径经 Run（`src/run/run.js`）终态批次的 attemptEvents（无论转移 accepted/rejected 都落盘，消除孤儿 delivery commit 窗口）；重打包路径与 run.delivery_repackaged 同批原子落盘。worker 暂存改动在打包前被重置（不动工作树文件）时，Ref 另携 stagedResetPaths（有界仓库相对路径清单）与超限标记 stagedResetTruncated（仅超限时出现）。",
   },

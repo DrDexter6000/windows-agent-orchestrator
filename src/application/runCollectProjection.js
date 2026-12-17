@@ -438,6 +438,21 @@ function safeSliceUtf16(str, start, end) {
 // ===== Public projection entry point =====
 
 /**
+ * 生图产出清单的读面投影（服务层已经逐项验过形状，这里只拷已知字段；严格 schema 是 MCP 边界）。
+ * 没有或形状不对 → null（响应不带 outputs）。
+ */
+function projectOutputs(raw) {
+  if (!raw || typeof raw !== "object" || !Array.isArray(raw.files) || !Array.isArray(raw.rejected)) return null;
+  return {
+    files: raw.files.map((f) => ({
+      name: f.name, originalName: f.originalName, bytes: f.bytes, mime: f.mime,
+      width: f.width, height: f.height, sha256: f.sha256,
+    })),
+    rejected: raw.rejected.map((r) => ({ reason: r.reason, count: r.count })),
+  };
+}
+
+/**
  * Project an untrusted collect service result into a safe, validated,
  * paginated payload.
  *
@@ -482,6 +497,9 @@ export function projectCollectResult(rawResult, { runId, cursor, mode, env } = {
 
   const redactor = createSecretRedactor(env ?? process.env);
   const rawItems = rawResult.data;
+  // 生图产出清单（run.outputs）：存在才带；两种模式、每一页都原样带，不参与分页。
+  const outputs = projectOutputs(rawResult.outputs);
+  const outputsField = outputs !== null ? { outputs } : {};
 
   // Decode + validate cursor (if any). Structural only; binding below.
   let cursorObj = null;
@@ -574,6 +592,7 @@ export function projectCollectResult(rawResult, { runId, cursor, mode, env } = {
       view: "compact",
       compactStatus,
       assistantMessageCount,
+      ...outputsField,
     };
   }
 
@@ -623,5 +642,6 @@ export function projectCollectResult(rawResult, { runId, cursor, mode, env } = {
     evidenceCounts,
     truncated: page.pageTruncated,
     nextCursor,
+    ...outputsField,
   };
 }

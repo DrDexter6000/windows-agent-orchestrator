@@ -530,6 +530,9 @@ export class ProcessBackend {
       // 终值，故暴露读取器而非 spawn 时刻的快照；runner 在终态前把它补记成绑定的
       // session.created（§3.6 读取取 LAST-bound）。非复用 run 不暴露（字节兼容）。
       ...(task.sessionReuse ? { providerSessionId: () => parser.sessionId() } : {}),
+      // 只读观察口：解析器看到的运行时会话 id（生图产出清单按它找本会话的目录）。与上面的
+      // 复用读取器不同，所有运行都有，不参与会话复用与绑定事实。
+      observedSessionId: () => parser.sessionId(),
       messageId: undefined,
       admittedSeq: undefined,
       redact: (value) => redactor.redact(value),

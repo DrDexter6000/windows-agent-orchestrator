@@ -6,8 +6,8 @@
 // （selectCertRecord / matchedCertRecord）。从 src/runManager.js 原样拆出（纯搬迁，
 // 行为不变）；runManager.js 经 import 使用，导出面不变。
 
-import { statSync } from "node:fs";
-import { resolve } from "node:path";
+import { copyFileSync, lstatSync, mkdirSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
+import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { REASONING_EFFORTS } from "../registry.js";
 
 // R7-AB: SSOT for the working-directory existence early-refusal shared by the
@@ -321,4 +321,172 @@ export function validateAgentPolicyWithOverrideHint(backend, agent, { modelOverr
     }
     throw error;
   }
+}
+
+// ===== 派发输入文件（参考图）：只读运行带进私有克隆的仓库内文件 =====
+//
+// 只读运行在私有克隆里跑，克隆里只有已提交的文件；任务书点名的、被 gitignore 的参考图 worker
+// 看不到。派发时给一份仓库内文件路径清单（CLI `--input` / MCP `inputs`）：
+//   - 校验在任何副作用之前：只许源仓库根内的普通文件（被 gitignore 的也行），设数量与总字节
+//     上限；不存在、越界、超限、带交付、非只读都以具名拒绝码拒绝，并给一句出路；
+//   - WAO 建好私有克隆后把这些文件拷进克隆里的 `.wao-inputs/`（保留仓库相对路径），并写进该克隆
+//     自己的 `.git/info/exclude`（克隆里它们是未跟踪文件，不能被当成 worker 的改动）；
+//   - 控制面在只读执行合同后附一句说明告诉 worker 参考文件在哪。
+// 带交付的运行带这个输入就拒绝：交付会把未跟踪文件算作改动。
+
+/** 一次派发最多带几个输入文件。 */
+export const DISPATCH_INPUT_MAX_FILES = 16;
+/** 输入文件的总字节上限。 */
+export const DISPATCH_INPUT_MAX_TOTAL_BYTES = 32 * 1024 * 1024;
+/** 克隆里放输入文件的目录名。 */
+export const DISPATCH_INPUTS_DIRNAME = ".wao-inputs";
+
+/** 具名拒绝码 → 一句出路（拒绝文案只取这里的固定句，不回显路径内容）。 */
+const DISPATCH_INPUT_REFUSALS = Object.freeze({
+  dispatch_inputs_delivery_conflict:
+    "inputs cannot ride a delivery run (delivery counts untracked files as changes); dispatch a read-only run, or commit the files into the repo and drop inputs",
+  dispatch_inputs_read_only_required:
+    "inputs are only supported on read-only runs (the files are copied into the read-only private clone); add readOnly, or drop inputs",
+  dispatch_input_invalid:
+    "every input must be a non-empty path string (no control characters); pass repo-relative file paths",
+  dispatch_input_not_found:
+    "an input does not exist or is not a regular file (links are refused); pass existing plain files inside the source repository",
+  dispatch_input_outside_repo:
+    "an input lies outside the source repository root (or inside .git); only files inside the repository root can be handed over",
+  dispatch_inputs_too_many:
+    `at most ${DISPATCH_INPUT_MAX_FILES} input files per dispatch; hand over fewer files (or bundle them into one image sheet)`,
+  dispatch_inputs_too_large:
+    `the input files exceed ${DISPATCH_INPUT_MAX_TOTAL_BYTES / (1024 * 1024)} MB in total; hand over fewer or smaller files`,
+});
+export const DISPATCH_INPUT_REFUSAL_CODES = Object.freeze(Object.keys(DISPATCH_INPUT_REFUSALS));
+
+/** 派发输入被拒：reasonCode 是具名拒绝码，message 是固定句（先于任何副作用抛出）。 */
+export class DispatchInputsError extends Error {
+  constructor(reasonCode) {
+    super(`dispatch inputs refused (${reasonCode}): ${DISPATCH_INPUT_REFUSALS[reasonCode]}. Refused before any side effect.`);
+    this.name = "DispatchInputsError";
+    this.reasonCode = reasonCode;
+  }
+}
+
+// 路径里不许有 C0 / DEL / C1 控制字符。
+const hasControlChar = (text) => /[\u0000-\u001f\u007f-\u009f]/.test(text);
+
+/**
+ * 校验并规范化派发输入。全部通过返回 { files: [{ rel, size }], totalBytes }（rel = 相对源仓库根的
+ * 正斜杠路径，去重、保持给定顺序）；否则抛 DispatchInputsError。空清单 = 没有输入。
+ *
+ * @param {object} input
+ * @param {string|null} input.sourceRoot — 源仓库根（Git 顶层）；null = 不是仓库，按越界拒绝
+ * @param {unknown} input.inputs — 路径清单（仓库相对路径，或仓库内的绝对路径）
+ * @param {boolean} input.readOnly
+ * @param {boolean} input.delivery — 本次派发是否带交付
+ * @returns {{files: {rel: string, size: number}[], totalBytes: number}}
+ */
+export function resolveDispatchInputs({ sourceRoot, inputs, readOnly, delivery }) {
+  if (inputs === undefined || inputs === null) return { files: [], totalBytes: 0 };
+  if (!Array.isArray(inputs)) throw new DispatchInputsError("dispatch_input_invalid");
+  if (inputs.length === 0) return { files: [], totalBytes: 0 };
+  if (delivery) throw new DispatchInputsError("dispatch_inputs_delivery_conflict");
+  if (!readOnly) throw new DispatchInputsError("dispatch_inputs_read_only_required");
+  if (inputs.some((raw) => typeof raw !== "string" || raw.length === 0 || raw.length > 1024 || hasControlChar(raw))) {
+    throw new DispatchInputsError("dispatch_input_invalid");
+  }
+  if (inputs.length > DISPATCH_INPUT_MAX_FILES) throw new DispatchInputsError("dispatch_inputs_too_many");
+  if (typeof sourceRoot !== "string" || sourceRoot.length === 0) throw new DispatchInputsError("dispatch_input_outside_repo");
+  let realRoot;
+  try {
+    realRoot = realpathSync.native(sourceRoot);
+  } catch {
+    throw new DispatchInputsError("dispatch_input_outside_repo");
+  }
+  const files = [];
+  const seen = new Set();
+  let totalBytes = 0;
+  for (const raw of inputs) {
+    const abs = resolve(realRoot, raw);
+    const lexical = relative(realRoot, abs);
+    if (lexical === "" || lexical.startsWith("..") || isAbsolute(lexical)
+      || lexical.split(sep)[0].toLowerCase() === ".git") {
+      throw new DispatchInputsError("dispatch_input_outside_repo");
+    }
+    let stat;
+    try {
+      stat = lstatSync(abs);
+    } catch {
+      throw new DispatchInputsError("dispatch_input_not_found");
+    }
+    if (!stat.isFile() || stat.isSymbolicLink()) throw new DispatchInputsError("dispatch_input_not_found");
+    // 祖先目录是链接/联接点时，真实路径会落到仓库外——按真实路径再核一遍。
+    let real;
+    try {
+      real = realpathSync.native(abs);
+    } catch {
+      throw new DispatchInputsError("dispatch_input_not_found");
+    }
+    const realRel = relative(realRoot, real);
+    if (realRel === "" || realRel.startsWith("..") || isAbsolute(realRel)) throw new DispatchInputsError("dispatch_input_outside_repo");
+    const rel = realRel.split(sep).join("/");
+    if (seen.has(rel.toLowerCase())) continue;
+    seen.add(rel.toLowerCase());
+    totalBytes += stat.size;
+    if (totalBytes > DISPATCH_INPUT_MAX_TOTAL_BYTES) throw new DispatchInputsError("dispatch_inputs_too_large");
+    files.push({ rel, size: stat.size });
+  }
+  return { files, totalBytes };
+}
+
+/**
+ * 把已校验过的输入文件拷进私有克隆的 `.wao-inputs/`（保留仓库相对路径），并把这个目录写进克隆
+ * 自己的 `.git/info/exclude`。源文件每个再核一遍（派发到起跑之间文件可能变了）：复用
+ * resolveDispatchInputs 的同一套规则，失败照样抛 DispatchInputsError。
+ *
+ * @param {object} input
+ * @param {string} input.sourceRoot
+ * @param {string} input.clonePath — 私有克隆的工作目录（.git 是目录）
+ * @param {string[]} input.rels — resolveDispatchInputs 给出的相对路径
+ * @returns {string[]} 拷入的相对路径（克隆内位于 `.wao-inputs/<rel>`）
+ */
+export function copyDispatchInputsIntoClone({ sourceRoot, clonePath, rels }) {
+  const { files } = resolveDispatchInputs({ sourceRoot, inputs: rels, readOnly: true, delivery: false });
+  if (files.length === 0) return [];
+  const inputsRoot = join(clonePath, DISPATCH_INPUTS_DIRNAME);
+  try {
+    const existing = lstatSync(inputsRoot);
+    if (!existing.isDirectory() || existing.isSymbolicLink()) throw new Error("inputs root is not a plain directory");
+  } catch (error) {
+    if (error?.code !== "ENOENT") throw error;
+  }
+  const realRoot = realpathSync.native(sourceRoot);
+  for (const { rel } of files) {
+    const target = join(inputsRoot, ...rel.split("/"));
+    mkdirSync(dirname(target), { recursive: true });
+    copyFileSync(join(realRoot, ...rel.split("/")), target);
+  }
+  // 克隆自己的 exclude：这些文件对克隆里的 git 是未跟踪的，不能显示成 worker 的改动。
+  const excludePath = join(clonePath, ".git", "info", "exclude");
+  const rule = `/${DISPATCH_INPUTS_DIRNAME}/`;
+  let current = "";
+  try {
+    current = readFileSync(excludePath, "utf8");
+  } catch (error) {
+    if (error?.code !== "ENOENT") throw error;
+  }
+  if (!current.split(/\r?\n/).includes(rule)) {
+    mkdirSync(dirname(excludePath), { recursive: true });
+    writeFileSync(excludePath, `${current}${current === "" || current.endsWith("\n") ? "" : "\n"}${rule}\n`);
+  }
+  return files.map((file) => file.rel);
+}
+
+/**
+ * 控制面附给 worker 的一句话：参考文件在哪。接在只读执行合同之后（合同通道，不进任务正文）。
+ * @param {string[]} rels
+ * @returns {string}
+ */
+export function composeDispatchInputsNote(rels) {
+  return "Reference files (WAO control plane): the files below were copied for you from the source repository "
+    + `into \`${DISPATCH_INPUTS_DIRNAME}/\` in your working folder (same relative paths). They are read-only context, `
+    + "not part of the repository's tracked files; read them from there and do not modify or commit them: "
+    + rels.map((rel) => `${DISPATCH_INPUTS_DIRNAME}/${rel}`).join(", ");
 }

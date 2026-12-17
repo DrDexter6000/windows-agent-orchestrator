@@ -98,6 +98,12 @@ export const RUN_COLLECT_OUTPUT = z.object({
   }),
   truncated: z.boolean(),
   nextCursor: z.string().regex(COLLECT_CURSOR_RE).max(COLLECT_CURSOR_MAX).nullable(),
+  // 生图运行收口后的产出清单（run.outputs）：文件在 `<runs>/outputs/<runId>/<name>`；没有这条事实就缺席。
+  // files 每项：name/originalName/bytes/mime/width/height/sha256；rejected 每项：reason/count。
+  outputs: z.object({
+    files: z.array(z.record(z.string(), z.unknown())),
+    rejected: z.array(z.record(z.string(), z.unknown())),
+  }).optional(),
   // M12-2A compact-only fields. Optional so full output (the default and the
   // existing machine-projection contract) carries NONE of them. compact always
   // sets all three; a strict-schema violation collapses to `run_collect failed`.

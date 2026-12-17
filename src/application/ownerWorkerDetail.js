@@ -74,6 +74,8 @@ import {
 import { consultSeatsArrived, isLineageClosed, ownerLaneKey, ownerRunTitles, ownerTaskKey } from "./ownerAttention.js";
 import { DELIVERY_VERIFICATION_FAILURE_CODES, DELIVERY_VERIFICATION_STATUSES } from "./runDelivery.js";
 import { headOfRedactedText } from "./runActivityProjection.js";
+// 生图运行的产出清单（run.outputs）：生图交付物先读它，没有再退回交付提交的 changedFiles。
+import { readRunOutputs } from "../run/runOutputs.js";
 
 /** 调研答复正文的字符上限（UTF-16 码元；截断时给出截在哪里）。 */
 export const OWNER_ANSWER_MAX_CHARS = 64 * 1024;
@@ -506,6 +508,26 @@ async function gitDeliverable({ kind, runId, delivery, redactor, repoRoot, prove
   };
 }
 
+/**
+ * 生图运行的产出清单交付物（转录里的 run.outputs）：没有提交、没有验证；每张图带 WAO 起的文件名 `output`，
+ * 取图接口用它（`/api/artifact?runId=&output=`）。path 显示原始文件名（走自由文本出口链）。
+ */
+function outputsDeliverable(outputs, redactor) {
+  return {
+    kind: "image",
+    state: "bound",
+    reason: null,
+    commit: null,
+    files: null,
+    verification: null,
+    images: outputs.files.slice(0, OWNER_IMAGES_MAX).map((file, index) => ({
+      index,
+      path: safeText(file.originalName.length > 0 ? file.originalName : file.name, redactor, OWNER_PATH_MAX_CHARS),
+      output: file.name,
+    })),
+  };
+}
+
 function researchDeliverable(events, run, redactor, env) {
   const full = extractFinalAssistantText(events, { runId: run.runId, env });
   if (full.trim().length === 0) return { kind: "research", state: "none", answer: null };
@@ -928,7 +950,11 @@ export async function projectWorkerDetail({
   if (seatOf !== null) {
     deliverable = { kind: "consult", state: "bound", consultId: text(seatOf.consultId), reviewedRunId: safeRunId(seatOf.reviewedRunId), ...consultRows(seatOf, runsById) };
   } else if (run.taskType === "image") {
-    deliverable = await gitDeliverable({ kind: "image", runId: run.runId, delivery, redactor, repoRoot, proveDelivery, reviews });
+    // 生图运行：先读收口时记下的产出清单（run.outputs），没有就退回交付提交的 changedFiles 路径。
+    const outputs = readRunOutputs(events, run.runId);
+    deliverable = outputs !== null && outputs.files.length > 0
+      ? outputsDeliverable(outputs, redactor)
+      : await gitDeliverable({ kind: "image", runId: run.runId, delivery, redactor, repoRoot, proveDelivery, reviews });
   } else if (delivery.state !== "none") {
     deliverable = await gitDeliverable({ kind: "code", runId: run.runId, delivery, redactor, repoRoot, proveDelivery, reviews });
   } else if (run.taskType === "research") {

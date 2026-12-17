@@ -11,9 +11,8 @@
 //     gitProbeEnv()（建在 gitChildEnv 之上、去掉 git 的定位变量），GIT_CEILING_DIRECTORIES 设成
 //     它的父目录，git 不再向上发现祖先仓库。
 //   - 结构化 argv，不经 shell；全局选项 --no-optional-locks；有界等待（超时）与输出上限。
-//   - 类型按文件结构判，不看扩展名、也不只看前缀：只许 png（签名后紧跟长度 13 的 IHDR）、
-//     jpeg（FF D8 之后是合法标记段）、webp（RIFF 长度 = 文件长度 − 8，首块 VP8 / VP8L /
-//     VP8X），其余（含 SVG、只有签名前缀的伪装文本）一律拒绝；大小上限是具名常量，超过就拒绝。
+//   - 类型按文件结构判（判定在 src/run/imageSniff.js），只许 png / jpeg / webp，其余一律拒绝；
+//     大小上限是具名常量，超过就拒绝。
 //   - 失败只给闭集原因，不带 git 的报错文本或任何路径。
 //
 // 架构契约：不 import src/commands/*、src/mcp/*、MCP SDK 或 zod。
@@ -30,9 +29,14 @@ import {
   isValidRepoRelativePath,
   isValidRunId,
 } from "../delivery.js";
+import { sniffImageContentType } from "../run/imageSniff.js";
 
 // 本模块要用的两个形状判定也从这里转出：服务层只 import 应用层模块。
 export { isCanonicalCommitId, isValidRepoRelativePath };
+// 图片类型判定的家在 core（生图产出清单共用）；看板与既有测试仍从这里取。
+export { sniffImageContentType };
+// 生图产出清单的读面（run.outputs 事件 + <运行目录>/outputs/ 里的文件）：看板取图接口从这里取。
+export { isRunOutputName, readRunOutputImage, readRunOutputs } from "../run/runOutputs.js";
 
 /** 一次 Git 调用的等待上限（ms）。 */
 export const OWNER_GIT_TIMEOUT_MS = 10_000;
@@ -44,54 +48,6 @@ export const OWNER_ARTIFACT_MAX_BYTES = 8 * 1024 * 1024;
 export const OWNER_NUMSTAT_CACHE_MAX = 64;
 /** 产物接口放行的类型（魔数判定的结果）；其余一律拒绝。 */
 export const OWNER_ARTIFACT_CONTENT_TYPES = Object.freeze(["image/png", "image/jpeg", "image/webp"]);
-
-const PNG_MAGIC = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
-/** PNG 最短形状：签名 8 + IHDR 块（长度 4 + 类型 4 + 数据 13 + CRC 4）。 */
-const PNG_MIN_BYTES = PNG_MAGIC.length + 4 + 4 + 13 + 4;
-const PNG_IHDR_DATA_BYTES = 13;
-const WEBP_FIRST_CHUNKS = Object.freeze(["VP8 ", "VP8L", "VP8X"]);
-
-// PNG：签名之后必须紧跟长度为 13 的 IHDR 块。
-function isPng(buf) {
-  return buf.length >= PNG_MIN_BYTES
-    && buf.subarray(0, PNG_MAGIC.length).equals(PNG_MAGIC)
-    && buf.readUInt32BE(8) === PNG_IHDR_DATA_BYTES
-    && buf.toString("latin1", 12, 16) === "IHDR";
-}
-
-// JPEG：FF D8 之后必须是合法的标记段——FF + 带段的标记码（C0–FE，去掉 C8 与无段的 RSTn / SOI /
-// EOI）+ 不越过文件末尾的段长（段长含它自己的 2 字节）。
-function isJpeg(buf) {
-  if (buf.length < 6 || buf[0] !== 0xff || buf[1] !== 0xd8 || buf[2] !== 0xff) return false;
-  const marker = buf[3];
-  if (marker < 0xc0 || marker > 0xfe || marker === 0xc8 || (marker >= 0xd0 && marker <= 0xd9)) return false;
-  const length = buf.readUInt16BE(4);
-  return length >= 2 && 4 + length <= buf.length;
-}
-
-// WebP：RIFF 声明的长度 = 文件长度 − 8；偏移 12 处的首块是 VP8 / VP8L / VP8X 且块长不越界。
-function isWebp(buf) {
-  if (buf.length < 20 || buf.toString("latin1", 0, 4) !== "RIFF" || buf.toString("latin1", 8, 12) !== "WEBP") return false;
-  if (buf.readUInt32LE(4) !== buf.length - 8) return false;
-  return WEBP_FIRST_CHUNKS.includes(buf.toString("latin1", 12, 16)) && 20 + buf.readUInt32LE(16) <= buf.length;
-}
-
-/**
- * 文件结构 → 放行的内容类型；不认识 → null。只看前缀不够（签名后面可以接任意文本），所以
- * 三种格式各验最小结构：png 的 IHDR 块、jpeg 的第一个标记段、webp 的 RIFF 长度与首个图像块
- * （见各自的判定函数）。不解码像素——这是"字节确实长得像这种图片"的门，不是图片校验器。
- *
- * @param {Buffer|Uint8Array} bytes
- * @returns {string|null}
- */
-export function sniffImageContentType(bytes) {
-  if (!(bytes instanceof Uint8Array)) return null;
-  const buf = Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-  if (isPng(buf)) return "image/png";
-  if (isJpeg(buf)) return "image/jpeg";
-  if (isWebp(buf)) return "image/webp";
-  return null;
-}
 
 /**
  * 缺省的只读 git 执行器：(args, repoRoot, { maxBuffer, timeoutMs }) → Promise<Buffer>。

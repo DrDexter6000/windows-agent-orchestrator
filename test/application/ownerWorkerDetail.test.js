@@ -25,6 +25,7 @@ import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -324,6 +325,19 @@ function deliveredRun(runId, world, ctx, o = {}) {
 
 // ===== 假 req/res（能收二进制） =====
 
+/** 一条 run.outputs 文件项（WAO 起的文件名、逐字段与字节一致）。 */
+function outputEntry(bytes, index, ext, mime, originalName) {
+  const sha256 = createHash("sha256").update(bytes).digest("hex");
+  return {
+    bytes,
+    entry: {
+      name: `${String(index).padStart(2, "0")}-${sha256.slice(0, 8)}.${ext}`, originalName, bytes: bytes.length, mime, width: 1, height: 1, sha256,
+    },
+  };
+}
+
+// ===== 假 req/res（能收二进制） =====
+
 // 第 272 批：看板没有口令；Host 核对用固定端口。
 const TEST_PORT = 18096;
 const TEST_HOST = `127.0.0.1:${TEST_PORT}`;
@@ -391,6 +405,43 @@ async function buildWorld() {
   s.write("run_image", deliveredRun("run_image", world, ctx, { title: "出图", head: { taskType: "image", roleId: "coder" } }).events);
   // 候选提交换了的运行：一开始指向 delivery one，测试里改写成 delivery two。
   s.write("run_image_swap", deliveredRun("run_image_swap", world, ctx, { title: "出图（换候选）", head: { taskType: "image" } }).events);
+
+  // —— 生图产出清单（run.outputs）：事件 + <运行目录>/outputs/<runId>/ 里的文件 ——
+  {
+    const outputs = [
+      outputEntry(PNG_1X1, 1, "png", "image/png", "cover.png"),
+      outputEntry(JPEG_BYTES, 2, "jpg", "image/jpeg", "photo.jpg"),
+      outputEntry(WEBP_BYTES, 3, "webp", "image/webp", "sheet.webp"),
+    ];
+    world.outputs = outputs.map((o) => o.entry);
+    const finishedImageRun = (runId, entries, over = {}) => {
+      const b = builder(runId);
+      head(b, ctx, { taskType: "image", ...over });
+      working(b, T0 + 3000);
+      say(b, T0 + 4000, "图已生成");
+      terminal(b, T0 + 5000);
+      b.clock(T0 + 5500).add("run.outputs", { files: entries, rejected: [{ reason: "not_image", count: 2 }] });
+      return b;
+    };
+    const writeOutputs = (runId, items) => {
+      mkdirSync(join(s.runDir, "outputs", runId), { recursive: true });
+      for (const { entry, bytes } of items) writeFileSync(join(s.runDir, "outputs", runId, entry.name), bytes);
+    };
+    writeOutputs("run_image_outputs", outputs);
+    s.write("run_image_outputs", finishedImageRun("run_image_outputs", outputs.map((o) => o.entry)).events);
+    // 同时有交付提交和产出清单：看板先读产出清单。
+    writeOutputs("run_image_both", outputs.slice(0, 1));
+    {
+      const b = deliveredRun("run_image_both", world, ctx, { title: "出图（交付与清单都有）", head: { taskType: "image" } });
+      b.clock(T0 + 8000).add("run.outputs", { files: [outputs[0].entry], rejected: [] });
+      s.write("run_image_both", b.events);
+    }
+    // 清单登记了，但盘上的文件被换成文本 / 没有这个文件。
+    writeOutputs("run_image_tamper", [{ entry: outputs[0].entry, bytes: Buffer.from("swapped for text\n") }]);
+    s.write("run_image_tamper", finishedImageRun("run_image_tamper", [outputs[0].entry, outputs[1].entry]).events);
+    // 收口过、没有图：空清单（不退回交付路径之外的任何东西）。
+    s.write("run_image_empty", finishedImageRun("run_image_empty", []).events);
+  }
 
   // —— 对象已不可用：仓库不明 / 提交不在仓库 / 事实矛盾 ——
   s.write("run_no_repo", deliveredRun("run_no_repo", world, ctx, { head: { project: null } }).events, s.runDir);
@@ -1649,6 +1700,91 @@ test("参数闭集：/api/artifact 只认 runId + commit + fileIndex——缺任
     `/api/artifact?runId=run_image&commit=${"g".repeat(40)}&fileIndex=0`,
     `/api/artifact?runId=run_image&commit=HEAD&fileIndex=0`,
     ...["-1", "1.5", "01", "abc", "", "99999999", "1e2", "0x1", "+1", " 1"].map((i) => `/api/artifact?runId=run_image&commit=${W.deliveryOne}&fileIndex=${encodeURIComponent(i)}`),
+  ]) {
+    const r = await W.get(url);
+    assert.equal(r.status, 400, `${url} → 400`);
+    assert.deepEqual(jsonOf(r), { error: "bad_request" });
+  }
+});
+
+// ===== 生图产出清单（run.outputs）：详情先读它，取图接口按文件名取 =====
+
+const outputUrl = (runId, name) => `/api/artifact?runId=${runId}&output=${name}`;
+
+test("生图产出清单：详情的交付物取自 run.outputs（原名展示、WAO 文件名作取图键）；没有提交、没有验证块", async () => {
+  const d = await W.worker("run_image_outputs");
+  assert.equal(d.identity.taskType, "image");
+  assert.deepEqual(d.deliverable, {
+    kind: "image",
+    state: "bound",
+    reason: null,
+    commit: null,
+    files: null,
+    verification: null,
+    images: W.outputs.map((entry, index) => ({ index, path: entry.originalName, output: entry.name })),
+  });
+  assertSafeBody(await W.get("/api/worker?runId=run_image_outputs"));
+});
+
+test("生图产出清单：同时有交付提交时先读清单；清单是空的（收过口、没有图）→ 退回交付路径，没有交付就是 none", async () => {
+  const both = await W.worker("run_image_both");
+  assert.deepEqual(both.deliverable.images, [{ index: 0, path: W.outputs[0].originalName, output: W.outputs[0].name }]);
+  assert.equal(both.deliverable.commit, null, "清单优先：不再展示交付提交");
+  const empty = await W.worker("run_image_empty");
+  assert.equal(empty.deliverable.kind, "image");
+  assert.equal(empty.deliverable.state, "none");
+  assert.deepEqual(empty.deliverable.images, []);
+  // 没有 run.outputs 的生图运行仍走原来的 changedFiles 路径（既有用例覆盖其细节）。
+  const legacy = await W.worker("run_image");
+  assert.ok(legacy.deliverable.images.length > 0 && legacy.deliverable.images.every((image) => !("output" in image)));
+});
+
+test("产物接口按清单取图：png / jpeg / webp 字节原样，响应头是文件头判定的类型 + nosniff + no-store", async () => {
+  for (const [index, [type, bytes]] of [["image/png", PNG_1X1], ["image/jpeg", JPEG_BYTES], ["image/webp", WEBP_BYTES]].entries()) {
+    const entry = W.outputs[index];
+    const r = await W.get(outputUrl("run_image_outputs", entry.name));
+    assert.equal(r.status, 200, entry.name);
+    assert.equal(r.headers["content-type"], type);
+    assert.equal(r.headers["x-content-type-options"], "nosniff");
+    assert.equal(r.headers["cache-control"], "no-store");
+    assert.ok(r.bytes.equals(bytes), "字节原样");
+    assert.ok(!("access-control-allow-origin" in r.headers));
+  }
+});
+
+test("产物接口按清单取图：没登记的名字、别的运行的文件、被换成文本的文件、登记了但盘上没有的文件都 404", async () => {
+  const listed = W.outputs;
+  const unlisted = outputEntry(PNG_1X1, 9, "png", "image/png", "ghost.png").entry.name;
+  const cases = [
+    ["run_image_outputs", unlisted, "没登记的名字"],
+    ["run_image_both", listed[1].name, "文件在盘上，但这个运行没登记它"],
+    ["run_image_tamper", listed[0].name, "登记了，盘上被换成文本（文件头与 sha256 都不符）"],
+    ["run_image_tamper", listed[1].name, "登记了，盘上没有这个文件"],
+    ["run_image", listed[0].name, "没有 run.outputs 的运行"],
+    ["run_nobody", listed[0].name, "不存在的运行"],
+  ];
+  for (const [runId, name, why] of cases) {
+    const r = await W.get(outputUrl(runId, name));
+    assert.equal(r.status, 404, why);
+    assert.deepEqual(jsonOf(r), { error: "not_found" });
+    assertSafeHeaders(r);
+  }
+});
+
+test("参数闭集：output 只与 runId 搭配，名字必须是 WAO 起的形状——多余、混用 commit、路径穿越、大小写不对都 400", async () => {
+  const name = W.outputs[0].name;
+  for (const url of [
+    `/api/artifact?runId=run_image_outputs&output=${name}&commit=${W.deliveryOne}`,
+    `/api/artifact?runId=run_image_outputs&output=${name}&fileIndex=0`,
+    `/api/artifact?runId=run_image_outputs&output=${name}&path=x`,
+    `/api/artifact?runId=run_image_outputs&output=${name}&output=${name}`,
+    `/api/artifact?output=${name}`,
+    `/api/artifact?runId=bad/path&output=${name}`,
+    `/api/artifact?runId=run_image_outputs&output=${encodeURIComponent(`../${name}`)}`,
+    `/api/artifact?runId=run_image_outputs&output=${encodeURIComponent(`outputs/${name}`)}`,
+    `/api/artifact?runId=run_image_outputs&output=${name.toUpperCase()}`,
+    `/api/artifact?runId=run_image_outputs&output=${name.replace(".png", ".gif")}`,
+    `/api/artifact?runId=run_image_outputs&output=`,
   ]) {
     const r = await W.get(url);
     assert.equal(r.status, 400, `${url} → 400`);

@@ -40,6 +40,7 @@ import {
   normalizeOutputIncludesReasoning,
 } from "../metrics.js";
 import { worktreeOccupiedByOtherRuns, disposeReadOnlyClone } from "./worktreeOccupancy.js";
+import { collectRunOutputs } from "./runOutputs.js";
 
 const MAX_PENDING_DELIVERY_WRITE_INTENTS = 256;
 
@@ -99,6 +100,8 @@ export class Run {
     runsRoot = null,
     isolationRootsFn = readIsolationDestinationRoots,
     containmentDeps = null,
+    taskType = null,
+    outputsBaseline = null,
   }) {
     this.runId = runId;
     this.agentId = agentId;
@@ -217,6 +220,11 @@ export class Run {
     this._boundProviderSessionId = null;
     this._providerSessionBindPromise = null;
     this._deliveryPackaged = false; // guard: package at most once
+    // 生图产出清单（run/runOutputs.js）：只对任务类型 image 的运行、收口时跑一次；baseline 是
+    // 派发时的生图目录快照（backend 没声明生图目录 = null）。
+    this.taskType = typeof taskType === "string" ? taskType : null;
+    this._outputsBaseline = outputsBaseline;
+    this._outputsCollected = false;
     // TD-150 批A（T3）：no_effect 告警每 run 至多一次的防重标志（双失败出口共用）。
     this._noEffectAlertRaised = false;
     // TD-163（ADR-0030 收口）：本 Run 所有在飞 waitForCompletion 的 wait 控制器。
@@ -1547,6 +1555,8 @@ export class Run {
       // abort 是 no-op 且进程已死，跳过验证。
       await this._verifyStopQuietIfCapable().catch(() => { /* 验证失败不影响终态 */ });
     }
+    // 生图产出清单：停止验证之后（worker 不再写目录）、工作树释放之前。best-effort、幂等。
+    await this._collectRunOutputs();
     // TD-250（A1，决定 0056）：能力声明 backend 的终态上游会话卫生——best-effort、
     // 幂等（_upstreamSessionReleased 单发）、任何失败吞掉绝不影响已定终态。放在
     // 停止验证之后（先删会话会让 verifyStopQuiet 的探针 404，虚报
@@ -1568,6 +1578,43 @@ export class Run {
     } catch (error) {
       await this.transcript.append("run.cleanup_error", { error: error.message });
     }
+  }
+
+  /**
+   * 生图产出清单的收口调用（规则见 run/runOutputs.js）。任务类型不是 image、backend 没声明生图目录
+   * 时什么都不做；单发防重；任何失败吞掉，绝不影响已定的终态。
+   */
+  async _collectRunOutputs() {
+    if (this._outputsCollected) return;
+    this._outputsCollected = true;
+    if (this.taskType !== "image" || !this.runsRoot) return;
+    try {
+      let events = [];
+      try {
+        events = (await readTranscript(this.transcript.filePath)).filter((e) => e && e.runId === this.runId);
+      } catch { /* 读不到转录：按没有子会话处理 */ }
+      let providerSessionId = null;
+      for (const reader of [this.handle?.observedSessionId, this.handle?.providerSessionId]) {
+        try {
+          const value = reader?.call(this.handle);
+          if (typeof value === "string" && value.length > 0) { providerSessionId = value; break; }
+        } catch { /* 下一个来源 */ }
+      }
+      if (providerSessionId === null) {
+        const bound = events.filter((e) => e.type === PROVIDER_SESSION_BOUND_EVENT).at(-1);
+        if (typeof bound?.providerSessionId === "string") providerSessionId = bound.providerSessionId;
+      }
+      await collectRunOutputs({
+        backend: this.backend,
+        agent: this.agent,
+        providerSessionId,
+        events,
+        baseline: this._outputsBaseline,
+        runsRoot: this.runsRoot,
+        runId: this.runId,
+        transcript: this.transcript,
+      });
+    } catch { /* best-effort */ }
   }
 
   /**

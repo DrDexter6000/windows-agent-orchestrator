@@ -43,7 +43,7 @@ Output:
 
 ## run_dispatch
 
-Dispatch a supervised background run by agentId (or lane + role) + prompt; WAO owns runner/transcript and returns a runId. expectedWorkspaceRoot (absolute Git worktree top-level) is this call's target — the default binding is not consulted; expectedGitHead/expectedDirty are optional assertions. Delivery and read-only runs are usually continuable (backend and environment permitting; the receipt reports continuable / continuableOff). Runs whose backend declares in-flight correction keep one live process so run_correct can queue an in-flight turn. taskType:"image" marks an image-generation task for the Owner dashboard's grouping; it does not affect dispatch. WAO never infers continuation, correction delivery, scope, retry, or acceptance.
+Dispatch a supervised background run by agentId (or lane + role) + prompt; WAO owns runner/transcript and returns a runId. expectedWorkspaceRoot (absolute Git worktree top-level) is this call's target — the default binding is not consulted; expectedGitHead/expectedDirty are optional assertions. Delivery and read-only runs are usually continuable (backend and environment permitting; the receipt reports continuable / continuableOff). Runs whose backend declares in-flight correction keep one live process so run_correct can queue an in-flight turn. taskType:"image" marks an image task (run_collect lists outputs); inputs = repo files for a readOnly clone. WAO never infers continuation, correction delivery, scope, retry, or acceptance.
 
 Annotations: readOnlyHint=false, destructiveHint=true, idempotentHint=false, openWorldHint=true
 
@@ -65,6 +65,7 @@ Input:
 | model | string | no |  |
 | reasoning | string | no | enum: minimal \| low \| medium \| high \| xhigh \| max |
 | taskType | string | no | enum: image |
+| inputs | array<string> | no |  |
 
 Output:
 
@@ -272,6 +273,7 @@ Output:
 | scorecardSummary | object | no |  |
 | leadAdvisory | string | no |  |
 | activitySummary | object | no |  |
+| outputCount | integer | no |  |
 | availableDrilldowns | array<object> | yes |  |
 
 ## run_collect
@@ -302,6 +304,7 @@ Output:
 | evidenceCounts | object | yes |  |
 | truncated | boolean | yes |  |
 | nextCursor | string\|null | yes |  |
+| outputs | object | no |  |
 | view | string | no | const: compact |
 | compactStatus | string | no | enum: available \| empty \| too_large |
 | assistantMessageCount | integer | no |  |

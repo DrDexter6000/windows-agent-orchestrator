@@ -95,6 +95,8 @@
 //     against the repository first (createDeliveryProver), then the blob is read.
 //     Only png / jpeg / webp by file structure (not just the prefix), bounded size;
 //     everything else (incl. SVG) is the fixed 404.
+//     `?runId=&output=<name>` instead reads one image of the run's run.outputs list
+//     (src/run/runOutputs.js) from the run directory's outputs/<runId>/, same checks.
 //
 // Batch 141c (decision 0131 §3, plan A3): two more read-only routes for the Activity
 // tab of the Workers side panel. Same request guard / GET-only / no-CORS / no-store / fixed
@@ -207,6 +209,9 @@ import {
   isCanonicalCommitId,
   isValidRepoRelativePath,
   readCommitImage,
+  isRunOutputName,
+  readRunOutputImage,
+  readRunOutputs,
 } from "./application/ownerArtifact.js";
 import { awaitingDecision, continuationRound, currentDelivery, projectWorkerDetail } from "./application/ownerWorkerDetail.js";
 // 历史页的时段统计（/api/period 的数据面）：快照 + days + 订阅 → counts/usage/subscriptions。
@@ -772,6 +777,14 @@ function parseWorkerQuery(sp) {
 }
 
 function parseArtifactQuery(sp) {
+  // 生图产出清单里的一张图：`output` 是 WAO 起的文件名，只与 runId 搭配。
+  if (sp.has("output")) {
+    assertStrictKeys(sp, new Set(["runId", "output"]));
+    const runId = sp.get("runId");
+    const output = sp.get("output");
+    if (!isValidRunId(runId) || !isRunOutputName(output)) throw new BadRequest();
+    return { runId, output };
+  }
   assertStrictKeys(sp, new Set(["runId", "commit", "fileIndex"]));
   const runId = sp.get("runId");
   const commit = sp.get("commit");
@@ -1064,6 +1077,15 @@ async function serveArtifact(ctx, res, sp) {
   try {
     const source = await loadWorkerSource(ctx, pub, query.runId);
     if (source === null) return sendJson(res, 404, ERR.not_found);
+    // 产出清单的图：名字必须是这个运行转录里 run.outputs 登记过的那一个；文件校验（普通文件、上限、
+    // 文件头类型、sha256 与登记一致）在 readRunOutputImage。
+    if (query.output !== undefined) {
+      const entry = readRunOutputs(source.events, query.runId)?.files.find((file) => file.name === query.output);
+      if (entry === undefined) return sendJson(res, 404, ERR.not_found);
+      const output = readRunOutputImage(ctx.runDir, query.runId, entry);
+      if (!output.ok) return sendJson(res, 404, ERR.not_found);
+      return sendImage(res, output.contentType, output.bytes);
+    }
     // The commit must be the run's CURRENT delivery commit (from the transcript read just
     // now — the same generation the detail uses) and the index one of its changedFiles: a
     // changed candidate can never make the same index point elsewhere.
@@ -1289,6 +1311,7 @@ export function createOwnerDashboardServer(config) {
   const ctxNow = typeof nowFn === "function" ? nowFn : () => Date.now();
   const ctx = {
     env,
+    runDir,
     assets,
     now: ctxNow,
     quotaBoard: quotaBoard ?? null,

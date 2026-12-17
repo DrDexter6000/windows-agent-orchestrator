@@ -58,6 +58,9 @@ export function parseOptions(args) {
       } else {
         options.tag = [options.tag, next];
       }
+    } else if (key === "input") {
+      // --input 同样可重复（参考文件），收齐为字符串数组。
+      options.input = [...(options.input ?? []), next];
     } else {
       options[key] = next;
     }
@@ -126,6 +129,17 @@ export function resolveIsolateFlag(options) {
  */
 export function resolveReadOnlyFlag(options) {
   return options.readOnly === true;
+}
+
+/**
+ * 解析可重复的 --input FILE（参考文件，只读运行用）→ 路径字符串数组 | undefined（没给）。
+ * 光给旗标没给值（parseOptions 得到布尔 true）直接报错，不悄悄当没给。路径本身的校验与拒绝码
+ * 在 src/run/dispatchInputs.js。
+ */
+export function resolveInputFlag(options) {
+  if (options.input === undefined) return undefined;
+  if (!Array.isArray(options.input)) throw new Error("--input needs a file path (repeat --input FILE for more files)");
+  return options.input;
 }
 
 /**
