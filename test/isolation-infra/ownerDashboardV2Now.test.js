@@ -2684,8 +2684,9 @@ test("第 313 批再续: 02 Working 空栏在有 verify/decide 任务时给单�
   assert.match(stNameRule, /white-space:\s*normal/);
   assert.match(stNameRule, /text-align:\s*center/);
   assert.doesNotMatch(stNameRule, /white-space:\s*nowrap/);
-  assert.match(css, /\.st:first-child \.st-name\s*\{[^}]*max-width:\s*calc\(16cqi - 4px\)[^}]*text-align:\s*left/);
-  assert.match(css, /\.st:last-child \.st-name\s*\{[^}]*max-width:\s*calc\(16cqi - 4px\)[^}]*text-align:\s*right/);
+  // The end names never wrap (Owner 12-17: "Lead's turn" on two lines); they grow inward from the edges.
+  assert.match(css, /\.st:first-child \.st-name\s*\{[^}]*white-space:\s*nowrap[^}]*text-align:\s*left/);
+  assert.match(css, /\.st:last-child \.st-name\s*\{[^}]*white-space:\s*nowrap[^}]*text-align:\s*right/);
   assert.match(css, /\.stages\.big \.st-name\s*\{[^}]*letter-spacing:\s*0\.03em/);
   assert.match(css, /\.st-future \.sym\s*\{[^}]*border:\s*2px solid var\(--line2\)/);
   assert.match(css, /\.st-unknown \.sym\s*\{[^}]*border:\s*2px dashed var\(--faint\)/);

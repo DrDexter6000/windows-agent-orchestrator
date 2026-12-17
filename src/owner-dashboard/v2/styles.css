@@ -631,8 +631,10 @@ button.row:hover { background: var(--accent-soft); }
   overflow-wrap: break-word;
   text-align: center;
 }
-.st:first-child .st-name { max-width: calc(16cqi - 4px); text-align: left; }
-.st:last-child .st-name { max-width: calc(16cqi - 4px); text-align: right; }
+/* The end names stay on one line: anchored at the track's edges they only grow inward, and the
+   middle names' budget leaves them room (measured: no overlap down to a 260px track). */
+.st:first-child .st-name { white-space: nowrap; max-width: none; text-align: left; }
+.st:last-child .st-name { white-space: nowrap; max-width: none; text-align: right; }
 
 .st-done .sym { background: var(--accent); border: 0; }
 .st-done .st-name { color: var(--mute); }
