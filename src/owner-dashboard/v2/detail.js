@@ -16,7 +16,7 @@
 // never filled in from what the assistant said; a source (system observed / worker reported) comes
 // from the body, never from this code.
 
-import { TASK_TYPES, askOfRun, attachmentOf, deliveryFactsOfAxis, evidenceCode, msOf, runStatusOf, shortCommit, trackFromBody } from "./model.js";
+import { TASK_TYPES, askOfRun, attachmentOf, deliveryFactsOfAxis, evidenceCode, msOf, pickTps, runStatusOf, shortCommit, trackFromBody } from "./model.js";
 import { askOfTask } from "./workers.js";
 
 /** A file list longer than this is folded behind a disclosure. */
@@ -28,8 +28,6 @@ const TERMINAL = new Set(["completed", "failed", "aborted", "timed_out"]);
 const isObject = (value) => value !== null && typeof value === "object";
 const text = (value) => (typeof value === "string" && value.length > 0 ? value : null);
 const count = (value) => (Number.isInteger(value) && value >= 0 ? value : null);
-// Batch 312: the running worker's tokens/s off /api/worker (a finite non-negative number, else null).
-const rate = (value) => (typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : null);
 
 // ===== the feed =====
 
@@ -489,20 +487,12 @@ export function buildSidebar({ feed, open, nowMs, attention = null, rows = null 
   const ownProject = text(identity.project?.slug);
   const note = base.note === "unlisted" && text(open.project) !== null && ownProject !== null && ownProject !== open.project ? "projectHidden" : base.note;
   const title = text(identity.title) ?? open.runId;
-  // 第 312 批修订：/api/worker 按 basis 分开给速度；页面只显示一个数时取
-  // decode → step → turn 的第一个有效值，并带上 basis（兼容旧数值字段）。
-  let tokensPerSec = rate(body.tokensPerSec);
-  let tokensPerSecBasis = null;
-  if (isObject(body.tokensPerSec) && !Array.isArray(body.tokensPerSec)) {
-    for (const basis of ["decode", "step", "turn"]) {
-      const value = rate(body.tokensPerSec[basis]);
-      if (value !== null) {
-        tokensPerSec = value;
-        tokensPerSecBasis = basis;
-        break;
-      }
-    }
-  }
+  // 第 312/313 批：在跑运行取近 5 分钟 tokensPerSec，已结束运行只取整轮全程 overallTokensPerSec（不再显示近 5 分钟）。
+  // 口径顺序 decode → step → turn，保留 basis 与 window 供详情 tooltip / aria-label 说明。
+  const pickedTps = pickTps(health.terminal ? body.overallTokensPerSec : body.tokensPerSec);
+  const tokensPerSec = pickedTps.rate;
+  const tokensPerSecBasis = pickedTps.basis;
+  const tokensPerSecWindow = pickedTps.rate === null ? null : (health.terminal ? "overall" : "recent");
   return {
     kind: "detail",
     ...base,
@@ -519,6 +509,7 @@ export function buildSidebar({ feed, open, nowMs, attention = null, rows = null 
     elapsedMs: count(identity.elapsedMs),
     tokensPerSec,
     tokensPerSecBasis,
+    tokensPerSecWindow,
     refMs,
     health,
     status,

@@ -3509,10 +3509,11 @@ test("M2 only properties that do not trigger reflow move: transitions never name
   // 236b: .wcard is the waiting card of the Now page (its stylesheet block sits at the end, after the motion section):
   // the guard is about card MOTION — no rule of any card carries a transition or an animation.
   for (const rule of MOTION.matchAll(/(?:^|\n)([^{}\n]*\.(?:wcard|card)\b[^{}\n]*)\{([^}]*)\}/g)) assert.doesNotMatch(rule[2], /transition|animation/, `${rule[1].trim()}: no card motion`);
-  // The shadow in the sheet is the floating things': the filter menu (236c) and the "N new events" button (237), both drawn with --pop-shadow.
-  assert.doesNotMatch(CSS.replace(/\.wk-ddm \{[^}]*\}/, "").replace(/\.act-new-btn \{[^}]*\}/, ""), /box-shadow|text-shadow|drop-shadow/, "the lift is an outline; nothing else gets a shadow");
+  // The shadow in the sheet is the floating things': the filter menu (236c), the "N new events" button (237) and the copy tooltip (313), all drawn with --pop-shadow.
+  assert.doesNotMatch(CSS.replace(/\.wk-ddm \{[^}]*\}/, "").replace(/\.act-new-btn \{[^}]*\}/, "").replace(/\.copy-tip \{[^}]*\}/, ""), /box-shadow|text-shadow|drop-shadow/, "the lift is an outline; nothing else gets a shadow");
   assert.match(cssRule(".wk-ddm"), /box-shadow:\s*0 8px 24px var\(--pop-shadow\)/);
   assert.match(cssRule(".act-new-btn"), /box-shadow:\s*0 8px 24px var\(--pop-shadow\)/);
+  assert.match(cssRule(".copy-tip"), /box-shadow:\s*0 8px 24px var\(--pop-shadow\)/);
 });
 
 test("M4 the sidebar's new events: only the rows new since the last draw carry the 120 ms fade (no stagger), and a following append asks to scroll to the top", async () => {
@@ -4094,4 +4095,76 @@ test("N9 a worker's message is drawn as Markdown: headings, lists, code and bold
   assert.ok(byClass(block, "md").length === 1 && byTag(block, "h1").length === 1, "the full text is drawn as Markdown");
   assert.equal(byClass(block, "act-pager").length, 1);
   assert.equal(byTag(block, "pre").length, 1, "the only <pre> is the Markdown code block");
+});
+
+test("第 313 批: 思考正文默认折叠成一行（思考 + 首行摘要），点击展开全文，truncated 标已截断，<script> 等一律按纯文本显示", async () => {
+  const b = transcript("run_think_ui");
+  b.clock(T0 + 1000).add("run.event", { kind: "thinking" }); // 无正文：不进时间线
+  b.clock(T0 + 2000).add("run.event", {
+    kind: "thinking",
+    text: "First insight <script>alert(1)</script>\nSecond detail line <b>bold</b>",
+    truncated: true,
+  });
+  b.clock(T0 + 3000).add("run.event", {
+    kind: "thinking",
+    text: "Short standalone thought",
+  });
+  const { feed } = await openedFeed("run_think_ui", b.events);
+
+  const vmCollapsed = activity.buildActivityView(feed.get());
+  assert.equal(vmCollapsed.rows.filter((r) => r.code === "THINK").length, 2, "only thinking events with text appear");
+
+  const zhCollapsed = renderActivity(vmCollapsed, "zh");
+  const rows = rowsOf(zhCollapsed.root);
+  const firstRow = rows.find((node) => node.textContent.includes("First insight"));
+  assert.ok(firstRow, "thinking row rendered");
+  assert.equal(byClass(firstRow, "act-code")[0].textContent, "THINK");
+  const btn = byClass(firstRow, "act-think-btn")[0];
+  assert.equal(btn.getAttribute("aria-expanded"), "false");
+  assert.equal(byClass(btn, "act-think-label")[0].textContent, "思考");
+  assert.equal(byClass(btn, "act-think-sum")[0].textContent, "First insight <script>alert(1)</script>");
+  assert.equal(byClass(firstRow, "act-think-text").length, 0, "collapsed does not render full text yet");
+  assert.equal(byTag(firstRow, "script").length, 0, "<script> never parsed as element");
+
+  // Click to expand: toggles row, reveals full plain-text <pre>, and marks truncated
+  btn.click();
+  assert.deepEqual(zhCollapsed.actions.calls.pop(), ["toggleActivityRow", firstRow.getAttribute("data-act-key")]);
+  assert.equal(feed.toggleRow(firstRow.getAttribute("data-act-key")), true);
+  const vmExpanded = activity.buildActivityView(feed.get());
+  const zhExpanded = renderActivity(vmExpanded, "zh");
+  const openFirst = rowByKey(zhExpanded.root, firstRow.getAttribute("data-act-key"));
+  assert.equal(byClass(openFirst, "act-think-btn")[0].getAttribute("aria-expanded"), "true");
+  const pre = byClass(openFirst, "act-think-text")[0];
+  assert.equal(pre.textContent, "First insight <script>alert(1)</script>\nSecond detail line <b>bold</b>");
+  assert.equal(byTag(openFirst, "script").length, 0, "expanded text stays plain text");
+  assert.equal(byTag(openFirst, "b").length, 0, "<b> inside thinking is never parsed as HTML");
+  assert.equal(byClass(openFirst, "act-omitted")[0].textContent, "已截断");
+
+  // Non-truncated thinking row in English
+  const secondRow = rows.find((node) => node.textContent.includes("Short standalone thought"));
+  feed.toggleRow(secondRow.getAttribute("data-act-key"));
+  const enExpanded = renderActivity(activity.buildActivityView(feed.get()), "en");
+  const openSecond = rowByKey(enExpanded.root, secondRow.getAttribute("data-act-key"));
+  assert.equal(byClass(openSecond, "act-think-label")[0].textContent, "Thinking");
+  assert.equal(byClass(openSecond, "act-think-text")[0].textContent, "Short standalone thought");
+  assert.equal(byClass(openSecond, "act-omitted").length, 0, "not truncated -> no marker");
+});
+
+test("第 313 批: 思考夹在工具调用与输出之间（TOOL, THINK, OUT 及连续多条 THINK）时保持原顺序而不颠倒", async () => {
+  const b = transcript("run_tool_think_out");
+  b.clock(T0 + 1000).add("run.event", { kind: "tool_use", toolCallId: "t1", tool: "Read", input: { file: "a.js" } });
+  b.clock(T0 + 2000).add("run.event", { kind: "thinking", text: "First thinking step" });
+  b.clock(T0 + 2500).add("run.event", { kind: "thinking", text: "Second thinking step" });
+  b.clock(T0 + 3000).add("run.event", { kind: "tool_result", toolCallId: "t1", tool: "Read", output: "line 1\n" });
+  b.clock(T0 + 4000).add("run.event", { kind: "message", parts: [{ type: "text", text: "after" }] });
+  const { feed } = await openedFeed("run_tool_think_out", b.events);
+  const { root } = renderActivity(activity.buildActivityView(feed.get()), "zh");
+  assert.deepEqual(
+    rowsOf(root).map((node) => {
+      const code = byClass(node, "act-code")[0].textContent;
+      return code === "THINK" ? `THINK:${byClass(node, "act-think-sum")[0].textContent}` : code;
+    }),
+    ["MSG", "TOOL", "THINK:First thinking step", "THINK:Second thinking step", "OUT"],
+    "最新块 MSG 在前；TOOL → THINK1 → THINK2 → OUT 保持按顺序并入而不颠倒",
+  );
 });

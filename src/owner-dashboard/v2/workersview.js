@@ -23,8 +23,8 @@
 //   .wk-list    the column of rows               — redrawn when it changes
 
 import { claim, chevron, copyLeadButton, copyLeadFallback, h, laneNameNode, mount, taskRowNode, brandMarkNode } from "./views.js";
-import { formatClock, formatTokens, groupedNumber, t, tn } from "./i18n.js";
-import { TYPE_CHIPS, STATUS_CHIPS, PERIOD_CELLS, hasFilters } from "./workers.js";
+import { formatClock, formatTokens, formatTps, formatTtft, groupedNumber, t, tn } from "./i18n.js";
+import { TYPE_CHIPS, STATUS_CHIPS, PERIOD_CELLS, hasFilters, periodSpeedGroups } from "./workers.js";
 import { PERIOD_DAYS } from "./model.js";
 import { BRANDS } from "./brands.js";
 
@@ -242,14 +242,50 @@ function usageRowNode(name, row, max, lang, nameClass = "n") {
 /** The subscription row's own small word: how much of this week's quota is gone, or that its window is not weekly. */
 const subDetail = (row, lang) => h("small", { text: row.usedPercent !== null ? t(lang, "tk.used", { p: String(row.usedPercent).padStart(2, "0") }) : t(lang, "tk.sub.pastWeek") });
 
+function speedBar(rate, max) {
+  const bar = h("div", { class: "tk-bar", "aria-hidden": "true" }, h("u"));
+  bar.children[0].style.width = `${max > 0 ? Math.min(100, (rate / max) * 100) : 0}%`;
+  return bar;
+}
+
+function speedRowNode(row, max, lang, brands, split) {
+  const basisTag = row.basis === "step" || row.basis === "turn"
+    ? h("span", { class: "tk-basis", text: t(lang, `tk.tps.basis.${row.basis}`) })
+    : null;
+  const nameNode = row.lane === null ? h("span", { text: t(lang, "tk.unassigned") }) : laneNameNode(row.lane, brands);
+  const meta = [];
+  if (row.basis === "decode") {
+    const ttft = formatTtft(lang, row.ttftP50Ms);
+    if (ttft !== null) meta.push(ttft);
+  }
+  meta.push(`n=${row.requests}`);
+  return h(
+    "div",
+    { class: split ? "tk-r tk-r-split" : "tk-r" },
+    h("span", { class: "n tk-n" }, nameNode, basisTag),
+    h("strong", {}, h("b", { text: formatTps(row.tokensPerSec) }), h("span", { class: "tk-tps-meta", text: ` · ${meta.join(" · ")}` })),
+    speedBar(row.tokensPerSec, max),
+  );
+}
+
+function missingSpeedRowNode(lane, lang, brands, split) {
+  return h(
+    "div",
+    { class: split ? "tk-r tk-r-split" : "tk-r" },
+    h("span", { class: "n" }, lane === null ? h("span", { text: t(lang, "tk.unassigned") }) : laneNameNode(lane, brands)),
+    h("strong", {}, h("span", { class: "tk-tps-meta", text: "—" })),
+  );
+}
+
 /**
- * The card's opened body: the three views (lanes / projects left, the subscriptions right — a radio
+ * The card's opened body: the four views (lanes / projects / subscriptions / TPS — a radio
  * group, the page's own choice, not the fragment's), the rows of the picked one, then the legend and
  * the note. Lanes and projects stop at seven rows plus one carrying the rest's sum; a project nobody
  * can name reads as the unassigned row; a subscription without usage speaks only when something ran
  * unrecorded on it.
  */
-function usageBody(tk, usage, lang, actions, brands) {
+function usageBody(tk, period, lang, actions, brands) {
+  const usage = period.usage;
   const seg = (key, wordKey) => h(
     "button",
     {
@@ -262,7 +298,18 @@ function usageBody(tk, usage, lang, actions, brands) {
   );
   const rows = [];
   let note = null;
-  if (tk.by === "sub") {
+  let emptyNote = null;
+  if (tk.by === "tps") {
+    const { groups, missingLanes } = periodSpeedGroups(period);
+    if (groups.length === 0) {
+      emptyNote = h("p", { class: "tk-tps-empty", text: t(lang, "tk.tps.empty") });
+    } else {
+      for (const [groupIndex, group] of groups.entries()) {
+        group.rows.forEach((row, rowIndex) => rows.push(speedRowNode(row, group.max, lang, brands, groupIndex > 0 && rowIndex === 0)));
+      }
+      missingLanes.forEach((lane, index) => rows.push(missingSpeedRowNode(lane, lang, brands, index === 0)));
+    }
+  } else if (tk.by === "sub") {
     const max = usage.subscriptions.reduce((big, row) => Math.max(big, row.total), 0);
     for (const row of usage.subscriptions) {
       const name = h("span", { class: "lane-name", title: row.title ?? "" }, brandMarkNode(row.brand), row.title ?? "");
@@ -290,16 +337,19 @@ function usageBody(tk, usage, lang, actions, brands) {
   return h(
     "div",
     { class: "tk-body" },
-    h("div", { class: "tk-seg" }, seg("lane", "tk.by.lane"), seg("proj", "tk.by.proj"), h("span", { class: "sp" }), seg("sub", "tk.by.sub")),
+    h("div", { class: "tk-seg" }, seg("lane", "tk.by.lane"), seg("proj", "tk.by.proj"), seg("sub", "tk.by.sub"), seg("tps", "tk.by.tps")),
     rows,
-    h(
-      "div",
-      { class: "tk-foot" },
-      // Each bar's two segments are already named by these words.
-      h("span", { class: "a", text: t(lang, "tk.legend.fresh") }),
-      h("span", { class: "b", text: t(lang, "tk.legend.cached") }),
-      note === null ? null : h("p", { text: note }),
-    ),
+    emptyNote,
+    tk.by === "tps"
+      ? null
+      : h(
+        "div",
+        { class: "tk-foot" },
+        // Each bar's two segments are already named by these words.
+        h("span", { class: "a", text: t(lang, "tk.legend.fresh") }),
+        h("span", { class: "b", text: t(lang, "tk.legend.cached") }),
+        note === null ? null : h("p", { text: note }),
+      ),
   );
 }
 
@@ -330,7 +380,7 @@ function usageCard(tk, period, lang, actions, brands) {
     chevron(tk.open),
   );
   if (!tk.open || usage === null) return h("section", { class: "tk" }, head);
-  return h("section", { class: "tk" }, head, usageBody(tk, usage, lang, actions, brands));
+  return h("section", { class: "tk" }, head, usageBody(tk, period, lang, actions, brands));
 }
 
 /** The two cards of the `.wk-day` slot: the window's counts, then the tokens (the head's continuation, its top border gone). Nothing while the route has never answered. */
@@ -467,7 +517,7 @@ function syncSearch(input, q, lang) {
  * `copy` is the app's last "Copy for the Lead" result (its key, result and full text); null for none.
  * `brands` is the quota answer's lane -> brand map: the lane names take their logos from it.
  * `tk` is the usage card's own state: the fragment's window (days), whether the period route has
- * ever answered, whether the token line is opened, and which view (lane / proj / sub) it shows.
+ * ever answered, whether the token line is opened, and which view (lane / proj / sub / tps) it shows.
  */
 export function renderWorkersPage(root, vm, lang, actions, openKey = null, copy = null, brands = {}, tk = null) {
   const tkState = tk ?? { days: "1", present: false, open: false, by: "lane" };

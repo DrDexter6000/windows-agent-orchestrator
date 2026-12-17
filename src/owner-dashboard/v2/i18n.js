@@ -13,6 +13,8 @@
 // marker, never a crash). English decides the widths of the grid; Chinese sits
 // left-aligned in the same grid (see styles.css).
 
+import { tpsValueOf } from "./model.js";
+
 export const LANGS = Object.freeze(["en", "zh"]);
 export const DEFAULT_LANG = "en";
 export const LANG_STORAGE_KEY = "wao_v2_lang";
@@ -148,6 +150,8 @@ const EN = {
   // The lanes page: the subscription quota cells at the top of the page.
   "now.lanes": "Local lanes",
   "now.none": "No task is running here right now",
+  "now.nonePostWork.one": "No worker is working; {n} more task is being verified or awaiting acceptance (see Projects)",
+  "now.nonePostWork.other": "No worker is working; {n} more tasks are being verified or awaiting acceptance (see Projects)",
   "q.run.one": "{n} busy",
   "q.run.other": "{n} busy",
   "q.look.one": "{n} to check",
@@ -350,6 +354,13 @@ const EN = {
   "sb.a.error": "Error",
   "sb.a.phase": "phase",
   "sb.a.writeUnknown": "line counts unknown",
+  "sb.a.thinking": "Thinking",
+  "sb.a.truncated": "Truncated",
+  "sb.tps.span.recent": "last 5 min",
+  "sb.tps.span.overall": "run average",
+  "sb.tps.basis.decode": "decode",
+  "sb.tps.basis.step": "per step",
+  "sb.tps.basis.turn": "per turn",
   "sb.a.fullLoading": "Loading the full text…",
   "sb.a.fullFailed": "The full text could not be read.",
   "sb.a.page": "{n} / {total}",
@@ -548,6 +559,11 @@ const EN = {
   "tk.by.lane": "By lane",
   "tk.by.proj": "By project",
   "tk.by.sub": "By subscription",
+  "tk.by.tps": "TPS",
+  "tk.tps.basis.step": "per step",
+  "tk.tps.basis.turn": "per turn",
+  "tk.tps.ttft": "TTFT {t}s",
+  "tk.tps.empty": "No speed records in this period yet; runs before this feature shipped carry no timing data.",
   "tk.legend.fresh": "New",
   "tk.legend.cached": "Cached",
   "tk.note.runs": "{n} of {runs} runs had no usage record and were left out.",
@@ -717,6 +733,8 @@ const ZH = {
   // 车道页：页面顶上的订阅余量格。
   "now.lanes": "本机车道",
   "now.none": "这里现在没有任务在跑",
+  "now.nonePostWork.one": "没有 worker 在干活；另有 {n} 个任务在验证或等验收（见 项目 页）",
+  "now.nonePostWork.other": "没有 worker 在干活；另有 {n} 个任务在验证或等验收（见 项目 页）",
   "q.run.one": "{n} 在跑",
   "q.run.other": "{n} 在跑",
   "q.look.one": "{n} 份要留意",
@@ -917,6 +935,13 @@ const ZH = {
   "sb.a.error": "错误",
   "sb.a.phase": "阶段",
   "sb.a.writeUnknown": "增删行未知",
+  "sb.a.thinking": "思考",
+  "sb.a.truncated": "已截断",
+  "sb.tps.span.recent": "最近 5 分钟",
+  "sb.tps.span.overall": "全程平均",
+  "sb.tps.basis.decode": "纯生成",
+  "sb.tps.basis.step": "步均",
+  "sb.tps.basis.turn": "轮均",
   "sb.a.fullLoading": "全文载入中…",
   "sb.a.fullFailed": "读不到全文。",
   "sb.a.page": "第 {n} / {total} 页",
@@ -1110,6 +1135,11 @@ const ZH = {
   "tk.by.lane": "按车道",
   "tk.by.proj": "按项目",
   "tk.by.sub": "按订阅 · 本周额度",
+  "tk.by.tps": "速度",
+  "tk.tps.basis.step": "步均",
+  "tk.tps.basis.turn": "轮均",
+  "tk.tps.ttft": "首字 {t}s",
+  "tk.tps.empty": "这段时间还没有速度记录；功能上线前的运行没有计时数据。",
   "tk.legend.fresh": "新读写",
   "tk.legend.cached": "缓存",
   "tk.note.runs": "{runs} 次运行里 {n} 次没有用量记录，没算进来。",
@@ -1323,4 +1353,25 @@ export function formatEventTime(ms, nowMs = Date.now()) {
   const two = (n) => String(n).padStart(2, "0");
   const day = `${two(date.getMonth() + 1)}-${two(date.getDate())}`;
   return `${date.getFullYear() === now.getFullYear() ? "" : `${date.getFullYear()}-`}${day} ${clock}`;
+}
+
+/** Format token generation rate as "82 tok/s" (integer from 10 up, 1 decimal below); null for invalid/out-of-range (< 0.05 or > 100000). */
+export function formatTps(rate) {
+  if (tpsValueOf(rate) === null) return null;
+  const rounded = rate >= 10 ? Math.round(rate) : Math.round(rate * 10) / 10;
+  return `${rounded} tok/s`;
+}
+
+/** Build accessible tooltip/aria-label for a detail TPS readout ("318 tok/s · 最近 5 分钟 · 纯生成"). */
+export function formatTpsNote(lang, tpsText, spanKey, basis) {
+  const parts = [tpsText];
+  if (spanKey === "recent" || spanKey === "overall") parts.push(t(lang, `sb.tps.span.${spanKey}`));
+  if (basis === "decode" || basis === "step" || basis === "turn") parts.push(t(lang, `sb.tps.basis.${basis}`));
+  return parts.join(" · ");
+}
+
+/** Format decode TTFT median latency ("首字 1.4s" / "TTFT 1.4s"); null for invalid/missing. */
+export function formatTtft(lang, ms) {
+  if (typeof ms !== "number" || !Number.isFinite(ms) || ms < 0) return null;
+  return t(lang, "tk.tps.ttft", { t: (ms / 1000).toFixed(1) });
 }

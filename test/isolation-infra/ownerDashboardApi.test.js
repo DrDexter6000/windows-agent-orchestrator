@@ -315,7 +315,7 @@ const EXPECTED_WORKERS = {
       roleId: "coder", state: "running", liveness: "progress", stage: "active", startedAt: ago(HOUR), terminalAt: null,
       lastEffectAt: ago(3 * HOUR), quietSince: ago(4 * HOUR), delivery: null, failure: null, attentionIds: [], consult: null,
       round: { number: 1, complete: true }, taskKey: "run_live", reviewOf: null,
-      superseded: false, supersessionUndeterminable: false,
+      superseded: false, supersessionUndeterminable: false, tokensPerSec: null,
     },
     {
       runId: "run_fail", project: ALPHA, title: "任务 run_fail", subtitle: null, taskType: "code", laneKey: "kimi",
@@ -324,7 +324,7 @@ const EXPECTED_WORKERS = {
       failure: { category: "provider_capacity", code: "quota_exhausted" },
       attentionIds: ["capacity:kimi", "capacity_alert:kimi", "failed:run_fail"], consult: null,
       round: { number: 1, complete: true }, taskKey: "run_fail", reviewOf: null,
-      superseded: false, supersessionUndeterminable: false,
+      superseded: false, supersessionUndeterminable: false, tokensPerSec: null,
     },
     {
       runId: "run_wait", project: ALPHA, title: "任务 run_wait", subtitle: null, taskType: "code", laneKey: "glm-pro",
@@ -344,7 +344,7 @@ const EXPECTED_WORKERS = {
       },
       failure: null, attentionIds: ["awaiting_decision:run_wait"], consult: null,
       round: { number: 1, complete: true }, taskKey: "run_wait", reviewOf: null,
-      superseded: false, supersessionUndeterminable: false,
+      superseded: false, supersessionUndeterminable: false, tokensPerSec: null,
     },
   ],
 };
@@ -754,7 +754,7 @@ test("WHITELIST: 行与事项只有页面要的字段；快照里的敌意附加
   assert.deepEqual(sortedKeys(workers), ["generatedAt", "status", "truncated", "workers"]);
   assert.deepEqual(sortedKeys(workers.workers[0]), [
     "attentionIds", "consult", "delivery", "failure", "laneKey", "lastEffectAt", "liveness", "project", "quietSince", "reviewOf", "roleId",
-    "round", "runId", "stage", "startedAt", "state", "subtitle", "superseded", "supersessionUndeterminable", "taskKey", "taskType", "terminalAt", "title",
+    "round", "runId", "stage", "startedAt", "state", "subtitle", "superseded", "supersessionUndeterminable", "taskKey", "taskType", "terminalAt", "title", "tokensPerSec",
   ]);
   assert.deepEqual(sortedKeys(workers.workers[0].project), ["name", "slug"]);
   assert.deepEqual(sortedKeys(workers.workers[2].delivery), ["acceptance", "awaitingDecision", "branchPresent", "changedCount", "commit", "landed", "settlement", "verification", "verificationPending", "verificationQueued"], "第 238 批：交付摘要多一个 landed（提交已在默认分支上）；第 255 批：多一个 verificationQueued（验证在测试闸后排队）；第 262 批：多一个 awaitingDecision（交付轴的结论）");
@@ -2290,4 +2290,37 @@ test("PERIOD FALLBACK: 没注入看板 / 看板没有 peek——订阅按空算�
   const r = await drive(b.handler, { url: "/api/period", headers: auth(b) });
   assert.deepEqual([r.status, jsonOf(r)], [500, { error: "internal" }]);
   assert.ok(!r.body.includes("SECRET_BOARD_ERROR"), "错误原文不出接口");
+});
+
+test("第 313 批: /api/workers 行只对在跑运行透出近 5 分钟 tokensPerSec 并过滤未知字段（终态与敌意字段不透出）", async () => {
+  const snap = () => ({
+    generatedAt: iso(NOW),
+    projects: [],
+    consults: [],
+    runs: [
+      runRow({
+        runId: "run_live_tps",
+        state: "running", terminal: false, liveness: "progress", stage: "active",
+        deliveryRequested: false, title: "Live",
+        startedAt: ago(HOUR), terminalAt: null, lastEffectAt: ago(MINUTE), quietSince: null,
+        tokensPerSec: { decode: 318, step: 45, turn: null, extraLeak: 999, pathLeak: "C:\\secret" },
+      }),
+      runRow({
+        runId: "run_done_tps",
+        state: "completed", terminal: true, liveness: "terminal", stage: "terminal",
+        deliveryRequested: false, title: "Done",
+        startedAt: ago(2 * HOUR), terminalAt: ago(1000), lastEffectAt: ago(1000), quietSince: null,
+        tokensPerSec: { decode: 500, step: null, turn: null },
+      }),
+    ],
+  });
+  const { model } = fakeReadModel({ snapshotFactory: snap });
+  const s = makeServer({ readModel: model });
+  assert.equal(await s.refreshNow(), "ready");
+  const body = jsonOf(await drive(s.handler, { url: "/api/workers", headers: auth(s) }));
+  const live = body.workers.find((w) => w.runId === "run_live_tps");
+  const done = body.workers.find((w) => w.runId === "run_done_tps");
+  assert.deepEqual(live.tokensPerSec, { decode: 318, step: 45, turn: null });
+  assert.equal(done.tokensPerSec, null, "终态运行不透出近 5 分钟 tokensPerSec");
+  assert.ok(!JSON.stringify(body).includes("extraLeak") && !JSON.stringify(body).includes("pathLeak"));
 });

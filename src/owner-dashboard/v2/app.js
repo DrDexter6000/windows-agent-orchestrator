@@ -55,8 +55,8 @@ const AUTO_OLDER_MAX = 8;
 const COPIED_MS = 1600;
 /** What a page remembers of its state when the Owner leaves it: the project and (History) the filters, the search and the usage window. */
 const PAGE_MEMO_KEYS = Object.freeze(["project", "lane", "type", "status", "health", "q", "days"]);
-/** The usage card's three views (the radio group under the token line). */
-const TK_BY = Object.freeze(["lane", "proj", "sub"]);
+/** The usage card's four views (the radio group under the token line). */
+const TK_BY = Object.freeze(["lane", "proj", "sub", "tps"]);
 
 const freshUi = () => ({ legacyOpen: { wait: false }, startingOpen: false, folds: {}, moreOpen: { wait: false }, dd: null, pick: null, tkBy: "lane" });
 /** The detail column's own state: the tab picked (null: the default of the run's state), folds (files, brief entries), the open image, the copy results. */
@@ -573,7 +573,7 @@ async function boot() {
         focusDropdown(mainEl, open);
       }
     },
-    /** The usage card's view under the token line: lanes / projects / subscriptions — a radio group, one always on. */
+    /** The usage card's view under the token line: lanes / projects / subscriptions / TPS — a radio group, one always on. */
     toggleTkBy(by) {
       if (!TK_BY.includes(by)) return;
       state.ui = { ...state.ui, tkBy: by };

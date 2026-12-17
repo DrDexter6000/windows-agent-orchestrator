@@ -171,7 +171,7 @@ const command = (b, text, toolCallId, extra = {}) => b.add("run.event", { kind: 
 const output = (b, tool, out, isError = false) => b.add("run.event", { kind: "tool_result", tool, output: out, isError });
 const written = (b, path) => b.add("run.event", { kind: "file_written", path });
 const runtime = (b, status, over = {}) => b.add("run.event", { kind: "runtime_activity", status }, over);
-const thinking = (b) => b.add("run.event", { kind: "thinking" });
+const thinking = (b, fields = {}) => b.add("run.event", { kind: "thinking", ...fields });
 const lines = (n, prefix = "line") => `${Array.from({ length: n }, (_, i) => `${prefix} ${i + 1}`).join("\n")}\n`;
 const rangeOf = (from, to) => Array.from({ length: to - from + 1 }, (_, i) => from + i);
 
@@ -243,6 +243,7 @@ async function buildWorld() {
     runtime(b, "streaming");
     runtime(b, "process_active"); mark("rt5");
     say(b, "mid"); mark("msgMid");
+    thinking(b, { text: "Check plan first\nVerify edge cases" }); mark("thinkText");
     runtime(b, "files_changed"); mark("rtSingle");
     b.add("run.error", { phase: "wait", error: "boom" }); mark("err");
     b.add("run.state_change", { from: "running", to: "failed", reason: "backend_error" }); mark("stateFail");
@@ -829,7 +830,7 @@ test("类型码是闭集；行的形状：每条事件有 seq、seqState、ts、
     assert.equal(typeof row.truncated, "boolean");
     assert.ok(typeof row.ts === "string" && row.ts.startsWith("2026-11-24T"));
   }
-  assert.deepEqual([...new Set(page.rows.filter((r) => r.row !== "gap").map((r) => r.code))].sort(), [...OWNER_ACTIVITY_CODES].sort(), "这份夹具里八种码各出现过");
+  assert.deepEqual([...new Set(page.rows.filter((r) => r.row !== "gap").map((r) => r.code))].sort(), [...OWNER_ACTIVITY_CODES].sort(), "这份夹具里九种码各出现过");
   assert.deepEqual(seqsOf(page), [...seqsOf(page)].sort((a, b) => a - b), "按时间正序");
 });
 
@@ -1775,4 +1776,67 @@ test("第 312 批：model_request 不进 Owner 时间线（不显示、不计总
   assert.equal(page.total, 2, "total 不计 model_request");
   assert.equal(page.hidden.unlisted, 1, "隐藏的只有 run.started，model_request 不占隐藏数");
   assert.equal(page.rows.some((row) => row.row === "gap"), false, "不制造 seq 缺口");
+});
+
+test("第 313 批：带 text 的 thinking 进时间线（THINK），不带或空白不进且不打断折叠/其它计数", () => {
+  const secretEnv = SERVER_ENV;
+  const base = builder("run_think_base");
+  head(base, W.ctx);
+  runtime(base, "initialized");
+  runtime(base, "streaming");
+  say(base, "answer");
+  const basePage = projectWorkerActivity({ runId: "run_think_base", events: base.events, env: secretEnv });
+
+  // 无 text 或空白 thinking 不进时间线，也不打断 RT 折叠与其它事件计数
+  const noText = builder("run_think_notext");
+  head(noText, W.ctx);
+  runtime(noText, "initialized");
+  thinking(noText);
+  thinking(noText, { text: "   \n\t " });
+  runtime(noText, "streaming");
+  say(noText, "answer");
+  const noTextPage = projectWorkerActivity({ runId: "run_think_notext", events: noText.events, env: secretEnv });
+  assert.deepEqual(
+    noTextPage.rows.map((r) => ({ row: r.row, code: r.code, count: r.count })),
+    basePage.rows.map((r) => ({ row: r.row, code: r.code, count: r.count })),
+    "无正文 thinking 不改变时间线行、不打断 RT 折叠、RT 计数不变",
+  );
+  assert.equal(noTextPage.hidden.folded, basePage.hidden.folded);
+  assert.equal(noTextPage.rows.some((r) => r.code === "THINK"), false);
+
+  // 带正文 thinking：进入时间线、首行做 summary、正文保留脱敏路径、传播 truncated
+  const withText = builder("run_think_text");
+  head(withText, W.ctx);
+  say(withText, "hello");
+  thinking(withText, {
+    text: `\nFirst thought line <script>alert(1)</script>\nkey=${EXACT_SECRET}\nC:\\wt\\run\\file.txt`,
+    truncated: true,
+  });
+  thinking(withText, { text: "Second short thought" });
+  const page = projectWorkerActivity({ runId: "run_think_text", events: withText.events, env: secretEnv });
+  const thinkRows = page.rows.filter((r) => r.code === "THINK");
+  assert.equal(thinkRows.length, 2);
+  assert.equal(thinkRows[0].part, null);
+  assert.equal(thinkRows[0].summary, "First thought line <script>alert(1)</script>");
+  assert.equal(thinkRows[0].truncated, true, "上游 truncated=true 保留");
+  assert.ok(!thinkRows[0].text.includes(EXACT_SECRET), "环境变量秘密已脱敏");
+  assert.ok(thinkRows[0].text.includes("[REDACTED"));
+  assert.ok(thinkRows[0].text.includes("<script>alert(1)</script>"), "尖括号按纯文本保留，不在数据层改动");
+  assert.ok(!thinkRows[0].text.includes("C:\\wt"), "工作树路径折叠");
+  assert.equal(thinkRows[1].summary, "Second short thought");
+  assert.equal(thinkRows[1].truncated, false);
+  // 其它类型事件数保持不变（仍是 1 条 MSG）
+  assert.equal(page.rows.filter((r) => r.code === "MSG").length, 1);
+  // 超出单条上限时也会由投影层截断并标 truncated
+  const huge = builder("run_think_huge");
+  head(huge, W.ctx);
+  thinking(huge, { text: "a".repeat(Activity.OWNER_THINKING_MAX_CHARS + 500) });
+  const hugeRow = projectWorkerActivity({ runId: "run_think_huge", events: huge.events, env: {} }).rows.find((r) => r.code === "THINK");
+  assert.equal(hugeRow.text.length, Activity.OWNER_THINKING_MAX_CHARS);
+  assert.equal(hugeRow.truncated, true);
+  // messages / commands / errors 筛选视图里不含 THINK
+  for (const filter of ["messages", "commands", "errors"]) {
+    const filtered = projectWorkerActivity({ runId: "run_think_text", events: withText.events, filter, env: secretEnv });
+    assert.equal(filtered.rows.some((r) => r.code === "THINK"), false, `${filter} 筛选不混入 THINK`);
+  }
 });

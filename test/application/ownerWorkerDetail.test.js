@@ -875,7 +875,7 @@ test("写代码·验证通过：身份、健康、Run 轴、交付轴、交付�
 
 test("DTO 白名单：顶层与各块的键集固定，没有 deliveryRef / 工作树 / 仓库路径", async () => {
   const d = await W.worker("run_code_pass");
-  assert.deepEqual(Object.keys(d).sort(), ["brief", "consult", "deliverable", "delivery", "generatedAt", "health", "identity", "refSeq", "run", "runId", "status", "tokensPerSec"]);
+  assert.deepEqual(Object.keys(d).sort(), ["brief", "consult", "deliverable", "delivery", "generatedAt", "health", "identity", "overallTokensPerSec", "refSeq", "run", "runId", "status", "tokensPerSec"]);
   assert.deepEqual(Object.keys(d.identity).sort(), ["elapsedMs", "laneKey", "project", "roleId", "startedAt", "subtitle", "taskKey", "taskType", "title"]);
   assert.deepEqual(Object.keys(d.health).sort(), ["failure", "lastActiveAt", "lastEffectAt", "lastHeartbeatAt", "lastProcessActiveAt", "lastVitalAt", "liveness"]);
   assert.deepEqual(Object.keys(d.run).sort(), ["stage", "stageAgeMs", "stageSince", "state", "terminalAt"]);
@@ -1040,6 +1040,8 @@ test("第 312 批修订 tokensPerSec：按 basis 分开；5 分钟窗按请求�
   });
   const d = await detail("run_rate", b.events);
   assert.deepEqual(d.tokensPerSec, { decode: 100, step: 150, turn: 100 }, "按 basis 分开：总输出÷总生成时长，零时长样本成对排除");
+  // 第 313 批：overallTokensPerSec 覆盖全运行全部有效 model_request（不受 5 分钟窗限制，仍排除 generationMs ≤ 0）
+  assert.deepEqual(d.overallTokensPerSec, { decode: 100, step: (999 + 30) / ((1 + 200) / 1000), turn: 100 }, "全程平均纳入 5 分钟窗外的有效样本");
   assert.equal(d.health.lastActiveAt, iso(T0 + 5000), "model_request 不影响最近动静");
 
   const outside = builder("run_rate_out");
@@ -1050,10 +1052,25 @@ test("第 312 批修订 tokensPerSec：按 basis 分开；5 分钟窗按请求�
     kind: "model_request", basis: "step", outputTokens: 10, generationMs: 100,
     endedAtMs: NOW - 300001,
   });
-  assert.deepEqual((await detail("run_rate_out", outside.events)).tokensPerSec,
+  const outDetail = await detail("run_rate_out", outside.events);
+  assert.deepEqual(outDetail.tokensPerSec,
     { decode: null, step: null, turn: null }, "窗外 1ms 不算（即使转录写入 ts 在窗内）");
+  assert.deepEqual(outDetail.overallTokensPerSec,
+    { decode: null, step: 100, turn: null }, "已结束运行即使请求早于 5 分钟，overallTokensPerSec 仍给出全程平均");
   assert.deepEqual((await detail("run_rate_none", [])).tokensPerSec,
     { decode: null, step: null, turn: null }, "没有请求 → 各 basis null");
+  assert.deepEqual((await detail("run_rate_none", [])).overallTokensPerSec,
+    { decode: null, step: null, turn: null });
+  // 转录无 model_request 事件时可回退快照里的 modelRequests
+  const fromSnap = await projectWorkerDetail({
+    run: { ...row("run_rate_snap"), modelRequests: { decode: { outputTokens: 600, generationMs: 2000, requests: 2 } } },
+    snapshot: { generatedAt: iso(NOW), consults: [], runs: [] },
+    runsById: new Map(),
+    events: [],
+    now: NOW,
+    env: {},
+  });
+  assert.deepEqual(fromSnap.overallTokensPerSec, { decode: 300, step: null, turn: null });
 });
 
 test("Run 轴：启动阶段有依据给阶段与年龄；没有阶段依据写 stage_unknown，不编造起点", async () => {

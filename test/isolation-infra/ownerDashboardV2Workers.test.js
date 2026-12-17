@@ -290,7 +290,7 @@ test("W2 the row DTO: the current delivery commit (canonical id, no path) and th
   assert.deepEqual(row("run_rev").round, { number: 1, complete: true });
   assert.deepEqual(row("run_cont").round, { number: 2, complete: true }, "a continuation counts its rounds the way the detail does");
   const keys = Object.keys(row("run_rev")).sort();
-  assert.deepEqual(keys, ["attentionIds", "consult", "delivery", "failure", "laneKey", "lastEffectAt", "liveness", "project", "quietSince", "reviewOf", "roleId", "round", "runId", "stage", "startedAt", "state", "subtitle", "superseded", "supersessionUndeterminable", "taskKey", "taskType", "terminalAt", "title"].sort()); // 236a: the task key and the reviewed run; 255: whether a later round superseded it, and whether that could be told
+  assert.deepEqual(keys, ["attentionIds", "consult", "delivery", "failure", "laneKey", "lastEffectAt", "liveness", "project", "quietSince", "reviewOf", "roleId", "round", "runId", "stage", "startedAt", "state", "subtitle", "superseded", "supersessionUndeterminable", "taskKey", "taskType", "terminalAt", "title", "tokensPerSec"].sort()); // 236a: the task key and the reviewed run; 255: whether a later round superseded it, and whether that could be told; 313: 5m live TPS on active rows
   // A commit that is not a canonical id never reaches the wire.
   const odd = await chain(snapshotOf({ runs: [snapRun("run_odd", { deliveryRequested: true, delivery: snapDelivery({ commit: "not-a-commit" }) })] }));
   assert.equal(odd.workers.workers[0].delivery.commit, null);
@@ -1575,7 +1575,7 @@ after(() => { delete globalThis.document; delete globalThis.window; });
 
 const { renderWorkersPage } = await import("../../src/owner-dashboard/v2/workersview.js");
 const { renderSidebar } = await import("../../src/owner-dashboard/v2/sidebarview.js");
-const { renderMain, askQuote, needQuote } = await import("../../src/owner-dashboard/v2/views.js");
+const { renderMain, askQuote, needQuote, selectRefText } = await import("../../src/owner-dashboard/v2/views.js");
 
 const find = (root, pred) => { const out = []; root.walk((n) => { if (pred(n)) out.push(n); }); return out; };
 const byClass = (root, cls) => find(root, (n) => n.className.split(" ").includes(cls));
@@ -1852,9 +1852,22 @@ test("V6 the detail head and top panel (real body): ‹ Back / 返回 + title + 
   assert.deepEqual(actions.calls.pop(), ["copyWorkerRef", vm]);
   assert.equal(byClass(root, "btn")[0].textContent, "Copy for the Lead");
   renderSidebar(root, vm, "en", SUI({ copy: "ok" }), [], {}, actions);
-  assert.equal(find(root, (n) => n.getAttribute("data-fk") === "sb-copy-lead")[0].textContent, "Copied");
+  const okBtn = find(root, (n) => n.getAttribute("data-fk") === "sb-copy-lead")[0];
+  assert.ok(okBtn.className.split(" ").includes("copied"));
+  assert.equal(okBtn.getAttribute("aria-label"), "Copied");
+  assert.equal(byClass(okBtn, "copy-tip")[0].textContent, "Copy for the Lead", "hover explanation stays untouched");
+  assert.equal(byClass(root, "copy-fail").length, 0);
   renderSidebar(root, vm, "en", SUI({ copy: "fail" }), [], {}, actions);
-  assert.match(find(root, (n) => n.getAttribute("data-fk") === "sb-copy-lead")[0].textContent, /Copy failed/);
+  const failBtn = find(root, (n) => n.getAttribute("data-fk") === "sb-copy-lead")[0];
+  assert.equal(failBtn.className.split(" ").includes("copied"), false);
+  assert.equal(byClass(failBtn, "copy-tip")[0].textContent, "Copy for the Lead", "hover explanation is separate from failure feedback");
+  assert.equal(failBtn.getAttribute("aria-label"), "Copy for the Lead");
+  const failBox = byClass(root, "sb-copy-fail")[0];
+  assert.ok(failBox, "visible failure fallback renders in detail head");
+  assert.equal(failBox.getAttribute("role"), "status");
+  assert.match(failBox.textContent, /Copy failed/);
+  assert.equal(byClass(failBox, "copy-ref")[0].getAttribute("data-ref"), `worker:${vm.runId}`);
+  assert.equal(byClass(failBox, "copy-ref")[0].textContent, askQuote(vm.ask, "en"));
   // Read-only: nothing that stops, re-dispatches or answers.
   const words = find(root, (n) => n.tag === "button").map((n) => `${n.textContent} ${n.getAttribute("aria-label") ?? ""}`).join("|");
   assert.doesNotMatch(words, /stop|abort|retry|re-?dispatch|reply|answer|resume|kill|cancel|停止|重派|答复|终止/i);
@@ -3401,7 +3414,9 @@ test("F9c the app, Copy for the Lead: a plain sentence, then the reference — r
   b.clickOn(find(b.elements.sidebar, (n) => n.getAttribute("data-fk") === "sb-copy-lead")[0]);
   await b.tick();
   assert.deepEqual(b.copied, ['Look into why "Broke" failed; if you won\'t pursue it, close its lineage failed:run_fail [run_fail#0090]'], "the failed item hangs on the run: its own ask (with the close-the-lineage exit) and its own reference, the event number inside it");
-  assert.equal(find(b.elements.sidebar, (n) => n.getAttribute("data-fk") === "sb-copy-lead")[0].textContent, "Copied");
+  const failLeadBtn = find(b.elements.sidebar, (n) => n.getAttribute("data-fk") === "sb-copy-lead")[0];
+  assert.ok(failLeadBtn.className.split(" ").includes("copied"));
+  assert.equal(failLeadBtn.getAttribute("aria-label"), "Copied");
   b.back("#hist?run=run_mid");
   await b.tick();
   b.clickOn(find(b.elements.sidebar, (n) => n.getAttribute("data-fk") === "sb-copy-lead")[0]);
@@ -4021,18 +4036,20 @@ test("X26 (237b) the detail's Copy for the Lead copies exactly the sentence the 
   assert.ok(item, "the waiting delivery of run_unres is a task of the section");
   const b = await bootApp(t, { hash: "#now?run=run_unres", details: await detailsOf(SHOP_IDS), lang: "zh" });
   const headBtn = () => byClass(b.elements.sidebar, "sb-copy-lead")[0];
-  assert.equal(headBtn().textContent, "复制给主控");
+  assert.equal(headBtn().getAttribute("aria-label"), "复制给主控");
   b.clickOn(headBtn());
   await b.tick();
   assert.equal(b.copied.length, 1);
   assert.equal(b.copied[0], needQuote(item, "zh"), "the old card's sentence and the detail's are one and the same");
   assert.match(b.copied[0], /^处理一下「Rate limiter」的交付 \S+/, "a plain sentence first");
   assert.ok(b.copied[0].includes("run_unres"), "and the reference at the end");
-  assert.equal(headBtn().textContent, "已复制");
+  assert.ok(headBtn().className.split(" ").includes("copied"));
+  assert.equal(headBtn().getAttribute("aria-label"), "已复制");
   await b.tick(1500);
-  assert.equal(headBtn().textContent, "已复制", "still copied before 1.6 s");
+  assert.equal(headBtn().getAttribute("aria-label"), "已复制", "still copied before 1.6 s");
   await b.tick(200);
-  assert.equal(headBtn().textContent, "复制给主控", "back to the original word after about 1.6 s");
+  assert.equal(headBtn().className.split(" ").includes("copied"), false);
+  assert.equal(headBtn().getAttribute("aria-label"), "复制给主控", "back to the original word after about 1.6 s");
 });
 
 test("X27 (236b) the detail of a run nothing waits on copies a plain sentence too — with the run reference at the end, never the bare reference alone", async (t) => {
@@ -4372,27 +4389,146 @@ test("第 312 批: buildPeriod reads speed into the view model (malformed entrie
   ], "bad rows dropped；bad ttftP50Ms field dropped (not repaired)");
 });
 
-test("第 312 批修订: buildSidebar picks one number from per-basis tokensPerSec (decode → step → turn) with its basis", async () => {
-  const run = finishedRow("run_tps");
-  const body = await bodyOf({ run, events: deliveredEvents(run.runId, { commit: COMMIT("t") }) });
-  assert.equal(panelOf(body).tokensPerSec, null, "no rate yet → null");
-  assert.equal(panelOf(body).tokensPerSecBasis, null);
-  body.tokensPerSec = { decode: 12.5, step: 5, turn: 1 };
-  assert.equal(panelOf(body).tokensPerSec, 12.5, "decode first");
-  assert.equal(panelOf(body).tokensPerSecBasis, "decode");
-  body.tokensPerSec = { decode: null, step: 5, turn: 1 };
-  assert.equal(panelOf(body).tokensPerSec, 5, "decode missing → step");
-  assert.equal(panelOf(body).tokensPerSecBasis, "step");
-  body.tokensPerSec = { decode: "bad", step: null, turn: 1 };
-  assert.equal(panelOf(body).tokensPerSec, 1, "turn last; bad fields dropped");
-  assert.equal(panelOf(body).tokensPerSecBasis, "turn");
-  body.tokensPerSec = { decode: null, step: null, turn: null };
-  assert.equal(panelOf(body).tokensPerSec, null);
-  assert.equal(panelOf(body).tokensPerSecBasis, null);
-  body.tokensPerSec = 42.5;
-  assert.equal(panelOf(body).tokensPerSec, 42.5, "legacy scalar still read");
-  body.tokensPerSec = "fast";
-  assert.equal(panelOf(body).tokensPerSec, null, "non-number dropped, not repaired");
-  body.tokensPerSec = -1;
-  assert.equal(panelOf(body).tokensPerSec, null, "negative dropped");
+test("第 312/313 批: buildSidebar 在跑取近 5 分钟 tokensPerSec、已结束只取全程 overallTokensPerSec（decode → step → turn，越界值舍弃）", async () => {
+  const liveRun = snapLive("run_tps_live");
+  const liveBody = await bodyOf({ run: liveRun, events: [] });
+  assert.equal(panelOf(liveBody).tokensPerSec, null, "no rate yet → null");
+  assert.equal(panelOf(liveBody).tokensPerSecBasis, null);
+  assert.equal(panelOf(liveBody).tokensPerSecWindow, null);
+  liveBody.tokensPerSec = { decode: 12.5, step: 5, turn: 1 };
+  assert.equal(panelOf(liveBody).tokensPerSec, 12.5, "decode first");
+  assert.equal(panelOf(liveBody).tokensPerSecBasis, "decode");
+  assert.equal(panelOf(liveBody).tokensPerSecWindow, "recent");
+  liveBody.tokensPerSec = { decode: null, step: 5, turn: 1 };
+  assert.equal(panelOf(liveBody).tokensPerSec, 5, "decode missing → step");
+  assert.equal(panelOf(liveBody).tokensPerSecBasis, "step");
+  liveBody.tokensPerSec = { decode: "bad", step: null, turn: 1 };
+  assert.equal(panelOf(liveBody).tokensPerSec, 1, "turn last; bad fields dropped");
+  assert.equal(panelOf(liveBody).tokensPerSecBasis, "turn");
+  liveBody.tokensPerSec = { decode: 0.04, step: 150_000, turn: null };
+  assert.equal(panelOf(liveBody).tokensPerSec, null, "< 0.05 and > 100000 treated as absent");
+  liveBody.tokensPerSec = 42.5;
+  assert.equal(panelOf(liveBody).tokensPerSec, 42.5, "legacy scalar still read");
+  liveBody.tokensPerSec = "fast";
+  assert.equal(panelOf(liveBody).tokensPerSec, null, "non-number dropped, not repaired");
+  liveBody.tokensPerSec = -1;
+  assert.equal(panelOf(liveBody).tokensPerSec, null, "negative dropped");
+
+  // 已结束运行：忽略残留的近 5 分钟 tokensPerSec，只读全程 overallTokensPerSec
+  const doneRun = finishedRow("run_tps_done");
+  const doneBody = await bodyOf({ run: doneRun, events: deliveredEvents(doneRun.runId, { commit: COMMIT("t") }) });
+  doneBody.tokensPerSec = { decode: 999, step: null, turn: null };
+  doneBody.overallTokensPerSec = null;
+  assert.equal(panelOf(doneBody).tokensPerSec, null, "ended run ignores recent 5-min tokensPerSec");
+  assert.equal(panelOf(doneBody).tokensPerSecWindow, null);
+  doneBody.overallTokensPerSec = { decode: null, step: 44, turn: 10 };
+  assert.equal(panelOf(doneBody).tokensPerSec, 44);
+  assert.equal(panelOf(doneBody).tokensPerSecBasis, "step");
+  assert.equal(panelOf(doneBody).tokensPerSecWindow, "overall");
+});
+
+test("第 313 批: 详情顶部 tps 位于运行时间左侧，含口径与最近 5 分钟/全程平均说明，已结束显示全程平均，越界值不显示", async () => {
+  const draw = async (run, patch = {}) => {
+    const events = run.state === "completed" ? deliveredEvents(run.runId, { commit: COMMIT("u") }) : [];
+    const body = await bodyOf({ run, events });
+    Object.assign(body, patch);
+    const vm = panelOf(body);
+    const root = region("aside");
+    renderSidebar(root, vm, "zh", SUI(), [], {}, recorder());
+    const enRoot = region("aside");
+    renderSidebar(enRoot, vm, "en", SUI(), [], {}, recorder());
+    return { root, enRoot, vm };
+  };
+
+  // null or out-of-range (< 0.05 / > 100000) -> omitted completely (never renders 0 tok/s)
+  for (const bad of [null, { decode: 0.02, step: null, turn: null }, { decode: 120_000, step: null, turn: null }]) {
+    const none = await draw(snapLive("run_tps_ui_live"), { tokensPerSec: bad });
+    assert.equal(byClass(none.root, "stat-tps").length, 0);
+    assert.doesNotMatch(byClass(none.root, "stat")[0].textContent, /tok\/s|\b0\b/);
+  }
+
+  // Live run: decode wins, sits LEFT of .stat-dial inside .stat-right, title/aria-label name window & basis
+  const live = await draw(snapLive("run_tps_ui_live"), { tokensPerSec: { decode: 318.4, step: 30, turn: 10 } });
+  const rightChildren = byClass(live.root, "stat-right")[0].children;
+  assert.deepEqual(rightChildren.map((n) => n.className), ["stat-tps", "stat-dial"], "tok/s placed to the left of dial");
+  const liveTps = rightChildren[0];
+  assert.equal(liveTps.textContent, "318 tok/s", "visible text shows number + tok/s only");
+  assert.equal(liveTps.getAttribute("title"), "318 tok/s · 最近 5 分钟 · 纯生成");
+  assert.equal(liveTps.getAttribute("aria-label"), "318 tok/s · 最近 5 分钟 · 纯生成");
+  assert.equal(byClass(live.enRoot, "stat-tps")[0].getAttribute("title"), "318 tok/s · last 5 min · decode");
+
+  // Ended run: never shows recent 5m value; switches to overall average with 全程平均 / run average
+  const done = await draw(finishedRow("run_tps_ui_done"), {
+    tokensPerSec: { decode: 999, step: null, turn: null },
+    overallTokensPerSec: { decode: null, step: 6.4, turn: 2 },
+  });
+  const doneTps = byClass(done.root, "stat-tps")[0];
+  assert.equal(doneTps.textContent, "6.4 tok/s");
+  assert.equal(doneTps.getAttribute("title"), "6.4 tok/s · 全程平均 · 步均");
+  assert.equal(byClass(done.enRoot, "stat-tps")[0].getAttribute("title"), "6.4 tok/s · run average · per step");
+
+  // Basis change alone triggers panel redraw (topSignature includes basis & window)
+  const host = region("aside");
+  renderSidebar(host, live.vm, "zh", SUI(), [], {}, recorder());
+  assert.equal(byClass(host, "stat-tps")[0].getAttribute("title"), "318 tok/s · 最近 5 分钟 · 纯生成");
+  const switched = await draw(snapLive("run_tps_ui_live"), { tokensPerSec: { decode: null, step: null, turn: 318.4 } });
+  renderSidebar(host, switched.vm, "zh", SUI(), [], {}, recorder());
+  assert.equal(byClass(host, "stat-tps")[0].getAttribute("title"), "318 tok/s · 最近 5 分钟 · 轮均");
+
+  // Copy for the Lead 改为与项目页同款复制图标按钮：无可见文字(.copy-word)，悬浮说明固定进 .copy-tip，复制成功用 .copied + aria-label，失败拆出可见 .sb-copy-fail/.copy-ref（不截断）
+  const copyEn = find(live.enRoot, (n) => n.getAttribute("data-fk") === "sb-copy-lead")[0];
+  assert.ok(copyEn.className.split(" ").includes("copy-lead-btn"), "shares .copy-lead-btn sizing and states");
+  assert.equal(copyEn.getAttribute("aria-label"), "Copy for the Lead");
+  assert.equal(byClass(copyEn, "copy-ico")[0].getAttribute("aria-hidden"), "true");
+  assert.equal(byClass(copyEn, "copy-word").length, 0, "no visible label word beside icon");
+  assert.equal(byClass(copyEn, "copy-tip")[0].getAttribute("aria-hidden"), "true");
+  assert.equal(byClass(copyEn, "copy-tip")[0].textContent, "Copy for the Lead");
+  const copyZh = find(live.root, (n) => n.getAttribute("data-fk") === "sb-copy-lead")[0];
+  assert.equal(copyZh.getAttribute("aria-label"), "复制给主控");
+  assert.equal(byClass(copyZh, "copy-tip")[0].textContent, "复制给主控");
+  renderSidebar(host, live.vm, "zh", SUI({ copy: "ok" }), [], {}, recorder());
+  const copyZhOk = find(host, (n) => n.getAttribute("data-fk") === "sb-copy-lead")[0];
+  assert.ok(copyZhOk.className.split(" ").includes("copied"));
+  assert.equal(copyZhOk.getAttribute("aria-label"), "已复制");
+  assert.equal(byClass(copyZhOk, "copy-tip")[0].textContent, "复制给主控");
+  assert.equal(byClass(host, "sb-copy-fail").length, 0);
+
+  // 失败时：隐藏的 .copy-tip 与按钮 aria-label 不再承担失败反馈；改为在详情头部下方渲染可见 .sb-copy-fail + 全文 .copy-ref 并支持 selectRefText 选中
+  renderSidebar(host, live.vm, "zh", SUI({ copy: "fail" }), [], {}, recorder());
+  const copyZhFail = find(host, (n) => n.getAttribute("data-fk") === "sb-copy-lead")[0];
+  assert.equal(copyZhFail.className.split(" ").includes("copied"), false);
+  assert.equal(copyZhFail.getAttribute("aria-label"), "复制给主控");
+  assert.equal(byClass(copyZhFail, "copy-tip")[0].textContent, "复制给主控");
+  const failZh = byClass(host, "sb-copy-fail")[0];
+  assert.ok(failZh);
+  assert.equal(failZh.getAttribute("role"), "status");
+  assert.match(failZh.textContent, /^复制失败，引用已选中，请按 Ctrl\+C。/);
+  const failZhRef = byClass(failZh, "copy-ref")[0];
+  assert.equal(failZhRef.getAttribute("data-ref"), `worker:${live.vm.runId}`);
+  assert.equal(failZhRef.textContent, askQuote(live.vm.ask, "zh"));
+
+  const prevCreateRange = fakeDocument.createRange;
+  const prevSel = { ...fakeSelection };
+  fakeDocument.createRange = () => ({ node: null, selectNodeContents(n) { this.node = n; } });
+  fakeSelection.removeAllRanges = () => { fakeSelection.rangeCount = 0; fakeSelection.isCollapsed = true; fakeSelection.anchorNode = null; };
+  fakeSelection.addRange = (r) => { fakeSelection.rangeCount = 1; fakeSelection.isCollapsed = false; fakeSelection.anchorNode = r.node; };
+  try {
+    assert.equal(selectRefText(host, `worker:${live.vm.runId}`), true);
+    assert.equal(fakeSelection.anchorNode, failZhRef, "selectRefText selects fallback code ref in detail");
+    assert.equal(fakeSelection.isCollapsed, false);
+  } finally {
+    fakeDocument.createRange = prevCreateRange;
+    Object.assign(fakeSelection, prevSel);
+    delete fakeSelection.removeAllRanges;
+    delete fakeSelection.addRange;
+  }
+
+  // 英文失败回退与不截断 CSS 校验
+  renderSidebar(host, live.vm, "en", SUI({ copy: "fail" }), [], {}, recorder());
+  const failEn = byClass(host, "sb-copy-fail")[0];
+  assert.match(failEn.textContent, /^Copy failed\. The reference is selected: press Ctrl\+C\./);
+  assert.equal(byClass(failEn, "copy-ref")[0].textContent, askQuote(live.vm.ask, "en"));
+  const sbFailCss = readV2("styles.css");
+  assert.match(sbFailCss, /\.sb-copy-fail\s*\{[^}]*padding:/);
+  assert.doesNotMatch(/\.copy-fail\s*\{([^}]*)\}/.exec(sbFailCss)?.[1] ?? "", /text-overflow:\s*ellipsis|white-space:\s*nowrap/);
 });
