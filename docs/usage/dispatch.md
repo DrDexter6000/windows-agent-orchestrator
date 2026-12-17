@@ -193,7 +193,7 @@ resume 的两种姿态：
 
 ## MCP `run_dispatch`（受监督的后台派发）
 
-`run_dispatch` 让 MCP host 派发一个受监督的后台任务，与 CLI `run --background` 共用 application service `dispatchRun()`（不 shell-out）。WAO 拥有派发、detached runner 与转录，模型只提供 worker 与有界 prompt。可选 `taskType:"image"` 标生图任务。
+`run_dispatch` 让 MCP host 派发一个受监督的后台任务，与 CLI `run --background` 共用 application service `dispatchRun()`（不 shell-out）。WAO 拥有派发、detached runner 与转录，模型只提供 worker 与有界 prompt。可选 `taskType:"image"` 标生图任务。生图的两处坑：只读运行在私有克隆里跑，克隆里只有已提交的文件，任务书要它看的参考图得先提交，或放进一个单独的小仓库、派发时 `--cwd` 指过去，否则 worker 只能凭文字生成；只读运行生成的图留在各运行时自己的目录（agy 在车道主目录的 `.gemini` 下，codex 在临时目录），路径只出现在最终答复里。要让图作为文件进交付清单与看板，就带交付派发，让 worker 把图放进 `allowedPaths` 里（codex 车道已验证，agy 车道未验证）。
 
 参数与形状见 `docs/surface/mcp-tools.md`（生成层，随代码再生成）。输入是 strict schema（拒绝额外字段）；schema 未列的一切（`registryPath`、`runDir`、`runId`、`cwd`、`workspaceRoot`、`requireCertified`、timeout、`isolate` 等）都是 server-owned 配置，模型不能传。
 
