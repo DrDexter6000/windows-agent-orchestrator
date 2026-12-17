@@ -1,6 +1,6 @@
 # Windows Agent Orchestrator (WAO)
 
-[![version](https://img.shields.io/badge/version-v0.17.1-2f2f2f?style=flat-square)](docs/changelog-2026-12-15-v0.17.1.md)
+[![version](https://img.shields.io/badge/version-v0.17.2-2f2f2f?style=flat-square)](docs/changelog-2026-12-17-v0.17.2.md)
 [![license](https://img.shields.io/badge/license-Apache--2.0-2f2f2f?style=flat-square)](LICENSE)
 [![commits](https://img.shields.io/github/commit-activity/t/DrDexter6000/windows-agent-orchestrator?style=flat-square&color=2f2f2f)](https://github.com/DrDexter6000/windows-agent-orchestrator/commits/main)
 [![last commit](https://img.shields.io/github/last-commit/DrDexter6000/windows-agent-orchestrator?style=flat-square&color=2f2f2f)](https://github.com/DrDexter6000/windows-agent-orchestrator/commits/main)
@@ -164,13 +164,13 @@ As of 2026-12-13:
 - about 460 technical-debt items logged along the way; 30 are still open, 13 of them
   deliberate design limits
 
-## What's new in v0.17.1 (2026-12-15)
+## What's new in v0.17.2 (2026-12-17)
 
-- **Follow-ups keep their context** — a session is resumed as long as it exists, whatever ended the last round (a stopped run once its stop is verified), and a follow-up review finds its session from any worktree of the repository.
-- **Your rules come first** — `lead_preflight` opens with your lane rules, so a host that cuts long replies no longer hides them. You can also give each lane a short note on what it is for.
-- **Clearer failures** — a refused permission is named as such, and failures you have not closed yet also show up on the command line.
-- **Codex workers no longer read your personal Codex memories**; the `astra` lane runs GPT-6.3 Astra.
-- Upgrade notes and full changelog: [`docs/changelog-2026-12-15-v0.17.1.md`](docs/changelog-2026-12-15-v0.17.1.md).
+- **Claude through Antigravity** — two new lanes, `sonnet-agy` and `opus-agy`, run Claude Sonnet 5.5 and Opus 5.5 on the Claude models included in an Antigravity subscription, with their own quota card.
+- **See how fast a worker writes** — running tasks show tokens per second, and you can open a worker's thinking; the History page shows speed per lane.
+- **Numbers for choosing lanes** — `npm run lane-stats` shows what a landed delivery cost, how long it took, and how many were reviewed and by whom.
+- **The README lists every preset lane** with its model, harness and the version last verified.
+- Upgrade notes and full changelog: [`docs/changelog-2026-12-17-v0.17.2.md`](docs/changelog-2026-12-17-v0.17.2.md).
 
 ## Quick start
 

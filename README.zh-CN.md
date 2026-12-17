@@ -1,6 +1,6 @@
 # Windows Agent Orchestrator (WAO)
 
-[![version](https://img.shields.io/badge/version-v0.17.1-2f2f2f?style=flat-square)](docs/changelog-2026-12-15-v0.17.1.md)
+[![version](https://img.shields.io/badge/version-v0.17.2-2f2f2f?style=flat-square)](docs/changelog-2026-12-17-v0.17.2.md)
 [![license](https://img.shields.io/badge/license-Apache--2.0-2f2f2f?style=flat-square)](LICENSE)
 [![commits](https://img.shields.io/github/commit-activity/t/DrDexter6000/windows-agent-orchestrator?style=flat-square&color=2f2f2f)](https://github.com/DrDexter6000/windows-agent-orchestrator/commits/main)
 [![last commit](https://img.shields.io/github/last-commit/DrDexter6000/windows-agent-orchestrator?style=flat-square&color=2f2f2f)](https://github.com/DrDexter6000/windows-agent-orchestrator/commits/main)
@@ -143,13 +143,13 @@ flowchart LR
 - 1900 多次提交，435 个测试文件
 - 一路登记了约 460 条技术债，账上还剩 30 条，其中 13 条是有意保留的设计限制
 
-## v0.17.1 新增（2026-12-15）
+## v0.17.2 新增（2026-12-17）
 
-- **接着问不丢上下文**——只要会话还在就接回去，不管上一轮是怎么结束的（手动停掉的要停止已核实）；换到同仓库的另一棵工作树，复审也能找回原来的会话。
-- **你的规矩排最前**——`lead_preflight` 一开头就是选车道规则，宿主截断长回复也不会把它截掉；每条车道还能写一句“拿它做什么”。
-- **失败说得更清楚**——权限被拒会直接写明；还没收尾的失败，命令行里也会提醒。
-- **Codex worker 不再翻你个人的 Codex 记忆**；`astra` 车道换成 GPT-6.3 Astra。
-- 升级须知与完整变更：[`docs/changelog-2026-12-15-v0.17.1.md`](docs/changelog-2026-12-15-v0.17.1.md)。
+- **经 Antigravity 用 Claude**——新车道 `sonnet-agy`、`opus-agy`，用 Antigravity 订阅自带的 Claude Sonnet 5.5 与 Opus 5.5，额度单独一格。
+- **看得到 worker 写得多快**——工作中的任务显示每秒生成多少 token，还能点开看 worker 的思考；历史页按车道看速度。
+- **选车道有数可看**——`npm run lane-stats` 给出落地的交付花了多少、用了多久、有多少被审过、谁审的。
+- **README 列出全部预置车道**：模型、harness 和最近验证过的版本。
+- 升级须知与完整变更：[`docs/changelog-2026-12-17-v0.17.2.md`](docs/changelog-2026-12-17-v0.17.2.md)。
 
 ## 快速开始
 
