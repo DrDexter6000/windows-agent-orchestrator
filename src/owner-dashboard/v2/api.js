@@ -52,6 +52,8 @@ const SLUG_RE = /^[A-Za-z0-9_][A-Za-z0-9._-]{0,127}$/;
 const RUN_ID_RE = /^[A-Za-z0-9_][A-Za-z0-9_-]{0,127}$/;
 const COMMIT_RE = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
 const FILE_INDEX_RE = /^(?:0|[1-9][0-9]{0,6})$/;
+// A run.outputs image: the WAO-made file name (NN-<sha256 head>.<ext>).
+const OUTPUT_NAME_RE = /^[0-9]{2}-[0-9a-f]{8}\.(?:png|jpg|webp)$/;
 const SEQ_RE = /^[1-9][0-9]{0,8}$/;
 const BEFORE_SEQ_RE = /^(?:0|[1-9][0-9]{0,8})$/;
 const LIMIT_RE = /^(?:[1-9][0-9]?|1[0-9][0-9]|200)$/;
@@ -77,10 +79,12 @@ const QUERY_SHAPES = Object.freeze({
   "/api/workers": { project: { re: SLUG_RE, required: false } },
   "/api/attention": { project: { re: SLUG_RE, required: false } },
   "/api/worker": { runId: { re: RUN_ID_RE, required: true } },
+  // One delivered image is named either by (commit, fileIndex) or by an `output` file name (the server decides).
   "/api/artifact": {
     runId: { re: RUN_ID_RE, required: true },
-    commit: { re: COMMIT_RE, required: true },
-    fileIndex: { re: FILE_INDEX_RE, required: true },
+    commit: { re: COMMIT_RE, required: false },
+    fileIndex: { re: FILE_INDEX_RE, required: false },
+    output: { re: OUTPUT_NAME_RE, required: false },
   },
   "/api/worker/activity": {
     runId: { re: RUN_ID_RE, required: true },
@@ -103,6 +107,11 @@ const QUERY_SHAPES = Object.freeze({
   },
 });
 
+/** Routes whose query is exactly one of a few key sets (instead of required/optional per key). */
+const KEY_SETS = Object.freeze({
+  "/api/artifact": [["runId", "commit", "fileIndex"], ["runId", "output"]],
+});
+
 /** True when `path` is one of the routes with only its own closed, shape-checked query. */
 export function isDataPath(path) {
   if (typeof path !== "string") return false;
@@ -119,6 +128,9 @@ export function isDataPath(path) {
   for (const [key, value] of params) {
     if (seen.has(key) || !Object.hasOwn(shapes, key) || !shapes[key].re.test(value)) return false;
     seen.add(key);
+  }
+  if (Object.hasOwn(KEY_SETS, base)) {
+    return KEY_SETS[base].some((set) => set.length === seen.size && set.every((key) => seen.has(key)));
   }
   return Object.entries(shapes).every(([key, shape]) => !shape.required || seen.has(key));
 }
@@ -140,8 +152,10 @@ export const periodPath = (days = null) => build("/api/period", [["days", days =
 export const quotaPath = (refresh = false) => build("/api/quota", [["refresh", refresh === true ? "1" : null]]);
 /** One worker's detail. */
 export const workerPath = (runId) => build("/api/worker", [["runId", runId]]);
-/** One delivered image, bound to the delivery commit and the file's index in the changed list. */
-export const artifactPath = ({ runId, commit, fileIndex }) => build("/api/artifact", [["runId", runId], ["commit", commit], ["fileIndex", fileIndex]]);
+/** One delivered image: bound to the delivery commit and the file's index in the changed list, or (run.outputs) named by `output`. */
+export const artifactPath = ({ runId, commit = null, fileIndex = null, output = null }) => build("/api/artifact", output === null
+  ? [["runId", runId], ["commit", commit], ["fileIndex", fileIndex]]
+  : [["runId", runId], ["output", output]]);
 /** One page of the event timeline; `afterSeq` is a lower bound, `beforeSeq` pages upwards. */
 export const activityPath = ({ runId, afterSeq = null, beforeSeq = null, limit = null, filter = null }) => build("/api/worker/activity", [
   ["runId", runId], ["afterSeq", afterSeq], ["beforeSeq", beforeSeq], ["limit", limit], ["filter", filter],

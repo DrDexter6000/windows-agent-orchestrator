@@ -9,7 +9,11 @@ import { messageEvent, doneEvent } from "../runEvent.js";
 import { isProcessPlaceholderSessionId, ProcessBackend, RESUMED_INSTRUCTIONS_HEADER } from "./processBackend.js";
 import { quotaProcessEnv, readCliQuota } from "./cliQuota.js";
 import { quotaWindow, strictNumber } from "./quotaRead.js";
-import { AntigravityCliParser, ANTIGRAVITY_PERMISSION_MODE, normalizeWorkspacePath } from "./parsers/antigravityCli.js";
+import {
+  AntigravityCliParser,
+  ANTIGRAVITY_PERMISSION_MODE,
+  normalizeWorkspacePath,
+} from "./parsers/antigravityCli.js";
 
 // Google Antigravity 官方命令行（`agy` 1.5.27，单个 exe）的 backend。接线事实全部来自
 // 2026-12-09 在本机 1.5.27 上的只读探针（`agy --help`、一轮 stream-json、`--conversation`
@@ -703,6 +707,9 @@ async function closeEventIterator(iterator) {
   }
 }
 
+// 会话 id 的形状（目录名的一段，不含任何路径分隔符）：uuid 形，至少 8 位。
+const AGY_CONVERSATION_ID_RE = /^[A-Za-z0-9][A-Za-z0-9_-]{7,127}$/;
+
 /**
  * Antigravity CLI backend（进程式：一个 agy 进程 = 一轮运行）。
  *
@@ -758,6 +765,24 @@ export class AntigravityCliBackend extends ProcessBackend {
   // 看板的订阅品牌（闭集在 application/quotaBoard.js）。
   brandOf() {
     return "antigravity";
+  }
+
+  /**
+   * 生图产出清单的能力声明（共享代码 src/run/runOutputs.js 只读这个方法，不按运行时名字分支）：
+   * 只收主会话目录 `<agy 主目录>/.gemini/antigravity-cli/brain/<主会话 id>/`（跳过 `.system_generated`），
+   * 子代理另存的图不收（真实运行实证 image-generator 子代理默认把图落到主会话目录）。
+   *
+   * @param {{providerSessionId?: string|null}} input
+   * @returns {{dirs: string[], skipDirNames: string[]}}
+   */
+  generatedImageDirs({ providerSessionId = null } = {}) {
+    if (typeof providerSessionId !== "string" || !AGY_CONVERSATION_ID_RE.test(providerSessionId)) {
+      return { dirs: [], skipDirNames: [] };
+    }
+    // 运行时自己的目录名与 WAO 主目录路径里的那一段同名（不另写一份身份串）。
+    const runtimeDirName = basename(dirname(ANTIGRAVITY_RUNTIME_HOME_RELATIVE));
+    const root = join(this._homeDirFn(), ANTIGRAVITY_RUNTIME_HOME_RELATIVE, ".gemini", runtimeDirName, "brain");
+    return { dirs: [join(root, providerSessionId)], skipDirNames: [".system_generated"] };
   }
 
   async quotaContext(agent, opts = {}) {

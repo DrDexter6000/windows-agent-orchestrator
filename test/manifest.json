@@ -10,6 +10,7 @@
       "application/ownerPeriod.test.js",
       "application/ownerWorkerDetailBrief.test.js",
       "application/runSettle.test.js",
+      "application/runOutputs.test.js",
       "application/runnerStderr.test.js",
       "application/lanesView.test.js",
       "application/laneQuota.test.js",
@@ -255,6 +256,7 @@
       "isolation-infra/registryFileWrite.test.js"
     ],
     "git": [
+      "application/dispatchInputs.test.js",
       "registry-roles/laneStats.test.js",
       "delivery/adoptionQuery.test.js",
       "delivery/runsContinueCorrectRepackageCli.test.js",

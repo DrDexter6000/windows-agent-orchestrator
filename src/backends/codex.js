@@ -1,7 +1,9 @@
 import { existsSync } from "node:fs";
+import { homedir } from "node:os";
 import { spawnSync, execSync } from "node:child_process";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { ProcessBackend, compileInvocation, isProcessPlaceholderSessionId } from "./processBackend.js";
+import { childEnvValue } from "./cliQuota.js";
 import { CodexStreamParser } from "./parsers/codex.js";
 import {
   APP_SERVER_SUBCOMMAND, QUOTA_SOURCE, quotaContextFor, readCodexQuota,
@@ -111,6 +113,31 @@ export class CodexBackend extends ProcessBackend {
   }
 
   /**
+   * 生图产出清单的能力声明（共享代码 src/run/runOutputs.js 只读这个方法，不按运行时名字分支）：
+   * codex 的内置生图工具把图存在 `<CODEX_HOME，缺省 ~/.codex>/generated_images/<thread id>/`。
+   * `CODEX_HOME` 与本次 spawn 实际传给子进程的环境同源（合并已解析配置、agent.env 与进程继承），
+   * 相对路径按子进程工作目录解析；不再单独读取 Backend 自己的构造 env。
+   *
+   * @param {{providerSessionId?: string|null, agent?: object|null, resolvedCredentials?: object|null}} input
+   * @returns {{dirs: string[], skipDirNames: string[]}}
+   */
+  generatedImageDirs({ providerSessionId = null, agent = null, resolvedCredentials = null } = {}) {
+    if (typeof providerSessionId !== "string" || !/^[A-Za-z0-9][A-Za-z0-9_-]{7,127}$/.test(providerSessionId)) {
+      return { dirs: [], skipDirNames: [] };
+    }
+    const defaultBackend = this.brandOf();
+    const envAgent = agent && typeof agent === "object"
+      ? (agent.backend ? agent : { ...agent, backend: defaultBackend })
+      : { backend: defaultBackend };
+    const childEnv = this.buildSpawnEnv(envAgent, { resolvedCredentials: resolvedCredentials ?? {} });
+    const envHome = childEnvValue(childEnv, "CODEX_HOME");
+    const rawHome = typeof envHome === "string" && envHome.length > 0 ? envHome : join(this._homeDirFn(), ".codex");
+    const cwd = typeof envAgent.cwd === "string" && envAgent.cwd.length > 0 ? envAgent.cwd : process.cwd();
+    const home = resolve(cwd, rawHome);
+    return { dirs: [join(home, "generated_images", providerSessionId)], skipDirNames: [] };
+  }
+
+  /**
    * M11-9 capability: Codex can express model (--model) and reasoning
    * (-c model_reasoning_effort). It cannot express contextWindow (no CLI flag).
    */
@@ -146,6 +173,7 @@ export class CodexBackend extends ProcessBackend {
   }
 
   constructor(opts = {}) {
+    const { homeDirFn = homedir, ...superOpts } = opts;
     super({
       parserClass: CodexStreamParser,
       buildArgs: (agent, task) => {
@@ -211,8 +239,10 @@ export class CodexBackend extends ProcessBackend {
       },
       // M11-7: delegate to the runtime-neutral env-policy SSOT.
       credentialEnvNames: (agent) => inheritedEnvNames(agent),
-      ...opts,
+      ...superOpts,
     });
+    // 生图目录用的用户主目录注入缝（测试指向临时目录，不碰真实的 ~/.codex）。
+    this._homeDirFn = homeDirFn;
     // sandboxEnforcement 探测的 spawnSync 注入缝（测试注入假 spawn；生产走
     // node:child_process.spawnSync）。与 _spawnFn 同款纪律。
     this._sandboxProbeSpawnSync = opts.sandboxProbeSpawnSync ?? spawnSync;

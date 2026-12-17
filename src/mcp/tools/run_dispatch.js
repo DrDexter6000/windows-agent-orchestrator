@@ -199,6 +199,8 @@ export function dispatchSelectorErrorText(resolution) {
 export const RUN_DISPATCH_INPUT_STRICT = RUN_DISPATCH_INPUT.extend({
   expectedWorkspaceRoot: z.string().min(1).max(1024),
   taskType: z.enum(["image"]).optional(),
+  // 参考文件：只读运行要带进私有克隆的仓库内文件（上限与拒绝码见 src/run/dispatchInputs.js）。
+  inputs: z.array(z.string()).max(16).optional(),
 });
 
 // M12-6 (FR-03): bounded safe workspace proof returned on a successful dispatch.
@@ -329,9 +331,9 @@ export const RUN_DISPATCH_DESCRIPTION =
   "not consulted; expectedGitHead/expectedDirty are optional assertions. " +
   "Delivery and read-only runs are usually continuable (backend and environment permitting; the " +
   "receipt reports continuable / continuableOff). Runs whose backend declares in-flight " +
-  "correction keep one live process so run_correct can queue an in-flight turn. taskType:\"image\" " +
-  "marks an image-generation task for the Owner dashboard's grouping; it does not affect " +
-  "dispatch. WAO never infers continuation, correction delivery, scope, retry, or acceptance.";
+  "correction keep one live process so run_correct can queue an in-flight turn. taskType:\"image\": " +
+  "outputs via run_collect. inputs: repo files for readOnly. WAO never infers continuation, " +
+  "correction delivery, scope, retry, or acceptance.";
 
 // ===== registerRunDispatch(ctx)：第 230 批（TD-410）自 src/mcp/server.js 原样搬入的
 // 注册块（纯搬迁，行为不变）；ctx 携带 createWaoMcpServer 的局部接线，server.js
@@ -371,7 +373,7 @@ export function registerRunDispatch(ctx) {
       outputSchema: RUN_DISPATCH_OUTPUT,
       annotations: RUN_DISPATCH_ANNOTATIONS,
     },
-    async ({ agentId, prompt, lane, role, delivery, expectedGitHead, expectedDirty, expectedWorkspaceRoot, executionProfileId, readOnly, fresh, model, reasoning, taskType }) => {
+    async ({ agentId, prompt, lane, role, delivery, expectedGitHead, expectedDirty, expectedWorkspaceRoot, executionProfileId, readOnly, fresh, model, reasoning, taskType, inputs }) => {
       // 0047 L1：防向下派发门（worker 会话拉起的 MCP 服务实例在 side effect 前被拒；
       // 判定 SSOT=nestedDispatchGuard，与 RunManager.start 同一函数零分叉）。
       try {
@@ -802,6 +804,8 @@ export function registerRunDispatch(ctx) {
           // 第 141b 批（决定 0131 §5）：任务类型原样交给 dispatchRun（缺省 = 不放这个
           // 键，入参与 argv 逐字节不变）；wire 已卡死闭集 "image"，服务层同一闭集再核一次。
           ...(taskType !== undefined ? { taskType } : {}),
+          // 参考文件（仅只读运行）：原样交给 dispatchRun，由它在任何副作用之前校验。
+          ...(inputs !== undefined ? { inputs } : {}),
           // M12-6 (P1-A): server-proven frozen HEAD threaded internally (never
           // model-supplied). RunManager.start revalidates/pins it.
           frozenGitHead: workspaceFrozenHead,
@@ -900,6 +904,10 @@ export function registerRunDispatch(ctx) {
             isError: true,
             content: [{ type: "text", text: DISPATCH_CWD_NOT_FOUND_TEXT }],
           };
+        }
+        // 参考文件被拒：消息是固定句（具名拒绝码 + 一句出路），不回显任何路径。
+        if (e && e.name === "DispatchInputsError") {
+          return { isError: true, content: [{ type: "text", text: e.message }] };
         }
         // 旧格式注册表 → 具名拒绝 + 迁移命令（不折成通用失败）。
         {

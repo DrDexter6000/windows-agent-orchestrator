@@ -462,6 +462,8 @@ export async function runBackground(opts = {}) {
       // persists the exactly-once run.read_only_declared fact. Absent for
       // ordinary dispatch (byte-compatible).
       ...(opts.readOnly ? { readOnly: true } : {}),
+      // 参考文件（派发输入）：派发侧已校验的仓库相对路径；RunManager.start 在克隆建好后拷入。缺席 = 字节不变。
+      ...(Array.isArray(opts.inputs) && opts.inputs.length > 0 ? { inputs: opts.inputs } : {}),
       // R10-A: thread the per-dispatch model override (--model <id> from
       // dispatchRun's argv) so RunManager.start synthesizes model.id over the
       // registry policy (siblings preserved) and persists the explicit
@@ -984,6 +986,8 @@ export async function runMain(argv = process.argv.slice(2), { stdin = process.st
     // force isolation + persist the declaration fact. Absent for ordinary
     // dispatch (byte-compatible).
     readOnly: argv.includes("--read-only"),
+    // 参考文件：派发侧的 --inputs-json（仓库相对路径的 JSON 数组）。形状不对 = runner 拒绝起跑。
+    inputs: parseInputsJson(opts["inputs-json"]),
     // R10-A: per-dispatch model override (value flag threaded from dispatchRun
     // --model <id>). parseSimpleFlags yields undefined when the pair is absent
     // — the ordinary dispatch stays byte-compatible. RunManager.start owns the
@@ -1037,6 +1041,22 @@ function parseSessionReuseJson(raw) {
   } catch {
     throw new Error("sessionReuse: invalid internal routing envelope");
   }
+}
+
+// 参考文件清单（--inputs-json）：缺席 = 没有输入；给了就必须是字符串数组（路径本身的校验
+// 在 RunManager.start 里再做一遍）。
+function parseInputsJson(raw) {
+  if (!raw) return undefined;
+  let parsed;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    parsed = null;
+  }
+  if (!Array.isArray(parsed) || parsed.some((item) => typeof item !== "string")) {
+    throw new Error("inputs: invalid internal inputs list");
+  }
+  return parsed;
 }
 
 

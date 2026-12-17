@@ -49,11 +49,11 @@ export function sortRunFileNames(names) {
   });
 }
 
-export async function loadRunFiles(runDir) {
-  if (!existsSync(runDir)) return [];
+export async function loadRunFiles(runDir, { io } = {}) {
+  if (!(io?.existsSync ?? existsSync)(runDir)) return [];
   // D2-②b：深层枚举（根层 + projects/* 桶内）——返回绝对路径（决定 0050：
   // 归档根仍从基础 runDir 推导，与桶内文件位置无关）。
-  const entries = listTranscriptsDeep(runDir);
+  const entries = listTranscriptsDeep(runDir, io ? { io } : undefined);
   const byName = new Map(entries.map((e) => [e.name, e.path]));
   return sortRunFileNames([...byName.keys()]).map((name) => byName.get(name));
 }

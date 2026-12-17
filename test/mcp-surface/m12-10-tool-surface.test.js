@@ -606,7 +606,11 @@ const RED_23_WIRE = 75492;
 // （实测 +72；Owner 硬顶 94532 内）；描述与 inputSchema 零改动（desc/hostVisible
 // 冻结线未动，仍 11364 / 23064）。scripts/measure-mcp-surface.mjs 同口径
 // fullWire 89376→89448（同上封套差 34B）。
-const FROZEN_17_WIRE_CEILING = 89414;
+// 第 323 批：run_dispatch 入参增可选 inputs、run_collect 出参增可选 outputs、run_status 出参增可选 outputCount；
+// 审查收口：CONTINUE_REJECTION_REASONS 增 inputs_unavailable（出参 enum 在 wire 内），同批压缩
+// run_dispatch 关于 image/inputs 的描述：89781→89791（实测；scripts/measure-mcp-surface.mjs
+// 同口径 fullWire=89825；Owner 硬顶 94532 内）。
+const FROZEN_17_WIRE_CEILING = 89791;
 // 第 87 批（TD-343，Owner 2026-11-08 批准重冻）：lead_preflight 描述补 open item
 // 行：93212→93324（实测；Owner 硬顶 94532 内）。inputSchema/outputSchema 零改动。
 // （scripts/measure-mcp-surface.mjs 的 fullWire=93358 与本测量的口径差是
@@ -999,8 +1003,9 @@ test("M12-10-H: deterministic 17-tool wire at or below the frozen ceiling", asyn
 // 续修 2：costTier nullish 进 stripped 载荷，SHA 如实翻新（描述零改动）。
 // 第 311 批：run_activity 的 thinking 条目出参 schema 增可选 text/truncated——
 // outputSchema 在 stripped 载荷内，SHA 如实翻新（描述与 inputSchema 零改动）。
+// 第 323 批：inputs/outputs/outputCount 三个可选字段与 CONTINUE_REJECTION_REASONS.inputs_unavailable 进 stripped 载荷，SHA 如实翻新。
 const DESC_STRIPPED_CONTRACT_SHA =
-  "eaabc1aafdfe0a195d7151f255d913ae4b057e788da824b6b2c5d50fbc1874d1";
+  "8e98084f743e1bc1c88e9220026083d26b3cd631bccab53df39a683c3a1d7dcd";
 // 第 222 批（本批任务书授权重冻；additive）：lead_preflight 的 lanes 出参加固定
 // 说明 quotaPoolNote（字符串，上界=laneProfile QUOTA_POOL_NOTE 常量长度）——
 // outputSchema 在 stripped 载荷内，SHA 如实翻新；描述与 inputSchema 零改动
@@ -1153,7 +1158,9 @@ const M12_16_DESC_REDUCTION_MIN = 500;
 // costTier/use；certification 是可靠性证据不是推荐顺序），1027→1024B。11474 的
 // 旧顶还含第 265 批之后各批描述措辞修订未单独重冻的余量（本批改动前实测
 // 11367）；本批按实测收紧到 11364。Owner 硬顶 12347 内。
-const FROZEN_17_DESC_CEILING = 11364;
+// 第 323 批审查收口（按实测收紧）：run_dispatch 描述压缩 taskType:"image" 与 inputs 说明：
+// 11364→11327（实测 -37B；Owner 硬顶 12347 内）。
+const FROZEN_17_DESC_CEILING = 11327;
 // 第 87 批（TD-343，Owner 2026-11-08 批准重冻）：lead_preflight 描述补 open item
 // 行：12063→12219（实测；Owner 硬顶 12347 内）。
 // 0096（2026-10-30，Owner 批准的批次）：run_consult 描述加一句"回执在有未终态
@@ -1205,7 +1212,9 @@ const FROZEN_17_DESC_CEILING = 11364;
 // 第 307 批（本批任务书授权按实测重冻；只降不升）：lead_preflight 描述改写
 //（-3B，见 desc 冻结线旁注）与第 265 批后未单独重冻的描述措辞余量一并按实测
 // 收紧：23183→23064（实测；无独立硬顶，在 wire 硬顶内）。
-const FROZEN_17_HOSTVISIBLE_CEILING = 23064;
+// 第 323 批（本批任务书授权按实测重冻）：run_dispatch 入参 inputs 进 hostVisible（23064→23125）；
+// 审查收口压短 run_dispatch 的 image/inputs 描述后按实测收紧：23125→23093（在 wire 硬顶内）。
+const FROZEN_17_HOSTVISIBLE_CEILING = 23093;
 // 第 87 批（TD-343，Owner 2026-11-08 批准重冻）：lead_preflight 描述补 open item
 // 行：23270→23426（实测；hostVisible 无独立硬顶，在 wire 硬顶 94532 内）。
 // 0096（2026-10-30，Owner 批准的批次）：run_consult 的 nextStep 输出字段与描述句

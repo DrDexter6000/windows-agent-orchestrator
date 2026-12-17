@@ -494,7 +494,9 @@ function deliverableNodes(vm, lang, sui, wanted, views, actions, brands) {
     d.commit === null ? null : sectionHead(t(lang, "sb.d.commit"), d.commit.short === null ? null : h("span", { class: "mono sb-hash", text: ` ${d.commit.short}` })),
     d.commit === null ? null : h("p", { class: "muted", text: sourceWord(d.commit.source, lang) }),
     filesNode(d.files, lang, sui, actions),
-    d.kind === "image" && d.state === "bound" ? imagesNode(d, wanted, views, sui, lang, actions) : null,
+    d.kind === "image" && (d.state === "bound" || (d.state === "unavailable" && d.images.some((image) => image.output !== undefined)))
+      ? imagesNode(d, wanted, views, sui, lang, actions)
+      : null,
     verificationNode(d.verification, lang),
     decisionNode(d.decision, lang, actions),
     reviewsNode(d.reviews, lang, actions, brands),

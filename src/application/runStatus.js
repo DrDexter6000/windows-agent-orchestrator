@@ -26,6 +26,7 @@ import { join } from "node:path";
 import { readTranscript, findState, TERMINAL_STATES, extractCanonicalAgentId } from "../transcript.js";
 import { resolveTranscriptPath } from "../projectBuckets.js";
 import { isValidRunId } from "../delivery.js";
+import { readRunOutputs } from "../run/runOutputs.js";
 import { boundReportScope } from "../metrics.js";
 import { RUN_EVENT_KINDS, RUNTIME_ACTIVITY_STATUSES, isOwnerOnlyTelemetryEvent } from "../runEvent.js";
 // 批 119（A4）：带调用目标根时的归属核验（与 readRunActivity 同一 SSOT 入口）。
@@ -441,6 +442,7 @@ export async function getRunStatus({
   // without any scorecard.checked event carries the field ABSENT (never null):
   // conditional spread keeps every existing consumer's shape byte-identical.
   const scorecardSummary = projectScorecardSummary(scope);
+  const outputs = terminal ? readRunOutputs(events, runId) : null;
 
   // 第 164 批（TD-139）：非终态且快照可读时才投影活动摘要。没有信封的旧快照由
   // 投影器返回 null（字段缺席，既有形状不变）。这是 advisory 事实，任何投影意
@@ -604,6 +606,8 @@ export async function getRunStatus({
     // TD-341：runner 已被证明不在的机器事实（CLI 面据此附 stderr 尾部；MCP 面
     // 不新增输出字段——工具面字节冻结，适配层只消费不透传）。absent = 未证明。
     ...(runnerGone ? { runnerGone: true } : {}),
+    // 生图运行收口后的产出张数（run.outputs）；没有这条事实就缺席。
+    ...(outputs !== null ? { outputCount: outputs.files.length } : {}),
   };
 }
 

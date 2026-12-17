@@ -1459,6 +1459,10 @@ test("B5 the closed request set: each route has only its own query keys, each of
   assert.throws(() => api.eventPath({ runId: "run_1", seq: 0, part: "output" }), /not one of the dashboard routes/);
   assert.throws(() => api.artifactPath({ runId: "run_1", commit: "abc", fileIndex: 0 }), /not one of the dashboard routes/);
   assert.throws(() => api.artifactPath({ runId: "run_1", commit: C0(), fileIndex: -1 }), /not one of the dashboard routes/);
+  // run.outputs image: named by the WAO-made file name alone; never mixed with commit/index, never a free name.
+  assert.equal(api.artifactPath({ runId: "run_1", output: "01-0123abcd.png" }), "/api/artifact?runId=run_1&output=01-0123abcd.png");
+  assert.throws(() => api.artifactPath({ runId: "run_1", output: "../x.png" }), /not one of the dashboard routes/);
+  assert.equal(api.isDataPath(`/api/artifact?runId=run_1&output=01-0123abcd.png&commit=${C0()}`), false, "output and commit never mix");
   function C0() { return COMMIT("c"); }
 });
 
@@ -2821,7 +2825,7 @@ test("G3 the closed request set and the single network call, with the panel's ro
   const app = codeOf("app.js");
   // 272：没有口令，请求直接走 api.js 的闭集构造器。
   assert.match(app, /fetchDetail: \(runId\) => request\(workerPath\(runId\)\)/, "the detail uses the closed builder");
-  assert.match(app, /requestImage\(artifactPath\(\{ runId: spec\.runId, commit: spec\.commit, fileIndex: spec\.fileIndex \}\)\)/, "an image is bound to commit and index");
+  assert.match(app, /requestImage\(artifactPath\(\{ runId: spec\.runId, commit: spec\.commit, fileIndex: spec\.fileIndex, output: spec\.output \}\)\)/, "an image is bound to commit and index (or to a run.outputs file name)");
   assert.match(app, /request\(activityPath\(query\), activitySignal\(\)\)/, "the Activity page goes through the closed builder");
   assert.match(app, /request\(eventPath\(query\), activitySignal\(\)\)/, "the full text goes through the closed builder");
   assert.match(app, /readStream\(streamPath\(query\), \{ signal: query\.signal, onFrame: query\.onFrame \}\)/, "the event stream goes through the closed builder too, with the feed's own cancel signal");
@@ -4531,4 +4535,43 @@ test("第 313 批: 详情顶部 tps 位于运行时间左侧，含口径与最�
   const sbFailCss = readV2("styles.css");
   assert.match(sbFailCss, /\.sb-copy-fail\s*\{[^}]*padding:/);
   assert.doesNotMatch(/\.copy-fail\s*\{([^}]*)\}/.exec(sbFailCss)?.[1] ?? "", /text-overflow:\s*ellipsis|white-space:\s*nowrap/);
+});
+
+test("第 323 批审查收口：生图运行同时有 Git 交付与 run.outputs 时，图片用新清单展示并保留提交/文件/验证；交付不可用但有 run.outputs 仍展示产出图", async () => {
+  const pngBytes = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13, 0x49, 0x48, 0x44, 0x52, 0, 0, 0, 1, 0, 0, 0, 1, 8, 2, 0, 0, 0, 0, 0, 0, 0]);
+  const outName = "01-abcdef12.png";
+  const eventsBoth = deliveredEvents("run_img_both", { files: ["assets/ignored.png"], headOver: { taskType: "image" } });
+  eventsBoth.push({
+    type: "run.outputs",
+    runId: "run_img_both",
+    seq: eventsBoth.length + 1,
+    ts: iso(T0 + 8000),
+    files: [{ name: outName, originalName: "poster.png", bytes: pngBytes.length, mime: "image/png", width: 1, height: 1, sha256: "a".repeat(64) }],
+    rejected: [],
+  });
+  const panelBoth = panelOf(await bodyOf({ run: finishedRow("run_img_both", { taskType: "image" }), events: eventsBoth }));
+  assert.equal(panelBoth.deliverable.kind, "image");
+  assert.equal(panelBoth.deliverable.state, "bound");
+  assert.equal(panelBoth.deliverable.commit?.short, "cccccccc");
+  assert.equal(panelBoth.deliverable.files?.total, 1);
+  assert.equal(panelBoth.deliverable.verification?.status, "passed");
+  const wantedBoth = detail.imagesWanted(panelBoth, "deliverable");
+  assert.equal(wantedBoth.length, 1);
+  assert.equal(wantedBoth[0].output, outName);
+  const viewBoth = panelRoot(panelBoth, "en", SUI(), wantedBoth, { [wantedBoth[0].id]: { state: "ready", url: "blob:fixture/out" } }).root;
+  assert.ok(textsOf(viewBoth, "sb-h").some((hText) => hText.startsWith("Commit")), "提交区块保留");
+  assert.equal(byTag(viewBoth, "img").length, 1, "产出清单图片照常展示");
+  assert.deepEqual(textsOf(viewBoth, "image-row"), ["poster.png"]);
+
+  const panelUnavail = panelOf(await bodyOf({
+    run: finishedRow("run_img_both", { taskType: "image" }),
+    events: eventsBoth,
+    prove: proveGone,
+  }));
+  assert.equal(panelUnavail.deliverable.state, "unavailable");
+  const wantedUnavail = detail.imagesWanted(panelUnavail, "deliverable");
+  assert.equal(wantedUnavail.length, 1);
+  assert.equal(wantedUnavail[0].output, outName);
+  const viewUnavail = panelRoot(panelUnavail, "en", SUI(), wantedUnavail, { [wantedUnavail[0].id]: { state: "ready", url: "blob:fixture/out2" } }).root;
+  assert.equal(byTag(viewUnavail, "img").length, 1, "Git 证明不可用时 run.outputs 产出图仍可看");
 });

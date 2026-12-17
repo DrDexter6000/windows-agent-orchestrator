@@ -47,10 +47,10 @@ export const RUN_DISPATCH_CONTRACT_CHECK_INPUT_KEYS = Object.freeze([
 ]);
 
 // run_dispatch input schema properties：预检的 13 键 + 第 141b 批（决定 0131 §5）
-// 的可选 taskType（闭集只有 "image"）。
+// 的可选 taskType（闭集只有 "image"）+ 第 323 批的可选 inputs（只读运行的参考文件）。
 export const RUN_DISPATCH_INPUT_KEYS = Object.freeze([
-  ...RUN_DISPATCH_CONTRACT_CHECK_INPUT_KEYS, "taskType",
-]);
+  ...RUN_DISPATCH_CONTRACT_CHECK_INPUT_KEYS, "inputs", "taskType",
+].sort());
 
 // run_delivery (point-in-time) output: 24 top-level keys (M11-1A-01 /
 // M11-10-MCP-02). Consumers compare as a Set. M11-8C added

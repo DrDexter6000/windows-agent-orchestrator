@@ -367,7 +367,12 @@ function deliverableOf(body, decision) {
       verification: verificationOf(d.verification),
       reviews: (Array.isArray(d.reviews) ? d.reviews : []).filter(isObject).map((review) => reviewOf(review, runId)),
       images: d.kind === "image"
-        ? (Array.isArray(d.images) ? d.images : []).filter(isObject).map((image) => ({ index: count(image.index), path: text(image.path) ?? "" }))
+        ? (Array.isArray(d.images) ? d.images : []).filter(isObject).map((image) => ({
+          index: count(image.index),
+          path: text(image.path) ?? "",
+          // A run.outputs image carries the WAO-made file name the artifact route reads it by.
+          ...(typeof image.output === "string" ? { output: image.output } : {}),
+        }))
         : [],
       decision,
     };
@@ -383,7 +388,14 @@ function deliverableOf(body, decision) {
 export function imagesWanted(sidebar, tab) {
   if (sidebar === null || sidebar.kind !== "detail" || tab !== "deliverable") return [];
   const d = sidebar.deliverable;
-  if (d.kind !== "image" || d.state !== "bound" || d.commit === null || d.commit.hash === null) return [];
+  if (d.kind !== "image") return [];
+  // The run.outputs list: each image is read by its file name (independent of Git commit state).
+  const outputs = d.images.filter((image) => image.index !== null && image.output !== undefined);
+  if (outputs.length > 0 && (d.state === "bound" || d.state === "unavailable")) {
+    return outputs.map((image) => ({ id: `${sidebar.runId}|out|${image.output}`, runId: sidebar.runId, output: image.output, fileIndex: image.index }));
+  }
+  if (d.state !== "bound") return [];
+  if (d.commit === null || d.commit.hash === null) return [];
   return d.images
     .filter((image) => image.index !== null)
     .map((image) => ({ id: `${sidebar.runId}|${d.commit.hash}|${image.index}`, runId: sidebar.runId, commit: d.commit.hash, fileIndex: image.index }));

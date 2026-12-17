@@ -39,6 +39,9 @@ import { openRunnerStderrFd, runnerStderrPath } from "./runnerStderr.js";
 // 本进程 spawn。同层 application import。
 import { launchRunner, runnerLaunchFailureText } from "./runnerLaunch.js";
 import { assertExistingDispatchCwd, assertValidModelOverride, assertValidReasoningOverride, resolvePredictedDispatchCwd } from "../runManager.js";
+// 参考文件（派发输入）的校验与具名拒绝码：家在 core，这里下向 import、转出给 CLI/MCP 边界。
+import { resolveDispatchInputs } from "../run/dispatchInputs.js";
+export { DispatchInputsError, DISPATCH_INPUT_REFUSAL_CODES } from "../run/dispatchInputs.js";
 // R7-C (C-2): application→backends is a legal DOWNWARD edge under the frozen
 // L4 layering SSOT (backends sits deeper than application). Used only to read
 // the declared preflightInvocation capability for the cwd gate below — the
@@ -548,6 +551,10 @@ export async function dispatchRun({
   // sibling fields preserved). Absent = byte-compatible dispatch (argv
   // unchanged).
   reasoningOverride = null,
+  // 参考文件（派发输入，CLI `--input`、MCP `inputs`）：只读运行要带进私有克隆的源仓库内文件路径。
+  // 在任何转录写入与 fork 之前校验（不存在 / 越界 / 超限 / 带交付 / 非只读 → DispatchInputsError），规范化后的
+  // 相对路径以 --inputs-json 交给 runner，由 RunManager.start 在克隆建好后拷进去。缺席 = argv 不变。
+  inputs = null,
   // 0045 W2b：显式车道+角色派发（CLI --lane/--role 穿线；MCP 面第 5 步再开）。
   resolvedLane = null,
   resolvedRole = null,
@@ -838,6 +845,23 @@ export async function dispatchRun({
     : defaultBackendFor(agent);
   if (typeof cwdGateBackend?.preflightInvocation === "function") {
     assertExistingDispatchCwd({ explicitCwd: cwd, agentCwd: agent.cwd });
+  }
+
+  // 参考文件（派发输入）：在凭据预检、任何转录写入与 fork 之前校验。源仓库根 = 派发实际执行位置的 Git 顶层
+  // （与谱系 workspace 同一个证明函数）；证明不了 = 按越界拒绝。
+  let dispatchInputRels = [];
+  if (Array.isArray(inputs) && inputs.length > 0) {
+    let inputsSourceRoot = null;
+    try {
+      inputsSourceRoot = proveWorkspaceRoot(ownershipCwd ?? cwd).root;
+    } catch {
+      inputsSourceRoot = null;
+    }
+    dispatchInputRels = resolveDispatchInputs({
+      sourceRoot: inputsSourceRoot, inputs, readOnly, delivery: Boolean(delivery),
+    }).files.map((file) => file.rel);
+  } else if (inputs !== null && inputs !== undefined) {
+    resolveDispatchInputs({ sourceRoot: null, inputs, readOnly, delivery: Boolean(delivery) });
   }
 
   // 第 165 批（TD-394）：correctable 不再是外部开关——内部事实由后端能力推导：
@@ -1155,6 +1179,10 @@ export async function dispatchRun({
     if (readOnly) {
       runnerArgs.push("--isolate");
       runnerArgs.push("--read-only");
+    }
+    // 参考文件：规范化后的仓库相对路径（JSON 数组，不会以 "--" 开头）。
+    if (dispatchInputRels.length > 0) {
+      runnerArgs.push("--inputs-json", JSON.stringify(dispatchInputRels));
     }
     // 隔离三态穿线（--isolate→true / --no-isolate→false / 都不给→不传）。
     // delivery 与 readOnly 已在上方强制 --isolate，此时不再叠加用户旗标

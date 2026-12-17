@@ -81,6 +81,7 @@ import { resolveCommonGitDir } from "../gitLocalExclude.js";
 // 第 265 批：只读续谱线的执行树是只读轮的私有克隆（决定 0102）。续接时按根转录
 // 记录的基点把同一路径的克隆对准/重建——用共享的克隆原语，不另写一套。
 import { WORKTREES_DIR, removeReadOnlyClone, sameRealPathIdentity } from "../isolation.js";
+import { validatePersistedDispatchInputs, copyDispatchInputsIntoClone } from "../run/dispatchInputs.js";
 import { ensureCloneRootDirectory, ensurePrivateClone, provePrivateClone } from "./privateClone.js";
 import { requireRegistryHandle, lanesMergeSpecOf, modelPolicyEqual } from "../registry.js";
 import { resolveDispatchTarget, listRoleLibrary } from "../dispatchResolution.js";
@@ -255,6 +256,7 @@ export const CONTINUE_REJECTION_REASONS = Object.freeze([
   "no_delivery", // parent run.started lacks canonical base + retained worktree
   "worker_configuration_changed", // current backend/model/provider differs from the parent session
   "role_contract_drift", // 0045 R4 洞①：父钉住的角色正文与当前文件不一致/不可加载——同谱系静默换帽拒绝
+  "inputs_unavailable", // 第 323 批：只读谱系钉住的参考文件（run.started.inputs）缺失或校验不过
   "legacy_dispatch_continuable_unsupported", // 0045 W4d：父 envelope agentId=重键前席位名——跨版本谱系拒绝
   "unsupported_backend", // backend does not declare supportsSessionReuse
   "missing_worktree", // retained worktree path no longer exists on disk
@@ -1666,6 +1668,21 @@ export async function preflightContinue({
     }
   }
 
+  // 11a. 第 323 批：谱系钉住的参考文件（run.started.inputs）在认领与建树之前按源仓同一套规则校验；
+  //      文件已删或校验不过 → 起 worker 前具名拒绝（零认领、零子转录）。
+  let readOnlyInputsRels = [];
+  const persistedInputs = rootStarted?.inputs !== undefined ? rootStarted.inputs : started?.inputs;
+  if (persistedInputs !== undefined) {
+    try {
+      readOnlyInputsRels = validatePersistedDispatchInputs(persistedInputs, {
+        sourceRoot: readOnlyContinuation ? readOnlyTree.sourceRoot : null,
+        readOnly: readOnlyContinuation,
+      });
+    } catch {
+      return refuse("inputs_unavailable");
+    }
+  }
+
   // 11b. M12-22: continuation cumulative-scope truth — STILL read-only, BEFORE
   //      any lineage claim / worktree transition / transcript / spawn. A child
   //      continuation re-packages the CUMULATIVE candidate from the lineage base
@@ -1789,6 +1806,9 @@ export async function preflightContinue({
   if (inheritedTaskType !== null) {
     runnerArgs.push("--task-type", inheritedTaskType);
   }
+  if (readOnlyContinuation && readOnlyInputsRels.length > 0) {
+    runnerArgs.push("--inputs-json", JSON.stringify(readOnlyInputsRels));
+  }
   if (globalWaitTimeout !== undefined && globalWaitTimeout !== null) {
     runnerArgs.push("--global-wait-timeout", String(globalWaitTimeout));
   }
@@ -1857,6 +1877,7 @@ export async function preflightContinue({
       // 第 265 批：只读续接计划（执行树记录 + 不打包交付）。
       readOnlyContinuation,
       readOnlyTree,
+      readOnlyInputsRels,
       // 同一份注册表句柄（含车道表）交给变更段——子 runner argv 的 --lanes-merge
       // 取自它，不重读、不重建。
       requestRegistry,
@@ -1923,6 +1944,7 @@ async function performContinue({
     resolvedRunDir,
     readOnlyContinuation = false,
     readOnlyTree = null,
+    readOnlyInputsRels = [],
   } = plan;
   const refuse = (rejectionReason, extra = {}) => ({
     accepted: false,
@@ -2026,6 +2048,21 @@ async function performContinue({
       return refuse("worktree_drift");
     }
     readOnlyTreeCreated = ensured.created === true;
+    if (readOnlyInputsRels.length > 0) {
+      try {
+        copyDispatchInputsIntoClone({
+          sourceRoot: readOnlyTree.sourceRoot,
+          clonePath: readOnlyTree.path,
+          rels: readOnlyInputsRels,
+        });
+      } catch {
+        await releaseLineageContinuationTurn({ runDir: resolvedRunDir, claim });
+        if (readOnlyTreeCreated) {
+          try { removeReadOnlyClone(readOnlyTree.path); } catch { /* best effort */ }
+        }
+        return refuse("inputs_unavailable");
+      }
+    }
   } else {
     try {
       prepareContinuationWorktreeFn(worktreePath, {
