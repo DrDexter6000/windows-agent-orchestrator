@@ -937,7 +937,8 @@ function extractFacts(events, runId, redactString) {
     // 里对同一代事实统一算（会话链要跨运行分组）。
     usageFacts: runUsageFacts(events, runId),
     // 第 312 批：逐请求计时/用量事实（run.event kind=model_request）按 basis 分组累计。
-    modelRequests: modelRequestsFromScope(scope),
+    // 第 313 批：只对未结束运行保留样本数组供近 5 分钟 tps 计算；已结束运行置空以防常驻样本。
+    ...modelRequestFactsForRun(scope, terminal),
     // 第 238 批：本转录里有绑定本 runId 的 run.lineage_closed 时，给出那条事件的时间
     // （主控关掉这条谱系）。成员运行的这个事实在根转录里——projectRun 从根的 facts 取。
     lineageClosedAtMs: safeFact(() => tsMs(findLatestBound(events, "run.lineage_closed", runId)?.ts), null),
@@ -1153,12 +1154,27 @@ function medianOf(values) {
   return sorted.length % 2 === 1 ? sorted[middle] : (sorted[middle - 1] + sorted[middle]) / 2;
 }
 
+/** 第 312 批：在跑运行近 5 分钟 tps 的窗口（毫秒）。 */
+export const OWNER_WORKER_SPEED_WINDOW_MS = 5 * 60_000;
+export const OWNER_SPEED_BASES = MODEL_REQUEST_BASES;
+
+function requestCompletedAtMs(event) {
+  const raw = event?.endedAtMs ?? event?.completedAtMs ?? event?.endedAt;
+  if (typeof raw === "number" && Number.isFinite(raw) && raw >= 0) return raw;
+  if (typeof raw === "string") {
+    const ms = Date.parse(raw);
+    return Number.isFinite(ms) && ms >= 0 ? ms : null;
+  }
+  return null;
+}
+
 /**
- * 第 312 批：从绑定作用域的 run.event kind=model_request 按 basis 分组累计。
+ * 第 312 批：从绑定作用域的 run.event kind=model_request 按 basis 分组累计（同时提取带完成时间的样本）。
  * 坏字段（非闭集 basis / 非负有限数缺失）丢弃；decode 组另记首字中位数。
  */
-function modelRequestsFromScope(scope) {
+function collectModelRequestsFromScope(scope, { collectSamples = true } = {}) {
   const groups = new Map();
+  const recentSamples = collectSamples ? [] : null;
   for (const e of Array.isArray(scope) ? scope : []) {
     if (!e || e.type !== "run.event" || !isOwnerOnlyTelemetryEvent(e)) continue;
     if (!MODEL_REQUEST_BASES.includes(e.basis)) continue;
@@ -1174,8 +1190,14 @@ function modelRequestsFromScope(scope) {
     group.generationMs += e.generationMs;
     group.requests += 1;
     if (e.basis === "decode" && nonNegativeFinite(e.firstTokenMs)) group.ttftMs.push(e.firstTokenMs);
+    if (collectSamples) {
+      const completedAtMs = requestCompletedAtMs(e);
+      if (completedAtMs !== null) {
+        recentSamples.push({ basis: e.basis, completedAtMs, outputTokens: e.outputTokens, generationMs: e.generationMs });
+      }
+    }
   }
-  if (groups.size === 0) return null;
+  if (groups.size === 0) return { modelRequests: null, recentSamples };
   const out = {};
   for (const basis of MODEL_REQUEST_BASES) {
     const group = groups.get(basis);
@@ -1191,7 +1213,52 @@ function modelRequestsFromScope(scope) {
     }
     out[basis] = entry;
   }
-  return out;
+  return { modelRequests: out, recentSamples };
+}
+
+/** 未结束运行保留逐请求样本，已结束运行只留聚合后的 modelRequests、将 recentModelSamples 置空。 */
+export function modelRequestFactsForRun(scope, terminal) {
+  const collectSamples = terminal !== true;
+  const { modelRequests, recentSamples } = collectModelRequestsFromScope(scope, { collectSamples });
+  return { modelRequests, recentModelSamples: collectSamples ? recentSamples : null };
+}
+
+export function modelRequestsFromScope(scope) {
+  return collectModelRequestsFromScope(scope).modelRequests;
+}
+
+/** 按 basis 把累计的 `{ outputTokens, generationMs, requests }` 折成每秒 token 数；无样本组给 null。 */
+export function ratesFromSpeedGroups(groups) {
+  const rates = Object.fromEntries(MODEL_REQUEST_BASES.map((basis) => [basis, null]));
+  if (groups === null || typeof groups !== "object") return rates;
+  for (const basis of MODEL_REQUEST_BASES) {
+    const bucket = groups[basis];
+    if (bucket && bucket.requests > 0 && nonNegativeFinite(bucket.outputTokens) && nonNegativeFinite(bucket.generationMs) && bucket.generationMs > 0) {
+      rates[basis] = bucket.outputTokens / (bucket.generationMs / 1000);
+    }
+  }
+  return rates;
+}
+
+/** 由带完成时刻的样本按 `[now - 5m, now]` 滑窗计算最近 5 分钟生成速度。 */
+export function recentTokensPerSecFromSamples(samples, now) {
+  const empty = Object.fromEntries(MODEL_REQUEST_BASES.map((basis) => [basis, null]));
+  if (typeof now !== "number" || !Number.isFinite(now) || !Array.isArray(samples) || samples.length === 0) return empty;
+  const sums = {};
+  for (const s of samples) {
+    const age = now - s.completedAtMs;
+    if (age < 0 || age > OWNER_WORKER_SPEED_WINDOW_MS) continue;
+    const bucket = sums[s.basis] ?? (sums[s.basis] = { outputTokens: 0, generationMs: 0, requests: 0 });
+    bucket.outputTokens += s.outputTokens;
+    bucket.generationMs += s.generationMs;
+    bucket.requests += 1;
+  }
+  return ratesFromSpeedGroups(sums);
+}
+
+/** 从已绑定的事件范围直接计算最近 5 分钟生成速度（/api/worker 与测试共用）。 */
+export function recentTokensPerSecFromEvents(scope, now) {
+  return recentTokensPerSecFromSamples(collectModelRequestsFromScope(scope).recentSamples, now);
 }
 
 /** 快照行每次新建对象（不交出缓存里的对象）；保留 decode 的非枚举 ttftMs 样本供时段 P50。 */
@@ -2582,6 +2649,8 @@ export function createOwnerReadModel({ runDir, nowFn = Date.now, batchSize = 200
       // 第 312 批：按 basis 分组的模型请求累计（outputTokens/generationMs/requests/
       // ttftP50Ms）；没有 model_request 的运行是 null（ownerPeriod 不计入、不当 0）。
       modelRequests: copyModelRequests(f?.modelRequests ?? null),
+      // 第 313 批：在跑运行最近 5 分钟按 basis 生成速度；已结束或读不出时 null。
+      tokensPerSec: ok && f.terminal !== true ? recentTokensPerSecFromSamples(f.recentModelSamples, now) : null,
     };
   }
 

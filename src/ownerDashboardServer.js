@@ -197,7 +197,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 
 import { isValidRunId } from "./delivery.js";
-import { createOwnerReadModel, OWNER_LIVENESS_VALUES } from "./application/ownerReadModel.js";
+import { createOwnerReadModel, OWNER_LIVENESS_VALUES, OWNER_SPEED_BASES } from "./application/ownerReadModel.js";
 import { deriveOwnerAttention, ownerLanes, selectOwnerWorkers } from "./application/ownerAttention.js";
 // 第 270 批：未收尾失败清单——每轮发布算一次，/api/overview 的每项目件数与
 // /api/attention 的筛选都读它（看板与 lead_preflight 同一份推导）。
@@ -489,6 +489,16 @@ function pick(source, keys) {
 // status argument array. The whitelists that involve a status field are therefore
 // written as explicit object fields below (same shape as ownerReadModel.projectDelivery).
 const failureDto = (failure) => (failure === null || failure === undefined ? null : pick(failure, FAILURE_KEYS));
+/** Running rate map per basis (`{ decode, step, turn }`), or null for finished / unavailable runs. */
+function tokensPerSecDto(run) {
+  if (run.terminal === true || run.tokensPerSec === null || typeof run.tokensPerSec !== "object") return null;
+  const out = {};
+  for (const basis of OWNER_SPEED_BASES) {
+    const v = run.tokensPerSec[basis];
+    out[basis] = typeof v === "number" && Number.isFinite(v) && v >= 0 ? v : null;
+  }
+  return out;
+}
 /** A `{ status }` projection; a missing fact stays null (never an empty object). */
 const statusDto = (fact) => (fact === null || fact === undefined ? null : { status: fact.status });
 const settlementDto = (settlement) => (settlement === null || settlement === undefined
@@ -580,6 +590,7 @@ function workerRowDto(row, round) {
     },
     round: { number: round.number, complete: round.complete },
     failure: failureDto(run.failure),
+    tokensPerSec: tokensPerSecDto(run),
     attentionIds: [...row.attentionIds],
     // 第 255 批：被后续轮取代 / 判不出是否被取代——只给布尔（行上不带取代者的运行 id）。
     // 两件事详情页早就有；列表要能说同一句话，所以它们得过白名单。

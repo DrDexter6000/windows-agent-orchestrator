@@ -14,9 +14,8 @@
 // 03 交付 keeps the three tabs' content unchanged; the Activity list inside it keeps its own
 // stable frame.
 
-import { chevron, h, invalidateRegion, laneNameNode, mount, seatToneOf, seatWordOf, silentSquare, skeletonNodes, SYM_CLASS } from "./views.js";
-import { dialNode, stageTrack } from "./views.js";
-import { formatAgo, formatDurationClock, formatWhen, failureWords, t, tn } from "./i18n.js";
+import { askQuote, chevron, dialNode, h, invalidateRegion, laneNameNode, mount, seatToneOf, seatWordOf, silentSquare, skeletonNodes, stageTrack, SYM_CLASS } from "./views.js";
+import { formatAgo, formatDurationClock, formatTps, formatTpsNote, formatWhen, failureWords, t, tn } from "./i18n.js";
 import { TABS, activeTab } from "./detail.js";
 import { newestRowHeight, renderActivity } from "./activityview.js";
 import { renderMarkdown } from "./markdown.js";
@@ -190,12 +189,19 @@ function seatSwitchNode(vm, lang, actions, brands) {
 
 function topPanelNodes(vm, lang, actions, arrived, brands) {
   const health = vm.health;
+  const tps = formatTps(vm.tokensPerSec);
+  const tpsNote = tps === null ? null : formatTpsNote(lang, tps, vm.tokensPerSecWindow, vm.tokensPerSecBasis);
   return [
     seatSwitchNode(vm, lang, actions, brands),
     h(
       "div",
       { class: "panel" },
-      h("div", { class: "stat" }, h("span", { class: `sym ${SYM_CLASS[vm.status.tone] ?? "sym-unknown"}`, role: "img", "aria-label": t(lang, vm.status.mark) }), h("span", { text: statusWords(vm, lang) }), h("span", { class: "stat-dial" }, panelDial(vm, lang))),
+      h("div", { class: "stat" },
+        h("span", { class: `sym ${SYM_CLASS[vm.status.tone] ?? "sym-unknown"}`, role: "img", "aria-label": t(lang, vm.status.mark) }),
+        h("span", { text: statusWords(vm, lang) }),
+        h("span", { class: "stat-right" },
+          tps === null ? null : h("span", { class: "stat-tps", title: tpsNote, "aria-label": tpsNote, text: tps }),
+          h("span", { class: "stat-dial" }, panelDial(vm, lang)))),
       h("p", { class: "panel-sub" },
         vm.lane === null || vm.lane === undefined || vm.lane === ""
           ? h("span", { text: "—" })
@@ -221,15 +227,41 @@ function topPanelNodes(vm, lang, actions, arrived, brands) {
 
 // ===== header (‹ 返回 + title) =====
 
+function copyWorkerFallback(vm, lang, copy) {
+  if (copy !== "fail") return null;
+  const quote = askQuote(vm.ask ?? { kind: null, name: vm.title, ref: vm.ref ?? vm.runId }, lang);
+  return h(
+    "div",
+    { class: "copy-fail sb-copy-fail", role: "status" },
+    h("span", { text: t(lang, "at.copyFailed") }),
+    h("code", { class: "ref copy-ref mono", "data-ref": `worker:${vm.runId}`, text: quote }),
+  );
+}
+
 function headNodes(vm, lang, actions, copy = null) {
+  const copied = copy === "ok";
+  const tip = t(lang, "sb.copyLead");
+  const ariaLabel = t(lang, copied ? "at.copied" : "sb.copyLead");
   return [
     h(
       "div",
       { class: "dhead" },
       h("button", { type: "button", class: "back", "data-fk": "sb-back", on: { click: () => actions.closeRun() }, text: `‹ ${t(lang, "sb.back")}` }),
       h("span", { class: "dhead-ttl", title: vm.title }, h("span", { text: vm.title }), vm.subtitle === null ? null : h("span", { class: "sb-subtitle", text: vm.subtitle })),
-      h("button", { type: "button", class: "btn sb-copy-lead", "data-fk": "sb-copy-lead", on: { click: () => actions.copyWorkerRef(vm) }, text: t(lang, copy === "ok" ? "at.copied" : copy === "fail" ? "at.copyFailed" : "sb.copyLead") }),
+      h(
+        "button",
+        {
+          type: "button",
+          class: copied ? "btn sb-copy-lead copy-lead-btn copied" : "btn sb-copy-lead copy-lead-btn",
+          "aria-label": ariaLabel,
+          "data-fk": "sb-copy-lead",
+          on: { click: () => actions.copyWorkerRef(vm) },
+        },
+        h("span", { class: "copy-ico", "aria-hidden": "true" }),
+        h("span", { class: "copy-tip", "aria-hidden": "true", text: tip }),
+      ),
     ),
+    copyWorkerFallback(vm, lang, copy),
   ];
 }
 
@@ -658,7 +690,7 @@ function segNode(tab, lang, actions) {
 }
 
 const headSignature = (vm, lang, copy = null) => JSON.stringify(["head", vm.runId, vm.note, vm.title, vm.subtitle, vm.ask, copy, lang]);
-const topSignature = (vm, lang, brands) => JSON.stringify(["top", vm.runId, vm.note, vm.title, vm.type, vm.lane, vm.projectName, vm.elapsedMs, vm.health, vm.status, vm.track, vm.notes, vm.round, vm.rounds, vm.consult, vm.problem, vm.refMs, vm.stale, vm.deliverable.kind === "consult" ? vm.deliverable.seats : null, lang, brands]);
+const topSignature = (vm, lang, brands) => JSON.stringify(["top", vm.runId, vm.note, vm.title, vm.type, vm.lane, vm.projectName, vm.elapsedMs, vm.tokensPerSec ?? null, vm.tokensPerSecBasis ?? null, vm.tokensPerSecWindow ?? null, vm.health, vm.status, vm.track, vm.notes, vm.round, vm.rounds, vm.consult, vm.problem, vm.refMs, vm.stale, vm.deliverable.kind === "consult" ? vm.deliverable.seats : null, lang, brands]);
 const tabsSignature = (tab, lang) => JSON.stringify(["tabs", tab, lang]);
 const panelSignature = (vm, tab, lang, sui, wanted, views, brands) => (tab === "deliverable"
   ? JSON.stringify(["deliverable", vm.deliverable, sui.filesOpen, sui.imageOpen, wanted, views, lang, brands])
@@ -693,7 +725,7 @@ export function renderSidebar(root, vm, lang, sui, wanted, views, actions, activ
   changed = mount(frame.head, headSignature(vm, lang, copy), () => headNodes(vm, lang, actions, copy)) || changed;
 
   const arrived = arrivedCells(root, vm);
-  changed = mount(frame.top, topSignature(vm, lang), () => topPanelNodes(vm, lang, actions, arrived, brands)) || changed;
+  changed = mount(frame.top, topSignature(vm, lang, brands), () => topPanelNodes(vm, lang, actions, arrived, brands)) || changed;
 
   frame.tabs.setAttribute("aria-label", t(lang, "sb.tabs"));
   changed = mount(frame.tabs, tabsSignature(tab, lang), () => [segNode(tab, lang, actions)]) || changed;

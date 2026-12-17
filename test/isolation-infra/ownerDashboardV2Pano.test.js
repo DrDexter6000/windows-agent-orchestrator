@@ -1534,12 +1534,24 @@ test("R4 (273) the fold line and the copy button: one row, the arrow at the righ
   assert.match(button, /min-height:\s*36px/, "as tall as the other buttons");
   assert.match(button, /min-width:\s*36px/, "and as wide as a touch target with the icon alone");
   assert.match(button, /flex:\s*none/, "the row's name gives way, never the button");
-  // 276: the tooltip shows on hover and keyboard focus, never over the copied state (a check on gold).
-  assert.match(cssRule(".copy-tip"), /visibility:\s*hidden/);
-  assert.match(CSS, /\.copy-lead-btn:not\(\.copied\):hover \.copy-tip, \.copy-lead-btn:not\(\.copied\):focus-visible \.copy-tip \{ visibility: visible; \}/);
+  // 276/313: the tooltip uses theme CSS variables (surface bg, high-contrast border, --pop-shadow, fg ink, 12px);
+  // focus-visible opens it unconditionally while :hover lives inside @media (hover: hover) without :active stickiness.
+  const tipRule = cssRule(".copy-tip");
+  assert.match(tipRule, /visibility:\s*hidden/);
+  assert.match(tipRule, /background:\s*var\(--surf\)/);
+  assert.doesNotMatch(tipRule, /background:\s*var\(--fg\)/, "no bright white/inverted solid block");
+  assert.match(tipRule, /border:\s*1px solid var\(--accent\)/);
+  assert.match(tipRule, /box-shadow:\s*0 8px 24px var\(--pop-shadow\)/);
+  assert.match(tipRule, /color:\s*var\(--fg\)/);
+  assert.match(tipRule, /font:\s*400 12px\/16px var\(--font\)/);
+  assert.match(CSS, /\.copy-lead-btn:not\(\.copied\):focus-visible \.copy-tip \{ visibility: visible; \}/);
+  assert.match(CSS, /@media \(hover: hover\) \{[^}]*\.copy-lead-btn:not\(\.copied\):hover \.copy-tip \{ visibility: visible; \}/);
+  assert.doesNotMatch(CSS, /\.copy-lead-btn:not\(\.copied\):active \.copy-tip/, "no sticky tooltip on touch :active");
   assert.match(CSS, /\.pz-rest-proj \.copy-lead-btn\.copied \{ background: var\(--accent\);[^}]*color: var\(--on-accent\)/);
   assert.match(cssRule(".copy-fail"), /min-width:\s*0/);
+  assert.match(cssRule(".copy-fail"), /overflow-wrap:\s*break-word/);
   assert.match(cssRule(".copy-ref"), /white-space:\s*pre-wrap/, "the refused copy's text keeps its lines and wraps");
+  assert.match(cssRule(".copy-ref"), /overflow-wrap:\s*anywhere/, "narrow detail/mobile views wrap without clipping");
   assert.match(cssRule(".copy-ref"), /user-select:\s*text/, "and can be selected for Ctrl+C");
   assert.equal(cssRule(".pz-rest"), "", "the retired foot line's rule is gone");
 });

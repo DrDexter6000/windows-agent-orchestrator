@@ -39,6 +39,27 @@ export const STALE_AFTER_MS = 3 * 60_000;
 /** A commit is shown as its first this-many hex digits. */
 export const COMMIT_SHORT_LENGTH = 8;
 
+/** Generation speed display bounds (tok/s): values below TPS_MIN_VALID or above TPS_MAX_VALID are treated as absent/corrupt. */
+export const TPS_MIN_VALID = 0.05;
+export const TPS_MAX_VALID = 100_000;
+export const TPS_BASES = Object.freeze(["decode", "step", "turn"]);
+
+/** Valid generation rate (finite number in [0.05, 100000]), else null. */
+export const tpsValueOf = (value) => (typeof value === "number" && Number.isFinite(value) && value >= TPS_MIN_VALID && value <= TPS_MAX_VALID ? value : null);
+
+/** Pick one `{ rate, basis }` in decode -> step -> turn priority (or legacy scalar); `{ rate: null, basis: null }` when absent/out-of-range. */
+export function pickTps(raw) {
+  const scalar = tpsValueOf(raw);
+  if (scalar !== null) return { rate: scalar, basis: null };
+  if (raw !== null && typeof raw === "object" && !Array.isArray(raw)) {
+    for (const basis of TPS_BASES) {
+      const value = tpsValueOf(raw[basis]);
+      if (value !== null) return { rate: value, basis };
+    }
+  }
+  return { rate: null, basis: null };
+}
+
 export const TASK_TYPES = Object.freeze(["research", "code", "test", "plan_review", "delivery_review", "image", "untyped"]);
 const RUNNING_STATES = new Set(["pending", "submitted", "running"]);
 const STATUSES = new Set(["loading", "ready", "stale", "unavailable"]);

@@ -17,7 +17,7 @@
 import { PAGES, TASK_TYPES, TRACK_STAGES } from "./model.js";
 import { pickedLanesOf } from "./workers.js";
 import { BRANDS, WINDOW_ICONS } from "./brands.js";
-import { formatAgo, formatClock, formatDuration, formatDurationClock, formatWhen, failureWords, t, tn } from "./i18n.js";
+import { formatAgo, formatClock, formatDuration, formatDurationClock, formatTps, formatWhen, failureWords, t, tn } from "./i18n.js";
 
 // ===== DOM helpers =====
 
@@ -566,12 +566,16 @@ function entryStatus(entry, lang) {
   return { word: current === null ? faceWord(face, lang) : t(lang, `st.now.${current}`), tone };
 }
 
-/** The last line of an opened card: the project at the left, when the run started at the right. */
-function runFootNode(card, lang) {
-  const pair = (label, value) => h("div", {}, h("dt", { text: t(lang, label) }), h("dd", { title: value, text: value }));
+/** The last line of an opened card: project name (unlabelled, left), live TPS when present (middle), and start time (right). */
+function runFootNode(card, lang, speedCard = null) {
+  const project = card.projectName ?? "—";
+  const tps = formatTps(speedCard?.tokensPerSec ?? card.tokensPerSec);
   return h("dl", { class: "card-foot" },
-    pair("at.d.project", card.projectName ?? "—"),
-    card.startedMs === null || card.startedMs === undefined ? null : pair("card.started", formatWhen(card.startedMs)));
+    h("div", { class: "foot-proj" }, h("dt", { class: "sr-only", text: t(lang, "wk.filter.project") }), h("dd", { title: project, text: project })),
+    tps === null ? null : h("div", { class: "foot-tps" }, h("dt", { text: "TPS" }), h("dd", { text: tps })),
+    card.startedMs === null || card.startedMs === undefined
+      ? null
+      : h("div", { class: "foot-start" }, h("dt", { text: t(lang, "card.started") }), h("dd", { title: formatWhen(card.startedMs), text: formatWhen(card.startedMs) })));
 }
 
 /** "Round 2": the small label of a task that has been through more than one round (null: just one). */
@@ -615,6 +619,7 @@ function runCardNode(entry, lang, ui, actions) {
     dialNode("run", entry.sinceMs, lang, "tm"));
   const row = h("div", { class: "r1" }, symbol(face.tone, faceWord(face, lang)), h("span", { class: "card-title", title, text: title }), roundTag(entry.rounds, lang), sttNode(status.word, status.tone));
   const seats = seatCardsOf(entry);
+  const speedSource = card !== null && card.outcome === null ? card : facts?.live ?? card ?? entry.cards[0];
   return h(
     "article",
     { class: `card${entry.runIds?.includes(ui.run) || ui.run === runId ? " card-open" : ""}` },
@@ -628,7 +633,7 @@ function runCardNode(entry, lang, ui, actions) {
     !open ? null : h("button", { type: "button", class: "card-main", "data-fk": foldKey, on: { click: () => actions.openRun(runId) } }, row),
     !open || entry.track === null || entry.track === undefined ? null : stageTrack(entry.track, lang),
     !open || seats.length === 0 ? null : seatsNode(seats.map((seat) => ({ runId: seat.runId, lane: seat.lane, q1: seat.q1, runState: seat.outcome, ended: seat.outcome !== null })), lang, actions, brands),
-    !open ? null : runFootNode(card ?? entry.cards[0], lang), // the run the card opens
+    !open ? null : runFootNode(card ?? entry.cards[0], lang, speedSource), // the run the card opens (live member's TPS while executing)
   );
 }
 
@@ -1101,8 +1106,12 @@ function nowNodes(vm, lang, ui, actions) {
     parts.push(secFoldNode("sec:run", allOpen, "02", t(lang, "wk.running"), count, null, lang, () => actions.setFolds(keys, !allOpen)));
     parts.push(h("div", { class: "cards" }, running.map((entry) => runCardNode(entry, lang, ui, actions))));
   } else {
+    const postWork = totalCount === 0 && Number.isInteger(vm.postWork) && vm.postWork > 0 ? vm.postWork : 0;
     parts.push(secNode("02", t(lang, "wk.running"), count));
-    parts.push(h("p", { class: "lanes-none", text: t(lang, "now.none") }));
+    parts.push(h("p", {
+      class: "lanes-none",
+      text: postWork > 0 ? tn(lang, "now.nonePostWork", postWork) : t(lang, "now.none"),
+    }));
   }
   // 03 等主控处理: folded by default; the oldest wait rides the folded head. Being handled lives inside the
   // same fold, under its own small head; the count is the WAITING tasks alone.

@@ -256,10 +256,37 @@ function fullBlock(row, lang, actions) {
   );
 }
 
+function thinkingBody(row, lang, actions) {
+  const toggleBtn = (expanded) => h(
+    "button",
+    {
+      type: "button",
+      class: "act-fold-btn act-think-btn",
+      "aria-expanded": expanded ? "true" : "false",
+      "data-fk": `act-open:${row.key}`,
+      on: { click: () => actions.toggleActivityRow(row.key) },
+    },
+    chevron(expanded),
+    h("span", { class: "act-think-label", text: t(lang, "sb.a.thinking") }),
+    !expanded && typeof row.summary === "string" && row.summary !== ""
+      ? h("span", { class: "act-think-sum", text: row.summary })
+      : null,
+  );
+  if (!row.expanded) return toggleBtn(false);
+  return h(
+    "div",
+    { class: "act-think" },
+    toggleBtn(true),
+    h("pre", { class: "act-pre act-think-text", text: row.text ?? row.summary ?? "" }),
+    row.truncated ? h("p", { class: "act-omitted muted", text: t(lang, "sb.a.truncated") }) : null,
+  );
+}
+
 function eventBody(row, lang, actions) {
   if (row.code === "MSG") return messageBody(row, lang, actions);
   if (row.code === "OUT") return outputBody(row, lang, actions);
   if (row.code === "ERR") return errorBody(row, isolationNode(row.isolation, lang), lang, actions);
+  if (row.code === "THINK") return thinkingBody(row, lang, actions);
   if (row.code === "WRITE") {
     const stats = Number.isInteger(row.added) && Number.isInteger(row.deleted) ? `+${row.added} −${row.deleted}` : t(lang, "sb.a.writeUnknown");
     return h("div", { class: "act-summary" }, h("span", { class: "act-path mono", text: row.path ?? "" }), h("span", { class: "act-stats mono", text: ` · ${stats}` }));
@@ -285,19 +312,24 @@ function eventBody(row, lang, actions) {
 /**
  * The rows in display order. The feed's rows are chronological; a command or tool call and the
  * consecutive output rows right after it are one block (so the reversal cannot put an output above its
- * command), every other row is a block of its own, and the blocks are reversed — newest first. Grouping
- * is adjacency only: any other row between outputs and the call that made them ends the block.
+ * command; thinking rows in between do not break that block), every other row is a block of its own,
+ * and the blocks are reversed — newest first.
  */
 function displayOrder(rows) {
   const blocks = [];
   const opensBlock = (row) => row.row === "event" && (row.code === "CMD" || row.code === "TOOL");
+  const isThink = (row) => row.row === "event" && row.code === "THINK";
   for (const row of rows) {
-    const last = blocks[blocks.length - 1];
-    if (!opensBlock(row) && row.row === "event" && row.code === "OUT" && last !== undefined && opensBlock(last[0])) {
-      last.push(row);
-    } else {
-      blocks.push([row]);
+    if (!opensBlock(row) && row.row === "event" && row.code === "OUT") {
+      let target = blocks.length - 1;
+      while (target >= 0 && blocks[target].length === 1 && isThink(blocks[target][0])) target -= 1;
+      if (target >= 0 && opensBlock(blocks[target][0])) {
+        for (const extra of blocks.splice(target + 1)) blocks[target].push(...extra);
+        blocks[target].push(row);
+        continue;
+      }
     }
+    blocks.push([row]);
   }
   return blocks.reverse().flat();
 }

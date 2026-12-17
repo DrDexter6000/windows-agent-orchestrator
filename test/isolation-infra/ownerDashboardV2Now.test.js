@@ -711,7 +711,7 @@ test("V5 the Now page: the fixed numbered sections (01 Local lanes, 02 Working a
   }
   // An empty page: 01 and 02 always draw; 02 says in one line that nothing runs; a section with nothing in it folds nothing.
   const empty = region();
-  renderMain(empty, { ...vm, active: { entries: [] }, starting: { count: 0, cards: [] }, wait: { items: [], legacy: [], total: 0, sinceMs: null }, handling: { items: [], total: 0 }, recent: { entries: [] }, quota: { cells: [], readAtMs: null, refreshing: false } }, "en", ui236(), actions);
+  renderMain(empty, { ...vm, active: { entries: [] }, starting: { count: 0, cards: [] }, postWork: 0, wait: { items: [], legacy: [], total: 0, sinceMs: null }, handling: { items: [], total: 0 }, recent: { entries: [] }, quota: { cells: [], readAtMs: null, refreshing: false } }, "en", ui236(), actions);
   assert.deepEqual(secTitles(empty), ["Local lanes", "Working"], "the two fixed sections are always drawn");
   assert.equal(byClass(empty, "lanes-none")[0].textContent, "No task is running here right now");
   assert.equal(find(empty, (n) => n.getAttribute("data-fk") === "fold:sec:wait" || n.getAttribute("data-fk") === "fold:sec:done").length, 0, "an empty section folds nothing");
@@ -889,8 +889,8 @@ test("V7 the guard's own words: no Animated word, the reduced-motion rule exists
     assert.match(css, new RegExp(`\\.seg\\[data-tab="${tab}"\\][^{]*\\.hl`), `.seg[data-tab=${tab}] positions the block`);
   }
   // No shadows anywhere (the quiet selection uses a border, not an inset shadow) — except the one floating
-  // filter menu (236c) and the floating "N new events" button (237), whose single shadow tier is drawn with --pop-shadow.
-  assert.doesNotMatch(css.replace(/\.wk-ddm \{[^}]*\}/, "").replace(/\.act-new-btn \{[^}]*\}/, ""), /box-shadow|text-shadow|drop-shadow/);
+  // filter menu (236c), the floating "N new events" button (237) and the copy tooltip (313), all drawn with --pop-shadow.
+  assert.doesNotMatch(css.replace(/\.wk-ddm \{[^}]*\}/, "").replace(/\.act-new-btn \{[^}]*\}/, "").replace(/\.copy-tip \{[^}]*\}/, ""), /box-shadow|text-shadow|drop-shadow/);
 });
 
 // =====================================================================
@@ -2301,7 +2301,7 @@ test("Z2 (240, 291b) the quota section sits on top (01), the cells a grid under 
   assert.equal(byClass(root, "q").length, vm.quota.cells.length);
   assert.equal(byClass(root, "lanes-none").length, 0, "something is running: no line");
   // Nothing running anywhere and no cells: 02's one line says so (in both languages).
-  const idle = { ...vm, quota: { ...vm.quota, cells: [] }, active: { entries: [] }, starting: { count: 0, cards: [] } };
+  const idle = { ...vm, quota: { ...vm.quota, cells: [] }, active: { entries: [] }, starting: { count: 0, cards: [] }, postWork: 0 };
   const idleRoot = (await drawNow("en", {}, idle)).root;
   assert.equal(byClass(idleRoot, "lanes-none")[0].textContent, "No task is running here right now");
   assert.equal(byClass((await drawNow("zh", {}, idle)).root, "lanes-none")[0].textContent, "这里现在没有任务在跑");
@@ -2487,4 +2487,206 @@ test("第 244 批（242b 现场）：谱系已关、没有未了结事项 → �
   const entry = history.finished.entries.find((row) => row.runIds.includes("run_ln1"));
   assert.ok(entry, "历史页仍列着这件事");
   assert.deepEqual(entry.runIds.slice().sort(), ["run_ln1", "run_ln2", "run_ln3", "run_ln4"]);
+});
+
+test("第 313 批: 此刻页 02 Working 展开后的底行去掉项目标签、居中显示 TPS 318 tok/s（仅在有值时），审查席位同理且手机宽度不挤掉开始时间", async () => {
+  const bodies = await chain(snapshotOf({
+    projects: [snapProject("d2-domain", "d2-domain")],
+    consults: [
+      { consultId: "cg_live", createdAt: ago(10 * MIN), reviewedRunId: null, declaredFields: null, seats: [{ runId: "run_seat_live", agentId: "kimi", runState: "running", q1: null, replied: false }] },
+    ],
+    runs: [
+      snapLive("run_work_tps", {
+        project: { slug: "d2-domain", name: "d2-domain" },
+        startedAt: ago(20 * MIN),
+        tokensPerSec: { decode: 318.2, step: 40, turn: 10 },
+      }),
+      snapLive("run_work_null", {
+        project: { slug: "d2-domain", name: "d2-domain" },
+        startedAt: ago(30 * MIN),
+        tokensPerSec: null,
+      }),
+      snapLive("run_work_tiny", {
+        project: { slug: "d2-domain", name: "d2-domain" },
+        startedAt: ago(35 * MIN),
+        tokensPerSec: { decode: 0.02, step: null, turn: null },
+      }),
+      snapLive("run_seat_live", {
+        project: { slug: "d2-domain", name: "d2-domain" },
+        taskType: "plan_review",
+        laneId: "kimi",
+        agentId: "kimi",
+        roleId: "reviewer",
+        startedAt: ago(10 * MIN),
+        tokensPerSec: { decode: null, step: 64, turn: 12 },
+      }),
+    ],
+  }));
+  const vm = await nowVmOf({ bodies });
+
+  // 折叠时不显示 .card-foot（金色横条不动；drawNow 的 ui236 默认展开卡片，这里用空 folds 测真实折叠态）
+  const collapsedRoot = region();
+  renderMain(collapsedRoot, vm, "zh", { ...ui236(), folds: {} }, recorder());
+  assert.equal(byClass(collapsedRoot, "card-foot").length, 0);
+
+  // 全部展开
+  const folds = Object.fromEntries(vm.active.entries.map((e) => [`card:${e.key}`, true]));
+  const zhOpen = await drawNow("zh", { folds }, vm);
+  const enOpen = await drawNow("en", { folds }, vm);
+
+  const footOf = (root, title) => {
+    const card = byClass(root, "card").find((node) => byClass(node, "card-title")[0]?.textContent === title);
+    return byClass(card, "card-foot")[0];
+  };
+
+  // 有值在跑工作卡：d2-domain  TPS 318 tok/s  开始时间 HH:MM（去掉可见项目标签但保留 sr-only <dt> 供读屏，中英文 TPS 标签不变）
+  const zhWork = footOf(zhOpen.root, "title of run_work_tps");
+  const zhProjDt = byTag(zhWork.children[0], "dt")[0];
+  assert.equal(zhProjDt.className, "sr-only", "项目标签用 sr-only 藏起，视觉上不占空间");
+  assert.equal(zhProjDt.textContent, "项目");
+  assert.equal(byTag(zhWork.children[0], "dd")[0].textContent, "d2-domain");
+  assert.deepEqual(zhWork.children.slice(1).map((d) => [d.className, d.textContent]), [
+    ["foot-tps", "TPS318 tok/s"],
+    ["foot-start", `开始时间${i18n.formatWhen(vm.active.entries.find((e) => e.key === "run_work_tps").card.startedMs)}`],
+  ]);
+  assert.deepEqual(byTag(zhWork, "dt").map((n) => n.textContent), ["项目", "TPS", "开始时间"], "读屏可读到项目/TPS/开始时间");
+  const enWork = footOf(enOpen.root, "title of run_work_tps");
+  assert.equal(byTag(enWork.children[0], "dt")[0].className, "sr-only");
+  assert.deepEqual(byTag(enWork, "dt").map((n) => n.textContent), ["Project", "TPS", "Started"], "英文读屏也可读到 Project");
+
+  // 审查席位卡片同理显示最近 5 分钟值
+  const zhSeat = footOf(zhOpen.root, "title of run_seat_live");
+  assert.equal(byClass(zhSeat, "foot-tps")[0].textContent, "TPS64 tok/s");
+
+  // 为 null 或 < 0.05 时整对 TPS 不显示（不画 —、不画 0）
+  for (const id of ["run_work_null", "run_work_tiny"]) {
+    const foot = footOf(zhOpen.root, `title of ${id}`);
+    assert.equal(byClass(foot, "foot-tps").length, 0);
+    assert.doesNotMatch(foot.textContent, /TPS|tok\/s|—/);
+  }
+
+  // 手机宽度不挤掉开始时间：项目格可截断、后面两格 flex: none 不换行
+  const footProjRule = /\.card-foot \.foot-proj\s*\{([^}]*)\}/.exec(readV2("styles.css"))?.[1] ?? "";
+  assert.match(footProjRule, /flex:\s*0 1 auto/);
+  const footOtherRule = /\.card-foot div \+ div\s*\{([^}]*)\}/.exec(readV2("styles.css"))?.[1] ?? "";
+  assert.match(footOtherRule, /flex:\s*none/);
+  assert.match(footOtherRule, /white-space:\s*nowrap/);
+});
+
+test("第 313 批再续: 02 Working 空栏在有 verify/decide 任务时给单复数提示（与项目页同口径，按筛选无运行但别道在跑时不误报）；TD-473 阶段轨标签防挤压布局", async () => {
+  const panoPostWorkCount = (bodies) => workers.buildPano(bodies, { refMs: GEN_MS }).stations
+    .filter((s) => s.id === "verify" || s.id === "decide")
+    .reduce((sum, s) => sum + s.n, 0);
+
+  // 1) 单数（1 个 verify 中），无任何 worker 在干活
+  const oneBodies = await chain(snapshotOf({
+    runs: [
+      snapRun("run_v1", {
+        title: "Pending verify", deliveryRequested: true, terminalAt: ago(15 * MIN),
+        delivery: snapDelivery({ verification: { status: "pending", reverify: NONE }, settlement: { status: "unsettled", reason: "verification_pending" }, settledAt: null, settledSeq: null }),
+      }),
+    ],
+  }));
+  const oneVm = await nowVmOf({ bodies: oneBodies });
+  assert.equal(oneVm.postWork, 1);
+  assert.equal(oneVm.postWork, panoPostWorkCount(oneBodies), "N 与项目页 verify+decide 同口径");
+  assert.equal(byClass((await drawNow("en", {}, oneVm)).root, "lanes-none")[0].textContent, "No worker is working; 1 more task is being verified or awaiting acceptance (see Projects)");
+  assert.equal(byClass((await drawNow("zh", {}, oneVm)).root, "lanes-none")[0].textContent, "没有 worker 在干活；另有 1 个任务在验证或等验收（见 项目 页）");
+
+  // 2) 复数（1 verify + 1 decide，外加已完结不需受理的 run），仍只数 2 个
+  const twoBodies = await chain(snapshotOf({
+    runs: [
+      snapRun("run_v2", {
+        title: "Verify pending", deliveryRequested: true, terminalAt: ago(20 * MIN),
+        delivery: snapDelivery({ verification: { status: "pending", reverify: NONE }, settlement: { status: "unsettled", reason: "verification_pending" }, settledAt: null, settledSeq: null }),
+      }),
+      snapRun("run_d2", {
+        title: "Await decision", deliveryRequested: true, terminalAt: ago(25 * MIN),
+        delivery: snapDelivery({ commit: COMMIT("b"), settledAt: ago(20 * MIN), settledSeq: 9 }),
+      }),
+      snapRun("run_done_plain", { title: "Plain finished", terminalAt: ago(30 * MIN) }),
+    ],
+  }));
+  const twoVm = await nowVmOf({ bodies: twoBodies });
+  assert.equal(twoVm.postWork, 2);
+  assert.equal(twoVm.postWork, panoPostWorkCount(twoBodies), "与项目页 verify+decide 总数严格一致");
+  assert.equal(byClass((await drawNow("en", {}, twoVm)).root, "lanes-none")[0].textContent, "No worker is working; 2 more tasks are being verified or awaiting acceptance (see Projects)");
+  assert.equal(byClass((await drawNow("zh", {}, twoVm)).root, "lanes-none")[0].textContent, "没有 worker 在干活；另有 2 个任务在验证或等验收（见 项目 页）");
+
+  // 2b) 只有旧失败或失败待主控处理时，不算"在验证或等验收"，02 Working 保持原空栏提示
+  const oldFailBodies = await chain(snapshotOf({
+    runs: [
+      snapRun("run_old_fail", {
+        title: "Old failed work",
+        state: "failed",
+        startedAt: ago(10 * DAY),
+        terminalAt: ago(9 * DAY),
+        lastEffectAt: ago(9 * DAY),
+        failure: { category: "runtime_error", code: "nonzero_exit" },
+      }),
+      snapRun("run_verify_fail", {
+        title: "Verify failed delivery",
+        deliveryRequested: true,
+        terminalAt: ago(2 * HOUR),
+        delivery: snapDelivery({ verification: { status: "failed", reverify: NONE } }),
+      }),
+    ],
+  }));
+  const oldFailVm = await nowVmOf({ bodies: oldFailBodies });
+  assert.equal(oldFailVm.postWork, 0, "旧失败与验证失败都不计入 postWork");
+  assert.equal(byClass((await drawNow("en", {}, oldFailVm)).root, "lanes-none")[0].textContent, "No task is running here right now");
+  assert.equal(byClass((await drawNow("zh", {}, oldFailVm)).root, "lanes-none")[0].textContent, "这里现在没有任务在跑");
+
+  // 2c) 旧失败 + 1 个真实等待验收的交付：只数那 1 个真实交付，不把旧失败混进去
+  const mixFailAndDelivery = await chain(snapshotOf({
+    runs: [
+      snapRun("run_old_fail_2", {
+        title: "Old failed",
+        state: "failed",
+        startedAt: ago(10 * DAY),
+        terminalAt: ago(9 * DAY),
+        lastEffectAt: ago(9 * DAY),
+        failure: { category: "runtime_error", code: "nonzero_exit" },
+      }),
+      snapRun("run_real_wait", {
+        title: "Real delivery waiting",
+        deliveryRequested: true,
+        terminalAt: ago(20 * MIN),
+        delivery: snapDelivery({ commit: COMMIT("d"), settledAt: ago(15 * MIN), settledSeq: 7 }),
+      }),
+    ],
+  }));
+  const mixFailVm = await nowVmOf({ bodies: mixFailAndDelivery });
+  assert.equal(mixFailVm.postWork, 1, "只数 1 个真实待验收交付，排除旧失败");
+  assert.equal(byClass((await drawNow("zh", {}, mixFailVm)).root, "lanes-none")[0].textContent, "没有 worker 在干活；另有 1 个任务在验证或等验收（见 项目 页）");
+
+  // 3) 有别的车道在干活、只是当前选中的车道空闲（ui.pick）：02 仍显示原句而不误称"没有 worker 在干活"，且 active 非空时跳过计算 postWork
+  const mixedBodies = await chain(snapshotOf({
+    runs: [
+      snapLive("run_busy_sol", { laneId: "sol", agentId: "sol" }),
+      snapRun("run_wait_d", { deliveryRequested: true, terminalAt: ago(20 * MIN), delivery: snapDelivery({ settledAt: ago(15 * MIN), settledSeq: 4 }) }),
+    ],
+  }));
+  const mixedVm = await nowVmOf({ bodies: mixedBodies });
+  assert.equal(mixedVm.postWork, 0, "active 非空时不计算 postWork");
+  const pickedVm = { ...mixedVm, quota: { ...mixedVm.quota, cells: [{ key: "sub:kimi", brand: null, title: "kimi", lanes: ["kimi"], runningByLane: {}, running: 0, ok: true, windows: [], balances: [], marks: [] }] } };
+  assert.equal(byClass((await drawNow("en", { pick: "sub:kimi" }, pickedVm)).root, "lanes-none")[0].textContent, "No task is running here right now");
+  assert.equal(byClass((await drawNow("zh", { pick: "sub:kimi" }, pickedVm)).root, "lanes-none")[0].textContent, "这里现在没有任务在跑");
+
+  // 4) TD-473：阶段轨标签按容器宽设上限并允许换行/收紧字距，相邻格不重叠；unknown 仍保持虚线边框（既定样式）
+  const css = readV2("styles.css");
+  const stagesRule = /(?:^|\n)\.stages\s*\{([^}]*)\}/.exec(css)?.[1] ?? "";
+  assert.match(stagesRule, /container-type:\s*inline-size/);
+  assert.match(stagesRule, /width:\s*100%/);
+  const stNameRule = /(?:^|\n)\.st-name\s*\{([^}]*)\}/.exec(css)?.[1] ?? "";
+  assert.match(stNameRule, /width:\s*max-content/);
+  assert.match(stNameRule, /max-width:\s*calc\(18cqi - 6px\)/);
+  assert.match(stNameRule, /white-space:\s*normal/);
+  assert.match(stNameRule, /text-align:\s*center/);
+  assert.doesNotMatch(stNameRule, /white-space:\s*nowrap/);
+  assert.match(css, /\.st:first-child \.st-name\s*\{[^}]*max-width:\s*calc\(16cqi - 4px\)[^}]*text-align:\s*left/);
+  assert.match(css, /\.st:last-child \.st-name\s*\{[^}]*max-width:\s*calc\(16cqi - 4px\)[^}]*text-align:\s*right/);
+  assert.match(css, /\.stages\.big \.st-name\s*\{[^}]*letter-spacing:\s*0\.03em/);
+  assert.match(css, /\.st-future \.sym\s*\{[^}]*border:\s*2px solid var\(--line2\)/);
+  assert.match(css, /\.st-unknown \.sym\s*\{[^}]*border:\s*2px dashed var\(--faint\)/);
 });

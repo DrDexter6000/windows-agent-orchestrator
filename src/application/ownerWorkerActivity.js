@@ -37,8 +37,8 @@
 //
 // 事件的类型码（闭集 OWNER_ACTIVITY_CODES）与折叠：
 //   MSG 助手消息 · CMD 命令 · OUT 命令输出 / 工具结果 · TOOL 工具调用 · WRITE 写文件 ·
-//   STATE 状态变化 · RT 运行时活动 · ERR 错误（run.error 与隔离违规）。
-// 不在这个集合里的转录事件（控制面记账、thinking、纠正、信封类事实、没有文字的消息……）不进时间线，
+//   THINK 思考正文 · STATE 状态变化 · RT 运行时活动 · ERR 错误（run.error 与隔离违规）。
+// 不在这个集合里的转录事件（控制面记账、无正文 thinking、纠正、信封类事实、没有文字的消息……）不进时间线，
 // 但它们占着 seq，所以不会被当成缺失。连续的 RT（中间只隔着时间线之外的事件）折成一行，带原始
 // seq 区间、条数与最后一种运行时状态；事件号冲突的 RT 不折（各自一行），没有事件号的 RT 只和同样没有
 // 事件号的折（区间为 null），缺口行打断折叠——fromSeq / toSeq / count 与实际吸收的事件一致。
@@ -100,7 +100,7 @@ const READABLE_STATE_CHANGE_REASONS = Object.freeze([
 ]);
 
 /** 类型码（闭集）。 */
-export const OWNER_ACTIVITY_CODES = Object.freeze(["MSG", "CMD", "OUT", "TOOL", "WRITE", "STATE", "RT", "ERR"]);
+export const OWNER_ACTIVITY_CODES = Object.freeze(["MSG", "CMD", "OUT", "TOOL", "WRITE", "THINK", "STATE", "RT", "ERR"]);
 /**
  * filter 取值（闭集；第 247 批只换标签：`commands` 在界面上是"操作 / Actions"，内部值不变——
  * 路由、URL 与客户端存下来的筛选值都不用动）。
@@ -133,6 +133,8 @@ export const OWNER_ACTIVITY_LINE_MAX_CHARS = 400;
 export const OWNER_ACTIVITY_LABEL_MAX_CHARS = 64;
 /** 错误全文在列表行里的字符上限（更长的取 /api/worker/event?part=error）。 */
 export const OWNER_ERROR_MAX_CHARS = 4000;
+/** 单条 thinking 正文带在列表行上的字符上限（含脱敏与头尾截断标记余量）。 */
+export const OWNER_THINKING_MAX_CHARS = 4200;
 /** /api/worker/event 每页的字节上限（UTF-8，已脱敏清洗后的文本；页边界不劈开多字节字符）。 */
 export const OWNER_EVENT_PAGE_MAX_BYTES = 32 * 1024;
 
@@ -482,6 +484,7 @@ function classify(event, commandIds) {
       case "tool_use": return { code: "TOOL" };
       case "tool_result": return { code: "OUT", outputOf: commandIds.has(event.tool) ? "command" : "tool", isError: event.isError === true };
       case "file_written": return { code: "WRITE" };
+      case "thinking": return typeof event.text === "string" && event.text.trim().length > 0 ? { code: "THINK" } : null;
       case "runtime_activity": return { code: "RT" };
       default: return null;
     }
@@ -661,6 +664,17 @@ function eventRow(item, view) {
         ...base, summary: event.to, truncated: false, part,
         from: memberOf(RUN_STATES, event.from), to: event.to, reason: memberOf(READABLE_STATE_CHANGE_REASONS, event.reason),
       };
+    case "THINK": {
+      const bounded = boundedOf(event.text, OWNER_THINKING_MAX_CHARS, view);
+      return {
+        ...base,
+        summary: clip(bounded.first, OWNER_ACTIVITY_LINE_MAX_CHARS),
+        text: bounded.text,
+        totalChars: bounded.totalChars,
+        truncated: bounded.truncated || event.truncated === true,
+        part,
+      };
+    }
     default: { // ERR
       const { raw, isolation, detailTruncated } = errorParts(event, view);
       const phase = view.label(event.phase);

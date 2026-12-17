@@ -14,7 +14,7 @@
 import {
   TASK_TYPES, STATUS_VALUES, HEALTH_VALUES, SEARCH_MAX, cleanQuery, handlingOf, msOf, shortCommit, trackFromRow,
   buildAttention, isValidProject, projectNamesOf, parseHash, formatHash, emptyPageState,
-  NO_ATTACHMENT, attachmentsOf, deliveryFactsOfRow, groupStatusOf, phaseOf, refOf, runStatusOf, LEGACY_AFTER_MS, TRACK_STAGES,
+  NO_ATTACHMENT, attachmentsOf, deliveryFactsOfRow, groupStatusOf, phaseOf, pickTps, refOf, runStatusOf, LEGACY_AFTER_MS, TRACK_STAGES, tpsValueOf,
 } from "./model.js";
 import { BRANDS } from "./brands.js";
 
@@ -273,8 +273,9 @@ function cardOf(row, refMs, attached) {
       : null,
     // A review seat that has answered: its own verdict (closed set), shown on the finished card.
     q1: isObject(row.consult) && Q1_VALUES.includes(row.consult.q1) ? row.consult.q1 : null,
-    // Running: how long it has run and how long ago it last did real work (null: none seen yet).
+    // Running: how long it has run, live 5-minute tok/s (null when finished), and how long ago it last did real work.
     runningMs: startedMs === null || finished ? null : Math.max(0, refMs - startedMs),
+    tokensPerSec: finished ? null : pickTps(row.tokensPerSec).rate,
     progressAgoMs: effectMs === null ? null : Math.max(0, refMs - effectMs),
     // Finished: how it ended, how long ago, and the delivery it left. 243: the failure's BOTH facts (code and
     // category) travel — the views pick the words (i18n.failureWords), the card never picks one for them. The
@@ -916,6 +917,17 @@ export function buildPeriod(body) {
   const usageIn = body.usage !== null && typeof body.usage === "object" ? body.usage : {};
   const [runs, unrecorded, fresh, cached] = [countOf(usageIn.runs), countOf(usageIn.unrecorded), countOf(usageIn.fresh), countOf(usageIn.cached)];
   if (runs === null || unrecorded === null || fresh === null || cached === null) return null;
+  const allLaneRows = laneUsageRows(usageIn.lanes).sort(byUsage);
+  const speed = speedRows(body.speed);
+  const speedLaneSet = new Set(speed.filter((row) => tpsValueOf(row.tokensPerSec) !== null).map((row) => row.lane));
+  const missingNamed = [];
+  let hasMissingUnassigned = false;
+  for (const row of allLaneRows) {
+    if (speedLaneSet.has(row.lane)) continue;
+    if (row.lane === null) hasMissingUnassigned = true;
+    else missingNamed.push(row.lane);
+  }
+  const speedMissingLanes = hasMissingUnassigned ? [...missingNamed, null] : missingNamed;
   return {
     days,
     refMs: msOf(body.generatedAt),
@@ -925,13 +937,29 @@ export function buildPeriod(body) {
       unrecorded,
       total: fresh + cached,
       cachedPct: fresh + cached > 0 ? Math.round((cached / (fresh + cached)) * 100) : null,
-      lanes: topUsageRows(laneUsageRows(usageIn.lanes).sort(byUsage)),
+      lanes: topUsageRows(allLaneRows),
       projects: topUsageRows(projectUsageRows(usageIn.projects).sort(byUsage)),
       subscriptions: subscriptionUsageRows(body.subscriptions),
       quotaRead: Array.isArray(body.subscriptions) && body.subscriptions.length > 0,
     },
-    speed: speedRows(body.speed),
+    speed,
+    speedMissingLanes,
   };
+}
+
+/** Group and sort period speed rows by basis (decode -> step -> turn, descending within each group) and append lanes without speed data. */
+export function periodSpeedGroups(period) {
+  const rows = (Array.isArray(period?.speed) ? period.speed : []).filter((row) => tpsValueOf(row.tokensPerSec) !== null);
+  const groups = PERIOD_SPEED_BASES.flatMap((basis) => {
+    const items = rows
+      .filter((row) => row.basis === basis)
+      .sort((a, b) => b.tokensPerSec - a.tokensPerSec || ((a.lane === null) !== (b.lane === null) ? (a.lane === null ? 1 : -1) : byText(a.lane ?? "", b.lane ?? "")));
+    if (items.length === 0) return [];
+    const max = items.reduce((big, row) => Math.max(big, row.tokensPerSec), 0);
+    return [{ basis, max, rows: items }];
+  });
+  const missingLanes = groups.length > 0 && Array.isArray(period?.speedMissingLanes) ? period.speedMissingLanes : [];
+  return { groups, missingLanes };
 }
 
 /** The publication's worker rows, malformed entries dropped — the same set for every page. */
@@ -1562,6 +1590,21 @@ export function pickedLanesOf(quota, pick) {
  * all). Counts are tasks. A solo entry carries its stage track (inferred by model.trackFromRow); a review
  * entry carries its reviewers.
  */
+const POST_WORK_WAIT_KINDS = new Set(["consult_split", "verification_pending", "awaiting_decision"]);
+
+/** 只数"worker 已交差、正在验证或等验收"的交付；失败待处理（含旧失败）、已落地或已接手均不算。 */
+function isPostWorkDelivery(entry, primary) {
+  if (entry.landed === true) return false;
+  const waitKind = primary === null ? null : primary.waitKind ?? waitKindOf(primary);
+  if (waitKind === "landed" || waitKind === "handling") return false;
+  const card = entry.facts?.card ?? null;
+  const track = entry.facts?.track ?? null;
+  if (card === null || card.projectSlug === null || card.outcome !== "completed" || card.delivery?.problem != null) return false;
+  if (track === null || track.cells.some((cell) => cell.mark === "bad")) return false;
+  if (primary !== null && (primary.face?.tone === "bad" || !POST_WORK_WAIT_KINDS.has(primary.kind))) return false;
+  return track.current === "verify" || track.current === "decide";
+}
+
 export function buildNow({ overview, workers, attention, quota = null, projectNames = new Map() }, { refMs, project = null }) {
   const need = buildAttention({ attention, workers, projectNames }, { refMs, project });
   const rowsById = new Map((Array.isArray(workers?.workers) ? workers.workers : [])
@@ -1598,6 +1641,25 @@ export function buildNow({ overview, workers, attention, quota = null, projectNa
   const legacy = waitingNow.filter(isOld).sort(compareWaiting);
   // A task in any of the three kinds leaves Running / Just finished: it is drawn once, in its own section.
   const waitingEntries = new Set(waiting.map((item) => item.entry).filter((entry) => entry !== null));
+  const activeEntries = vm.running.entries.filter((entry) => !waitingEntries.has(entry));
+  let postWork = 0;
+  // 只在 active 与 starting 都为空时才计算 02 Working 空栏提示的 N，不每次重跑 buildPano。
+  if (activeEntries.length === 0 && vm.starting.count === 0) {
+    let dirWaiting = waiting;
+    if (project !== null) {
+      const dirNeed = decorateNeed(buildAttention({ attention, workers, projectNames }, { refMs, project: null }), rowsById, attached);
+      dirWaiting = [...waitingByTask(dirNeed, vm.finished.entries).values()]
+        .map((bucket) => primaryOf(bucket, refMs))
+        .filter((item) => item !== null);
+    }
+    const primaryByKey = new Map();
+    for (const item of dirWaiting) {
+      if (item.entry !== null) primaryByKey.set(item.entry.key, item);
+    }
+    for (const entry of vm.finished.entries) {
+      if (isPostWorkDelivery(entry, primaryByKey.get(entry.key) ?? null)) postWork += 1;
+    }
+  }
   const starts = items.map((item) => item.sinceMs).filter((ms) => ms !== null);
   return {
     need,
@@ -1605,8 +1667,9 @@ export function buildNow({ overview, workers, attention, quota = null, projectNa
     handling: { items: handling, total: handling.length },
     // The unfinished tasks: the list's running entries first (associated items first, longest without
     // progress), then the Starting ones (the list's own order) — they have not ended either.
-    active: { entries: vm.running.entries.filter((entry) => !waitingEntries.has(entry)) },
+    active: { entries: activeEntries },
     starting: { count: vm.starting.count, cards: vm.starting.cards, facts: startingFacts },
+    postWork,
     // Landed deliveries are in no section of this page (238), even without an attention item; "Just finished"
     // holds only what ended within the last two hours (240) — an end time nobody can read is not inside it.
     recent: {

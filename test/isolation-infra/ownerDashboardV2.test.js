@@ -2553,12 +2553,13 @@ test("G10 geometry: radius 0 everywhere, 1.5px component borders, 1px separators
   for (const selector of [".card", ".rows", ".panel", ".q", ".pz-proj", ".pz-day", ".ref", ".seg", ".icon-btn"]) {
     assert.match(cssRule(selector), /background:\s*var\(--surf\)|background-color:\s*var\(--surf\)/, `${selector} is a solid face`);
   }
-  // The exceptions: the floating filter menu (236c) and the floating "N new events" button (237) — one shadow tier, the
-  // same token, drawn with --pop-shadow.
-  assert.doesNotMatch(css.replace(/\.wk-ddm \{[^}]*\}/, "").replace(/\.act-new-btn \{[^}]*\}/, ""), /box-shadow|text-shadow|drop-shadow/);
+  // The exceptions: the floating filter menu (236c), the floating "N new events" button (237) and the copy tooltip (313) —
+  // one shadow tier, the same token, drawn with --pop-shadow.
+  assert.doesNotMatch(css.replace(/\.wk-ddm \{[^}]*\}/, "").replace(/\.act-new-btn \{[^}]*\}/, "").replace(/\.copy-tip \{[^}]*\}/, ""), /box-shadow|text-shadow|drop-shadow/);
   assert.match(cssRule(".wk-ddm"), /box-shadow:\s*0 8px 24px var\(--pop-shadow\)/);
   assert.match(cssRule(".act-new-btn"), /box-shadow:\s*0 8px 24px var\(--pop-shadow\)/);
-  assert.equal(css.match(/box-shadow/g).length, 2, "and those two are the only box-shadows in the sheet");
+  assert.match(cssRule(".copy-tip"), /box-shadow:\s*0 8px 24px var\(--pop-shadow\)/);
+  assert.equal(css.match(/box-shadow/g).length, 3, "and those three are the only box-shadows in the sheet");
   // The only gradients are the grid lines and the skeleton's sweep band (both drawn with variables).
   const gradients = [...css.matchAll(/linear-gradient\(([^;)]*)/g)].map((m) => m[1]);
   assert.ok(gradients.every((g) => g.includes("var(--")), `every gradient draws with variables (${gradients.length})`);

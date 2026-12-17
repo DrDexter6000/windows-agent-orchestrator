@@ -53,6 +53,7 @@ import {
   deriveOwnerTitle,
   foldAbsolutePaths,
   deriveOwnerTitleFacts,
+  modelRequestFactsForRun,
 } from "../../src/application/ownerReadModel.js";
 import { execGitReadOnly } from "../../src/application/runBranches.js";
 import { consultSeatsArrived, deriveOwnerAttention, selectOwnerWorkers } from "../../src/application/ownerAttention.js";
@@ -2852,6 +2853,8 @@ test("快照里没有任何路径：键集是白名单，任何字符串都不�
       "usage",
       // 第 312 批：按 basis 分组的模型请求累计（outputTokens/generationMs/requests/ttftP50Ms）| null。
       "modelRequests",
+      // 第 313 批：在跑运行最近 5 分钟按 basis 生成速度；已结束或读不出时 null。
+      "tokensPerSec",
     ].sort();
     assert.equal(snap.runs.length, 2, "夹具前提：一个可读运行 + 一个读不出的运行");
     for (const run of snap.runs) {
@@ -3626,6 +3629,48 @@ test("第 312 批：读模型每运行行从 model_request 按 basis 分组累�
     });
     assert.equal("firstTokenMs" in row.modelRequests, false, "只有汇总字段");
     assert.equal(runOf(snap, "run_no_requests").modelRequests, null, "没有 model_request 的运行是 null");
+    assert.equal(row.tokensPerSec, null, "已结束运行不给近 5 分钟 tokensPerSec（走 modelRequests 全程平均）");
+
+    // 第 313 批：在跑运行根据 snapshot({ now }) 滑窗算出近 5 分钟 tokensPerSec（文件不改也随时钟过期）。
+    const live = builder("run_live_requests");
+    live.clock(T0).add("run.started", { taskType: "code", laneId: "glm-pro" });
+    live.clock(T0 + 1000).add("run.event", {
+      kind: "model_request", basis: "decode", outputTokens: 318, generationMs: 1000, endedAtMs: NOW - 1000,
+    });
+    live.clock(T0 + 2000).add("run.event", {
+      kind: "model_request", basis: "step", outputTokens: 20, generationMs: 1000, endedAtMs: NOW - 299_000,
+    });
+    live.clock(T0 + 2500).add("run.event", {
+      kind: "model_request", basis: "turn", outputTokens: 99, generationMs: 1000, endedAtMs: NOW - 301_000,
+    });
+    s.write(s.bucket(ALPHA.slug), "run_live_requests", live.events);
+    await model.refresh();
+    const snapLiveAtNow = model.snapshot({ now: NOW });
+    assert.deepEqual(runOf(snapLiveAtNow, "run_live_requests").tokensPerSec, { decode: 318, step: 20, turn: null });
+    // 不重新写文件，仅推进 snapshot 的 now 超过 5 分钟：近 5 分钟窗口自然滑出，全程 modelRequests 仍在。
+    const snapLater = model.snapshot({ now: NOW + 400_000 });
+    assert.deepEqual(runOf(snapLater, "run_live_requests").tokensPerSec, { decode: null, step: null, turn: null });
+    assert.equal(runOf(snapLater, "run_live_requests").modelRequests.decode.outputTokens, 318);
+
+    // 第 313 批复核：只对未结束（terminal !== true）运行保留 recentModelSamples；已结束运行置空，全程仍走 modelRequests。
+    const liveFacts = modelRequestFactsForRun(live.events, false);
+    assert.equal(Array.isArray(liveFacts.recentModelSamples), true);
+    assert.equal(liveFacts.recentModelSamples.length, 3, "未结束运行保留逐条请求样本");
+    assert.equal(liveFacts.modelRequests.decode.outputTokens, 318);
+    const doneFacts = modelRequestFactsForRun(b.events, true);
+    assert.equal(doneFacts.recentModelSamples, null, "已结束运行将 recentModelSamples 置空，不在缓存常驻样本");
+    assert.deepEqual(doneFacts.modelRequests, {
+      decode: { outputTokens: 120, generationMs: 2100, requests: 3, ttftP50Ms: 200 },
+      step: { outputTokens: 30, generationMs: 500, requests: 1 },
+    }, "已结束运行继续保留聚合 modelRequests 供全程速度使用");
+
+    // 同一运行从在跑转为已结束后 refresh：tokensPerSec 收回 null，modelRequests 继续完整保留。
+    live.clock(T0 + 3000).add("run.completed", { state: "completed" });
+    s.write(s.bucket(ALPHA.slug), "run_live_requests", live.events);
+    await model.refresh();
+    const afterDone = model.snapshot({ now: NOW });
+    assert.equal(runOf(afterDone, "run_live_requests").tokensPerSec, null, "结束后即使最近 5 分钟内有样本也不再给近 5 分钟 tokensPerSec");
+    assert.equal(runOf(afterDone, "run_live_requests").modelRequests.decode.outputTokens, 318, "全程聚合 modelRequests 不受清空样本影响");
   } finally {
     s.cleanup();
   }

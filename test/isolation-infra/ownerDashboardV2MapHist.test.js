@@ -1406,7 +1406,7 @@ test("P13 the opened card's three views: lanes (the logos' own nodes), projects 
   assert.equal(barWidths(laneRows[1])[0], `${(80 / 95) * 100}%`, "every row measured against the same biggest");
   // The segments are a radio group; the lanes view is on.
   const segments = byClass(lane.root, "tk-seg")[0].children.filter((child) => child.tag === "button");
-  assert.deepEqual(segments.map((seg) => [seg.getAttribute("data-fk"), seg.getAttribute("aria-pressed")]), [["tk:lane", "true"], ["tk:proj", "false"], ["tk:sub", "false"]]);
+  assert.deepEqual(segments.map((seg) => [seg.getAttribute("data-fk"), seg.getAttribute("aria-pressed")]), [["tk:lane", "true"], ["tk:proj", "false"], ["tk:sub", "false"], ["tk:tps", "false"]]);
   segments[1].click();
   assert.deepEqual(lane.actions.calls.filter(([name]) => name === "toggleTkBy"), [["toggleTkBy", "proj"]]);
   // The project view: the name, the slug when no name, the unassigned word when neither.
@@ -1994,7 +1994,7 @@ test("W1 the words: no Attention / anomalies / liveness / unsettled / settle on 
   }
   // Chinese text is Chinese: no English UI words. Placeholders ({ago}) and data words (the verdicts,
   // the product names) are the allowed exceptions, listed here — a new English word needs a line here.
-  const allowed = new Set(["EN", "WAO", "wao", "dashboard", "restart", "Git", "FIX_FIRST", "Ctrl", "Worker", "runs", "lineage", "close", "token"]); // Worker: the Owner's own title for the lanes section (240b); the copy prompt quotes the close command (273); token: the usage line's own word, the Owner's prototype writes it verbatim
+  const allowed = new Set(["EN", "WAO", "wao", "dashboard", "restart", "Git", "FIX_FIRST", "Ctrl", "Worker", "worker", "runs", "lineage", "close", "token"]); // Worker/worker: the Owner's own title/working copy for the lanes page; the copy prompt quotes the close command (273); token: the usage line's own word, the Owner's prototype writes it verbatim
   for (const [key, value] of Object.entries(i18n.STRINGS.zh)) {
     const stripped = value.replace(/\{[a-z]+\}/g, " ");
     for (const word of stripped.matchAll(/[A-Za-z][A-Za-z0-9_]+/g)) {
@@ -2224,4 +2224,134 @@ test("R5 (273) the map's project row and History's count line copy the SAME text
   assert.equal(selectRefText(refused, "copy-lead:hist:idle-api"), true);
   assert.equal(fakeSelection.anchorNode, ref, "the text is selected (Ctrl+C is all that is left)");
   assert.equal(fakeSelection.isCollapsed, false);
+});
+
+test("第 313 批: TPS tab (grouping decode -> step -> turn, sort desc, per-group bar scaling, basis tags, TTFT, trailing —, empty state, horizontal scroll CSS) & TD-472 (.menu anchored inside .topbar)", async () => {
+  // Multi-basis speed rows intentionally supplied out of order, plus lanes with runs but no speed data (including beyond top-7 usage rows and null lane).
+  const usageLanes = [
+    { lane: "lane-idle-high", fresh: 90, cached: 10 },
+    { lane: "lane-decode-fast", fresh: 50, cached: 0 },
+    { lane: "lane-decode-half", fresh: 40, cached: 0 },
+    { lane: "lane-step-top", fresh: 30, cached: 0 },
+    { lane: "lane-step-low", fresh: 20, cached: 0 },
+    { lane: "lane-turn-only", fresh: 15, cached: 0 },
+    { lane: "lane-u7", fresh: 10, cached: 0 },
+    { lane: "lane-u8", fresh: 8, cached: 0 },
+    { lane: "lane-idle-tail", fresh: 5, cached: 0 },
+    { lane: null, fresh: 2, cached: 0 },
+  ];
+  const speed = [
+    { lane: "lane-turn-only", basis: "turn", tokensPerSec: 12.6, requests: 9 },
+    { lane: "lane-step-low", basis: "step", tokensPerSec: 15, requests: 4 },
+    { lane: "lane-decode-half", basis: "decode", tokensPerSec: 41.2, requests: 12 },
+    { lane: "lane-step-top", basis: "step", tokensPerSec: 30, requests: 18 },
+    { lane: "lane-decode-fast", basis: "decode", tokensPerSec: 82.4, ttftP50Ms: 1400, requests: 37 },
+    { lane: "lane-u7", basis: "decode", tokensPerSec: 20, requests: 2 },
+    { lane: "lane-u8", basis: "decode", tokensPerSec: 10, requests: 1 },
+  ];
+  const period = periodBody({
+    days: 7,
+    usage: { runs: 100, unrecorded: 0, fresh: 260, cached: 10, lanes: usageLanes, projects: [] },
+    speed,
+  });
+
+  // Tab order and label in both languages
+  const zh = await histDayOf("zh", null, period, TK({ days: "7", open: true, by: "tps" }));
+  const zhSegs = byClass(zh.root, "tk-seg")[0].children.filter((child) => child.tag === "button");
+  assert.deepEqual(zhSegs.map((b) => [b.getAttribute("data-fk"), b.textContent, b.getAttribute("aria-pressed")]), [
+    ["tk:lane", "按车道", "false"],
+    ["tk:proj", "按项目", "false"],
+    ["tk:sub", "按订阅 · 本周额度", "false"],
+    ["tk:tps", "速度", "true"],
+  ]);
+  const en = await histDayOf("en", null, period, TK({ days: "7", open: true, by: "tps" }));
+  const enSegs = byClass(en.root, "tk-seg")[0].children.filter((child) => child.tag === "button");
+  assert.equal(enSegs[3].textContent, "TPS");
+  assert.equal(byClass(en.root, "tk-foot").length, 0, "TPS view omits fresh/cached bar swatches");
+
+  // Grouping (decode -> step -> turn -> missing-speed lanes), descending order within each basis
+  const zhRows = byClass(zh.root, "tk-r");
+  const zhNames = zhRows.map((row) => byClass(row, "lane-name")[0]?.textContent ?? byClass(row, "n")[0].textContent);
+  assert.deepEqual(zhNames, [
+    "lane-decode-fast",
+    "lane-decode-half",
+    "lane-u7",
+    "lane-u8",
+    "lane-step-top",
+    "lane-step-low",
+    "lane-turn-only",
+    "lane-idle-high",
+    "lane-idle-tail",
+    "未归属",
+  ], "decode desc -> step desc -> turn desc -> missing lanes (including >7th & unassigned last)");
+
+  // Per-row details & tags (zh + en)
+  const zhRight = (row) => byTag(row, "strong")[0].textContent;
+  assert.equal(zhRight(zhRows[0]), "82 tok/s · 首字 1.4s · n=37");
+  assert.equal(zhRight(zhRows[1]), "41 tok/s · n=12", "omits TTFT segment when absent");
+  assert.equal(byClass(zhRows[0], "tk-basis").length, 0, "decode carries no basis tag");
+  assert.equal(byClass(zhRows[4], "tk-basis")[0].textContent, "步均");
+  assert.equal(byClass(zhRows[6], "tk-basis")[0].textContent, "轮均");
+  assert.equal(zhRight(zhRows[7]), "—", "missing-speed lane shows —");
+  assert.equal(byClass(zhRows[7], "tk-bar").length, 0);
+  assert.equal(zhRight(zhRows[9]), "—", "unassigned missing-speed lane at end");
+
+  const enRows = byClass(en.root, "tk-r");
+  assert.equal(byTag(enRows[0], "strong")[0].textContent, "82 tok/s · TTFT 1.4s · n=37");
+  assert.equal(byClass(enRows[4], "tk-basis")[0].textContent, "per step");
+  assert.equal(byClass(enRows[6], "tk-basis")[0].textContent, "per turn");
+  assert.equal(byClass(enRows[9], "n")[0].textContent, "Unassigned");
+
+  // Independent bar normalization within each basis group (step max 30 is 100%, decode 41.2 is ~50% of 82.4)
+  const barWidth = (row) => parseFloat(byClass(row, "tk-bar")[0].children[0].style.width);
+  assert.equal(barWidth(zhRows[0]), 100);
+  assert.ok(Math.abs(barWidth(zhRows[1]) - (41.2 / 82.4) * 100) < 0.01);
+  assert.equal(barWidth(zhRows[4]), 100, "step group scales against step max, NOT decode max");
+  assert.equal(barWidth(zhRows[5]), 50, "15 / 30 in step group");
+  assert.equal(barWidth(zhRows[6]), 100, "turn group scales independently");
+
+  // Empty speed data state (even when runs exist in the period)
+  const emptyPeriod = periodBody({ usage: { runs: 10, unrecorded: 10, fresh: 20, cached: 0, lanes: [{ lane: "lane-old", fresh: 20, cached: 0 }], projects: [] }, speed: [] });
+  const zhEmpty = await histDayOf("zh", null, emptyPeriod, TK({ open: true, by: "tps" }));
+  assert.equal(byClass(zhEmpty.root, "tk-r").length, 0);
+  assert.equal(byClass(zhEmpty.root, "tk-tps-empty")[0].textContent, "这段时间还没有速度记录；功能上线前的运行没有计时数据。");
+  const enEmpty = await histDayOf("en", null, emptyPeriod, TK({ open: true, by: "tps" }));
+  assert.match(byClass(enEmpty.root, "tk-tps-empty")[0].textContent, /No speed records/);
+
+  // Out-of-range rates (< 0.05 or > 100000) are treated as no-data / corrupt: omitted from TPS rows and bar scaling
+  assert.equal(i18n.formatTps(0), null);
+  assert.equal(i18n.formatTps(0.049), null);
+  assert.equal(i18n.formatTps(0.05), "0.1 tok/s");
+  assert.equal(i18n.formatTps(100_000), "100000 tok/s");
+  assert.equal(i18n.formatTps(100_001), null);
+  const badRatePeriod = periodBody({
+    usage: { runs: 10, unrecorded: 0, fresh: 100, cached: 0, lanes: [{ lane: "lane-ok", fresh: 60, cached: 0 }, { lane: "lane-low", fresh: 20, cached: 0 }, { lane: "lane-huge", fresh: 20, cached: 0 }], projects: [] },
+    speed: [
+      { lane: "lane-ok", basis: "decode", tokensPerSec: 80, requests: 10 },
+      { lane: "lane-low", basis: "decode", tokensPerSec: 0.02, requests: 1 },
+      { lane: "lane-huge", basis: "decode", tokensPerSec: 150_000, requests: 1 },
+    ],
+  });
+  const badRateHist = await histDayOf("zh", null, badRatePeriod, TK({ open: true, by: "tps" }));
+  const badRight = byClass(badRateHist.root, "tk-r").map((r) => [byClass(r, "lane-name")[0].textContent, byTag(r, "strong")[0].textContent]);
+  assert.deepEqual(badRight, [["lane-ok", "80 tok/s · n=10"], ["lane-huge", "—"], ["lane-low", "—"]], "out-of-range rows dropped from bars & shown as missing");
+
+  // CSS rules: mobile horizontal scroll on .tk-seg (no wrap, focus-outline headroom, same 12px font size) + TD-472 (.menu anchored inside .topbar)
+  const segRule = /\.tk-seg\s*\{([^}]*)\}/.exec(cssSource)?.[1] ?? "";
+  assert.match(segRule, /flex-wrap:\s*nowrap/);
+  assert.match(segRule, /overflow-x:\s*auto/);
+  assert.match(segRule, /padding:\s*4px/, "focus outline vertical headroom inside scrollbox");
+  assert.match(segRule, /margin:\s*-4px/);
+  const segBtnRule = /\.tk-seg button\s*\{([^}]*)\}/.exec(cssSource)?.[1] ?? "";
+  assert.match(segBtnRule, /white-space:\s*nowrap/);
+  assert.match(segBtnRule, /flex:\s*0 0 auto/);
+  assert.match(segBtnRule, /font:\s*400 12px\/18px var\(--font\)/);
+  assert.doesNotMatch(cssSource, /@media[^}]*\.tk-seg\s+button[^{]*\{[^}]*font-size/, "no font-size shrink on narrow widths");
+
+  const topbarRule = /\.topbar\s*\{([^}]*)\}/.exec(cssSource)?.[1] ?? "";
+  assert.match(topbarRule, /position:\s*sticky/);
+  const menuRule = /\.menu\s*\{([^}]*)\}/.exec(cssSource)?.[1] ?? "";
+  assert.match(menuRule, /position:\s*absolute/, "TD-472: menu anchored relative to .topbar, not viewport fixed");
+  assert.doesNotMatch(menuRule, /position:\s*fixed/);
+  assert.match(menuRule, /right:\s*max\(var\(--pad\)/);
 });
