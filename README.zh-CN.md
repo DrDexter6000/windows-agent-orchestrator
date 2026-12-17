@@ -34,7 +34,35 @@ WAO 开发 WAO，哪里别扭就写投诉单，再用 WAO 派活改掉，改完�
 每家厂商都为自家模型调过自家的 harness：提示词、工具、缓存、权限。WAO 直接驱动这些原厂
 harness，不重写任何一家的协议：Claude Code、Codex CLI、ZCode 跑 GLM、Kimi 桌面 web 通道、
 DeepSeek 走 ACP、MiniMax Code、Google Antigravity CLI。worker 花自己的订阅或 API 额度，
-用自己的上下文，不占主控的。共支持 7 个 backend 适配器，预置 14 条车道。
+用自己的上下文，不占主控的。共支持 7 个 backend 适配器。
+
+<!-- lanes:start -->
+<details>
+<summary>预置车道（模型 + harness）</summary>
+
+版本是维护者本机最近一次验证时用的。
+
+| 车道 | 模型 | harness |
+|---|---|---|
+| glm-flash | GLM-5.3-Flash | ZCode — |
+| glm-pro | GLM-5.4 | ZCode — |
+| kimi | k3.1-pro | Kimi Code — |
+| astra | gpt-6.3-astra | Codex CLI — |
+| sol | gpt-6.2-sol | Codex CLI — |
+| deepseek-pro | deepseek-v4-pro | dsh — |
+| deepseek-flash | deepseek-flash | dsh — |
+| opus | claude-opus-5-5 | Claude Code — |
+| fable | claude-fable-5-2 | Claude Code — |
+| sonnet | claude-sonnet-5-5 | Claude Code — |
+| minimax | MiniMax-M4 | MiniMax Code — |
+| carbon | gemini-4-carbon | Antigravity CLI — |
+| neon | gemini-4-neon | Antigravity CLI — |
+| hydrogen | gemini-4-hydrogen | Antigravity CLI — |
+| sonnet-agy | claude-sonnet-5-5 | Antigravity CLI — |
+| opus-agy | claude-opus-5-5 | Antigravity CLI — |
+
+</details>
+<!-- lanes:end -->
 
 ### 三个臭皮匠，随叫随到
 
