@@ -49,22 +49,22 @@ Versions are the ones last verified on the maintainer's machine.
 
 | Lane | Model | Harness |
 |---|---|---|
-| glm-flash | GLM-5.3-Flash | ZCode — |
-| glm-pro | GLM-5.4 | ZCode — |
-| kimi | k3.1-pro | Kimi Code — |
-| astra | gpt-6.3-astra | Codex CLI — |
-| sol | gpt-6.2-sol | Codex CLI — |
-| deepseek-pro | deepseek-v4-pro | dsh — |
-| deepseek-flash | deepseek-flash | dsh — |
-| opus | claude-opus-5-5 | Claude Code — |
-| fable | claude-fable-5-2 | Claude Code — |
-| sonnet | claude-sonnet-5-5 | Claude Code — |
-| minimax | MiniMax-M4 | MiniMax Code — |
-| carbon | gemini-4-carbon | Antigravity CLI — |
-| neon | gemini-4-neon | Antigravity CLI — |
-| hydrogen | gemini-4-hydrogen | Antigravity CLI — |
-| sonnet-agy | claude-sonnet-5-5 | Antigravity CLI — |
-| opus-agy | claude-opus-5-5 | Antigravity CLI — |
+| glm-flash | GLM-5.3-Flash | ZCode 4.2.0 |
+| glm-pro | GLM-5.4 | ZCode 4.2.0 |
+| kimi | k3.1-pro | Kimi Code 2.10.0 |
+| astra | gpt-6.3-astra | Codex CLI 0.177.4 |
+| sol | gpt-6.2-sol | Codex CLI 0.177.4 |
+| deepseek-pro | deepseek-v4-pro | dsh 0.2.2-rc.5 |
+| deepseek-flash | deepseek-flash | dsh 0.2.2-rc.5 |
+| opus | claude-opus-5-5 | Claude Code 2.1.347 |
+| fable | claude-fable-5-2 | Claude Code 2.1.347 |
+| sonnet | claude-sonnet-5-5 | Claude Code 2.1.347 |
+| minimax | MiniMax-M4 | MiniMax Code 0.8.7 |
+| carbon | gemini-4-carbon | Antigravity CLI 1.5.31 |
+| neon | gemini-4-neon | Antigravity CLI 1.5.31 |
+| hydrogen | gemini-4-hydrogen | Antigravity CLI 1.5.31 |
+| sonnet-agy | claude-sonnet-5-5 | Antigravity CLI 1.5.31 |
+| opus-agy | claude-opus-5-5 | Antigravity CLI 1.5.31 |
 
 </details>
 <!-- lanes:end -->
