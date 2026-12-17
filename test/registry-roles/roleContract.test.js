@@ -499,7 +499,9 @@ test("第 149 批: 真实组装的交付/只读合同（身份头 + WQ 纪律 + 
     for (const [backendLabel, backend] of [["claude-code", claude], ["codex", codex]]) {
       const shapes = [
         ["交付", `${composeDeliveryExecutionContract({ allowedPaths: paths, backendSupplement: backend.deliveryContractSupplement })}\n\n---\n\n${role}`],
+        ["交付+生成", `${composeDeliveryExecutionContract({ allowedPaths: paths, backendSupplement: backend.deliveryContractSupplement, generation: true })}\n\n---\n\n${role}`],
         ["只读", `${composeReadOnlyExecutionContract()}\n\n---\n\n${role}`],
+        ["只读+生成", `${composeReadOnlyExecutionContract({ generation: true })}\n\n---\n\n${role}`],
       ];
       for (const [shape, roleContract] of shapes) {
         const builtArgs = getBuildArgs(backend)(agent, { prompt: "p", roleContract });
@@ -590,6 +592,44 @@ test("第 155 批 + b194: auditor.md 以重钉后的基线余量，在更接近�
           `codex .cmd（C:\\tools\\bin\\codex.cmd）${label} 身份头：auditor.md 再追加 ${pad} 个汉字仍在预算内（基线余量 ${baselineMargin}）`,
         );
       }
+    }
+  } finally {
+    if (savedComSpec === undefined) delete process.env.ComSpec;
+    else process.env.ComSpec = savedComSpec;
+  }
+});
+
+// 第 324 批：保留 auditor 15 条 ~80 字符路径原紧样本不降级遮掩：由于 auditor 原本余量仅 35 / 10 汉字，
+// 叠加 generation:true（+117 字符）在 codex.cmd 兜底路径上会超出 8191 字符上界，这里明确断言它在预检/编译时
+// 显式报预算超限拒绝、绝不静默截断；实际干活/生成用的 coder 角色同条件 15 条仍可通过。
+test("第 324 批: codex .cmd 15 条路径紧样本带 generation:true——auditor 原样本显式拒、coder 15 条通过", async () => {
+  const { composeDeliveryExecutionContract, composeRoleContractWithIdentity, loadRoleContract } =
+    await import("../../src/application/roleContract.js");
+  const { compileInvocation } = await import("../../src/backends/processBackend.js");
+  const codex = new CodexBackend();
+  const agent = { model: { id: "gpt-5.5" }, reasoning: { effort: "xhigh" } };
+  const paths = Array.from({ length: 15 }, (_, i) => `src/${"d".repeat(71)}/f${String(i).padStart(2, "0")}.js`);
+  const savedComSpec = process.env.ComSpec;
+  process.env.ComSpec = "C:\\Windows\\System32\\cmd.exe";
+  try {
+    for (const identity of [undefined, { laneId: "coder_hq", roleId: "auditor" }]) {
+      const role = composeRoleContractWithIdentity({ roleContract: loadRoleContract("config/roles/auditor.md"), agentId: "coder_hq", ...(identity ? { identity } : {}) });
+      const roleContract = `${composeDeliveryExecutionContract({ allowedPaths: paths, backendSupplement: codex.deliveryContractSupplement, generation: true })}\n\n---\n\n${role}`;
+      const builtArgs = getBuildArgs(codex)(agent, { prompt: "p", roleContract });
+      assert.throws(
+        () => compileInvocation({ binary: "C:\\tools\\bin\\codex.cmd", builtArgs, platform: "win32" }),
+        /exceeds the conservative command-line budget/,
+        `auditor + 15 条 ~80 字符路径 + generation:true 在 codex.cmd（${identity ? "lane/role" : "agentId"}）显式报预算错误`,
+      );
+    }
+    for (const identity of [undefined, { laneId: "coder_hq", roleId: "coder" }]) {
+      const role = composeRoleContractWithIdentity({ roleContract: loadRoleContract("config/roles/coder.md"), agentId: "coder_hq", ...(identity ? { identity } : {}) });
+      const roleContract = `${composeDeliveryExecutionContract({ allowedPaths: paths, backendSupplement: codex.deliveryContractSupplement, generation: true })}\n\n---\n\n${role}`;
+      const builtArgs = getBuildArgs(codex)(agent, { prompt: "p", roleContract });
+      assert.doesNotThrow(
+        () => compileInvocation({ binary: "C:\\tools\\bin\\codex.cmd", builtArgs, platform: "win32" }),
+        `coder + 15 条 ~80 字符路径 + generation:true 在 codex.cmd（${identity ? "lane/role" : "agentId"}）仍在预算内`,
+      );
     }
   } finally {
     if (savedComSpec === undefined) delete process.env.ComSpec;
@@ -710,4 +750,54 @@ test("TD-357: 带授权清单时补充条款仍紧邻写入边界行，授权清
   const plainScoped = composeDeliveryExecutionContract({ allowedPaths: ["src", "docs"] });
   const stripped = lines.filter((l) => !CODEX_DELIVERY_CONTRACT_SUPPLEMENT.includes(l)).join("\n");
   assert.equal(stripped, plainScoped, "去掉补充条款后与不带补充的合同逐字节相同");
+});
+
+test("第 324 批：生成类任务合同条款在只读与交付合同共用同一句（≤125 字符、与 codex 生图补充条款并存不冲突）", async () => {
+  const {
+    composeDeliveryExecutionContract,
+    composeDeliveryRoleContract,
+    composeReadOnlyExecutionContract,
+  } = await import("../../src/application/roleContract.js");
+  const { CODEX_DELIVERY_CONTRACT_SUPPLEMENT } = await import("../../src/backends/codex.js");
+  const roPlain = composeReadOnlyExecutionContract();
+  assert.equal(composeReadOnlyExecutionContract({ generation: false }), roPlain);
+  assert.doesNotMatch(roPlain, /WAO collects generated files/, "非生成类只读合同不含该句");
+
+  const roGen = composeReadOnlyExecutionContract({ generation: true });
+  const genClause = roGen.split("\n").find((l) => l.includes("WAO collects generated files"));
+  assert.ok(genClause, "生成类只读合同注入该句");
+  assert.ok(genClause.startsWith("- "), "条文按合同列表项排布");
+  assert.ok(genClause.length <= 125, `生成条款长度 ${genClause.length} ≤ 125`);
+  assert.match(genClause, /WAO collects generated files at closeout/);
+  assert.match(genClause, /do not open them outside the workspace just to check/);
+  assert.match(genClause, /state what you generated/);
+  assert.doesNotMatch(genClause, /antigravity|agy|codex|claude|kimi|zcode/i);
+
+  const delPlain = composeDeliveryExecutionContract({ allowedPaths: ["src"] });
+  assert.equal(composeDeliveryExecutionContract({ allowedPaths: ["src"], generation: false }), delPlain);
+  assert.ok(!delPlain.includes(genClause), "非生成类交付合同不含该句");
+  const delGen = composeDeliveryExecutionContract({ allowedPaths: ["src"], generation: true });
+  assert.ok(delGen.split("\n").includes(genClause), "生成类交付合同注入同一句");
+
+  const delRoleGen = composeDeliveryRoleContract({ roleContract: "ROLE", allowedPaths: ["src"], generation: true });
+  assert.ok(delRoleGen.includes(genClause), "composeDeliveryRoleContract 透传同一句");
+
+  // codex 交付 + 生成类合并合同：补充条款放行读缓存拷入授权路径，生成条款只禁"仅为检查而打开"，两者语义互补不打架。
+  const codexGen = composeDeliveryExecutionContract({
+    allowedPaths: ["src"],
+    backendSupplement: CODEX_DELIVERY_CONTRACT_SUPPLEMENT,
+    generation: true,
+  });
+  const codexLines = codexGen.split("\n");
+  const writeRuleIdx = codexLines.findIndex((l) => l.startsWith("- Every file you create or modify with your tools"));
+  const suppIdx = codexLines.indexOf(CODEX_DELIVERY_CONTRACT_SUPPLEMENT[0]);
+  const genIdx = codexLines.indexOf(genClause);
+  const scopeIdx = codexLines.findIndex((l) => l.startsWith("- AUTHORIZED WORK SCOPE"));
+  assert.equal(suppIdx, writeRuleIdx + 1, "codex 生图缓存例外仍紧邻写入边界行");
+  assert.ok(genIdx > suppIdx && genIdx < scopeIdx, "生成条款在基础交付尾部、授权清单之前，与 codex 补充条款并存");
+  assert.match(codexLines[suppIdx], /read the images .* copy them into your authorized paths/, "codex 例外允许读取缓存并拷入授权路径");
+  assert.match(codexLines[genIdx], /do not open them outside the workspace just to check/, "生成条款仅禁止在工作区外为检查而打开（不禁止按例外拷入授权路径）");
+  assert.doesNotMatch(codexLines[genIdx], /generated_images|copy them|authorized paths/i, "共享条款不重复或推翻后端补充条款");
+  const stripped = codexLines.filter((l) => l !== CODEX_DELIVERY_CONTRACT_SUPPLEMENT[0] && l !== genClause).join("\n");
+  assert.equal(stripped, delPlain, "去掉两条可选条款后与普通交付合同逐字节一致");
 });

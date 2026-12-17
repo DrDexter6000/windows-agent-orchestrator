@@ -4575,3 +4575,88 @@ test("第 323 批审查收口：生图运行同时有 Git 交付与 run.outputs 
   const viewUnavail = panelRoot(panelUnavail, "en", SUI(), wantedUnavail, { [wantedUnavail[0].id]: { state: "ready", url: "blob:fixture/out2" } }).root;
   assert.equal(byTag(viewUnavail, "img").length, 1, "Git 证明不可用时 run.outputs 产出图仍可看");
 });
+
+test("第 324 批：非图片产出只列出文件名/类型/大小，不经取图接口取，不做播放器", async () => {
+  const genPanel = async (runId, files) => {
+    const b = builder(runId);
+    head(b, { deliveryRequested: false, headOver: { taskType: "image" } });
+    working(b, T0 + 3000);
+    say(b, T0 + 4000, "产出已生成");
+    terminal(b, T0 + 5000);
+    b.clock(T0 + 6000).add("run.outputs", { files, rejected: [] });
+    return panelOf(await bodyOf({ run: finishedRow(runId, { taskType: "image" }), events: b.events }));
+  };
+
+  // 1) 混合（图片 + 视频 + 音频）：只向取图接口要图片；非图片列出文件名/类型/大小；无 <video>/<audio>。
+  const mixedFiles = [
+    { name: "01-aaaaaaaa.png", kind: "image", originalName: "cover.png", bytes: 128, mime: "image/png", width: 1, height: 1, sha256: "a".repeat(64) },
+    { name: "02-bbbbbbbb.mp4", kind: "video", originalName: "demo.mp4", bytes: 1536, mime: "video/mp4", sha256: "b".repeat(64) },
+    { name: "03-cccccccc.mp3", kind: "audio", originalName: "voice.mp3", bytes: 512, mime: "audio/mpeg", sha256: "c".repeat(64) },
+  ];
+  const mixedPanel = await genPanel("run_gen_mix", mixedFiles);
+  assert.equal(mixedPanel.deliverable.kind, "image");
+  assert.equal(mixedPanel.deliverable.state, "bound");
+  const wantedMix = detail.imagesWanted(mixedPanel, "deliverable");
+  assert.equal(wantedMix.length, 1, "imagesWanted 只收图片，非图片不经 /api/artifact 取");
+  assert.equal(wantedMix[0].output, "01-aaaaaaaa.png");
+
+  for (const [lang, expected] of [
+    ["en", { head: "Generated files", rows: [["demo.mp4", "Video · video/mp4 · 1.5 KB"], ["voice.mp3", "Audio · audio/mpeg · 512 B"]] }],
+    ["zh", { head: "生成文件", rows: [["demo.mp4", "视频 · video/mp4 · 1.5 KB"], ["voice.mp3", "音频 · audio/mpeg · 512 B"]] }],
+  ]) {
+    const view = panelRoot(mixedPanel, lang, SUI(), wantedMix, { [wantedMix[0].id]: { state: "ready", url: "blob:fixture/cover" } }).root;
+    assert.equal(byTag(view, "img").length, 1);
+    assert.equal(byTag(view, "video").length, 0, "不做视频播放器");
+    assert.equal(byTag(view, "audio").length, 0, "不做音频播放器");
+    const mediaBox = byClass(view, "sb-media-outputs")[0];
+    assert.ok(mediaBox, `${lang}: 显示非图片列表区`);
+    assert.equal(byClass(mediaBox, "sb-h")[0]?.textContent, expected.head);
+    const rows = byClass(mediaBox, "media-output-row").map((row) => [
+      byClass(row, "file-path")[0]?.textContent,
+      byClass(row, "file-stats")[0]?.textContent,
+    ]);
+    assert.deepEqual(rows, expected.rows);
+  }
+
+  // 2) 仅视频/音频：不拉图、不展示"无图片"空提示、仍列出非图片文件。
+  const mediaOnlyPanel = await genPanel("run_gen_media_only", mixedFiles.slice(1));
+  const wantedOnly = detail.imagesWanted(mediaOnlyPanel, "deliverable");
+  assert.deepEqual(wantedOnly, []);
+  const viewOnly = panelRoot(mediaOnlyPanel, "zh", SUI(), wantedOnly, {}).root;
+  assert.equal(byTag(viewOnly, "img").length, 0);
+  assert.equal(byTag(viewOnly, "video").length, 0);
+  assert.equal(byTag(viewOnly, "audio").length, 0);
+  assert.equal(byClass(viewOnly, "sb-images").length, 0, "没有图片且已有非图片产出时不显示 Images 空块");
+  assert.equal(byClass(viewOnly, "media-output-row").length, 2);
+
+  // 3) 带 Git 交付但 run.outputs 只有音视频：保留 Git 提交的图片，同时显示非图片文件列表。
+  const eventsGitMedia = deliveredEvents("run_git_media_only", { files: ["assets/git-poster.png"], headOver: { taskType: "image" } });
+  eventsGitMedia.push({
+    type: "run.outputs",
+    runId: "run_git_media_only",
+    seq: eventsGitMedia.length + 1,
+    ts: iso(T0 + 8000),
+    files: [mixedFiles[1]],
+    rejected: [],
+  });
+  const gitMediaPanel = panelOf(await bodyOf({ run: finishedRow("run_git_media_only", { taskType: "image" }), events: eventsGitMedia }));
+  const wantedGit = detail.imagesWanted(gitMediaPanel, "deliverable");
+  assert.equal(wantedGit.length, 1);
+  assert.equal(wantedGit[0].commit, COMMIT("c"));
+  assert.equal(wantedGit[0].output, undefined, "未覆盖为 run.outputs 键，继续走 Git commit 取图");
+  const viewGit = panelRoot(gitMediaPanel, "en", SUI(), wantedGit, { [wantedGit[0].id]: { state: "ready", url: "blob:fixture/gitimg" } }).root;
+  assert.equal(byTag(viewGit, "img").length, 1, "保留展示 Git 提交里的图片");
+  assert.deepEqual(textsOf(viewGit, "image-row"), ["assets/git-poster.png"]);
+  assert.equal(byClass(viewGit, "media-output-row").length, 1, "同时列出 run.outputs 音视频");
+});
+
+test("第 324 批：看板前端 TASK_TYPES 与中英文 type.* 文案和服务端 OWNER_TASK_TYPES 对齐", async () => {
+  const { OWNER_TASK_TYPES } = await import("../../src/transcript.js");
+  assert.deepEqual(model.TASK_TYPES, OWNER_TASK_TYPES, "看板 TASK_TYPES 必须与服务端 OWNER_TASK_TYPES 对齐");
+  for (const lang of ["en", "zh"]) {
+    for (const type of OWNER_TASK_TYPES) {
+      const label = i18n.STRINGS[lang][`type.${type}`];
+      assert.ok(typeof label === "string" && label.length > 0, `${lang} 缺 type.${type} 文案`);
+    }
+  }
+});

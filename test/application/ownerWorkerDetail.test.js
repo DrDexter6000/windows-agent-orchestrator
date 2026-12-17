@@ -414,13 +414,13 @@ async function buildWorld() {
       outputEntry(WEBP_BYTES, 3, "webp", "image/webp", "sheet.webp"),
     ];
     world.outputs = outputs.map((o) => o.entry);
-    const finishedImageRun = (runId, entries, over = {}) => {
+    const finishedImageRun = (runId, entries, over = {}, rejected = [{ reason: "not_image", count: 2 }]) => {
       const b = builder(runId);
       head(b, ctx, { taskType: "image", ...over });
       working(b, T0 + 3000);
       say(b, T0 + 4000, "图已生成");
       terminal(b, T0 + 5000);
-      b.clock(T0 + 5500).add("run.outputs", { files: entries, rejected: [{ reason: "not_image", count: 2 }] });
+      b.clock(T0 + 5500).add("run.outputs", { files: entries, rejected });
       return b;
     };
     const writeOutputs = (runId, items) => {
@@ -441,6 +441,43 @@ async function buildWorld() {
     s.write("run_image_tamper", finishedImageRun("run_image_tamper", [outputs[0].entry, outputs[1].entry]).events);
     // 收口过、没有图：空清单（不退回交付路径之外的任何东西）。
     s.write("run_image_empty", finishedImageRun("run_image_empty", []).events);
+    // 通用生成产出（图片 + 视频 + 音频，以及仅视频/音频）：详情区分 images 与 media；取图接口拒绝非图片。
+    const MP4_BYTES = Buffer.from([0x00, 0x00, 0x00, 0x10, 0x66, 0x74, 0x79, 0x70, 0x69, 0x73, 0x6f, 0x6d, 0x00, 0x00, 0x02, 0x00]);
+    const MP3_BYTES = Buffer.from([0x49, 0x44, 0x33, 0x03, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xff, 0xfb, 0x90, 0x00]);
+    const mediaEntry = (bytes, index, ext, kind, mime, originalName) => {
+      const sha256 = createHash("sha256").update(bytes).digest("hex");
+      return {
+        bytes,
+        entry: {
+          name: `${String(index).padStart(2, "0")}-${sha256.slice(0, 8)}.${ext}`,
+          kind,
+          originalName,
+          bytes: bytes.length,
+          mime,
+          ...(kind === "image" ? { width: 1, height: 1 } : {}),
+          sha256,
+        },
+      };
+    };
+    const mixedOutputs = [
+      mediaEntry(PNG_1X1, 1, "png", "image", "image/png", "poster.png"),
+      mediaEntry(MP4_BYTES, 2, "mp4", "video", "video/mp4", "clip.mp4"),
+      mediaEntry(MP3_BYTES, 3, "mp3", "audio", "audio/mpeg", "voice.mp3"),
+    ];
+    world.mixedOutputs = mixedOutputs.map((o) => o.entry);
+    writeOutputs("run_gen_media", mixedOutputs);
+    s.write("run_gen_media", finishedImageRun("run_gen_media", world.mixedOutputs, {}, [{ reason: "unsupported_type", count: 1 }]).events);
+    const mediaOnly = mixedOutputs.slice(1);
+    world.mediaOnlyOutputs = mediaOnly.map((o) => o.entry);
+    writeOutputs("run_gen_media_only", mediaOnly);
+    s.write("run_gen_media_only", finishedImageRun("run_gen_media_only", world.mediaOnlyOutputs, {}, []).events);
+    // 同时有 Git 交付与仅音视频 run.outputs：清单没有图片项时保留 Git 提交里的图片，且列出音视频 media。
+    writeOutputs("run_image_git_media_only", mediaOnly);
+    {
+      const b = deliveredRun("run_image_git_media_only", world, ctx, { title: "出图（交付含图 + 清单仅音视频）", head: { taskType: "image" } });
+      b.clock(T0 + 8000).add("run.outputs", { files: world.mediaOnlyOutputs, rejected: [] });
+      s.write("run_image_git_media_only", b.events);
+    }
   }
 
   // —— 对象已不可用：仓库不明 / 提交不在仓库 / 事实矛盾 ——
@@ -1773,6 +1810,56 @@ test("产物接口按清单取图：没登记的名字、别的运行的文件�
     assert.deepEqual(jsonOf(r), { error: "not_found" });
     assertSafeHeaders(r);
   }
+});
+
+test("通用产出清单：图片走 images（可取图），视频/音频只进 media（名/类型/大小），取图接口对非图片 404", async () => {
+  const mixed = await W.worker("run_gen_media");
+  const [pngEntry, mp4Entry, mp3Entry] = W.mixedOutputs;
+  assert.deepEqual(mixed.deliverable, {
+    kind: "image",
+    state: "bound",
+    reason: null,
+    commit: null,
+    files: null,
+    verification: null,
+    images: [{ index: 0, path: "poster.png", output: pngEntry.name }],
+    media: [
+      { name: "clip.mp4", kind: "video", mime: "video/mp4", bytes: mp4Entry.bytes },
+      { name: "voice.mp3", kind: "audio", mime: "audio/mpeg", bytes: mp3Entry.bytes },
+    ],
+  });
+  assertSafeBody(await W.get("/api/worker?runId=run_gen_media"));
+
+  const only = await W.worker("run_gen_media_only");
+  assert.equal(only.deliverable.state, "bound");
+  assert.deepEqual(only.deliverable.images, []);
+  assert.deepEqual(only.deliverable.media, [
+    { name: "clip.mp4", kind: "video", mime: "video/mp4", bytes: mp4Entry.bytes },
+    { name: "voice.mp3", kind: "audio", mime: "audio/mpeg", bytes: mp3Entry.bytes },
+  ]);
+
+  const imgRes = await W.get(outputUrl("run_gen_media", pngEntry.name));
+  assert.equal(imgRes.status, 200);
+  assert.equal(imgRes.headers["content-type"], "image/png");
+  for (const mediaItem of [mp4Entry, mp3Entry]) {
+    const res = await W.get(outputUrl("run_gen_media", mediaItem.name));
+    assert.equal(res.status, 404, `非图片不经取图接口取：${mediaItem.name}`);
+    assert.deepEqual(jsonOf(res), { error: "not_found" });
+    assertSafeHeaders(res);
+  }
+
+  // 带 Git 交付但 run.outputs 只有音视频：不覆盖 Git 提交里的 images，且同时给出 media。
+  const gitAndMediaOnly = await W.worker("run_image_git_media_only");
+  const legacyGit = await W.worker("run_image");
+  assert.equal(gitAndMediaOnly.deliverable.kind, "image");
+  assert.equal(gitAndMediaOnly.deliverable.state, "bound");
+  assert.equal(gitAndMediaOnly.deliverable.commit.hash, commitOf("run_image_git_media_only", W));
+  assert.deepEqual(gitAndMediaOnly.deliverable.images, legacyGit.deliverable.images, "清单只有音视频时保留 Git 提交图片");
+  assert.deepEqual(gitAndMediaOnly.deliverable.media, [
+    { name: "clip.mp4", kind: "video", mime: "video/mp4", bytes: mp4Entry.bytes },
+    { name: "voice.mp3", kind: "audio", mime: "audio/mpeg", bytes: mp3Entry.bytes },
+  ]);
+  assertSafeBody(await W.get("/api/worker?runId=run_image_git_media_only"));
 });
 
 test("参数闭集：output 只与 runId 搭配，名字必须是 WAO 起的形状——多余、混用 commit、路径穿越、大小写不对都 400", async () => {

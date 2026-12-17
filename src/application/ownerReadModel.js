@@ -560,7 +560,7 @@ function ownerRoleId(started) {
 /**
  * 任务类型的读侧判定（纯函数）。权威顺序：
  *   1. run.started 里固化的 taskType（闭集成员，且不是读侧结论 "untyped"）；
- *   2. run.started.tags.type === "image"（CLI `run --tag type=image`）；
+ *   2. run.started.tags.type 属于 GENERATION_TASK_TYPES（如 CLI `run --tag type=image`）；
  *   3. 绑定角色推导：researcher → research、coder → code、tester → test。roleId 缺失
  *      时回退 rolePin；不按当前注册表重推。
  * 前两步与续修 / retry 的继承判定同源（inheritableOwnerTaskType）。其余（含 auditor、

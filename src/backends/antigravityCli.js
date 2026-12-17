@@ -768,14 +768,14 @@ export class AntigravityCliBackend extends ProcessBackend {
   }
 
   /**
-   * 生图产出清单的能力声明（共享代码 src/run/runOutputs.js 只读这个方法，不按运行时名字分支）：
+   * 生成产出清单的能力声明（共享代码 src/run/runOutputs.js 只读这个方法，不按运行时名字分支）：
    * 只收主会话目录 `<agy 主目录>/.gemini/antigravity-cli/brain/<主会话 id>/`（跳过 `.system_generated`），
-   * 子代理另存的图不收（真实运行实证 image-generator 子代理默认把图落到主会话目录）。
+   * 子代理另存的文件不收（真实运行实证子代理默认把生成文件落到主会话目录）。
    *
    * @param {{providerSessionId?: string|null}} input
    * @returns {{dirs: string[], skipDirNames: string[]}}
    */
-  generatedImageDirs({ providerSessionId = null } = {}) {
+  generatedOutputDirs({ providerSessionId = null } = {}) {
     if (typeof providerSessionId !== "string" || !AGY_CONVERSATION_ID_RE.test(providerSessionId)) {
       return { dirs: [], skipDirNames: [] };
     }

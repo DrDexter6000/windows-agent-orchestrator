@@ -438,15 +438,22 @@ function safeSliceUtf16(str, start, end) {
 // ===== Public projection entry point =====
 
 /**
- * 生图产出清单的读面投影（服务层已经逐项验过形状，这里只拷已知字段；严格 schema 是 MCP 边界）。
+ * 生成产出清单的读面投影（服务层已经逐项验过形状，这里只拷已知字段；严格 schema 是 MCP 边界）。
  * 没有或形状不对 → null（响应不带 outputs）。
  */
 function projectOutputs(raw) {
   if (!raw || typeof raw !== "object" || !Array.isArray(raw.files) || !Array.isArray(raw.rejected)) return null;
   return {
     files: raw.files.map((f) => ({
-      name: f.name, originalName: f.originalName, bytes: f.bytes, mime: f.mime,
-      width: f.width, height: f.height, sha256: f.sha256,
+      name: f.name,
+      kind: f.kind,
+      originalName: f.originalName,
+      bytes: f.bytes,
+      mime: f.mime,
+      ...(Number.isSafeInteger(f.width) && Number.isSafeInteger(f.height)
+        ? { width: f.width, height: f.height }
+        : {}),
+      sha256: f.sha256,
     })),
     rejected: raw.rejected.map((r) => ({ reason: r.reason, count: r.count })),
   };

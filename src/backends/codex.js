@@ -113,15 +113,15 @@ export class CodexBackend extends ProcessBackend {
   }
 
   /**
-   * 生图产出清单的能力声明（共享代码 src/run/runOutputs.js 只读这个方法，不按运行时名字分支）：
-   * codex 的内置生图工具把图存在 `<CODEX_HOME，缺省 ~/.codex>/generated_images/<thread id>/`。
+   * 生成产出清单的能力声明（共享代码 src/run/runOutputs.js 只读这个方法，不按运行时名字分支）：
+   * codex 目前声明的是内置生图工具缓存目录 `<CODEX_HOME，缺省 ~/.codex>/generated_images/<thread id>/`。
    * `CODEX_HOME` 与本次 spawn 实际传给子进程的环境同源（合并已解析配置、agent.env 与进程继承），
    * 相对路径按子进程工作目录解析；不再单独读取 Backend 自己的构造 env。
    *
    * @param {{providerSessionId?: string|null, agent?: object|null, resolvedCredentials?: object|null}} input
    * @returns {{dirs: string[], skipDirNames: string[]}}
    */
-  generatedImageDirs({ providerSessionId = null, agent = null, resolvedCredentials = null } = {}) {
+  generatedOutputDirs({ providerSessionId = null, agent = null, resolvedCredentials = null } = {}) {
     if (typeof providerSessionId !== "string" || !/^[A-Za-z0-9][A-Za-z0-9_-]{7,127}$/.test(providerSessionId)) {
       return { dirs: [], skipDirNames: [] };
     }

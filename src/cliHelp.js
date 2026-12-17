@@ -144,7 +144,7 @@ Flags:
   --tag key=value                tag the run
   --delivery-spec-file FILE      delivery mode spec (requires --isolate; a --background delivery run also requires --cwd)
   --read-only                    declare a read-only run (advisory observation; forces --isolate; mutually exclusive with --delivery-spec-file and --no-isolate)
-  --input FILE                   hand a repo file (e.g. a gitignored reference image) to a --read-only run: copied into the private clone's .wao-inputs/ (repeatable; at most 16 files / 32 MB; refused before any side effect when missing, outside the repo, too big, or combined with --delivery-spec-file)
+  --input FILE                   hand a repo file (any type, e.g. a gitignored reference file) to a --read-only run: copied into the private clone's .wao-inputs/ (repeatable; at most 16 files / 32 MB; refused before any side effect when missing, outside the repo, too big, or combined with --delivery-spec-file)
   --model ID                     per-dispatch model override (one dispatch only, never written to the registry; replaces only the registry model's id — contextWindow/providerID/variant are preserved)
   --reasoning EFFORT             per-dispatch reasoning effort override (one dispatch only, never written to the registry; replaces only the registry reasoning's effort — minimal/low/medium/high/xhigh/max; composable with --model)
 

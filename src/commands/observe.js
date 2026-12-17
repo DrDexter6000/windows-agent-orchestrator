@@ -173,7 +173,7 @@ export async function statusCommand(args, config, deps = {}) {
     ...(status.leadAdvisory ? { advisory: status.leadAdvisory } : {}),
     // 第 164 批（TD-139）：非终态、快照可信时的活动摘要；与 MCP run_status 同一份投影。
     ...(status.activitySummary ? { activitySummary: status.activitySummary } : {}),
-    // 生图运行收口后的产出张数（run.outputs）；清单用 collect 取。其余 run 字段 absent。
+    // 生成类运行收口后的产出文件数（run.outputs）；清单用 collect 取。其余 run 字段 absent。
     ...(Number.isInteger(status.outputCount) ? { outputCount: status.outputCount } : {}),
     // TD-341：runner 被证明不在的事实 + stderr 尾部（条件展开；未证明的 run 输出
     // 逐字节不变）。

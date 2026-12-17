@@ -42,7 +42,7 @@
 // 答复与会审组有内容也算 bound）、none（尚未观测到交付物）、unavailable（有绑定但对象已不
 // 可用：交付事实自相矛盾——含转录声明的提交 / 基线 / 清单与仓库里的实际对象对不上、项目仓库
 // 不明、Git 读取失败或对象已被清掉——reason 给闭集原因；转录里的事实仍照给，读不到的只有
-// 增删行）。kind 的顺序：会审席 → 生图 → 有绑定的交付事实（写代码）→ 调研角色 → none；
+// 增删行）。kind 的顺序：会审席 → 生成类（wire kind 仍作 "image"）→ 有绑定的交付事实（写代码）→ 调研角色 → none；
 // deliveryRequested 只表示意图（没有交付事实的普通运行是 none）。
 //
 // 架构契约：不 import src/commands/*、src/mcp/*、MCP SDK 或 zod；只读。
@@ -54,7 +54,7 @@ import {
   isValidDiagnosisCode,
   isolationViolationDetail,
 } from "../diagnosis.js";
-import { extractCanonicalAgentId, findLatestBound, projectCorrections, validateDeliveryFacts } from "../transcript.js";
+import { extractCanonicalAgentId, findLatestBound, isGenerationTaskType, projectCorrections, validateDeliveryFacts } from "../transcript.js";
 import { boundReportScope } from "../metrics.js";
 import { MODEL_REQUEST_BASES, isOwnerOnlyTelemetryEvent } from "../runEvent.js";
 import { isCanonicalCommitId, isValidRepoRelativePath, isValidRunId } from "../delivery.js";
@@ -74,7 +74,7 @@ import {
 import { consultSeatsArrived, isLineageClosed, ownerLaneKey, ownerRunTitles, ownerTaskKey } from "./ownerAttention.js";
 import { DELIVERY_VERIFICATION_FAILURE_CODES, DELIVERY_VERIFICATION_STATUSES } from "./runDelivery.js";
 import { headOfRedactedText } from "./runActivityProjection.js";
-// 生图运行的产出清单（run.outputs）：生图交付物先读它，没有再退回交付提交的 changedFiles。
+// 生成类运行的产出清单（run.outputs）：生成交付物先读它，没有再退回交付提交的 changedFiles。
 import { readRunOutputs } from "../run/runOutputs.js";
 
 /** 调研答复正文的字符上限（UTF-16 码元；截断时给出截在哪里）。 */
@@ -91,7 +91,7 @@ export const OWNER_BRIEF_MAX_ROUNDS = 20;
 export const OWNER_BRIEF_SOURCES = Object.freeze(["original", "continuation", "stop_then_continue", "correction"]);
 /** 文件清单至多列多少项（total 照实给全量）。 */
 export const OWNER_FILES_MAX = 500;
-/** 生图文件至多列多少项。 */
+/** 生成产出文件（images 与 media）各自至多列多少项。 */
 export const OWNER_IMAGES_MAX = 100;
 /** 单条路径的字符上限。 */
 export const OWNER_PATH_MAX_CHARS = 256;
@@ -464,7 +464,7 @@ function imageItems(delivery, redactor) {
 }
 
 /**
- * 写代码 / 生图的交付物：转录里绑定的交付事实（delivery，请求当刻现算的那一份）+ 仓库证明过之后
+ * 写代码 / 生成类运行的交付物：转录里绑定的交付事实（delivery，请求当刻现算的那一份）+ 仓库证明过之后
  * 的增删行。证明（proveDelivery）每次请求都做：转录只是声明，提交类型、父提交 = 基线、实际变更
  * 清单 = changedFiles 对不上，或对象已被清掉，如实标 unavailable（转录里的事实仍照给，读不到的
  * 只有增删行）。
@@ -509,18 +509,34 @@ async function gitDeliverable({ kind, runId, delivery, redactor, repoRoot, prove
 }
 
 function outputImageItems(outputs, redactor) {
-  return outputs.files.slice(0, OWNER_IMAGES_MAX).map((file, index) => ({
-    index,
-    path: safeText(file.originalName.length > 0 ? file.originalName : file.name, redactor, OWNER_PATH_MAX_CHARS),
-    output: file.name,
-  }));
+  return outputs.files
+    .filter((file) => file.kind === "image")
+    .slice(0, OWNER_IMAGES_MAX)
+    .map((file, index) => ({
+      index,
+      path: safeText(file.originalName.length > 0 ? file.originalName : file.name, redactor, OWNER_PATH_MAX_CHARS),
+      output: file.name,
+    }));
+}
+
+function outputMediaItems(outputs, redactor) {
+  return outputs.files
+    .filter((file) => file.kind !== "image")
+    .slice(0, OWNER_IMAGES_MAX)
+    .map((file) => ({
+      name: safeText(file.originalName.length > 0 ? file.originalName : file.name, redactor, OWNER_PATH_MAX_CHARS),
+      kind: file.kind,
+      mime: file.mime,
+      bytes: file.bytes,
+    }));
 }
 
 /**
- * 生图运行的产出清单交付物（转录里的 run.outputs）：没有提交、没有验证；每张图带 WAO 起的文件名 `output`，
- * 取图接口用它（`/api/artifact?runId=&output=`）。path 显示原始文件名（走自由文本出口链）。
+ * 生成类运行的产出清单交付物（转录里的 run.outputs）：没有提交、没有验证；每张图带 WAO 起的文件名 `output`，
+ * 取图接口用它（`/api/artifact?runId=&output=`）；视频/音频只列文件名、类型、大小，不经取图接口取。
  */
 function outputsDeliverable(outputs, redactor) {
+  const media = outputMediaItems(outputs, redactor);
   return {
     kind: "image",
     state: "bound",
@@ -529,6 +545,7 @@ function outputsDeliverable(outputs, redactor) {
     files: null,
     verification: null,
     images: outputImageItems(outputs, redactor),
+    ...(media.length > 0 ? { media } : {}),
   };
 }
 
@@ -947,20 +964,29 @@ export async function projectWorkerDetail({
       };
     });
 
-  // kind 的顺序：会审席 → 生图 → 有绑定的交付事实（写代码）→ 调研角色 → none。deliveryRequested
+  // kind 的顺序：会审席 → 生成类（wire kind 仍作 "image"）→ 有绑定的交付事实（写代码）→ 调研角色 → none。deliveryRequested
   // 只表示意图：不能盖过调研类型，也不是历史交付（没有请求标记、但转录里有绑定交付事实）成为
   // 写代码交付物的前提；只有意图、没有交付事实的普通运行是 none（不按意图补一个写代码交付物）。
   let deliverable;
   if (seatOf !== null) {
     deliverable = { kind: "consult", state: "bound", consultId: text(seatOf.consultId), reviewedRunId: safeRunId(seatOf.reviewedRunId), ...consultRows(seatOf, runsById) };
-  } else if (run.taskType === "image") {
-    // 生图运行：读收口时记下的产出清单（run.outputs）。同时有 Git 交付时保留提交、文件与验证信息，
-    // 只用新清单展示图片；没有交付才单独用产出清单；没有产出清单才退回交付提交路径。
+  } else if (isGenerationTaskType(run.taskType)) {
+    // 生成类运行：读收口时记下的产出清单（run.outputs）。同时有 Git 交付时保留提交、文件与验证信息，
+    // 只有清单里确有图片项时才用它覆盖 images（仅有音视频时保留提交里的图片）；没有交付才单独用产出清单；
+    // 没有产出清单才退回交付提交路径。
     const outputs = readRunOutputs(events, run.runId);
     const hasOutputs = outputs !== null && outputs.files.length > 0;
     if (delivery.state !== "none") {
       deliverable = await gitDeliverable({ kind: "image", runId: run.runId, delivery, redactor, repoRoot, proveDelivery, reviews });
-      if (hasOutputs) deliverable = { ...deliverable, images: outputImageItems(outputs, redactor) };
+      if (hasOutputs) {
+        const images = outputImageItems(outputs, redactor);
+        const media = outputMediaItems(outputs, redactor);
+        deliverable = {
+          ...deliverable,
+          ...(images.length > 0 ? { images } : {}),
+          ...(media.length > 0 ? { media } : {}),
+        };
+      }
     } else {
       deliverable = hasOutputs
         ? outputsDeliverable(outputs, redactor)

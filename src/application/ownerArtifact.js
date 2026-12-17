@@ -11,7 +11,7 @@
 //     gitProbeEnv()（建在 gitChildEnv 之上、去掉 git 的定位变量），GIT_CEILING_DIRECTORIES 设成
 //     它的父目录，git 不再向上发现祖先仓库。
 //   - 结构化 argv，不经 shell；全局选项 --no-optional-locks；有界等待（超时）与输出上限。
-//   - 类型按文件结构判（判定在 src/run/imageSniff.js），只许 png / jpeg / webp，其余一律拒绝；
+//   - 类型按文件结构判（判定在 src/run/mediaSniff.js），只许 png / jpeg / webp，其余一律拒绝；
 //     大小上限是具名常量，超过就拒绝。
 //   - 失败只给闭集原因，不带 git 的报错文本或任何路径。
 //
@@ -29,21 +29,21 @@ import {
   isValidRepoRelativePath,
   isValidRunId,
 } from "../delivery.js";
-import { sniffImageContentType } from "../run/imageSniff.js";
+import { MEDIA_IMAGE_MAX_FILE_BYTES, sniffImageContentType, sniffMedia } from "../run/mediaSniff.js";
 
 // 本模块要用的两个形状判定也从这里转出：服务层只 import 应用层模块。
 export { isCanonicalCommitId, isValidRepoRelativePath };
-// 图片类型判定的家在 core（生图产出清单共用）；看板与既有测试仍从这里取。
-export { sniffImageContentType };
-// 生图产出清单的读面（run.outputs 事件 + <运行目录>/outputs/ 里的文件）：看板取图接口从这里取。
+// 媒体与图片类型判定的家在 core（产出清单共用）；看板与既有测试仍从这里取。
+export { sniffImageContentType, sniffMedia };
+// 生成产出清单的读面（run.outputs 事件 + <运行目录>/outputs/ 里的文件）：看板取图接口从这里取。
 export { isRunOutputName, readRunOutputImage, readRunOutputs } from "../run/runOutputs.js";
 
 /** 一次 Git 调用的等待上限（ms）。 */
 export const OWNER_GIT_TIMEOUT_MS = 10_000;
 /** git diff --numstat 输出的字节上限（超过就按读不到处理）。 */
 export const OWNER_NUMSTAT_MAX_BYTES = 4 * 1024 * 1024;
-/** 产物接口能给的单个图片文件的字节上限（超过就拒绝）。 */
-export const OWNER_ARTIFACT_MAX_BYTES = 8 * 1024 * 1024;
+/** 产物接口能给的单个图片文件的字节上限（超过就拒绝；与图片登记表上限同源）。 */
+export const OWNER_ARTIFACT_MAX_BYTES = MEDIA_IMAGE_MAX_FILE_BYTES;
 /** 同一份交付（仓库 + 基线 + 提交）的 numstat 结果至多缓存多少份（提交对象不可变）。 */
 export const OWNER_NUMSTAT_CACHE_MAX = 64;
 /** 产物接口放行的类型（魔数判定的结果）；其余一律拒绝。 */
