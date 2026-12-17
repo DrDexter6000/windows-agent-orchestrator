@@ -241,6 +241,36 @@
         "profile": "delta"
       },
       "aliases": {}
+    },
+    {
+      "id": "sonnet-agy",
+      "backend": "antigravity-cli",
+      "model": {
+        "id": "claude-sonnet-5-5"
+      },
+      "reasoning": {
+        "effort": "high"
+      },
+      "wiring": {},
+      "certification": {
+        "profile": "delta"
+      },
+      "aliases": {}
+    },
+    {
+      "id": "opus-agy",
+      "backend": "antigravity-cli",
+      "model": {
+        "id": "claude-opus-5-5"
+      },
+      "reasoning": {
+        "effort": "high"
+      },
+      "wiring": {},
+      "certification": {
+        "profile": "delta"
+      },
+      "aliases": {}
     }
   ]
 }

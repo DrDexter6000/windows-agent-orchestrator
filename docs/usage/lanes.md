@@ -142,7 +142,7 @@ minimax 车道驱动 MiniMax 官方 CLI「MiniMax Code」（npm 包 `@minimax-ai
 
 ## antigravity 车道的一次性启用
 
-antigravity 车道驱动 Google Antigravity 官方 CLI `agy`（官方安装器装的单个 exe）。认证在系统凭据库里、与 Antigravity 桌面 App 共用登录：WAO 不读、也不传任何 API key，不需要设置凭据 env。worker 用 WAO 自己的主目录（`~/.wao/runtimes/antigravity-cli/home`），看不到你在 Antigravity 里装的 MCP 与插件；这次改动之前开始的会话不能续接，要重新派发。
+antigravity 车道（`carbon`/`neon`/`hydrogen` 用 Gemini 额度，`sonnet-agy`/`opus-agy` 用 Claude/GPT 额度，两组额度互不共用，看板与 `wao lanes` 各占一格）驱动官方 CLI `agy`（单个 exe）。认证在系统凭据库里、与 Antigravity 桌面 App 共用登录：WAO 不读、也不传任何 API key，不需要设置凭据 env。worker 用 WAO 自己的主目录（`~/.wao/runtimes/antigravity-cli/home`），看不到你在 Antigravity 里装的 MCP 与插件；这次改动之前开始的会话不能续接，要重新派发。
 
 1. 装官方 CLI（PowerShell）：`irm https://antigravity.google/cli/install.ps1 | iex`（也可先下载、读过再执行）；再用 Antigravity 桌面 App 或 `agy` 交互式登录一次（WAO 从不替你登录，也不读凭据）。
 2. 要固定可执行文件时，在 `laneOverrides.<车道>` 写 `binary` = `agy.exe` 的绝对路径（安装器默认装在 `%LOCALAPPDATA%\agy\bin`；在 Claude 桌面这类 MSIX 打包应用里装，可能落进应用包、后台 runner 看不见——判读与做法见[排障](../troubleshooting.md) §3.2 判读二）；不写就用 PATH 上的 `agy`（官方安装器之后另需把安装目录加进 PATH）。

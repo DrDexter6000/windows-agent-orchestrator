@@ -50,13 +50,16 @@ import {
   ANTIGRAVITY_ROLE_TASK_SEPARATOR,
   ANTIGRAVITY_SANDBOX_GUIDANCE,
   antigravityPromptText,
+  antigravityQuotaGroup,
   antigravityUserLine,
   parseGitdirPointer,
+  projectAntigravityUsage,
 } from "../../src/backends/antigravityCli.js";
 import { backendFor, backendCapabilitySnapshot } from "../../src/backends/factory.js";
 import { RESUMED_INSTRUCTIONS_HEADER } from "../../src/backends/processBackend.js";
 import { runEventIsUsableEffect } from "../../src/runEvent.js";
 import { normalizeAgent } from "../../src/registry.js";
+import { createEnvResolver } from "../../src/application/credentialReadiness.js";
 import { inheritedEnvNames, requiredCredentialNames } from "../../src/envPolicy.js";
 import { BACKEND_CLI } from "../../src/application/backendCliMap.js";
 import { probeRuntimeIdentity } from "../../scripts/reliability/runtimeIdentity.mjs";
@@ -2382,3 +2385,82 @@ test("依赖目录授权：私有克隆、git 核对失败与 .agents 拒绝启�
   }
 });
 
+
+// ── 额度组：Gemini 与 Claude/GPT 两组额度互不共用（agy usage --json 的 gemini-* / 3p-* 桶）──
+
+const QUOTA_OBSERVED_AT = "2026-12-17T09:00:00.000Z";
+const QUOTA_USAGE = { status: "SUCCESS", command: { name: "usage", data: { groups: [
+  { name: "Gemini Models", buckets: [
+    { id: "gemini-weekly", window: "weekly", remaining_fraction: 0.5, reset_time: "2026-12-20T00:00:00Z" },
+    { id: "gemini-5h", window: "5h", remaining_fraction: 0.9, reset_time: "2026-12-17T12:00:00Z" },
+  ] },
+  { name: "Claude and GPT models", buckets: [
+    { id: "3p-weekly", window: "weekly", remaining_fraction: 0.25, reset_time: "2026-12-21T06:30:00Z" },
+    { id: "3p-5h", window: "5h", remaining_fraction: 0.75, reset_time: "2026-12-17T13:30:00Z" },
+  ] },
+] } } };
+
+const quotaWindowsOf = (reading) => reading.limits[0].windows.map((w) => [w.windowMins, w.usedPercent, w.resetsAt]);
+
+test("额度投影：两组桶各取各的（含刷新时间），缺省取 Gemini 组", () => {
+  const text = JSON.stringify(QUOTA_USAGE);
+  const gemini = projectAntigravityUsage(text, "gemini");
+  assert.deepEqual(quotaWindowsOf(gemini), [
+    [10080, 50, Date.parse("2026-12-20T00:00:00Z") / 1000],
+    [300, 10, Date.parse("2026-12-17T12:00:00Z") / 1000],
+  ]);
+  assert.deepEqual(projectAntigravityUsage(text), gemini, "不传组 = Gemini 组");
+  assert.deepEqual(quotaWindowsOf(projectAntigravityUsage(text, "3p")), [
+    [10080, 75, Date.parse("2026-12-21T06:30:00Z") / 1000],
+    [300, 25, Date.parse("2026-12-17T13:30:00Z") / 1000],
+  ]);
+});
+
+test("额度组：claude-/gpt- 开头的模型取 3p，其余（含没有模型）取 gemini", () => {
+  const group = (id) => antigravityQuotaGroup(id === undefined ? {} : { model: { id } });
+  assert.equal(group("claude-sonnet-5-5"), "3p");
+  assert.equal(group("claude-opus-5-5"), "3p");
+  assert.equal(group("gpt-5-5"), "3p");
+  assert.equal(group("gemini-4-neon"), "gemini");
+  assert.equal(group(undefined), "gemini");
+  assert.equal(antigravityQuotaGroup(null), "gemini");
+  // 与派发同一个 model id 归一（trim；不做大小写折叠）：带空白照取 3p；大写、未知、非字符串模型都落 gemini 组。
+  assert.equal(group("  claude-opus-5-5\n"), "3p");
+  assert.equal(group(" gpt-5-5 "), "3p");
+  assert.equal(group(" gemini-4-neon "), "gemini");
+  assert.equal(group("Claude-Opus-5-5"), "gemini", "大小写不折叠：派发也把原样 id 交给 agy");
+  assert.equal(group("some-future-model"), "gemini");
+  assert.equal(group(""), "gemini");
+  assert.equal(antigravityQuotaGroup({ model: { id: 42 } }), "gemini");
+});
+
+test("额度读取：scopeKey 随额度组区分，同组车道共用；读到的是自己那组的余额", async () => {
+  const resolver = createEnvResolver(async () => undefined);
+  const lane = (id, modelId) => ({
+    id, backend: "antigravity-cli", model: { id: modelId }, cwd: process.cwd(),
+    binary: process.execPath,
+    prependArgs: ["-e", `process.stdin.resume().on("end",()=>process.stdout.write(${JSON.stringify(JSON.stringify(QUOTA_USAGE))}))`, "--"],
+  });
+  const backend = makeBackend();
+  const read = async (agent) => {
+    const context = await backend.quotaContext(agent, { resolver });
+    const reading = await backend.readQuota(agent, { context, timeoutMs: 10_000, now: () => Date.parse(QUOTA_OBSERVED_AT) });
+    return { context, reading };
+  };
+  const carbon = await read(lane("carbon", "gemini-4-carbon"));
+  const neon = await read(lane("neon", "gemini-4-neon"));
+  const sonnet = await read(lane("sonnet-agy", "claude-sonnet-5-5"));
+  const opus = await read(lane("opus-agy", "claude-opus-5-5"));
+  assert.equal(carbon.context.scopeKey, "antigravity:gemini");
+  assert.equal(neon.context.scopeKey, carbon.context.scopeKey);
+  assert.equal(sonnet.context.scopeKey, "antigravity:3p");
+  assert.equal(opus.context.scopeKey, sonnet.context.scopeKey);
+  assert.notEqual(sonnet.context.scopeKey, carbon.context.scopeKey);
+  assert.equal(carbon.reading.status, "ok");
+  assert.equal(carbon.reading.source, "antigravity-usage");
+  assert.deepEqual(quotaWindowsOf(carbon.reading), quotaWindowsOf(projectAntigravityUsage(JSON.stringify(QUOTA_USAGE), "gemini")));
+  assert.deepEqual(quotaWindowsOf(sonnet.reading), quotaWindowsOf(projectAntigravityUsage(JSON.stringify(QUOTA_USAGE), "3p")));
+  assert.equal(sonnet.reading.limits[0].windows[0].usedPercent, 75, "Claude 车道不显示成 Gemini 的余额");
+  assert.equal(carbon.reading.limits[0].windows[0].usedPercent, 50);
+  assert.equal(backend.brandOf(), "antigravity", "看板品牌闭集不变");
+});
