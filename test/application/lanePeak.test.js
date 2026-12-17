@@ -461,7 +461,7 @@ test("152 真实数据：四条车道的 peak 合法；cost 无时段与 UTC 换
     "Claude 订阅": ["opus", "fable", "sonnet"],
     "MiniMax 国内站 M Plan 每周额度": ["minimax"],
     "Antigravity 订阅 Gemini 额度（周+5小时额度，三车道共用）": ["carbon", "neon", "hydrogen"],
-    "Antigravity Claude/GPT 额度（周+5小时额度，两车道共用）": ["sonnet-agy", "opus-agy"],
+    "Antigravity 订阅 Claude 额度（周+5小时额度，两车道共用）": ["sonnet-agy", "opus-agy"],
   }, "额度池分组（池内=声明序）");
   // 真实投影零 notices；此刻计算可用（用真实当前时钟跑一次，只验形状）。
   const proj = projectLaneProfiles({ lanesDoc, traitsResult: r });
