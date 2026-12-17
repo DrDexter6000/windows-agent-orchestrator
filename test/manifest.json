@@ -400,6 +400,7 @@
       "mcp-surface/mcpRegistry.test.js",
       "process/genCertificationEntry.test.js",
       "process/genCertificationProbes.test.js",
+      "process/genReadmeLanes.test.js",
       "process/genSurfaceEntry.test.js",
       "process/runtimeIdentityCli.test.js",
       "process/harnessInventory.test.js",

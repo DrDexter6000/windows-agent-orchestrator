@@ -22,36 +22,6 @@ Windows-native, no Docker or WSL · two production dependencies
 
 ## Why WAO
 
-### AaaU: Agent as a User
-
-SaaS is built for people. WAO is built for your Lead agent, so I made an agent its Chief
-Experience Officer. It uses WAO to build WAO: when something gets in its way, it files a
-complaint, dispatches workers to fix it, and goes back to work with a better tool.
-
-WAO has been improving through daily use since June 2026. The toolset has shrunk from 23 to 17,
-and the rules the agent once had to memorize are now defaults, or error messages that say what
-to do next. Your agent starts where mine left off. A human still sets the direction and decides
-what ships.
-
-### Every model in its own harness
-
-Every vendor tunes its harness for its own models: prompts, tools, caching, permissions. WAO
-drives those harnesses directly instead of imitating them: Claude Code, Codex CLI, ZCode for
-GLM, the Kimi desktop web channel, DeepSeek over ACP, MiniMax Code, the Google Antigravity
-CLI. Workers use their own subscriptions or API quota, and their own context instead of your
-Lead's. 7 backend adapters are supported, and 14 lanes come preconfigured.
-
-### Cheap hands, sharp eyes, a council on call
-
-Different model families make different mistakes. Let a cheaper model do the work and a
-stronger one check it, or ask several families the same question with `run_consult`. You get
-every answer in full, not blended into a summary, and your Lead makes the call. `wao lanes`
-shows who is good at what on one screen: star ratings for coding, bug-catching and research
-(measured ones carry their sample size), cost tier, shared quota pools and peak hours. Why
-mixing models helps: [OpenRouter
-Fusion](https://openrouter.ai/blog/announcements/fusion-beats-frontier),
-[Mixture-of-Agents](https://arxiv.org/abs/2406.04692).
-
 ### Your host, extended. Not replaced.
 
 Your host is the app your Lead agent runs in. Most of the orchestrators I looked at wanted to
@@ -70,6 +40,64 @@ across projects. That gives you:
 - **No lock-in.** Switch hosts, and your workers, run history and dashboard stay the same.
 
 WAO itself stays small: an MCP server with 17 MCP tools, plus a CLI.
+
+### AaaU: Agent as a User
+
+SaaS is built for people. WAO is built for your Lead agent, so I made an agent its Chief
+Experience Officer. It uses WAO to build WAO: when something gets in its way, it files a
+complaint, dispatches workers to fix it, and goes back to work with a better tool.
+
+WAO has been improving through daily use since June 2026. The toolset has shrunk from 23 to 17,
+and the rules the agent once had to memorize are now defaults, or error messages that say what
+to do next. Your agent starts where mine left off. A human still sets the direction and decides
+what ships.
+
+### Every model in its own harness
+
+Every vendor tunes its harness for its own models: prompts, tools, caching, permissions. WAO
+drives those harnesses directly instead of imitating them: Claude Code, Codex CLI, ZCode for
+GLM, the Kimi desktop web channel, DeepSeek over ACP, MiniMax Code, the Google Antigravity
+CLI. Workers use their own subscriptions or API quota, and their own context instead of your
+Lead's. 7 backend adapters are supported.
+
+<!-- lanes:start -->
+<details>
+<summary>Preconfigured lanes (model + harness)</summary>
+
+Versions are the ones last verified on the maintainer's machine.
+
+| Lane | Model | Harness |
+|---|---|---|
+| glm-flash | GLM-5.3-Flash | ZCode 4.2.0 |
+| glm-pro | GLM-5.4 | ZCode 4.2.0 |
+| kimi | k3.1-pro | Kimi Code 2.10.0 |
+| astra | gpt-6.3-astra | Codex CLI 0.177.4 |
+| sol | gpt-6.2-sol | Codex CLI 0.177.4 |
+| deepseek-pro | deepseek-v4-pro | dsh 0.2.2-rc.5 |
+| deepseek-flash | deepseek-flash | dsh 0.2.2-rc.5 |
+| opus | claude-opus-5-5 | Claude Code 2.1.347 |
+| fable | claude-fable-5-2 | Claude Code 2.1.347 |
+| sonnet | claude-sonnet-5-5 | Claude Code 2.1.347 |
+| minimax | MiniMax-M4 | MiniMax Code 0.8.7 |
+| carbon | gemini-4-carbon | Antigravity CLI 1.5.31 |
+| neon | gemini-4-neon | Antigravity CLI 1.5.31 |
+| hydrogen | gemini-4-hydrogen | Antigravity CLI 1.5.31 |
+| sonnet-agy | claude-sonnet-5-5 | Antigravity CLI 1.5.31 |
+| opus-agy | claude-opus-5-5 | Antigravity CLI 1.5.31 |
+
+</details>
+<!-- lanes:end -->
+
+### Cheap hands, sharp eyes, a council on call
+
+Different model families make different mistakes. Let a cheaper model do the work and a
+stronger one check it, or ask several families the same question with `run_consult`. You get
+every answer in full, not blended into a summary, and your Lead makes the call. `wao lanes`
+shows who is good at what on one screen: star ratings for coding, bug-catching and research
+(measured ones carry their sample size), cost tier, shared quota pools and peak hours. Why
+mixing models helps: [OpenRouter
+Fusion](https://openrouter.ai/blog/announcements/fusion-beats-frontier),
+[Mixture-of-Agents](https://arxiv.org/abs/2406.04692).
 
 ### Work comes back with a receipt
 
@@ -106,7 +134,7 @@ The dashboard is a local, read-only web page, designed for a narrow pane first. 
 host's built-in browser and it's a natural side panel: talk to your Lead on the left, see where
 the work stands on the right. Switch hosts and the dashboard stays the same.
 
-![Sample data: two host windows, each with the WAO dashboard docked on the right](docs/assets/dashboard-in-host-en.webp)
+![Sample data: three host windows, each with the WAO dashboard docked on the right (Lanes, Projects, History)](docs/assets/dashboard-in-host-en.webp)
 
 The home page is your lanes: how much quota each subscription has left, and which lanes are at
 work. The tick on a quota bar is the time left until it resets; a bar that ends short of its tick

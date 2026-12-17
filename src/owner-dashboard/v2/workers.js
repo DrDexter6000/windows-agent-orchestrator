@@ -936,7 +936,7 @@ export function buildPeriod(body) {
       runs,
       unrecorded,
       total: fresh + cached,
-      cachedPct: fresh + cached > 0 ? Math.round((cached / (fresh + cached)) * 100) : null,
+      cachedPct: fresh + cached > 0 ? Math.round((cached / (fresh + cached)) * 1000) / 10 : null, // one decimal: 99.1 reads differently from 99
       lanes: topUsageRows(allLaneRows),
       projects: topUsageRows(projectUsageRows(usageIn.projects).sort(byUsage)),
       subscriptions: subscriptionUsageRows(body.subscriptions),

@@ -886,7 +886,7 @@
       },
       "ratedAgainst": null,
       "cost": "Antigravity 订阅；计费口径待补",
-      "quotaPool": "Antigravity Claude/GPT 额度（周+5小时额度，两车道共用）",
+      "quotaPool": "Antigravity 订阅 Claude 额度（周+5小时额度，两车道共用）",
       "caveats": [
         "git 读权限由 WAO 派发前自动授（见 docs/usage/lanes.md「git 与沙箱」）；`.agents` 钩子在沙箱外运行，WAO 每轮启动前/结束后与主仓库比对，不一致则拒绝启动或判本轮失败",
         "写类工具按 Path/TargetFile/AbsolutePath 兜底映射写入意图（参数形状未实测）；被拒轮的写入步骤可能仍是 DONE，不记写成",
@@ -915,7 +915,7 @@
       },
       "ratedAgainst": null,
       "cost": "Antigravity 订阅；计费口径待补",
-      "quotaPool": "Antigravity Claude/GPT 额度（周+5小时额度，两车道共用）",
+      "quotaPool": "Antigravity 订阅 Claude 额度（周+5小时额度，两车道共用）",
       "caveats": [
         "git 读权限由 WAO 派发前自动授（见 docs/usage/lanes.md「git 与沙箱」）；`.agents` 钩子在沙箱外运行，WAO 每轮启动前/结束后与主仓库比对，不一致则拒绝启动或判本轮失败",
         "写类工具按 Path/TargetFile/AbsolutePath 兜底映射写入意图（参数形状未实测）；被拒轮的写入步骤可能仍是 DONE，不记写成",

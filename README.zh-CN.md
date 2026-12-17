@@ -21,30 +21,6 @@ Windows 原生，不要 Docker 也不要 WSL · 只有两个生产依赖
 
 ## 为什么用 WAO
 
-### AaaU：让 agent 当用户（Agent as a User）
-
-SaaS 的用户是人，WAO 的用户是你的主控 agent。所以首席体验官的位子，我给了 agent：它天天用
-WAO 开发 WAO，哪里别扭就写投诉单，再用 WAO 派活改掉，改完接着用。
-
-从 2026 年 6 月到现在，它一直边用边进化：工具从最多 23 个减到 17 个；原来要它死记的规矩，变成了默认值和会指路的报错。
-它踩过的坑，你的 agent 不用再踩一遍。方向和发版始终由人定。
-
-### 原汤化原食
-
-每家厂商都为自家模型调过自家的 harness：提示词、工具、缓存、权限。WAO 直接驱动这些原厂
-harness，不重写任何一家的协议：Claude Code、Codex CLI、ZCode 跑 GLM、Kimi 桌面 web 通道、
-DeepSeek 走 ACP、MiniMax Code、Google Antigravity CLI。worker 花自己的订阅或 API 额度，
-用自己的上下文，不占主控的。共支持 7 个 backend 适配器，预置 14 条车道。
-
-### 三个臭皮匠，随叫随到
-
-不同家族的模型，犯的错不一样。让便宜的模型干活、强的模型把关；拿不准的事用 `run_consult`
-同时问几家。每一席的原话都留档，不揉成一份摘要，最后由你的主控拍板。谁擅长什么，
-`wao lanes` 一屏看完：写代码、抓 bug、做调研分项打星（实测的带样本量），还有成本档、共用额度池
-和高峰时段。几家模型混着用为什么管用：
-[OpenRouter Fusion](https://openrouter.ai/blog/announcements/fusion-beats-frontier)、
-[Mixture-of-Agents](https://arxiv.org/abs/2406.04692)。
-
 ### 不是替代宿主，是补充和赋能宿主
 
 宿主，就是你的主控 agent 所在的那个软件。我看过的编排工具，大多想自己当这个宿主：一个独立的重型
@@ -59,6 +35,58 @@ WAO 反过来：宿主做得好的，一样不碰；只补它缺的：别家的 
 - **不绑死在一个宿主上。** 换个宿主，worker、运行记录和看板都还是原来那套。
 
 WAO 自己很小：一个带 17 个 MCP 工具的 MCP server，外加一套 CLI。
+
+### AaaU：让 agent 当用户（Agent as a User）
+
+SaaS 的用户是人，WAO 的用户是你的主控 agent。所以首席体验官的位子，我给了 agent：它天天用
+WAO 开发 WAO，哪里别扭就写投诉单，再用 WAO 派活改掉，改完接着用。
+
+从 2026 年 6 月到现在，它一直边用边进化：工具从最多 23 个减到 17 个；原来要它死记的规矩，变成了默认值和会指路的报错。
+它踩过的坑，你的 agent 不用再踩一遍。方向和发版始终由人定。
+
+### 原汤化原食
+
+每家厂商都为自家模型调过自家的 harness：提示词、工具、缓存、权限。WAO 直接驱动这些原厂
+harness，不重写任何一家的协议：Claude Code、Codex CLI、ZCode 跑 GLM、Kimi 桌面 web 通道、
+DeepSeek 走 ACP、MiniMax Code、Google Antigravity CLI。worker 花自己的订阅或 API 额度，
+用自己的上下文，不占主控的。共支持 7 个 backend 适配器。
+
+<!-- lanes:start -->
+<details>
+<summary>预置车道（模型 + harness）</summary>
+
+版本是维护者本机最近一次验证时用的。
+
+| 车道 | 模型 | harness |
+|---|---|---|
+| glm-flash | GLM-5.3-Flash | ZCode 4.2.0 |
+| glm-pro | GLM-5.4 | ZCode 4.2.0 |
+| kimi | k3.1-pro | Kimi Code 2.10.0 |
+| astra | gpt-6.3-astra | Codex CLI 0.177.4 |
+| sol | gpt-6.2-sol | Codex CLI 0.177.4 |
+| deepseek-pro | deepseek-v4-pro | dsh 0.2.2-rc.5 |
+| deepseek-flash | deepseek-flash | dsh 0.2.2-rc.5 |
+| opus | claude-opus-5-5 | Claude Code 2.1.347 |
+| fable | claude-fable-5-2 | Claude Code 2.1.347 |
+| sonnet | claude-sonnet-5-5 | Claude Code 2.1.347 |
+| minimax | MiniMax-M4 | MiniMax Code 0.8.7 |
+| carbon | gemini-4-carbon | Antigravity CLI 1.5.31 |
+| neon | gemini-4-neon | Antigravity CLI 1.5.31 |
+| hydrogen | gemini-4-hydrogen | Antigravity CLI 1.5.31 |
+| sonnet-agy | claude-sonnet-5-5 | Antigravity CLI 1.5.31 |
+| opus-agy | claude-opus-5-5 | Antigravity CLI 1.5.31 |
+
+</details>
+<!-- lanes:end -->
+
+### 三个臭皮匠，随叫随到
+
+不同家族的模型，犯的错不一样。让便宜的模型干活、强的模型把关；拿不准的事用 `run_consult`
+同时问几家。每一席的原话都留档，不揉成一份摘要，最后由你的主控拍板。谁擅长什么，
+`wao lanes` 一屏看完：写代码、抓 bug、做调研分项打星（实测的带样本量），还有成本档、共用额度池
+和高峰时段。几家模型混着用为什么管用：
+[OpenRouter Fusion](https://openrouter.ai/blog/announcements/fusion-beats-frontier)、
+[Mixture-of-Agents](https://arxiv.org/abs/2406.04692)。
 
 ### 交活带凭据
 
@@ -93,7 +121,7 @@ flowchart LR
 看板是一个本地只读网页，优先按竖屏设计。在宿主的内置浏览器里打开，它就是一块天然的侧边面板：
 左边和主控说话，右边看活干到哪了。换一个宿主，还是同一块看板。
 
-![示例数据：两个宿主窗口，右侧都嵌着 WAO 看板](docs/assets/dashboard-in-host-zh.webp)
+![示例数据：三个宿主窗口，右侧都嵌着 WAO 看板（车道、项目、历史）](docs/assets/dashboard-in-host-zh.webp)
 
 首页是车道：每份订阅还剩多少额度、哪条车道在干活，一眼看全。额度条上的竖线是离重置还剩的时间，
 额度比它短，就是用得快了。项目页每个项目一行，点开就是每件事走到哪一站；橙色的，是在等主控处理。

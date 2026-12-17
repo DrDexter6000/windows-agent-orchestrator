@@ -13,3 +13,7 @@ llms.txt text eol=lf
 # decision 0115) whose freshness is compared after CRLF normalization — pin LF so the
 # hand-written prose around it never drifts either.
 docs/usage.md text eol=lf
+# README.md / README.zh-CN.md carry a generator-owned lanes block (scripts/gen-readme-lanes.mjs);
+# the generator joins with "\n" only — pin LF so a CRLF checkout never drifts.
+README.md text eol=lf
+README.zh-CN.md text eol=lf
