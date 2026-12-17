@@ -39,7 +39,35 @@ Every vendor tunes its harness for its own models: prompts, tools, caching, perm
 drives those harnesses directly instead of imitating them: Claude Code, Codex CLI, ZCode for
 GLM, the Kimi desktop web channel, DeepSeek over ACP, MiniMax Code, the Google Antigravity
 CLI. Workers use their own subscriptions or API quota, and their own context instead of your
-Lead's. 7 backend adapters are supported, and 14 lanes come preconfigured.
+Lead's. 7 backend adapters are supported.
+
+<!-- lanes:start -->
+<details>
+<summary>Preconfigured lanes (model + harness)</summary>
+
+Versions are the ones last verified on the maintainer's machine.
+
+| Lane | Model | Harness |
+|---|---|---|
+| glm-flash | GLM-5.3-Flash | ZCode — |
+| glm-pro | GLM-5.4 | ZCode — |
+| kimi | k3.1-pro | Kimi Code — |
+| astra | gpt-6.3-astra | Codex CLI — |
+| sol | gpt-6.2-sol | Codex CLI — |
+| deepseek-pro | deepseek-v4-pro | dsh — |
+| deepseek-flash | deepseek-flash | dsh — |
+| opus | claude-opus-5-5 | Claude Code — |
+| fable | claude-fable-5-2 | Claude Code — |
+| sonnet | claude-sonnet-5-5 | Claude Code — |
+| minimax | MiniMax-M4 | MiniMax Code — |
+| carbon | gemini-4-carbon | Antigravity CLI — |
+| neon | gemini-4-neon | Antigravity CLI — |
+| hydrogen | gemini-4-hydrogen | Antigravity CLI — |
+| sonnet-agy | claude-sonnet-5-5 | Antigravity CLI — |
+| opus-agy | claude-opus-5-5 | Antigravity CLI — |
+
+</details>
+<!-- lanes:end -->
 
 ### Cheap hands, sharp eyes, a council on call
 

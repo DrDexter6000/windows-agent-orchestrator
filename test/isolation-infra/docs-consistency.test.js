@@ -22,6 +22,15 @@ import { readUsageDocs, usagePageFiles } from "../_usageDocs.mjs";
 import { CONTINUE_REJECTION_REASONS } from "../../src/application/runContinue.js";
 import { CONTINUABLE_OFF_REASONS } from "../../src/application/runDispatch.js";
 import {
+  LANES_END,
+  LANES_START,
+  README_FILES,
+  checkLanesBlock,
+  maskLanesBlock,
+  renderLanesBlock,
+  spliceLanesBlock,
+} from "../../scripts/gen-readme-lanes.mjs";
+import {
   extractManualPointers,
   fenceMarkerOf,
   findManualPage,
@@ -1278,7 +1287,9 @@ test("车道当前型号只在配置里：现行文档与模板注释不得出�
   const hits = [];
   const markerErrors = [];
   for (const target of collectModelScanTargets()) {
-    const { masked, errors } = maskModelSpecificSpans(target.text);
+    // README 的预置车道一览（标记块）由脚本从车道表生成，型号在此放行；块内容另有一致性检查。
+    const scanText = README_FILES.some(({ file }) => file === target.rel) ? maskLanesBlock(target.text) : target.text;
+    const { masked, errors } = maskModelSpecificSpans(scanText);
     if (errors.length > 0) markerErrors.push(`${target.label}: ${errors.join("；")}`);
     // 长写法先占位（按起点升序、同起点长写法优先），完整 id 内含的末段写法
     // 不重复报同一处。
@@ -1302,6 +1313,93 @@ test("车道当前型号只在配置里：现行文档与模板注释不得出�
     `车道当前型号只允许写在配置里（config/lanes.json 的 model.id、认证矩阵的 modelId/label）。两种合法改法：写的是车道当前绑定 → 改成车道名或 <modelId> 占位；写的是某个具体型号的事实 → 放进 <!-- model-specific --> 就地标记。命中清单：\n${hits.join("\n")}`);
 });
 
+// README 预置车道一览（`npm run gen:readme-lanes` 生成）：整块与「用 config/lanes.json 现算的车道表和
+// 块里写的版本重新渲染」的结果逐字比对；版本值是维护者本机事实，不核对，只核对版本列形状。
+const LANES_FIXTURE = [
+  { id: "alpha", backend: "zcode", model: { id: "vendor/Model-One" } },
+  { id: "beta", backend: "codex", model: { id: "model-two" } },
+  { id: "gamma", backend: "claude-code", model: { id: "model-three" } },
+];
+const fixtureReadme = (lanes = LANES_FIXTURE, versions = new Map(), lang = "en") =>
+  `intro\n\n${LANES_START}\n${renderLanesBlock(lanes, versions, lang)}\n${LANES_END}\n\noutro\n`;
+const checkFixture = (text, lanes = LANES_FIXTURE, lang = "en") => checkLanesBlock(text, lanes, lang);
+/** 在一致的夹具 README 上改一处；改不动说明用例写错了。 */
+const tampered = (from, to) => {
+  const text = fixtureReadme();
+  assert.ok(text.includes(from), `夹具里没有 ${JSON.stringify(from)}`);
+  return text.replace(from, to);
+};
+
+test("纯函数 checkLanesBlock：一致通过（版本值不查、中文块、CRLF 换行）", () => {
+  assert.deepEqual(checkFixture(fixtureReadme()), [], "一致");
+  const versions = new Map([["alpha", "9.9.9"], ["gamma", "1.2.3-rc.1"]]);
+  assert.deepEqual(checkFixture(fixtureReadme(LANES_FIXTURE, versions)), [], "版本值不核对（含 — 与预发布号）");
+  assert.deepEqual(checkFixture(fixtureReadme(LANES_FIXTURE, new Map(), "zh"), LANES_FIXTURE, "zh"), [], "中文块按中文渲染核对");
+  assert.deepEqual(checkFixture(fixtureReadme().replace(/\n/g, "\r\n")), [], "CRLF 换行统一后通过");
+  const rewritten = spliceLanesBlock(fixtureReadme(LANES_FIXTURE.slice(0, 1)), renderLanesBlock(LANES_FIXTURE, versions, "en"));
+  assert.deepEqual(checkFixture(rewritten), [], "生成与检查同源");
+});
+
+test("纯函数 checkLanesBlock：少一行/多一行/型号不同/顺序不同各失败并指出第一处不同的行", () => {
+  const missing = checkFixture(fixtureReadme(LANES_FIXTURE.slice(0, 2)));
+  assert.equal(missing.length, 1);
+  assert.match(missing[0], /第 10 行.*gamma/, "少一行：点名缺的那一行");
+  const extra = checkFixture(fixtureReadme(), LANES_FIXTURE.slice(0, 2));
+  assert.equal(extra.length, 1);
+  assert.match(extra[0], /第 10 行.*gamma/, "多一行：点名多的那一行");
+  const otherModel = checkFixture(fixtureReadme(LANES_FIXTURE.map((lane) => (lane.id === "beta" ? { ...lane, model: { id: "model-old" } } : lane))));
+  assert.equal(otherModel.length, 1);
+  assert.match(otherModel[0], /第 9 行.*model-old.*model-two/, "型号不同：写出两边");
+  const reordered = checkFixture(fixtureReadme([LANES_FIXTURE[1], LANES_FIXTURE[0], LANES_FIXTURE[2]]));
+  assert.equal(reordered.length, 1, "只报第一处");
+  assert.match(reordered[0], /第 8 行/);
+  assert.match(checkFixture(fixtureReadme(LANES_FIXTURE, new Map(), "zh"))[0], /第 2 行/, "语言不对（中文块当英文核对）");
+});
+
+test("纯函数 checkLanesBlock：块内夹带内容都失败（多一段正文、表头被改、第 3 列夹带文字、行尾多余、harness 名不对）", () => {
+  const cases = [
+    ["多一段正文", tampered("</details>", "stray prose\n\n</details>"), /不一致/],
+    ["说明句被改", tampered("last verified", "last checked"), /第 4 行.*不一致/],
+    ["表头被改", tampered("| Lane | Model | Harness |", "| Lane | Model | Harness | Notes |"), /第 6 行.*不一致/],
+    ["第 3 列夹带文字", tampered("ZCode —", "ZCode — plus words"), /第 3 列/],
+    ["第 3 列版本写成非版本", tampered("ZCode —", "ZCode abc"), /第 3 列/],
+    ["行尾 | 后多文字", tampered("| ZCode — |", "| ZCode — | trailing"), /第 3 列/],
+    ["第 3 列 harness 名不对", tampered("| ZCode — |", "| Codex CLI — |"), /第 8 行.*不一致/],
+    ["车道 id 被改", tampered("| alpha |", "| alphaa |"), /第 8 行.*alphaa/],
+    ["数据行前多一个空格", tampered("| beta |", " | beta |"), /不一致/],
+  ];
+  for (const [name, text, pattern] of cases) {
+    const errors = checkFixture(text);
+    assert.ok(errors.length >= 1, `${name}：必须失败`);
+    assert.match(errors[0], pattern, `${name}：${errors[0]}`);
+  }
+});
+
+test("纯函数 checkLanesBlock：标记缺失、不成对、不独占一行各失败", () => {
+  for (const broken of [
+    "no markers at all\n",
+    `${LANES_START}\nonly start\n`,
+    `only end\n${LANES_END}\n`,
+    `${LANES_END}\n${LANES_START}\n`,
+    `${LANES_START}\n${LANES_END}\n${LANES_START}\n${LANES_END}\n`,
+  ]) {
+    assert.equal(checkFixture(broken).length, 1, `标记缺失或不成对必须失败：${JSON.stringify(broken)}`);
+  }
+  assert.match(checkFixture(tampered(`intro\n\n${LANES_START}`, `intro ${LANES_START}`))[0], /独占一行/, "起始标记与正文同行");
+  assert.match(checkFixture(tampered(`${LANES_END}\n`, `${LANES_END} trailing\n`))[0], /独占一行/, "收尾标记与正文同行");
+  assert.match(checkFixture(tampered("</details>\n", "</details> "))[0], /独占一行/, "收尾标记被并到上一行");
+  assert.ok(checkFixture(`${LANES_START}\n${LANES_END}\n`).length >= 1, "空块也要失败");
+});
+
+test("README 预置车道一览：整块与 config/lanes.json 现算的逐字一致（版本值除外）", () => {
+  const lanes = JSON.parse(read("config/lanes.json")).lanes;
+  const errors = [];
+  for (const { file, lang } of README_FILES) {
+    for (const error of checkLanesBlock(read(file), lanes, lang)) errors.push(`${file}: ${error}`);
+  }
+  assert.deepEqual(errors, [],
+    `README 的 ${LANES_START} … ${LANES_END} 块由 npm run gen:readme-lanes 生成，禁止手改；车道表变了就在本机重新运行它。`);
+});
 
 test("M12-8A/M12-9/M12-10/M12-16: SKILL/architecture 工具数与 toolSurface SSOT 一致（TD-120 关系型守卫）", () => {
   // TD-120 (2026-08-15): the count is DERIVED from the code SSOT (toolSurface.js
