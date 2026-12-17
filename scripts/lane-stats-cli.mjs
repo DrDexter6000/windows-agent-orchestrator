@@ -140,6 +140,7 @@ if (json) {
       transcriptIncompleteLineages: transcriptIncomplete,
       unreadableTranscripts: unreadable,
       lanes: code.lanes,
+      lineages: code.lineages,
     },
     seats: {
       consults: consults.length,

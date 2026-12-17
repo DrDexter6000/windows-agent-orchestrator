@@ -79,6 +79,8 @@ import {
   dedupeDirs,
   defaultConsultDirs,
   discoverProjectConsultDirs,
+  formatDurationShort,
+  formatTokensShort,
   headReadSync,
   inferVerdict,
   INFRA_CONTINUATION_CATEGORIES,
@@ -2620,3 +2622,420 @@ test("第 268 批 CLI：候选清单文本每类最多 2 条，--json 保持全�
     assert.equal(text.split("另有 1 条（--json 看全表）").length - 1, 1, "超出的部分只有一行");
   } finally { cleanupDir(dir); }
 });
+
+function metricsLine(runId, agentId, ts, tokens, extra = {}) {
+  return envelope(runId, agentId, "run.metrics", ts, { tokens, ...extra });
+}
+
+function sessionCreatedLine(runId, agentId, ts, sessionId) {
+  return envelope(runId, agentId, "session.created", ts, { sessionId });
+}
+
+function providerBoundLine(runId, agentId, ts, providerSessionId) {
+  return envelope(runId, agentId, "run.provider_session_bound", ts, { providerSessionId });
+}
+
+function writeJsonl(dir, runId, lines) {
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, `${runId}.jsonl`), `${lines.join("\n")}\n`, "utf8");
+}
+
+test("第 315 批：codex 会话续接只算每轮自身增量，缓存命中与新 token 分开统计且未落地不进中位数", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "wao-lane-cost-codex-"));
+  const runDir = join(dir, "runs");
+  try {
+    // 落地谱系 1（两轮续接）：轮 1 累计 in=1000 cacheRead=400 out=200；轮 2 累计 in=2500 cacheRead=1400 out=500
+    // codex 声明 inputIncludesCacheRead=true, outputIncludesReasoning=true
+    // 轮 1 自身：fresh=(1000-400)+200=800, cached=400
+    // 轮 2 增量：in=1500 cacheRead=1000 out=300 => fresh=(1500-1000)+300=800, cached=1000
+    // 谱系合计：fresh=1600, cached=1400
+    writeJsonl(runDir, "run_c1_r1", [
+      deliveryStartedLine("run_c1_r1", "lane-codex", "2026-12-11T01:00:00.000Z", { backend: "codex" }),
+      sessionReuseLine("run_c1_r1", "lane-codex", "2026-12-11T01:00:00.500Z", "run_c1_r1", "first"),
+      sessionCreatedLine("run_c1_r1", "lane-codex", "2026-12-11T01:00:01.000Z", "thread_c1"),
+      providerBoundLine("run_c1_r1", "lane-codex", "2026-12-11T01:00:01.000Z", "thread_c1"),
+      metricsLine("run_c1_r1", "lane-codex", "2026-12-11T01:05:00.000Z",
+        { input: 1000, cacheRead: 400, output: 200, reasoning: 50, total: 1200 },
+        { backend: "codex" }),
+      stateLine("run_c1_r1", "lane-codex", "2026-12-11T01:06:00.000Z", "running", "completed", "done"),
+      ...deliveryLines("run_c1_r1", "lane-codex", "2026-12-11T01:07:00.000Z", { verdict: "rejected" }),
+    ]);
+    writeJsonl(runDir, "run_c1_r2", [
+      submittedLine("run_c1_r2", "lane-codex", "2026-12-11T01:10:00.000Z", { parentRunId: "run_c1_r1", rootRunId: "run_c1_r1" }),
+      stateLine("run_c1_r2", "lane-codex", "2026-12-11T01:10:01.000Z", null, "pending", "background_spawned"),
+      sessionReuseLine("run_c1_r2", "lane-codex", "2026-12-11T01:10:02.000Z", "run_c1_r1", "resume"),
+      deliveryStartedLine("run_c1_r2", "lane-codex", "2026-12-11T01:10:05.000Z", { backend: "codex" }),
+      sessionCreatedLine("run_c1_r2", "lane-codex", "2026-12-11T01:10:06.000Z", "thread_c1"),
+      providerBoundLine("run_c1_r2", "lane-codex", "2026-12-11T01:10:06.000Z", "thread_c1"),
+      metricsLine("run_c1_r2", "lane-codex", "2026-12-11T01:15:00.000Z",
+        { input: 2500, cacheRead: 1400, output: 500, reasoning: 150, total: 3000 },
+        { backend: "codex" }),
+      stateLine("run_c1_r2", "lane-codex", "2026-12-11T01:20:00.000Z", "running", "completed", "done"),
+      ...deliveryLines("run_c1_r2", "lane-codex", "2026-12-11T01:22:00.000Z", { verdict: "accepted" }),
+    ]);
+
+    // 未落地谱系 2：用量很大，绝不能计入已落地中位数
+    writeJsonl(runDir, "run_c2_rej", [
+      deliveryStartedLine("run_c2_rej", "lane-codex", "2026-12-11T02:00:00.000Z", { backend: "codex" }),
+      sessionReuseLine("run_c2_rej", "lane-codex", "2026-12-11T02:00:01.000Z", "run_c2_rej", "first"),
+      metricsLine("run_c2_rej", "lane-codex", "2026-12-11T02:05:00.000Z",
+        { input: 9_000_000, cacheRead: 1_000_000, output: 500_000, reasoning: 0, total: 9_500_000 },
+        { backend: "codex" }),
+      stateLine("run_c2_rej", "lane-codex", "2026-12-11T02:06:00.000Z", "running", "completed", "done"),
+      ...deliveryLines("run_c2_rej", "lane-codex", "2026-12-11T02:07:00.000Z", { verdict: "rejected" }),
+    ]);
+
+    const { runs } = await collectRunFacts({ runDir });
+    const { lineages } = buildLineages({ runs, consults: [] });
+    const summary = summarizeCodeLineages(lineages);
+
+    const lin1 = summary.lineages.find((l) => l.rootRunId === "run_c1_r1");
+    assert.equal(lin1.accepted, true);
+    assert.equal(lin1.missingUsage, false);
+    assert.equal(lin1.freshTokens, 1600, "续接两轮只算每轮自身新 token，不重复累加轮 1");
+    assert.equal(lin1.cachedTokens, 1400, "缓存命中只算每轮自身增量");
+
+    const lin2 = summary.lineages.find((l) => l.rootRunId === "run_c2_rej");
+    assert.equal(lin2.accepted, false);
+
+    const smallTier = summary.lanes["lane-codex"].small;
+    assert.equal(smallTier.usageSamples, 1);
+    assert.equal(smallTier.medianFreshTokens, 1600);
+    assert.equal(smallTier.medianCachedTokens, 1400);
+    assert.equal(summary.lanes["lane-codex"].total.medianFreshTokens, 1600);
+  } finally { cleanupDir(dir); }
+});
+
+test("第 315 批：不同后端声明（inputIncludesCacheRead 与 outputIncludesReasoning）口径分别折算", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "wao-lane-cost-backends-"));
+  const runDir = join(dir, "runs");
+  try {
+    // 1. codex: inputIncludesCacheRead=true, outputIncludesReasoning=true
+    // fresh = (1000 - 400) + 200 = 800, cached = 400
+    writeJsonl(runDir, "run_bk_codex", [
+      deliveryStartedLine("run_bk_codex", "b-codex", "2026-12-11T03:00:00.000Z", { backend: "codex" }),
+      metricsLine("run_bk_codex", "b-codex", "2026-12-11T03:04:00.000Z",
+        { input: 1000, cacheRead: 400, output: 200, reasoning: 50, total: 1200 },
+        { backend: "codex" }),
+      stateLine("run_bk_codex", "b-codex", "2026-12-11T03:05:00.000Z", "running", "completed", "done"),
+      ...deliveryLines("run_bk_codex", "b-codex", "2026-12-11T03:06:00.000Z", { verdict: "accepted" }),
+    ]);
+
+    // 2. claude-code: inputIncludesCacheRead=false, outputIncludesReasoning=true
+    // fresh = 1000 + 200 = 1200, cached = 400
+    writeJsonl(runDir, "run_bk_claude", [
+      deliveryStartedLine("run_bk_claude", "b-claude", "2026-12-11T03:10:00.000Z", { backend: "claude-code" }),
+      metricsLine("run_bk_claude", "b-claude", "2026-12-11T03:14:00.000Z",
+        { input: 1000, cacheRead: 400, output: 200, reasoning: 50, total: 1600 },
+        { backend: "claude-code" }),
+      stateLine("run_bk_claude", "b-claude", "2026-12-11T03:15:00.000Z", "running", "completed", "done"),
+      ...deliveryLines("run_bk_claude", "b-claude", "2026-12-11T03:16:00.000Z", { verdict: "accepted" }),
+    ]);
+
+    // 3. zcode: inputIncludesCacheRead=false, outputIncludesReasoning="unknown"（保守加上 reasoning）
+    // fresh = 1000 + 200 + 50 = 1250, cached = 400
+    writeJsonl(runDir, "run_bk_zcode", [
+      deliveryStartedLine("run_bk_zcode", "b-zcode", "2026-12-11T03:20:00.000Z", { backend: "zcode" }),
+      metricsLine("run_bk_zcode", "b-zcode", "2026-12-11T03:24:00.000Z",
+        { input: 1000, cacheRead: 400, output: 200, reasoning: 50, total: 1650 },
+        { backend: "zcode" }),
+      stateLine("run_bk_zcode", "b-zcode", "2026-12-11T03:25:00.000Z", "running", "completed", "done"),
+      ...deliveryLines("run_bk_zcode", "b-zcode", "2026-12-11T03:26:00.000Z", { verdict: "accepted" }),
+    ]);
+
+    const { runs } = await collectRunFacts({ runDir });
+    const { lineages } = buildLineages({ runs, consults: [] });
+    const summary = summarizeCodeLineages(lineages);
+
+    assert.equal(summary.lanes["b-codex"].small.medianFreshTokens, 800);
+    assert.equal(summary.lanes["b-codex"].small.medianCachedTokens, 400);
+
+    assert.equal(summary.lanes["b-claude"].small.medianFreshTokens, 1200);
+    assert.equal(summary.lanes["b-claude"].small.medianCachedTokens, 400);
+
+    assert.equal(summary.lanes["b-zcode"].small.medianFreshTokens, 1250);
+    assert.equal(summary.lanes["b-zcode"].small.medianCachedTokens, 400);
+  } finally { cleanupDir(dir); }
+});
+
+test("第 315 批：任一轮缺用量或口径未知时不进中位数，另记缺用量 N", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "wao-lane-cost-missing-"));
+  const runDir = join(dir, "runs");
+  try {
+    // 谱系 1（small，两轮）：轮 1 有用量，轮 2 缺 run.metrics => 整个谱系不进中位数
+    writeJsonl(runDir, "run_m1_r1", [
+      deliveryStartedLine("run_m1_r1", "lane-m", "2026-12-11T04:00:00.000Z", { backend: "claude-code" }),
+      sessionReuseLine("run_m1_r1", "lane-m", "2026-12-11T04:00:01.000Z", "run_m1_r1", "first"),
+      metricsLine("run_m1_r1", "lane-m", "2026-12-11T04:04:00.000Z",
+        { input: 99999, cacheRead: 0, output: 1, total: 100000 },
+        { backend: "claude-code" }),
+      stateLine("run_m1_r1", "lane-m", "2026-12-11T04:05:00.000Z", "running", "completed", "done"),
+      ...deliveryLines("run_m1_r1", "lane-m", "2026-12-11T04:06:00.000Z", { verdict: "rejected" }),
+    ]);
+    writeJsonl(runDir, "run_m1_r2", [
+      submittedLine("run_m1_r2", "lane-m", "2026-12-11T04:07:00.000Z", { parentRunId: "run_m1_r1", rootRunId: "run_m1_r1" }),
+      stateLine("run_m1_r2", "lane-m", "2026-12-11T04:07:01.000Z", null, "pending", "background_spawned"),
+      sessionReuseLine("run_m1_r2", "lane-m", "2026-12-11T04:07:02.000Z", "run_m1_r1", "resume"),
+      deliveryStartedLine("run_m1_r2", "lane-m", "2026-12-11T04:07:05.000Z", { backend: "claude-code" }),
+      stateLine("run_m1_r2", "lane-m", "2026-12-11T04:12:00.000Z", "running", "completed", "done"),
+      ...deliveryLines("run_m1_r2", "lane-m", "2026-12-11T04:15:00.000Z", { verdict: "accepted" }),
+    ]);
+
+    // 谱系 2（small，正常用量）：fresh=2000, cached=1000
+    writeJsonl(runDir, "run_m2_ok", [
+      deliveryStartedLine("run_m2_ok", "lane-m", "2026-12-11T04:20:00.000Z", { backend: "claude-code" }),
+      metricsLine("run_m2_ok", "lane-m", "2026-12-11T04:24:00.000Z",
+        { input: 1500, cacheRead: 1000, output: 500, total: 3000 },
+        { backend: "claude-code" }),
+      stateLine("run_m2_ok", "lane-m", "2026-12-11T04:25:00.000Z", "running", "completed", "done"),
+      ...deliveryLines("run_m2_ok", "lane-m", "2026-12-11T04:26:00.000Z", { verdict: "accepted" }),
+    ]);
+
+    // 谱系 3（medium，口径未知 backend）：有 run.metrics 但 backend 无声明 => 不进中位数，计入缺用量
+    writeJsonl(runDir, "run_m3_unk", [
+      deliveryStartedLine("run_m3_unk", "lane-m", "2026-12-11T04:30:00.000Z", { backend: "mystery-backend" }),
+      metricsLine("run_m3_unk", "lane-m", "2026-12-11T04:34:00.000Z",
+        { input: 5000, cacheRead: 500, output: 1000, total: 6500 },
+        { backend: "mystery-backend" }),
+      stateLine("run_m3_unk", "lane-m", "2026-12-11T04:35:00.000Z", "running", "completed", "done"),
+      ...deliveryLines("run_m3_unk", "lane-m", "2026-12-11T04:36:00.000Z",
+        { changedFiles: ["f1.js", "f2.js", "f3.js", "f4.js"], verdict: "accepted" }),
+    ]);
+
+    const { runs } = await collectRunFacts({ runDir });
+    const { lineages } = buildLineages({ runs, consults: [] });
+    const summary = summarizeCodeLineages(lineages);
+
+    const mSmall = summary.lanes["lane-m"].small;
+    assert.equal(mSmall.usageSamples, 1);
+    assert.equal(mSmall.missingUsage, 1);
+    assert.equal(mSmall.medianFreshTokens, 2000);
+    assert.equal(mSmall.medianCachedTokens, 1000);
+
+    const mMed = summary.lanes["lane-m"].medium;
+    assert.equal(mMed.usageSamples, 0);
+    assert.equal(mMed.missingUsage, 1);
+    assert.equal(mMed.medianFreshTokens, null);
+
+    const mTot = summary.lanes["lane-m"].total;
+    assert.equal(mTot.usageSamples, 1);
+    assert.equal(mTot.missingUsage, 2);
+  } finally { cleanupDir(dir); }
+});
+
+test("第 315 批：worker 用时从派发算到该轮终态，不含交付验证与 Lead 等待", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "wao-lane-cost-duration-"));
+  const runDir = join(dir, "runs");
+  try {
+    // 谱系 1（两轮）：
+    // 轮 1：background_submitted 05:00:00 -> 终态 completed 05:10:00 (10m)；后续验证 05:45:00 不算
+    // 轮 2：background_submitted 06:00:00 -> 终态 completed 06:15:00 (15m)；后续验收 09:00:00 不算
+    // 谱系用时合计：25m = 1_500_000 ms
+    writeJsonl(runDir, "run_d1_r1", [
+      envelope("run_d1_r1", "lane-d", "run.background_submitted", "2026-12-11T05:00:00.000Z",
+        { background: true, deliveryRequested: true }),
+      deliveryStartedLine("run_d1_r1", "lane-d", "2026-12-11T05:00:10.000Z", { backend: "claude-code" }),
+      sessionReuseLine("run_d1_r1", "lane-d", "2026-12-11T05:00:11.000Z", "run_d1_r1", "first"),
+      metricsLine("run_d1_r1", "lane-d", "2026-12-11T05:09:50.000Z",
+        { input: 1000, cacheRead: 0, output: 100, total: 1100 }, { backend: "claude-code" }),
+      stateLine("run_d1_r1", "lane-d", "2026-12-11T05:10:00.000Z", "running", "completed", "done"),
+      ...deliveryLines("run_d1_r1", "lane-d", "2026-12-11T05:45:00.000Z", { verdict: "rejected" }),
+    ]);
+    writeJsonl(runDir, "run_d1_r2", [
+      submittedLine("run_d1_r2", "lane-d", "2026-12-11T06:00:00.000Z", { parentRunId: "run_d1_r1", rootRunId: "run_d1_r1" }),
+      stateLine("run_d1_r2", "lane-d", "2026-12-11T06:00:01.000Z", null, "pending", "background_spawned"),
+      sessionReuseLine("run_d1_r2", "lane-d", "2026-12-11T06:00:02.000Z", "run_d1_r1", "resume"),
+      deliveryStartedLine("run_d1_r2", "lane-d", "2026-12-11T06:00:20.000Z", { backend: "claude-code" }),
+      metricsLine("run_d1_r2", "lane-d", "2026-12-11T06:14:50.000Z",
+        { input: 1000, cacheRead: 0, output: 100, total: 1100 }, { backend: "claude-code" }),
+      stateLine("run_d1_r2", "lane-d", "2026-12-11T06:15:00.000Z", "running", "completed", "done"),
+      ...deliveryLines("run_d1_r2", "lane-d", "2026-12-11T09:00:00.000Z", { verdict: "accepted" }),
+    ]);
+
+    const { runs } = await collectRunFacts({ runDir });
+    const { lineages } = buildLineages({ runs, consults: [] });
+    const summary = summarizeCodeLineages(lineages);
+
+    const lin = summary.lineages[0];
+    assert.equal(lin.durationMs, 25 * 60 * 1000);
+    assert.equal(summary.lanes["lane-d"].small.medianDurationMs, 25 * 60 * 1000);
+    assert.equal(formatDurationShort(lin.durationMs), "25m");
+  } finally { cleanupDir(dir); }
+});
+
+test("第 315 批：文字渲染、格式辅助函数与 --json 统计完全一致", async () => {
+  assert.equal(formatTokensShort(0), "0");
+  assert.equal(formatTokensShort(850), "850");
+  assert.equal(formatTokensShort(1500), "1.5K");
+  assert.equal(formatTokensShort(123_000), "123K");
+  assert.equal(formatTokensShort(1_240_000), "1.2M");
+  assert.equal(formatTokensShort(18_400_000), "18M");
+  assert.equal(formatDurationShort(45_000), "45s");
+  assert.equal(formatDurationShort(23 * 60 * 1000), "23m");
+  assert.equal(formatDurationShort(90 * 60 * 1000), "1h30m");
+  assert.equal(formatDurationShort(12 * 3600 * 1000), "12h");
+
+  const dir = mkdtempSync(join(tmpdir(), "wao-lane-cost-render-"));
+  const runDir = join(dir, "runs");
+  const consultsDir = join(dir, "consults");
+  try {
+    mkdirSync(consultsDir, { recursive: true });
+    // 三条已落地谱系：两条有完整用量（中位数为两数均值），一条缺用量
+    // small #1: fresh=1_000_000, cached=10_000_000, duration=10m
+    // small #2: fresh=1_400_000, cached=26_000_000, duration=36m
+    // => median fresh=1_200_000 (1.2M), cached=18_000_000 (18M), duration=23m
+    // medium #3: missing usage, duration=50m
+    // total median fresh=1.2M, cached=18M (missingUsage=1), duration median (10,36,50)=36m
+    writeJsonl(runDir, "run_r1", [
+      deliveryStartedLine("run_r1", "lane-x", "2026-12-11T07:00:00.000Z", { backend: "claude-code" }),
+      metricsLine("run_r1", "lane-x", "2026-12-11T07:09:00.000Z",
+        { input: 800_000, cacheRead: 10_000_000, output: 200_000, total: 11_000_000 }, { backend: "claude-code" }),
+      stateLine("run_r1", "lane-x", "2026-12-11T07:10:00.000Z", "running", "completed", "done"),
+      ...deliveryLines("run_r1", "lane-x", "2026-12-11T07:11:00.000Z", { verdict: "accepted" }),
+    ]);
+    writeJsonl(runDir, "run_r2", [
+      deliveryStartedLine("run_r2", "lane-x", "2026-12-11T08:00:00.000Z", { backend: "claude-code" }),
+      metricsLine("run_r2", "lane-x", "2026-12-11T08:35:00.000Z",
+        { input: 1_100_000, cacheRead: 26_000_000, output: 300_000, total: 27_400_000 }, { backend: "claude-code" }),
+      stateLine("run_r2", "lane-x", "2026-12-11T08:36:00.000Z", "running", "completed", "done"),
+      ...deliveryLines("run_r2", "lane-x", "2026-12-11T08:37:00.000Z", { verdict: "accepted" }),
+    ]);
+    writeJsonl(runDir, "run_r3", [
+      deliveryStartedLine("run_r3", "lane-x", "2026-12-11T09:00:00.000Z", { backend: "claude-code" }),
+      stateLine("run_r3", "lane-x", "2026-12-11T09:50:00.000Z", "running", "completed", "done"),
+      ...deliveryLines("run_r3", "lane-x", "2026-12-11T09:51:00.000Z",
+        { changedFiles: ["a.js", "b.js", "c.js", "d.js"], verdict: "accepted" }),
+    ]);
+
+    const { runs } = await collectRunFacts({ runDir });
+    const { lineages } = buildLineages({ runs, consults: [] });
+    const code = summarizeCodeLineages(lineages);
+
+    const text = renderLaneStats({
+      codeStats: code,
+      skipped: { unreadable: 0, relationIncomplete: 0, transcriptIncomplete: 0, unattachedConsults: 0 },
+      consults: [],
+      standaloneReviews: [],
+      lanes: {},
+      proxies: {},
+      candidates: { writeCode: [], writeCodeUncomparable: [], firstFix: [], pass: [] },
+    });
+
+    assert.ok(text.includes("小（1–3 文件）"), "应包含小文件档");
+    assert.ok(text.includes("小（1–3 文件）：") && text.includes("落地花费中位（n=2）新 1.2M · 缓存 18M，用时中位（n=2）23m"),
+      `小改动行花费与用时应匹配：\n${text}`);
+    assert.ok(text.includes("中（4–10 文件）：") && text.includes("落地花费中位（n=0）-；缺用量 1，用时中位（n=1）50m"),
+      `中改动全缺用量时应带 n=0 与缺用量：\n${text}`);
+    assert.ok(text.includes("大（>10 文件）：") && text.includes("落地花费中位（n=0）-，用时中位（n=0）-"),
+      `大改动无样本时也应带 n=0：\n${text}`);
+    assert.ok(text.includes("合计：") && text.includes("落地花费中位（n=2）新 1.2M · 缓存 18M；缺用量 1，用时中位（n=3）36m"),
+      `合计行花费与用时样本数应各自带 n：\n${text}`);
+
+    const cliJson = JSON.parse(execFileSync(
+      process.execPath,
+      ["scripts/lane-stats-cli.mjs", "--run-dir", runDir, "--since", "2026-12-10", consultsDir, "--json"],
+      { encoding: "utf8" },
+    ));
+    const cliText = execFileSync(
+      process.execPath,
+      ["scripts/lane-stats-cli.mjs", "--run-dir", runDir, "--since", "2026-12-10", consultsDir],
+      { encoding: "utf8" },
+    );
+
+    assert.equal(cliText.replace(/\r?\n$/, ""), text, "CLI 文本输出与 renderLaneStats 一致");
+    assert.deepEqual(cliJson.code.lineages, [
+      {
+        rootRunId: "run_r1", lane: "lane-x", sizeTier: "small", accepted: true, rounds: 1,
+        freshTokens: 1_000_000, cachedTokens: 10_000_000, missingUsage: false, durationMs: 10 * 60_000,
+      },
+      {
+        rootRunId: "run_r2", lane: "lane-x", sizeTier: "small", accepted: true, rounds: 1,
+        freshTokens: 1_400_000, cachedTokens: 26_000_000, missingUsage: false, durationMs: 36 * 60_000,
+      },
+      {
+        rootRunId: "run_r3", lane: "lane-x", sizeTier: "medium", accepted: true, rounds: 1,
+        freshTokens: null, cachedTokens: null, missingUsage: true, durationMs: 50 * 60_000,
+      },
+    ]);
+    assert.equal(cliJson.code.lanes["lane-x"].small.medianFreshTokens, 1_200_000);
+    assert.equal(cliJson.code.lanes["lane-x"].small.medianCachedTokens, 18_000_000);
+    assert.equal(cliJson.code.lanes["lane-x"].small.usageSamples, 2);
+    assert.equal(cliJson.code.lanes["lane-x"].small.missingUsage, 0);
+    assert.equal(cliJson.code.lanes["lane-x"].small.medianDurationMs, 23 * 60_000);
+    assert.equal(cliJson.code.lanes["lane-x"].small.durationSamples, 2);
+    assert.equal(cliJson.code.lanes["lane-x"].medium.usageSamples, 0);
+    assert.equal(cliJson.code.lanes["lane-x"].medium.missingUsage, 1);
+    assert.equal(cliJson.code.lanes["lane-x"].total.medianFreshTokens, 1_200_000);
+    assert.equal(cliJson.code.lanes["lane-x"].total.medianCachedTokens, 18_000_000);
+    assert.equal(cliJson.code.lanes["lane-x"].total.usageSamples, 2);
+    assert.equal(cliJson.code.lanes["lane-x"].total.missingUsage, 1);
+    assert.equal(cliJson.code.lanes["lane-x"].total.medianDurationMs, 36 * 60_000);
+    assert.equal(cliJson.code.lanes["lane-x"].total.durationSamples, 3);
+  } finally { cleanupDir(dir); }
+});
+
+test("第 315 批：zcode session 口径续接保留 cacheRead 增量，run/session 混合超过半数为 0 时中位为 0", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "wao-lane-cost-zcode-session-"));
+  const runDir = join(dir, "runs");
+  try {
+    // 1. session 口径续接两轮且都有 cacheRead：轮 1=2000，轮 2 累计=7000 => 增量=5000，谱系合计=7000
+    writeJsonl(runDir, "run_zs_pos_r1", [
+      deliveryStartedLine("run_zs_pos_r1", "glm-flash", "2026-12-08T01:00:00.000Z", { backend: "zcode" }),
+      sessionReuseLine("run_zs_pos_r1", "glm-flash", "2026-12-08T01:00:01.000Z", "run_zs_pos_r1", "first"),
+      envelope("run_zs_pos_r1", "glm-flash", "session.created", "2026-12-08T01:00:02.000Z", { backendSessionId: "sess_glm_1" }),
+      metricsLine("run_zs_pos_r1", "glm-flash", "2026-12-08T01:04:00.000Z",
+        { input: 1000, cacheRead: 2000, output: 200, reasoning: 50 }, { backend: "zcode", usageScope: "session" }),
+      stateLine("run_zs_pos_r1", "glm-flash", "2026-12-08T01:05:00.000Z", "running", "completed", "done"),
+      ...deliveryLines("run_zs_pos_r1", "glm-flash", "2026-12-08T01:06:00.000Z", { verdict: "rejected" }),
+    ]);
+    writeJsonl(runDir, "run_zs_pos_r2", [
+      submittedLine("run_zs_pos_r2", "glm-flash", "2026-12-08T01:10:00.000Z", { parentRunId: "run_zs_pos_r1", rootRunId: "run_zs_pos_r1" }),
+      stateLine("run_zs_pos_r2", "glm-flash", "2026-12-08T01:10:01.000Z", null, "pending", "background_spawned"),
+      sessionReuseLine("run_zs_pos_r2", "glm-flash", "2026-12-08T01:10:02.000Z", "run_zs_pos_r1", "resume"),
+      deliveryStartedLine("run_zs_pos_r2", "glm-flash", "2026-12-08T01:10:05.000Z", { backend: "zcode" }),
+      envelope("run_zs_pos_r2", "glm-flash", "session.created", "2026-12-08T01:10:06.000Z", { backendSessionId: "sess_glm_1" }),
+      metricsLine("run_zs_pos_r2", "glm-flash", "2026-12-08T01:14:00.000Z",
+        { input: 2500, cacheRead: 7000, output: 500, reasoning: 150 }, { backend: "zcode", usageScope: "session" }),
+      stateLine("run_zs_pos_r2", "glm-flash", "2026-12-08T01:15:00.000Z", "running", "completed", "done"),
+      ...deliveryLines("run_zs_pos_r2", "glm-flash", "2026-12-08T01:16:00.000Z", { verdict: "accepted" }),
+    ]);
+
+    // 2. run 口径（step-finish）带缓存命中：cached=6000
+    writeJsonl(runDir, "run_zr_pos", [
+      deliveryStartedLine("run_zr_pos", "glm-flash", "2026-12-14T01:00:00.000Z", { backend: "zcode" }),
+      metricsLine("run_zr_pos", "glm-flash", "2026-12-14T01:04:00.000Z",
+        { input: 1000, cacheRead: 6000, output: 300, reasoning: 100 }, { backend: "zcode", usageScope: "run" }),
+      stateLine("run_zr_pos", "glm-flash", "2026-12-14T01:05:00.000Z", "running", "completed", "done"),
+      ...deliveryLines("run_zr_pos", "glm-flash", "2026-12-14T01:06:00.000Z", { verdict: "accepted" }),
+    ]);
+
+    // 3~5. 三条早期 session 口径无缓存命中（cacheRead=0，超过半数）
+    for (let k = 1; k <= 3; k += 1) {
+      const id = `run_zs_zero_${k}`;
+      writeJsonl(runDir, id, [
+        deliveryStartedLine(id, "glm-flash", `2026-12-0${k}T02:00:00.000Z`, { backend: "zcode" }),
+        metricsLine(id, "glm-flash", `2026-12-0${k}T02:04:00.000Z`,
+          { input: 1000, cacheRead: 0, output: 200, reasoning: 50 }, { backend: "zcode", usageScope: "session" }),
+        stateLine(id, "glm-flash", `2026-12-0${k}T02:05:00.000Z`, "running", "completed", "done"),
+        ...deliveryLines(id, "glm-flash", `2026-12-0${k}T02:06:00.000Z`, { verdict: "accepted" }),
+      ]);
+    }
+
+    const { runs } = await collectRunFacts({ runDir });
+    const { lineages } = buildLineages({ runs, consults: [] });
+    const summary = summarizeCodeLineages(lineages);
+
+    const sessionPos = summary.lineages.find((l) => l.rootRunId === "run_zs_pos_r1");
+    assert.equal(sessionPos.cachedTokens, 7000, "session 口径续接保留并按增量正确还原 cacheRead=7000");
+    assert.equal(sessionPos.freshTokens, 3150, "zcode outputIncludesReasoning=unknown 保守加上 reasoning");
+
+    const runPos = summary.lineages.find((l) => l.rootRunId === "run_zr_pos");
+    assert.equal(runPos.cachedTokens, 6000);
+    assert.equal(runPos.freshTokens, 1400);
+
+    // 5 条落地谱系缓存分别为 [0, 0, 0, 6000, 7000] => 中位数为 0，n=5
+    assert.equal(summary.lanes["glm-flash"].total.usageSamples, 5);
+    assert.equal(summary.lanes["glm-flash"].total.medianCachedTokens, 0);
+  } finally { cleanupDir(dir); }
+});
+
