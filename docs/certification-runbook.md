@@ -112,7 +112,7 @@ backend 设对应 env——Windows User 环境变量）→ smoke 首跑 → 承�
 
 上一节生成层能力对照的判定词只管 **WAO 接线层**：「不支持」会掩盖三种截然不同的成因（上游无原语 / 上游有原语而 WAO 未接线 / 配置形状不一致）。本节把「上游到底有没有」的事实单独立表。
 
-> **基线日（as-of）：2026-12-14**（全表版本盘点；当日升级并实测：claude-code 2.1.347、codex 0.177.4、kimi 2.10.0、antigravity-cli 1.5.31；落后而暂缓：zcode 4.2.0（官方 4.2.1）、dsh 0.2.2-rc.5（0.3.0-rc.2）、minimax-code 0.8.7（0.8.8）——没有安全修复或 WAO 要用的能力；原语未逐行复核）。harness 升级、WAO 适配层改动、新 harness 入册时当场刷新本节与基线日。
+> **基线日（as-of）：2026-12-17**（全表版本盘点；当日升级并实测：claude-code 2.1.351、codex 0.178.0、kimi 2.10.1、antigravity-cli 1.5.32（opus、fable、sonnet、sol、astra、kimi、neon、sonnet-agy delta 认证通过；sonnet、sol、kimi、neon 真实续接接回原会话）；zcode 4.2.1 已装，解包比对的协议方法与身份字段同 4.2.0，glm 两条车道暂停派发、未跑真实单轮；minimax-code 0.8.9 每次请求都答 401 无效 key（同一 key 在 0.8.7 上通过），已退回 0.8.7；暂缓：dsh 0.2.2-rc.5（官方 0.3.0-rc.3，跨次版本）；原语未逐行复核）。harness 升级、WAO 适配层改动、新 harness 入册时当场刷新本节与基线日。
 
 | backend | 上游会话续接原语 | 实测（as-of 当日） | 上游在途消息原语 | 实测 | 官方渠道（变更信息源） |
 |---|---|---|---|---|---|
