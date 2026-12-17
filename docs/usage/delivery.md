@@ -132,7 +132,7 @@ CLI 等价：`runs delivery <runId> --wait-ms N [--format json]`（`--wait-ms` �
 
 ## MCP `run_delivery_review`（安全 delivery diff 审查）
 
-antigravity 车道（carbon/neon/hydrogen）的交付 diff 里出现 `.agents` 下的改动一律拒收：那里的钩子会在下一次 agy 启动时跑在沙箱外。
+antigravity-cli 车道的交付 diff 里出现 `.agents` 下的改动一律拒收：那里的钩子会在下一次 agy 启动时跑在沙箱外。
 
 `run_delivery_review` 在持久 Lead 决策前读取一个已证明 delivery commit 的单文件 diff 页面。它只读、workspace-bound，不写 transcript，也不接受 path/cwd/runDir/commit/command 等控制参数。
 

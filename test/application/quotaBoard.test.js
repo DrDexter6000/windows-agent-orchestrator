@@ -5,14 +5,19 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 
 import {
   createQuotaBoard,
   EMPTY_QUOTA_BOARD,
+  projectSubscriptions,
   QUOTA_BOARD_MIN_INTERVAL_MS,
   QUOTA_BOARD_REFRESH_MIN_INTERVAL_MS,
 } from "../../src/application/quotaBoard.js";
-import { collectLaneQuota } from "../../src/application/laneQuota.js";
+import { collectLaneQuota, createQuotaCache } from "../../src/application/laneQuota.js";
+import { AntigravityCliBackend, antigravityQuotaGroup } from "../../src/backends/antigravityCli.js";
 import { quotaBrandFor } from "../../src/backends/factory.js";
 import { noQuotaSource, quotaReadingFailed, quotaReadingOk, quotaWindow as w } from "../../src/backends/quotaRead.js";
 
@@ -262,4 +267,34 @@ test("peek：只给手上的结果，任何时机都不起一轮——从来没�
   clock.advance(QUOTA_BOARD_MIN_INTERVAL_MS + 1);
   assert.equal(board.peek().refreshing, false);
   assert.equal(calls.length, 2, "close 后 peek 不读");
+});
+
+test("antigravity 两个额度组：真后端的作用域键不同 → 看板分成两格、wao lanes 不互称共用；同组车道仍合并", async (t) => {
+  const home = mkdtempSync(join(tmpdir(), "wao-quota-board-agy-"));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  const backend = new AntigravityCliBackend({ homeDirFn: () => home, killSpawnFn: () => ({ on() {} }) });
+  const readerFor = () => ({
+    source: backend.quotaSource,
+    contextOf: (agent, opts) => backend.quotaContext(agent, opts),
+    // 不起 agy：按车道所属额度组给不同余额，证明各读各的。
+    read: async (agent) => (antigravityQuotaGroup(agent) === "3p"
+      ? okReading({ windows: [w(300, 80)] })
+      : okReading({ windows: [w(300, 10)] })),
+  });
+  const lane = (id, modelId) => [id, { backend: "antigravity-cli", cwd: "D:/wao-quota-board", model: { id: modelId } }];
+  const entries = [
+    lane("carbon", "gemini-4-carbon"), lane("neon", "gemini-4-neon"),
+    lane("sonnet-agy", "claude-sonnet-5-5"), lane("opus-agy", "claude-opus-5-5"),
+  ];
+  const input = { lanes: entries.map(([id]) => ({ id, wiring: "wired" })), agents: Object.fromEntries(entries) };
+  const { readings, cacheKeys } = await collectLaneQuota(input, { readerFor, cache: createQuotaCache({ ttlMs: 0 }), userEnvReader: async () => undefined });
+  assert.equal(cacheKeys.get("carbon"), cacheKeys.get("neon"));
+  assert.equal(cacheKeys.get("sonnet-agy"), cacheKeys.get("opus-agy"));
+  assert.notEqual(cacheKeys.get("carbon"), cacheKeys.get("sonnet-agy"), "wao lanes 的共用判定看缓存键：两组不同键");
+  const laneBrands = Object.fromEntries(entries.map(([id]) => [id, "antigravity"]));
+  const subscriptions = projectSubscriptions({ lanes: input.lanes, readings, cacheKeys, laneBrands });
+  assert.deepEqual(subscriptions.map((s) => [s.brand, s.lanes, s.windows[0].leftPercent]), [
+    ["antigravity", ["carbon", "neon"], 90],
+    ["antigravity", ["sonnet-agy", "opus-agy"], 20],
+  ]);
 });

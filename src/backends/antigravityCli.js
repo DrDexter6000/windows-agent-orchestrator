@@ -43,7 +43,7 @@ import { AntigravityCliParser, ANTIGRAVITY_PERMISSION_MODE, normalizeWorkspacePa
 //    沙箱说明只由 antigravityPromptText 注入这一处（见第 11 条）。
 // 5. 环境：固定注入 `AGY_CLI_DISABLE_AUTO_UPDATE=true`（官方关后台自更新开关——WAO 不能
 //    让 harness 在派发中途自己换版本）与 `USERPROFILE`/`HOME`（都指向 WAO 自己的 agy 主
-//    目录 `<用户主目录>/.wao/runtimes/antigravity-cli/home`，三条 antigravity 车道共用；
+//    目录 `<用户主目录>/.wao/runtimes/antigravity-cli/home`，所有 antigravity-cli 车道共用；
 //    见 ANTIGRAVITY_RUNTIME_HOME_RELATIVE）。认证在系统凭据库里、与 Antigravity 桌面 App
 //    共用登录：不传任何 API key，也没有 credentialEnv；envPolicy 的允许清单对该 backend
 //    为空（GEMINI_API_KEY / GOOGLE_API_KEY 不在 SAFE_INHERITED_ENV，不会传给子进程）。就绪
@@ -194,7 +194,7 @@ export const ANTIGRAVITY_DISABLE_AUTO_UPDATE_ENV = "AGY_CLI_DISABLE_AUTO_UPDATE"
 // 无头模式下模型第一步去调 MCP 就被拒，整轮失败（`denied_actions: mcp (McpTool)`）。
 // 认证在系统凭据库、与主目录无关：agy 1.5.27 实测，指向一个空目录照常登录，并在该目录下
 // 自建 `.gemini/antigravity-cli/…`，工具清单里不再有任何 MCP 工具（`init.tools` 列出的就是
-// 本轮可用工具）。会话存储也落在这里——所以三条 antigravity 车道共用这一个主目录，续接才
+// 本轮可用工具）。会话存储也落在这里——所以所有 antigravity-cli 车道共用这一个主目录，续接才
 // 找得到前任会话；WAO 不复制、不读、不写 Owner 的 `~/.gemini`。
 export const ANTIGRAVITY_RUNTIME_HOME_RELATIVE = join(".wao", "runtimes", "antigravity-cli", "home");
 
@@ -450,11 +450,21 @@ function withoutBackendOwnedEnv(agent) {
   return stripped ? { ...agent, env: kept } : agent;
 }
 
-/** `agy usage --json` → 读数事实。同一份输出里还有 Claude / GPT 的额度，不属于这几条车道。 */
-export function projectAntigravityUsage(text) {
+/** 车道的额度组：Claude / GPT 模型（`claude-`、`gpt-` 开头）读 `3p-` 桶，其余读 `gemini-` 桶；两组额度互不共用。 */
+export function antigravityQuotaGroup(agent) {
+  return /^(claude|gpt)-/.test(antigravityModelId(agent)) ? "3p" : "gemini";
+}
+
+/** 车道的模型 id（去首尾空白；没有就是 ""）：派发参数、init 核对与额度组共用这一个归一，不另做大小写折叠。 */
+function antigravityModelId(agent) {
+  return typeof agent?.model?.id === "string" ? agent.model.id.trim() : "";
+}
+
+/** `agy usage --json` → 读数事实：同一份输出里有两组额度，只取 `group`（"gemini"（缺省）或 "3p"）的桶。 */
+export function projectAntigravityUsage(text, group = "gemini") {
   const windows = JSON.parse(text).command.data.groups
-    .flatMap((group) => group.buckets)
-    .filter((bucket) => bucket.id.startsWith("gemini-"))
+    .flatMap((entry) => entry.buckets)
+    .filter((bucket) => bucket.id.startsWith(`${group}-`))
     .map((bucket) => quotaWindow({ "5h": 300, weekly: 10080 }[bucket.window] ?? null,
       (1 - strictNumber(bucket.remaining_fraction)) * 100, bucket.reset_time ? Date.parse(bucket.reset_time) : null));
   return { limits: [{ limitId: null, limitName: null, windows }] };
@@ -742,7 +752,7 @@ export class AntigravityCliBackend extends ProcessBackend {
   }
 
   // 额度读取（契约见 factory 的 quotaReaderFor）：不跑模型。登录在系统凭据库、整机一份，
-  // 所以全部 antigravity 车道共用一次读取。
+  // 同一额度组（antigravityQuotaGroup）的车道共用一次读取，两组各读各的、各占看板一格。
   quotaSource = "antigravity-usage";
 
   // 看板的订阅品牌（闭集在 application/quotaBoard.js）。
@@ -752,12 +762,13 @@ export class AntigravityCliBackend extends ProcessBackend {
 
   async quotaContext(agent, opts = {}) {
     const base = await quotaProcessEnv(this, withoutBackendOwnedEnv(agent), opts);
-    return base.ok ? { ...base, scopeKey: "antigravity" } : base;
+    return base.ok ? { ...base, scopeKey: `antigravity:${antigravityQuotaGroup(agent)}` } : base;
   }
 
   async readQuota(agent, opts) {
     return readCliQuota(this, agent, opts, {
-      source: this.quotaSource, args: ["usage", "--json"], project: projectAntigravityUsage,
+      source: this.quotaSource, args: ["usage", "--json"],
+      project: (text) => projectAntigravityUsage(text, antigravityQuotaGroup(agent)),
     });
   }
 
@@ -774,7 +785,7 @@ export class AntigravityCliBackend extends ProcessBackend {
       parserClass: AntigravityCliParser,
       buildArgs: (agent, task) => {
         const args = ["--input-format", "stream-json", "--output-format", "stream-json"];
-        const modelId = typeof agent.model?.id === "string" ? agent.model.id.trim() : "";
+        const modelId = antigravityModelId(agent);
         if (modelId.length > 0) args.push("--model", modelId);
         if (agent.reasoning?.effort) args.push("--effort", agent.reasoning.effort);
         // 沙箱 + 每轮内联 settings（固定值；auto 模式禁用——见文件头第 2 条）。
@@ -835,9 +846,7 @@ export class AntigravityCliBackend extends ProcessBackend {
       expectedPermissionMode: ANTIGRAVITY_PERMISSION_MODE,
       expectedModelId: task?.sessionReuse?.turn === "resume"
         ? null
-        : (typeof agent?.model?.id === "string" && agent.model.id.trim().length > 0
-          ? agent.model.id.trim()
-          : null),
+        : (antigravityModelId(agent) || null),
       // 事件流包装要区分「零退出但没有 result」——解析器收到 result 时回调置位（见文件头第 10 条）。
       onResult: () => { this._runResultState.seen = true; },
     };

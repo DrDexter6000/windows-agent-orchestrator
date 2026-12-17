@@ -873,6 +873,64 @@
         "source": "未核实"
       },
       "effortNote": "effort 经 --effort 下发（xhigh）；档位由上游按模型广告的档位在开轮前校验——不支持的组合以 result.status=ERROR + invalid model selection 失败（配置错误，不静默降级）"
+    },
+    "sonnet-agy": {
+      "ratings": {
+        "research": { "stars": null, "basis": null },
+        "code": { "stars": null, "basis": null },
+        "review": { "stars": null, "basis": null },
+        "design": { "stars": null, "basis": null },
+        "longHorizon": { "stars": null, "basis": null },
+        "writing": { "stars": null, "basis": null },
+        "visual": { "stars": null, "basis": null }
+      },
+      "ratedAgainst": null,
+      "cost": "Antigravity 订阅；计费口径待补",
+      "quotaPool": "Antigravity Claude/GPT 额度（周+5小时额度，两车道共用）",
+      "caveats": [
+        "git 读权限由 WAO 派发前自动授（见 docs/usage/lanes.md「git 与沙箱」）；`.agents` 钩子在沙箱外运行，WAO 每轮启动前/结束后与主仓库比对，不一致则拒绝启动或判本轮失败",
+        "写类工具按 Path/TargetFile/AbsolutePath 兜底映射写入意图（参数形状未实测）；被拒轮的写入步骤可能仍是 DONE，不记写成",
+        "读工作区以外的文件会被沙箱拒绝、整轮结束；任务书把要读的材料放进工作区"
+      ],
+      "contextWindow": {
+        "tokens": 1000000,
+        "source": "official（Anthropic 平台模型总览，与 claude-code 的 sonnet 车道同一口径；Antigravity 官方模型页对 Claude 未写窗口，经 agy 实际可用的窗口未核实）"
+      },
+      "multimodal": {
+        "image": true,
+        "video": false,
+        "source": "official（Anthropic 平台模型总览：现行模型都支持文本与图片输入；经 agy 是否放行未核实）"
+      },
+      "effortNote": "effort 经 --effort 下发（high）；档位由上游按模型广告的档位在开轮前校验——不支持的组合以 result.status=ERROR + invalid model selection 失败（配置错误，不静默降级）；`agy models` 列出 low/medium/high 三档（Lead 2026-12-17 在 WAO 的 agy 主目录读取）"
+    },
+    "opus-agy": {
+      "ratings": {
+        "research": { "stars": null, "basis": null },
+        "code": { "stars": null, "basis": null },
+        "review": { "stars": null, "basis": null },
+        "design": { "stars": null, "basis": null },
+        "longHorizon": { "stars": null, "basis": null },
+        "writing": { "stars": null, "basis": null },
+        "visual": { "stars": null, "basis": null }
+      },
+      "ratedAgainst": null,
+      "cost": "Antigravity 订阅；计费口径待补",
+      "quotaPool": "Antigravity Claude/GPT 额度（周+5小时额度，两车道共用）",
+      "caveats": [
+        "git 读权限由 WAO 派发前自动授（见 docs/usage/lanes.md「git 与沙箱」）；`.agents` 钩子在沙箱外运行，WAO 每轮启动前/结束后与主仓库比对，不一致则拒绝启动或判本轮失败",
+        "写类工具按 Path/TargetFile/AbsolutePath 兜底映射写入意图（参数形状未实测）；被拒轮的写入步骤可能仍是 DONE，不记写成",
+        "读工作区以外的文件会被沙箱拒绝、整轮结束；任务书把要读的材料放进工作区"
+      ],
+      "contextWindow": {
+        "tokens": 1000000,
+        "source": "official（Anthropic 平台模型总览，与 claude-code 的 opus 车道同一口径；Antigravity 官方模型页对 Claude 未写窗口，经 agy 实际可用的窗口未核实）"
+      },
+      "multimodal": {
+        "image": true,
+        "video": false,
+        "source": "official（Anthropic 平台模型总览：现行模型都支持文本与图片输入；经 agy 是否放行未核实）"
+      },
+      "effortNote": "effort 经 --effort 下发（high）；档位由上游按模型广告的档位在开轮前校验——不支持的组合以 result.status=ERROR + invalid model selection 失败（配置错误，不静默降级）；`agy models` 列出 low/medium/high 三档（Lead 2026-12-17 在 WAO 的 agy 主目录读取）"
     }
   }
 }

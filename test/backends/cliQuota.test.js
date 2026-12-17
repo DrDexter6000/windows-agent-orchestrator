@@ -42,7 +42,7 @@ test("agy：usage --json 的 Gemini 额度；三条车道同一作用域；命�
   const { reading, context, args, child } = await read(new AntigravityCliBackend(), print(JSON.stringify(USAGE)));
   assert.deepEqual(args.slice(-2), ["usage", "--json"]);
   assert.equal(child.exitCode, 0);
-  assert.equal(context.scopeKey, "antigravity");
+  assert.equal(context.scopeKey, "antigravity:gemini");
   assert.deepEqual(reading, {
     status: "ok", reasonCode: null,
     limits: [{ limitId: null, limitName: null, windows: [win(10080, 49.2, 1797510342), win(300, 0, null)] }],

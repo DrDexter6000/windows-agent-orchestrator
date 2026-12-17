@@ -43,7 +43,7 @@ WAO 是**"装一次，开发多个项目"**的工具。有两件不同的事，�
 - **Node.js v22 或 v24（≥24.23.0）**（其余版本被版本守卫拒绝；见 `docs/usage/install.md`「Node 版本」）——WAO 是 Node ESM，生产依赖仅 `@modelcontextprotocol/sdk` + `zod`（限 `src/mcp/**`），用 `npm ci` 安装（`npm install` 作放宽回退）
 - **git**：WAO 以 git clone 分发，且 worktree 隔离/交付封装都依赖 git（缺失时装 WAO 的第一步 clone 就会失败；可用 `winget install Git.Git` 或官网安装器补装）
 - **worker 可执行面**：**一条你能认证的车道就够**，不需要装齐。按车道形态分三类：进程 CLI 需在 PATH（claude-code 车道要 `claude`、codex 车道要 `codex`、deepseek-acp 车道要 `dsh`、minimax 车道要 npm 包 `@minimax-ai/code`——WAO 用 node 起包内 `cli.js`，不走 `mcode.cmd`、antigravity 车道要官方 CLI `agy`——也可在注册表写它的绝对路径）；zcode 车道用桌面捆绑的 `zcode.cjs` **绝对路径**（registry `binary` 字段，不依赖 PATH）；kimi-web 车道要 kimi 2.6 或更新、本地 serve 已启动（启动/端口见 `docs/usage/lanes.md`「kimi 车道的 worker serve」）；各 runtime 怎么装见 `docs/usage/install.md`「可选的 agent runtime」
-- **认证任选其一**（各认证对应哪些车道见 §4c 选择表）：zcode 桌面登录态、官方 Claude OAuth `claude login`、`codex login`、`KIMI_WEB_TOKEN`（kimi-web 通道）、DeepSeek key `DEEPSEEK_API_KEY`（ACP 通道）、MiniMax key `MINIMAX_API_KEY`（minimax 车道；一次性启用见 `docs/usage/lanes.md`「minimax 车道的一次性启用」）、或 Antigravity 登录态（carbon / neon / hydrogen 车道：与 Antigravity 桌面 App 共用系统凭据库，**不需要设任何 API key**；一次性启用见 `docs/usage/lanes.md`「antigravity 车道的一次性启用」）
+- **认证任选其一**（各认证对应哪些车道见 §4c 选择表）：zcode 桌面登录态、官方 Claude OAuth `claude login`、`codex login`、`KIMI_WEB_TOKEN`（kimi-web 通道）、DeepSeek key `DEEPSEEK_API_KEY`（ACP 通道）、MiniMax key `MINIMAX_API_KEY`（minimax 车道；一次性启用见 `docs/usage/lanes.md`「minimax 车道的一次性启用」）、或 Antigravity 登录态（全部 antigravity 车道：与 Antigravity 桌面 App 共用系统凭据库，**不需要设任何 API key**；一次性启用见 `docs/usage/lanes.md`「antigravity 车道的一次性启用」）
 - **WAO 项目目录**：owner 会告诉你 WAO 装在哪。**这个目录是 WAO 的源码 + 配置所在，不是被开发项目。**
 - **Claude OAuth 隔离**：claude-code worker 用独立 `CLAUDE_CONFIG_DIR`，用户 `~/.claude` 不进 worker；机制见 `docs/certification-runbook.md`，现象与处置见 `docs/troubleshooting.md` §7.12。
 
@@ -147,7 +147,7 @@ npm run cli -- skill link --host <host> --apply  # 创建 junction
 | Kimi web 通道 | kimi | `KIMI_WEB_TOKEN`（本地 serve bearer；token 来源/注入/引号纪律与 serve 启动见 `docs/usage/lanes.md`「kimi 车道的 worker serve」） |
 | DeepSeek key | deepseek-flash / deepseek-pro | `DEEPSEEK_API_KEY`（deepseek-acp 通道，Windows User 环境变量）；另需 `dsh` 在 PATH 与 containment 资产（见 `docs/certification-runbook.md`） |
 | MiniMax Code（`mcode`） | minimax | `MINIMAX_API_KEY`；一次性启用（装包、私有数据目录、`set-minimax-key`、注册表覆盖）见 `docs/usage/lanes.md`「minimax 车道的一次性启用」 |
-| Google Antigravity CLI（`agy`） | carbon / neon / hydrogen | 与 Antigravity 桌面 App 共用的系统登录态（**不需要也不接受 API key env**）；一次性启用（装 CLI、登录、可选 `binary`）见 `docs/usage/lanes.md`「antigravity 车道的一次性启用」。git 的沙箱读权限由 WAO 派发时自动授予，也见该节 |
+| Google Antigravity CLI（`agy`） | 全部 antigravity 车道（清单见 `wao lanes`） | 与 Antigravity 桌面 App 共用的系统登录态（**不需要也不接受 API key env**）；一次性启用（装 CLI、登录、可选 `binary`）见 `docs/usage/lanes.md`「antigravity 车道的一次性启用」。git 的沙箱读权限由 WAO 派发时自动授予，也见该节 |
 
 **写配置前，先问用户四件事**。每一问都能跳过；只问服务名和登录状态，不要 key 的值，用户主动给也别写进配置、别复述：
 
