@@ -35,7 +35,7 @@
 export const TRANSCRIPT_EVENT_REGISTRY = Object.freeze([
   {
     type: "run.started",
-    description: "run 创建；记录生效 backend/cwd/model/worktreePath 与显式 override、agentArgs 摘要（count+sha256 指纹+addDirs 暴露面路径；无 args 缺席）。带 `--model` 覆盖的派发另含显式 `modelOverride` 字段，`model` 为合成后策略——只替换 `.id`，兄弟字段保留；`reasoning` 无条件落盘（agent 无 reasoning 时 JSON 省略该键），带 `--reasoning` 覆盖的派发另含显式 `reasoningOverride` 字段，合成后同样只替换 `.effort`；`providerKey` 无条件落盘，恒为 `null`（与 legacy 父 run 的字段缺失区分），也是 `run_continue` 续跑漂移比对的父侧 durable 事实（父侧为非 null 字符串时续跑拒绝）；delivery 派发另含 delivery 块（allowedPaths 等交付合同事实）；只读 ephemeral 轮的隔离树形态为私有克隆时另含 `worktreeForm: \"private_clone\"` 与 `worktreeBaseCommit`（冻结基点完整 SHA）——resume 的延迟释放处置与回收普查按 worktreeForm 分流，没有该字段的转录一律按链接工作树处理。可选 `inputs`：只读运行通过校验的参考文件仓库相对路径数组（续接与同 run 重放据此按源仓同一套校验重考/重注合同）；缺席 = 无参考文件。可选 `taskType`：派发时已知的任务类型（闭集 SSOT `OWNER_TASK_TYPES` = `src/transcript.js`；只在已知时写——CLI `--tag type=image` 写 `image`，会审席位按有无被审 run 写 `plan_review` 或 `delivery_review`，续修与 CLI retry 继承父运行/原运行的值；读侧结论 `untyped` 永不落盘）。可选 `retryOf`：CLI retry 的新运行记原 runId。两者缺席 = 这次派发没有对应事实（载荷字节不变）。",
+    description: "run 创建；记录生效 backend/cwd/model/worktreePath 与显式 override、agentArgs 摘要（count+sha256 指纹+addDirs 暴露面路径；无 args 缺席）。带 `--model` 覆盖的派发另含显式 `modelOverride` 字段，`model` 为合成后策略——只替换 `.id`，兄弟字段保留；`reasoning` 无条件落盘（agent 无 reasoning 时 JSON 省略该键），带 `--reasoning` 覆盖的派发另含显式 `reasoningOverride` 字段，合成后同样只替换 `.effort`；`providerKey` 无条件落盘，恒为 `null`（与 legacy 父 run 的字段缺失区分），也是 `run_continue` 续跑漂移比对的父侧 durable 事实（父侧为非 null 字符串时续跑拒绝）；delivery 派发另含 delivery 块（allowedPaths 等交付合同事实）；只读 ephemeral 轮的隔离树形态为私有克隆时另含 `worktreeForm: \"private_clone\"` 与 `worktreeBaseCommit`（冻结基点完整 SHA）——resume 的延迟释放处置与回收普查按 worktreeForm 分流，没有该字段的转录一律按链接工作树处理。可选 `inputs`：只读运行通过校验的仓库内文件（任意类型）相对路径数组（续接与同 run 重放据此按源仓同一套校验重考/重注合同）；缺席 = 无输入文件。可选 `taskType`：派发时已知的任务类型（闭集 SSOT `OWNER_TASK_TYPES` = `src/transcript.js`；只在已知时写——生成类任务目前为 `image`（CLI `--tag type=image` 写 `image`），会审席位按有无被审 run 写 `plan_review` 或 `delivery_review`，续修与 CLI retry 继承父运行/原运行的值；读侧结论 `untyped` 永不落盘）。可选 `retryOf`：CLI retry 的新运行记原 runId。两者缺席 = 这次派发没有对应事实（载荷字节不变）。",
   },
   {
     type: "run.state_change",
@@ -164,7 +164,7 @@ export const TRANSCRIPT_EVENT_REGISTRY = Object.freeze([
   },
   {
     type: "run.outputs",
-    description: "生图任务（任务类型 `image`）收口时的产出清单，Backend 声明了本会话生图目录才写（其它后端零写出；agy 只收主会话目录，子代理另存的图不收）。载荷 `files`（每项：WAO 起的 `name`=`NN-<sha256 前 8 位>.<png|jpg|webp>`、`originalName`、`bytes`、`mime`、`width`、`height`、`sha256`）与 `rejected`（`{reason, count}`，原因码闭集见 `src/run/runOutputs.js`，不记路径内容）。文件独占创建落盘在 `<运行目录>/outputs/<runId>/`（已存在即跳过并记原因码）；只收经派发基线区分的本轮新增或变化普通文件，目录读失败/截断或无基线恢复不收集、只记原因码且不改终态（终态写入后、清单写入前崩溃恢复不补记）。按文件头判 png / jpeg / webp，单文件 8 MB、每运行 16 张 / 32 MB。读面：`run_collect`、`run_status`、看板。",
+    description: "生成类任务（目前为 `image`，闭集见 `GENERATION_TASK_TYPES`）收口时的产出清单，Backend 声明了本会话产出目录才写（其它后端零写出；agy 只收主会话目录，子代理另存的文件不收）。载荷 `files`（每项：WAO 起的 `name`=`NN-<sha256 前 8 位>.<ext>`、`kind`（`image`/`video`/`audio`）、`originalName`、`bytes`、`mime`、图片另含 `width`/`height`、`sha256`）与 `rejected`（`{reason, count}`，原因码闭集见 `src/run/runOutputs.js`，读面兼容旧 `not_image`，不记路径内容）。文件独占创建落盘在 `<运行目录>/outputs/<runId>/`（已存在即跳过并记原因码）；只收经派发基线区分的本轮新增或变化普通文件，目录读失败/截断或无基线恢复不收集、只记原因码且不改终态（终态写入后、清单写入前崩溃恢复不补记）。按 `src/run/mediaSniff.js` 登记表文件头判型（图片 png/jpeg/webp 8 MB；视频 mp4/mov/webm 512 MB；音频 mp3/wav/ogg/flac/m4a 64 MB），每运行 16 个 / 1024 MB。读面：`run_collect`、`run_status`、看板。",
   },
   {
     type: "run.delivery_created",

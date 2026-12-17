@@ -374,6 +374,14 @@ function deliverableOf(body, decision) {
           ...(typeof image.output === "string" ? { output: image.output } : {}),
         }))
         : [],
+      media: d.kind === "image"
+        ? (Array.isArray(d.media) ? d.media : []).filter(isObject).map((item) => ({
+          name: text(item.name) ?? "",
+          kind: text(item.kind),
+          mime: text(item.mime),
+          bytes: count(item.bytes),
+        }))
+        : [],
       decision,
     };
   }

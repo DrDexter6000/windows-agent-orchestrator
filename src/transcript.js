@@ -35,6 +35,17 @@ export const RUN_STATES = [
 
 export const TERMINAL_STATES = ["completed", "failed", "aborted", "timed_out"];
 
+/**
+ * 生成类任务类型的闭集 SSOT（目前只有 "image"；收集、合同与读面共用这一处判定）。
+ * 新增一种生成类任务类型时需同步更新（test/isolation-infra/ownerDashboardV2Workers.test.js 钉住前两处一致）：
+ *   1. 这里（GENERATION_TASK_TYPES，自动并入下方的 OWNER_TASK_TYPES）；
+ *   2. 看板前端：src/owner-dashboard/v2/model.js（TASK_TYPES）与 src/owner-dashboard/v2/i18n.js（type.*）；
+ *   3. 对应后端：在 Backend 上实现 generatedOutputDirs 声明该类产出的收集目录。
+ */
+export const GENERATION_TASK_TYPES = Object.freeze([
+  "image",
+]);
+
 // 决定 0131 §5：任务类型的闭集 SSOT——`run.started.taskType` 写入侧的冻结闭集，
 // 也是 Owner 读模型（src/application/ownerReadModel.js）判定顺序的读侧闭集，
 // 两处同一份。`"untyped"` 只在读侧出现（推不出时的结论）：派发侧只在已知时写，
@@ -45,9 +56,18 @@ export const OWNER_TASK_TYPES = Object.freeze([
   "test",
   "plan_review",
   "delivery_review",
-  "image",
+  ...GENERATION_TASK_TYPES,
   "untyped",
 ]);
+
+/**
+ * 该任务类型是否属于生成类任务（闭集 GENERATION_TASK_TYPES 成员）。
+ * @param {unknown} value
+ * @returns {boolean}
+ */
+export function isGenerationTaskType(value) {
+  return typeof value === "string" && GENERATION_TASK_TYPES.includes(value);
+}
 
 /**
  * 派发侧可以固化进 `run.started.taskType` 的值：闭集成员，且不是读侧结论
@@ -62,8 +82,7 @@ export function isPersistableOwnerTaskType(value) {
 /**
  * 决定 0131 §5：子运行可以继承的任务类型——只看一条 run.started 自己的事实：
  *   - 固化的 taskType 合法 → 用它；
- *   - 否则 tags.type === "image" → "image"（本批以前的生图运行只有 CLI
- *     `--tag type=image` 这一个来源，没有固化值）；
+ *   - 否则 tags.type 是生成类任务类型 → 用它（早期运行只有 CLI `--tag type=image`）；
  *   - 其余 → null（没有可继承的类型）。
  * 续修（runContinue）与 CLI retry 共用这一处判定。纯函数。
  *
@@ -73,7 +92,9 @@ export function isPersistableOwnerTaskType(value) {
 export function inheritableOwnerTaskType(started) {
   if (isPersistableOwnerTaskType(started?.taskType)) return started.taskType;
   const tags = started?.tags;
-  if (tags !== null && typeof tags === "object" && !Array.isArray(tags) && tags.type === "image") return "image";
+  if (tags !== null && typeof tags === "object" && !Array.isArray(tags) && isGenerationTaskType(tags.type)) {
+    return tags.type;
+  }
   return null;
 }
 
@@ -94,8 +115,8 @@ export function parseTags(tags) {
 }
 
 /**
- * 决定 0131 §5：派发时固化进 `run.started.taskType` 的值。显式标签 `type=image` 是
- * 操作者对这一次运行的声明，优先于传进来的 taskType（会审席、续修、retry 的继承值）；
+ * 决定 0131 §5：派发时固化进 `run.started.taskType` 的值。显式生成类标签（如 `type=image`）
+ * 是操作者对这一次运行的声明，优先于传进来的 taskType（会审席、续修、retry 的继承值）；
  * 其余只用闭集内的 taskType；都不成立 → null（不写这个键）。
  * RunManager.start 与 runner 的启动失败收口（它合成的 run.started）共用这一处判定，
  * 两边写出的类型不会分叉。纯函数。
@@ -105,7 +126,9 @@ export function parseTags(tags) {
  * @returns {string|null}
  */
 export function persistedOwnerTaskType(tags, taskType) {
-  if (tags !== null && typeof tags === "object" && !Array.isArray(tags) && tags.type === "image") return "image";
+  if (tags !== null && typeof tags === "object" && !Array.isArray(tags) && isGenerationTaskType(tags.type)) {
+    return tags.type;
+  }
   return isPersistableOwnerTaskType(taskType) ? taskType : null;
 }
 

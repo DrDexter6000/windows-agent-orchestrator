@@ -15,7 +15,7 @@
 // stable frame.
 
 import { askQuote, chevron, dialNode, h, invalidateRegion, laneNameNode, mount, seatToneOf, seatWordOf, silentSquare, skeletonNodes, stageTrack, SYM_CLASS } from "./views.js";
-import { formatAgo, formatDurationClock, formatTps, formatTpsNote, formatWhen, failureWords, t, tn } from "./i18n.js";
+import { formatAgo, formatBytes, formatDurationClock, formatTps, formatTpsNote, formatWhen, failureWords, t, tn } from "./i18n.js";
 import { TABS, activeTab } from "./detail.js";
 import { newestRowHeight, renderActivity } from "./activityview.js";
 import { renderMarkdown } from "./markdown.js";
@@ -459,6 +459,29 @@ function imagesNode(d, wanted, views, sui, lang, actions) {
   );
 }
 
+function mediaOutputRow(item, lang) {
+  const kindWord = item.kind === "video" || item.kind === "audio" || item.kind === "image"
+    ? t(lang, `sb.d.mediaKind.${item.kind}`)
+    : null;
+  const typeText = [kindWord, item.mime].filter((v) => typeof v === "string" && v.length > 0).join(" · ");
+  const meta = [typeText, formatBytes(item.bytes)].filter((v) => v.length > 0).join(" · ");
+  return h(
+    "li",
+    { class: "file-row media-output-row" },
+    h("span", { class: "file-path mono", text: item.name }),
+    h("span", { class: "file-stats mono", text: meta }),
+  );
+}
+
+function mediaOutputsNode(d, lang) {
+  return h(
+    "div",
+    { class: "sb-media-outputs" },
+    sectionHead(t(lang, "sb.d.mediaOutputs")),
+    h("ul", { class: "files" }, d.media.map((item) => mediaOutputRow(item, lang))),
+  );
+}
+
 function deliverableNodes(vm, lang, sui, wanted, views, actions, brands) {
   const d = vm.deliverable;
   if (d.kind === "none") return [h("p", { class: "empty", text: t(lang, "sb.d.none") })];
@@ -488,15 +511,18 @@ function deliverableNodes(vm, lang, sui, wanted, views, actions, brands) {
   // (and the review beside it), as in the design. An unavailable delivery always says why; with no commit at
   // all (the facts contradict each other) that is ALL there is: it is not "no deliverable".
   const reason = t(lang, `sb.d.unavailable.${["delivery_facts_conflict", "repository_unknown", "git_read_failed"].includes(d.reason) ? d.reason : "other"}`);
+  const hasMedia = d.kind === "image" && Array.isArray(d.media) && d.media.length > 0;
+  const showImages = d.kind === "image"
+    && (d.state === "bound" || (d.state === "unavailable" && d.images.some((image) => image.output !== undefined)))
+    && (d.images.length > 0 || !hasMedia);
   return [
     d.state === "unavailable" ? h("p", { class: "sb-line tone-warn" }, t(lang, d.commit === null ? "sb.d.unavailableNoFacts" : "sb.d.unavailableNote")) : null,
     d.state === "unavailable" ? h("p", { class: "sb-line tone-warn" }, reason) : null,
     d.commit === null ? null : sectionHead(t(lang, "sb.d.commit"), d.commit.short === null ? null : h("span", { class: "mono sb-hash", text: ` ${d.commit.short}` })),
     d.commit === null ? null : h("p", { class: "muted", text: sourceWord(d.commit.source, lang) }),
     filesNode(d.files, lang, sui, actions),
-    d.kind === "image" && (d.state === "bound" || (d.state === "unavailable" && d.images.some((image) => image.output !== undefined)))
-      ? imagesNode(d, wanted, views, sui, lang, actions)
-      : null,
+    showImages ? imagesNode(d, wanted, views, sui, lang, actions) : null,
+    hasMedia ? mediaOutputsNode(d, lang) : null,
     verificationNode(d.verification, lang),
     decisionNode(d.decision, lang, actions),
     reviewsNode(d.reviews, lang, actions, brands),

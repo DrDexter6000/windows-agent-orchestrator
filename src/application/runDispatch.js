@@ -18,7 +18,7 @@
 import { join, resolve, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { JsonlTranscript, STATE_CHANGE_REASON, transcriptPathFor, isPersistableOwnerTaskType } from "../transcript.js";
+import { JsonlTranscript, STATE_CHANGE_REASON, transcriptPathFor, isGenerationTaskType, isPersistableOwnerTaskType, parseTags, persistedOwnerTaskType } from "../transcript.js";
 import { isValidRunId, prepareDeliveryRequest, isCanonicalCommitId } from "../delivery.js";
 import { resolveWaitTimeout, validateBoundedWaitTimeout } from "./timeoutPolicy.js";
 import { requireRegistryHandle, lanesMergeSpecOf } from "../registry.js";
@@ -362,7 +362,7 @@ function transcriptDirLengthBound(runDir, runId, workspace) {
  * 结果）。后端不承载角色注入时 runner 会在更早处拒绝，这里返回 undefined。
  */
 function composeLaunchRoleContract({
-  agentId, backend, roleShaSource, executedRoleId, resolvedLane, publicDelivery,
+  agentId, backend, roleShaSource, executedRoleId, resolvedLane, publicDelivery, generation = false,
 }) {
   if (backend.supportsRoleContract !== true) return undefined;
   let roleContract;
@@ -379,13 +379,14 @@ function composeLaunchRoleContract({
   // 第 265 批：只读谱系根的启动预算预判同样要看到真实交给后端的合同——只读执行
   // 合同在 RunManager.start 前置（与带交付的合同同一拼法），这里照同一顺序拼。
   if (!publicDelivery) {
-    const readOnlyContract = composeReadOnlyExecutionContract();
+    const readOnlyContract = composeReadOnlyExecutionContract({ generation });
     return roleContract ? `${readOnlyContract}\n\n---\n\n${roleContract}` : readOnlyContract;
   }
   return composeDeliveryRoleContract({
     roleContract,
     allowedPaths: prepareDeliveryRequest(publicDelivery).allowedPaths,
     backendSupplement: backend.deliveryContractSupplement,
+    generation,
   });
 }
 
@@ -1307,6 +1308,7 @@ export async function dispatchRun({
       prompt: taskPrompt,
       roleContract: composeLaunchRoleContract({
         agentId, backend: lineageBackend, roleShaSource, executedRoleId, resolvedLane, publicDelivery,
+        generation: isGenerationTaskType(persistedOwnerTaskType(tags ? parseTags(tags) : undefined, taskType)),
       }),
       correctable,
     })) {

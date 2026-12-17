@@ -34,6 +34,7 @@ import { checkWorkspaceExpectation } from "../../application/workspaceExpectatio
 import { resolveDeliveryVerification } from "../../application/executionProfiles.js";
 import { laneFactsLine } from "../../application/laneFactsLine.js";
 import { commitDispatchResourceAdvisory } from "../../dispatchResourceAdvisory.js";
+import { GENERATION_TASK_TYPES } from "../../transcript.js";
 
 // Fixed safe text returned when run dispatch fails. Never concatenate dynamic
 // content (err.message, path, argv, env) — the model learns only that dispatch
@@ -193,13 +194,13 @@ export function dispatchSelectorErrorText(resolution) {
 // 字段改成必填；后者可用缺省绑定，保持 optional 不动。处理器里原有的缺参
 // 固定文案拒绝保留（schema 校验在前，处理器兜底不删）。
 // 第 141b 批（决定 0131 §5）：taskType 只加在这份派发 schema 上——预检工具的输入
-// 面不扩大。闭集只开放 "image"（OWNER_TASK_TYPES 的成员；其余类型由会审与续修
+// 面不扩大。闭集取 GENERATION_TASK_TYPES（目前只有 "image"；其余类型由会审与续修
 // 路径在服务层固化，不经这个入口）；经 dispatchRun 变成 runner 的 --task-type，
 // 由 RunManager.start 固化进 run.started.taskType。
 export const RUN_DISPATCH_INPUT_STRICT = RUN_DISPATCH_INPUT.extend({
   expectedWorkspaceRoot: z.string().min(1).max(1024),
-  taskType: z.enum(["image"]).optional(),
-  // 参考文件：只读运行要带进私有克隆的仓库内文件（上限与拒绝码见 src/run/dispatchInputs.js）。
+  taskType: z.enum([...GENERATION_TASK_TYPES]).optional(),
+  // 参考文件：只读运行要带进私有克隆的仓库内文件（任意类型，上限与拒绝码见 src/run/dispatchInputs.js）。
   inputs: z.array(z.string()).max(16).optional(),
 });
 
@@ -329,11 +330,10 @@ export const RUN_DISPATCH_DESCRIPTION =
   "runner/transcript and returns a runId. expectedWorkspaceRoot (absolute Git " +
   "worktree top-level) is this call's target — the default binding is " +
   "not consulted; expectedGitHead/expectedDirty are optional assertions. " +
-  "Delivery and read-only runs are usually continuable (backend and environment permitting; the " +
-  "receipt reports continuable / continuableOff). Runs whose backend declares in-flight " +
-  "correction keep one live process so run_correct can queue an in-flight turn. taskType:\"image\": " +
-  "outputs via run_collect. inputs: repo files for readOnly. WAO never infers continuation, " +
-  "correction delivery, scope, retry, or acceptance.";
+  "Delivery/read-only runs are usually continuable (if backend & env allow; receipt reports " +
+  "continuable / continuableOff). Backends with in-flight correction keep one live process " +
+  "for run_correct. Generation taskType (now image): outputs via run_collect. inputs: repo files " +
+  "(any type) for readOnly. WAO never infers continuation, correction delivery, scope, retry, or acceptance.";
 
 // ===== registerRunDispatch(ctx)：第 230 批（TD-410）自 src/mcp/server.js 原样搬入的
 // 注册块（纯搬迁，行为不变）；ctx 携带 createWaoMcpServer 的局部接线，server.js
@@ -802,7 +802,7 @@ export function registerRunDispatch(ctx) {
           // policy.
           ...(reasoning !== undefined ? { reasoningOverride: reasoning } : {}),
           // 第 141b 批（决定 0131 §5）：任务类型原样交给 dispatchRun（缺省 = 不放这个
-          // 键，入参与 argv 逐字节不变）；wire 已卡死闭集 "image"，服务层同一闭集再核一次。
+          // 键，入参与 argv 逐字节不变）；wire 已卡死闭集 GENERATION_TASK_TYPES（目前为 "image"），服务层同一闭集再核一次。
           ...(taskType !== undefined ? { taskType } : {}),
           // 参考文件（仅只读运行）：原样交给 dispatchRun，由它在任何副作用之前校验。
           ...(inputs !== undefined ? { inputs } : {}),

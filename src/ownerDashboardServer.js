@@ -96,7 +96,8 @@
 //     Only png / jpeg / webp by file structure (not just the prefix), bounded size;
 //     everything else (incl. SVG) is the fixed 404.
 //     `?runId=&output=<name>` instead reads one image of the run's run.outputs list
-//     (src/run/runOutputs.js) from the run directory's outputs/<runId>/, same checks.
+//     (src/run/runOutputs.js) from the run directory's outputs/<runId>/, same checks
+//     (non-image outputs are listed in detail and never served via this route).
 //
 // Batch 141c (decision 0131 §3, plan A3): two more read-only routes for the Activity
 // tab of the Workers side panel. Same request guard / GET-only / no-CORS / no-store / fixed
@@ -777,7 +778,7 @@ function parseWorkerQuery(sp) {
 }
 
 function parseArtifactQuery(sp) {
-  // 生图产出清单里的一张图：`output` 是 WAO 起的文件名，只与 runId 搭配。
+  // 产出清单里的一张图：`output` 是 WAO 起的文件名，只与 runId 搭配（只服务图片）。
   if (sp.has("output")) {
     assertStrictKeys(sp, new Set(["runId", "output"]));
     const runId = sp.get("runId");
@@ -1077,11 +1078,11 @@ async function serveArtifact(ctx, res, sp) {
   try {
     const source = await loadWorkerSource(ctx, pub, query.runId);
     if (source === null) return sendJson(res, 404, ERR.not_found);
-    // 产出清单的图：名字必须是这个运行转录里 run.outputs 登记过的那一个；文件校验（普通文件、上限、
-    // 文件头类型、sha256 与登记一致）在 readRunOutputImage。
+    // 产出清单的图：名字必须是这个运行转录里 run.outputs 登记过的图片项；非图片不经该接口取，
+    // 文件校验（普通文件、8 MB 上限、文件头类型、sha256 与登记一致）在 readRunOutputImage。
     if (query.output !== undefined) {
       const entry = readRunOutputs(source.events, query.runId)?.files.find((file) => file.name === query.output);
-      if (entry === undefined) return sendJson(res, 404, ERR.not_found);
+      if (entry === undefined || entry.kind !== "image") return sendJson(res, 404, ERR.not_found);
       const output = readRunOutputImage(ctx.runDir, query.runId, entry);
       if (!output.ok) return sendJson(res, 404, ERR.not_found);
       return sendImage(res, output.contentType, output.bytes);

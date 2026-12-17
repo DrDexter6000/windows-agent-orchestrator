@@ -98,8 +98,8 @@ export const RUN_COLLECT_OUTPUT = z.object({
   }),
   truncated: z.boolean(),
   nextCursor: z.string().regex(COLLECT_CURSOR_RE).max(COLLECT_CURSOR_MAX).nullable(),
-  // 生图运行收口后的产出清单（run.outputs）：文件在 `<runs>/outputs/<runId>/<name>`；没有这条事实就缺席。
-  // files 每项：name/originalName/bytes/mime/width/height/sha256；rejected 每项：reason/count。
+  // 生成类运行收口后的产出清单（run.outputs）：文件在 `<runs>/outputs/<runId>/<name>`；没有这条事实就缺席。
+  // files 每项：name/kind/originalName/bytes/mime/(图片另含 width/height)/sha256；rejected 每项：reason/count。
   outputs: z.object({
     files: z.array(z.record(z.string(), z.unknown())),
     rejected: z.array(z.record(z.string(), z.unknown())),
@@ -133,7 +133,7 @@ export const RUN_COLLECT_ANNOTATIONS = {
 
 export const RUN_COLLECT_DESCRIPTION =
   // 必须保留：not idempotent（M12-10-G 钉，审计追加副作用）；compact 语义。
-  "Collect a run's worker output: bounded, redacted assistant text + evidence counts. " +
+  "Collect a run's worker output: bounded, redacted assistant text + evidence counts (+ outputs for generation runs). " +
   "expectedWorkspaceRoot (absolute Git worktree top-level); the run must " +
   "belong to it. Each call appends one messages.collected audit event (not idempotent); " +
   "cursor = prior nextCursor. mode=compact returns the last assistant text verbatim " +

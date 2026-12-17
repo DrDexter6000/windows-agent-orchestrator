@@ -11,7 +11,7 @@
 import { existsSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { homedir } from "node:os";
-import { TERMINAL_STATES, STATE_CHANGE_REASON, readTranscript, findState, projectCorrections } from "../transcript.js";
+import { TERMINAL_STATES, STATE_CHANGE_REASON, readTranscript, findState, projectCorrections, isGenerationTaskType } from "../transcript.js";
 import {
   removeWorktree, removeWorktreeNoForce, removeReadOnlyClone,
   recycleRunBranch, probeReadOnlyClone, terminalWorktreeVerdict,
@@ -221,8 +221,8 @@ export class Run {
     this._boundProviderSessionId = null;
     this._providerSessionBindPromise = null;
     this._deliveryPackaged = false; // guard: package at most once
-    // 生图产出清单（run/runOutputs.js）：只对任务类型 image 的运行、收口时跑一次；baseline 是
-    // 派发时的生图目录快照（backend 没声明生图目录 = null）。
+    // 生成产出清单（run/runOutputs.js）：只对生成类任务的运行、收口时跑一次；baseline 是
+    // 派发时的产出目录快照（backend 没声明产出目录 = null）。
     this.taskType = typeof taskType === "string" ? taskType : null;
     this._outputsBaseline = outputsBaseline;
     this._outputsCollected = false;
@@ -1583,14 +1583,14 @@ export class Run {
   }
 
   /**
-   * 生图产出清单的收口调用（规则见 run/runOutputs.js）。任务类型不是 image、backend 没声明生图目录
+   * 生成产出清单的收口调用（规则见 run/runOutputs.js）。非生成类任务、backend 没声明产出目录
    * 时什么都不做；单发防重；任何失败吞掉，绝不影响已定的终态。
    * 已知局限：终态写入后、清单写入前崩溃，恢复时不补记清单（这一轮无产出清单，看板退回读交付）。
    */
   async _collectRunOutputs() {
     if (this._outputsCollected) return;
     this._outputsCollected = true;
-    if (this.taskType !== "image" || !this.runsRoot) return;
+    if (!isGenerationTaskType(this.taskType) || !this.runsRoot) return;
     try {
       let events = [];
       try {

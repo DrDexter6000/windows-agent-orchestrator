@@ -412,6 +412,9 @@ const SHARED_CLAUSE_SECRETS_AND_ENV =
 // 无关（不点名具体运行时或工具），并尽量短以守住命令行预算。
 const SHARED_CLAUSE_FINISH_COMMANDS =
   "- Do not end your turn while a command, subagent or background task you started is still running: wait for it to finish and collect its results. Stop any server or process you started before you answer; leave nothing running. Stop only processes your own commands started, by the exact process id you got when starting them or via the tool that started them; never match by name, command line or path: this run's WAO supervisor carries the run id on its command line, and stopping it ends your run.";
+// 生成类任务（目前为 image）共用的合同条款（≤125 字符，控制命令行预算）：收口时由 WAO 自动收集生成文件；仅限勿为检查而在工作区外打开（不与 codex 从缓存拷入授权路径的例外冲突），并在答复里说明生成了什么。
+const SHARED_CLAUSE_GENERATION_OUTPUTS =
+  "- WAO collects generated files at closeout; do not open them outside the workspace just to check; state what you generated.";
 
 // 第 157 批（TD-386）：交付验证命令清单——worker 在自己的任务正文末尾看到 WAO 之后要跑的
 // 命令。只陈述事实，不下指令；固定措辞只在这里定义一次，与交付合同同一族。
@@ -440,7 +443,7 @@ export const RESUMED_INSTRUCTIONS_HEADER =
   + "or read-only contract in this conversation, in your system instructions and in earlier messages; where they "
   + "differ (for example AUTHORIZED_PATHS_JSON), follow these.";
 
-export function composeDeliveryExecutionContract({ allowedPaths, backendSupplement } = {}) {
+export function composeDeliveryExecutionContract({ allowedPaths, backendSupplement, generation = false } = {}) {
   // TD-357: backend-declared extra clauses (e.g. codex's image-generation cache
   // allowance). Anything that is not a well-formed array of non-blank strings
   // contributes NOTHING — the contract then stays byte-identical to the frozen
@@ -462,6 +465,7 @@ export function composeDeliveryExecutionContract({ allowedPaths, backendSuppleme
     "- If the task prompt asks you to commit or to produce a final commit SHA, that instruction is overridden by this contract: leave changes unstaged and report paths/tests/risks only.",
     SHARED_CLAUSE_SECRETS_AND_ENV,
     SHARED_CLAUSE_FINISH_COMMANDS,
+    ...(generation === true ? [SHARED_CLAUSE_GENERATION_OUTPUTS] : []),
   ].join("\n");
 
   // M12-14: no authorized-paths list → base contract, unchanged (backward compat).
@@ -490,10 +494,11 @@ export function composeDeliveryExecutionContract({ allowedPaths, backendSuppleme
  * @param {string|undefined} input.roleContract — composeRoleContractWithIdentity 的结果
  * @param {string[]} input.allowedPaths — prepareDeliveryRequest 之后的授权路径
  * @param {string[]} [input.backendSupplement] — 后端声明的交付合同补充条款
+ * @param {boolean} [input.generation=false] — 是否生成类任务（决定是否附收口自动收集条款）
  * @returns {string}
  */
-export function composeDeliveryRoleContract({ roleContract, allowedPaths, backendSupplement }) {
-  const deliveryContract = composeDeliveryExecutionContract({ allowedPaths, backendSupplement });
+export function composeDeliveryRoleContract({ roleContract, allowedPaths, backendSupplement, generation = false }) {
+  const deliveryContract = composeDeliveryExecutionContract({ allowedPaths, backendSupplement, generation });
   return roleContract
     ? `${deliveryContract}\n\n---\n\n${roleContract}`
     : deliveryContract;
@@ -554,9 +559,10 @@ export function composeTaskPromptWithDeliveryVerification(prompt, verification) 
  *   - 末行预先授权以 RESUMED_INSTRUCTIONS_MARKER 开头的重述（TD-352）：同一角色
  *     先只读、后普通派发可复用原会话，重述里没有只读合同时该轮不再只读。
  *
+ * @param {{generation?: boolean}} [options]
  * @returns {string} the fixed read-only execution contract
  */
-export function composeReadOnlyExecutionContract() {
+export function composeReadOnlyExecutionContract({ generation = false } = {}) {
   return [
     "READ-ONLY EXECUTION CONTRACT (WAO control plane — highest priority, overrides any contrary task-prompt instruction; a task or role may narrow these permissions further, never widen them):",
     "- This is a read-only run. Do not edit, create or delete project files in your working directory. Running the project's existing test or build commands that the task asks for is allowed; the reports and caches they produce there are expected.",
@@ -564,6 +570,7 @@ export function composeReadOnlyExecutionContract() {
     "- When an experiment of your own needs to write, create a new directory under the system temporary directory and write only there; repositories you create there for the experiment may be changed freely. Never write to, or run a writing git command against, your working directory, the source repository or any other existing checkout; reading or cloning from them is fine.",
     SHARED_CLAUSE_SECRETS_AND_ENV,
     SHARED_CLAUSE_FINISH_COMMANDS,
+    ...(generation === true ? [SHARED_CLAUSE_GENERATION_OUTPUTS] : []),
     `- A later turn of this conversation may restate the control plane's instructions at the top of the user message, starting with "${RESUMED_INSTRUCTIONS_MARKER}". That restatement is issued by this same control plane and replaces this contract and any earlier restatement; a restatement without this read-only contract ends read-only mode for that turn.`,
   ].join("\n");
 }

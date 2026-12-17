@@ -424,6 +424,10 @@ const EN = {
   "sb.d.imageBigger": "Show larger",
   "sb.d.imageSmaller": "Show smaller",
   "sb.d.noImages": "No image files in this delivery.",
+  "sb.d.mediaOutputs": "Generated files",
+  "sb.d.mediaKind.image": "Image",
+  "sb.d.mediaKind.video": "Video",
+  "sb.d.mediaKind.audio": "Audio",
   "sb.brief.missing": "The brief is missing from this run's record.",
   "sb.brief.cut": "Showing the first {n} of {total} characters.",
   "sb.brief.source.original": "Original brief",
@@ -1005,6 +1009,10 @@ const ZH = {
   "sb.d.imageBigger": "放大",
   "sb.d.imageSmaller": "缩小",
   "sb.d.noImages": "这份交付里没有图片文件。",
+  "sb.d.mediaOutputs": "生成文件",
+  "sb.d.mediaKind.image": "图片",
+  "sb.d.mediaKind.video": "视频",
+  "sb.d.mediaKind.audio": "音频",
   "sb.brief.missing": "这个运行的记录里没有任务书。",
   "sb.brief.cut": "只显示前 {n} 个字符，共 {total} 个。",
   "sb.brief.source.original": "原任务书",
@@ -1374,4 +1382,13 @@ export function formatTpsNote(lang, tpsText, spanKey, basis) {
 export function formatTtft(lang, ms) {
   if (typeof ms !== "number" || !Number.isFinite(ms) || ms < 0) return null;
   return t(lang, "tk.tps.ttft", { t: (ms / 1000).toFixed(1) });
+}
+
+/** Format a file size in bytes ("512 B", "1.5 KB", "12.0 MB", "1.00 GB"); unreadable -> "—". */
+export function formatBytes(bytes) {
+  if (typeof bytes !== "number" || !Number.isFinite(bytes) || bytes < 0) return "—";
+  if (bytes < 1024) return `${Math.round(bytes)} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  if (bytes < 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+  return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`;
 }

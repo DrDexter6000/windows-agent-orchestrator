@@ -3,7 +3,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { JsonlTranscript, TERMINAL_STATES, STATE_CHANGE_REASON, readTranscript, findState, findLatestBound, findFirstBound, findLastEventSeq, transcriptPathFor, isPersistableOwnerTaskType, parseTags, persistedOwnerTaskType } from "./transcript.js";
+import { JsonlTranscript, TERMINAL_STATES, STATE_CHANGE_REASON, readTranscript, findState, findLatestBound, findFirstBound, findLastEventSeq, transcriptPathFor, inheritableOwnerTaskType, isGenerationTaskType, isPersistableOwnerTaskType, parseTags, persistedOwnerTaskType } from "./transcript.js";
 import { projectFactFromCwd, identifyProjectFromCwd, productionProjectIo } from "./projectIdentity.js";
 import { resolveRunDirForWrite, readFirstProjectFact, resolveTranscriptPath, claimRunIdForWrite, releaseRunIdClaim, claimAgeMs, projectFactForWrite, TranscriptResolutionError } from "./projectBuckets.js";
 import {
@@ -279,7 +279,7 @@ export class RunManager {
     reasoningOverride = null,
     // 决定 0131 §5（任务类型在派发事实中固化）：已知时写进 run.started.taskType。
     // 来源于会审席（plan_review / delivery_review）、续修与 retry 的继承、MCP
-    // run_dispatch 的 taskType:"image"；必须是闭集 OWNER_TASK_TYPES 的成员且不是
+    // run_dispatch 的生成类 taskType（目前为 "image"）；必须是闭集 OWNER_TASK_TYPES 的成员且不是
     // 读侧结论 "untyped"。CLI `--tag type=image` 是另一条来源，在落盘处由标签推导。
     // 缺席（null/undefined）= 不写这个键（载荷字节不变）。
     taskType = null,
@@ -546,6 +546,11 @@ export class RunManager {
     // prompt.sent 仍只记 Lead 的原始任务正文（这一块能从 run.started 的交付事实重算）。
     const taskPrompt = composeTaskPromptWithDeliveryVerification(prompt, deliveryPrepared?.verification);
 
+    // 决定 0131 §5：任务类型只在已知时写，合同与产出基线共用同一个判定（生成类任务需提前进执行合同）。
+    const tagsPayload = tags ? parseTags(tags) : undefined;
+    const persistedTaskType = persistedOwnerTaskType(tagsPayload, taskType);
+    const generationTask = isGenerationTaskType(persistedTaskType);
+
     // M11-8C Package A + M12-14 Package 1: delivery-mode runs ALWAYS inject the
     // control-plane-owned Delivery Execution Contract, even when the agent has no
     // systemPrompt. This forbids the worker from running git mutating commands,
@@ -584,6 +589,7 @@ export class RunManager {
         // TD-357: backend-declared supplement (codex image-generation cache
         // allowance). Absent on every other backend → byte-identical contract.
         backendSupplement: backend.deliveryContractSupplement,
+        generation: generationTask,
       });
     }
 
@@ -602,7 +608,7 @@ export class RunManager {
           `Switch to a backend that declares supportsRoleContract.`
         );
       }
-      const readOnlyContract = composeReadOnlyExecutionContract();
+      const readOnlyContract = composeReadOnlyExecutionContract({ generation: generationTask });
       roleContract = roleContract
         ? `${readOnlyContract}\n\n---\n\n${roleContract}`
         : readOnlyContract;
@@ -1199,12 +1205,7 @@ export class RunManager {
       ? nonEmptyStringOrNull(reuseWorktree?.sourceRoot)
       : (worktreeInfo?.form === "private_clone" ? nonEmptyStringOrNull(worktreeInfo.sourceRoot) : null);
 
-    const tagsPayload = tags ? parseTags(tags) : undefined;
     const scorecardRules = resolveScorecardRules(scorecard, agent.scorecard, scorecardMode);
-    // 决定 0131 §5：任务类型只在已知时写。口径与 runner 的启动失败收口共用同一处
-    // （persistedOwnerTaskType）：显式标签 `type=image` 是操作者对这一次运行的声明，
-    // 优先于传进来的继承值（会审席、续修、retry 走 taskType 选项）。
-    const persistedTaskType = persistedOwnerTaskType(tagsPayload, taskType);
 
     // 复验 F1：前台自决新 runId 的中心 claim 在首条持久事实（run.started）
     // 落盘即释放——此后同 runId 写者经既有档分支可见本档（窗口内抛错由
@@ -1471,9 +1472,9 @@ export class RunManager {
     // findLatestBound 取最后一条绑定记录（resume 流取 messageId 的同一纪律）。
     await transcript.append("prompt.sent", { prompt });
 
-    // 生图产出清单：派发时记一次生图目录快照（spawn 之前，之后 worker 才能往里写）；
+    // 生成类产出清单：派发时记一次产出目录快照（spawn 之前，之后 worker 才能往里写）；
     // 首轮会话 id 还没有，快照为空（各后端只收自身声明的主目录/会话目录）。
-    const outputsBaseline = persistedTaskType === "image"
+    const outputsBaseline = generationTask
       ? snapshotOutputDirs(backend, {
           providerSessionId: priorProviderSessionId ?? null,
           agent: effectiveAgent,
@@ -1979,6 +1980,7 @@ export class RunManager {
     // deliveryContext.allowedPaths — the exact list the control plane froze at
     // start. start and resume therefore deliver the byte-identical work-order
     // SSOT; a resumed worker sees the same authorized scope it started with.
+    const resumeGenerationTask = isGenerationTaskType(inheritableOwnerTaskType(runStarted));
     if (deliveryContext) {
       if (backend.supportsRoleContract !== true) {
         throw new Error(
@@ -1993,6 +1995,7 @@ export class RunManager {
         // TD-357: same backend-declared supplement as the start path, re-derived
         // from the selected backend so a resumed run sees the same contract.
         backendSupplement: backend.deliveryContractSupplement,
+        generation: resumeGenerationTask,
       });
     }
 
@@ -2008,7 +2011,7 @@ export class RunManager {
           `Switch to a backend that declares supportsRoleContract.`
         );
       }
-      const readOnlyContract = composeReadOnlyExecutionContract();
+      const readOnlyContract = composeReadOnlyExecutionContract({ generation: resumeGenerationTask });
       resumeRoleContract = resumeRoleContract
         ? `${readOnlyContract}\n\n---\n\n${resumeRoleContract}`
         : readOnlyContract;

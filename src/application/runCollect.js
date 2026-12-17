@@ -26,7 +26,7 @@ import { assertRunWorkspaceOwnership } from "./runWorkspaceOwnership.js";
 // R21（TD-128 W2 升格修复）：重建输入的绑定作用域——metrics.js 单一定义处。
 import { boundReportScope } from "../metrics.js";
 import { isOwnerOnlyTelemetryEvent } from "../runEvent.js";
-// 生图产出清单（run.outputs 事件的读面；写侧在 src/run/runOutputs.js）。
+// 生成产出清单（run.outputs 事件的读面；写侧在 src/run/runOutputs.js）。
 import { readRunOutputs } from "../run/runOutputs.js";
 
 const DEFAULT_LIMIT = 50;
@@ -242,7 +242,7 @@ export async function collectRunMessages({
     count: reconstructed.length,
     reconstructed: true,
   };
-  // 生图运行收口时的产出清单；没有这条事件（非生图、未收口、后端未声明）就不带这个键。
+  // 生成类运行收口时的产出清单；没有这条事件（非生成类、未收口、后端未声明）就不带这个键。
   const outputs = readRunOutputs(events, runId);
   if (isProjectionMode) {
     return {

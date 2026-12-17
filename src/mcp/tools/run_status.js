@@ -97,7 +97,7 @@ export const RUN_STATUS_OUTPUT = z.object({
   leadAdvisory: z.string().max(LEAD_ADVISORY_WIRE_MAX_LEN).optional(),
   // 第 164 批：非终态且快照可信时的活动摘要；其余缺席（既有键集合不变）。
   activitySummary: RUN_ATTENTION_SUMMARY.optional(),
-  // 生图运行收口后的产出张数（run.outputs；清单用 run_collect 取）；其余缺席。
+  // 生成类运行收口后的产出文件数（run.outputs；清单用 run_collect 取）；其余缺席。
   outputCount: z.number().int().nonnegative().optional(),
   // M12-8B: REQUIRED bounded progressive-disclosure metadata (see
   // AVAILABLE_DRILLDOWNS). Only the standalone observation outputs expose it;

@@ -606,7 +606,7 @@ export async function getRunStatus({
     // TD-341：runner 已被证明不在的机器事实（CLI 面据此附 stderr 尾部；MCP 面
     // 不新增输出字段——工具面字节冻结，适配层只消费不透传）。absent = 未证明。
     ...(runnerGone ? { runnerGone: true } : {}),
-    // 生图运行收口后的产出张数（run.outputs）；没有这条事实就缺席。
+    // 生成类运行收口后的产出文件数（run.outputs）；没有这条事实就缺席。
     ...(outputs !== null ? { outputCount: outputs.files.length } : {}),
   };
 }

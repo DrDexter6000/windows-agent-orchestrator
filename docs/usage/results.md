@@ -101,7 +101,7 @@ LLM 编排器或外部脚本的最短驱动闭环：
 - `truncated` 分两级：页级 `truncated:true` 只表示"有内容被扣留待续读"，必伴 `nextCursor`；entry 超 4000 字符时，该 entry 的 `truncated:true` 是切片标记，不是数据丢失。
 - 绝不返回：command string/argv、tool input/tool output/tool result raw payload、file_written path、cwd、serveUrl、sessionId、PID、unknown event raw object、prompt、环境变量、异常 message/stack。`content` JSON 与 `structuredContent` 语义一致。
 - 其它失败只返回固定 `run_collect failed`，不泄漏 SDK output validation error、原始异常、绝对路径或 secret。
-- 生图运行（`taskType:"image"`，agy / codex 车道；agy 只收主会话目录，子代理另存的图不收）收口后多一个 `outputs`：`files`（`name` 是 WAO 起的文件名，独占创建落在 `<runs>/outputs/<runId>/`，不覆盖已有文件；`originalName`、`bytes`、`mime`、`width`、`height`、`sha256`）与 `rejected`（原因码 + 数量，不含路径；目录不确定或无基线恢复不收集、只记原因码且不改终态）。每页都带，不参与分页；没有 `run.outputs` 事实就缺席。`run_status` 同样的运行多一个 `outputCount`。已知局限：终态写入后、清单写入前崩溃，恢复时不补记清单（这一轮无产出清单，看板退回读交付）。
+- 生成类任务（目前为 `image`，agy / codex 车道；agy 只收主会话目录，子代理另存的文件不收）收口后多一个 `outputs`：`files`（`name` 是 WAO 起的文件名，独占创建落在 `<runs>/outputs/<runId>/`，不覆盖已有文件；`kind` 为 `image`/`video`/`audio`、`originalName`、`bytes`、`mime`、图片另带 `width`/`height`、`sha256`）与 `rejected`（原因码 + 数量，不含路径，读面兼容旧 `not_image`；目录不确定或无基线恢复不收集、只记原因码且不改终态）。每页都带，不参与分页；没有 `run.outputs` 事实就缺席。`run_status` 同样的运行多一个 `outputCount`。已知局限：终态写入后、清单写入前崩溃，恢复时不补记清单（这一轮无产出清单，看板退回读交付）。
 - 边界：serve 路径可能读取外部 runtime 服务；不杀进程、不修改 worker checkout、不改变 run terminal。
 
 ### 续读

@@ -43,7 +43,7 @@ Output:
 
 ## run_dispatch
 
-Dispatch a supervised background run by agentId (or lane + role) + prompt; WAO owns runner/transcript and returns a runId. expectedWorkspaceRoot (absolute Git worktree top-level) is this call's target — the default binding is not consulted; expectedGitHead/expectedDirty are optional assertions. Delivery and read-only runs are usually continuable (backend and environment permitting; the receipt reports continuable / continuableOff). Runs whose backend declares in-flight correction keep one live process so run_correct can queue an in-flight turn. taskType:"image": outputs via run_collect. inputs: repo files for readOnly. WAO never infers continuation, correction delivery, scope, retry, or acceptance.
+Dispatch a supervised background run by agentId (or lane + role) + prompt; WAO owns runner/transcript and returns a runId. expectedWorkspaceRoot (absolute Git worktree top-level) is this call's target — the default binding is not consulted; expectedGitHead/expectedDirty are optional assertions. Delivery/read-only runs are usually continuable (if backend & env allow; receipt reports continuable / continuableOff). Backends with in-flight correction keep one live process for run_correct. Generation taskType (now image): outputs via run_collect. inputs: repo files (any type) for readOnly. WAO never infers continuation, correction delivery, scope, retry, or acceptance.
 
 Annotations: readOnlyHint=false, destructiveHint=true, idempotentHint=false, openWorldHint=true
 
@@ -278,7 +278,7 @@ Output:
 
 ## run_collect
 
-Collect a run's worker output: bounded, redacted assistant text + evidence counts. expectedWorkspaceRoot (absolute Git worktree top-level); the run must belong to it. Each call appends one messages.collected audit event (not idempotent); cursor = prior nextCursor. mode=compact returns the last assistant text verbatim (<=4000 chars) + full evidence counts; no cursor, no semantic summary.
+Collect a run's worker output: bounded, redacted assistant text + evidence counts (+ outputs for generation runs). expectedWorkspaceRoot (absolute Git worktree top-level); the run must belong to it. Each call appends one messages.collected audit event (not idempotent); cursor = prior nextCursor. mode=compact returns the last assistant text verbatim (<=4000 chars) + full evidence counts; no cursor, no semantic summary.
 
 Annotations: readOnlyHint=false, destructiveHint=false, idempotentHint=false, openWorldHint=true
 
