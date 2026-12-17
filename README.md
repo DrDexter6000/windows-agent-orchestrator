@@ -22,6 +22,25 @@ Windows-native, no Docker or WSL · two production dependencies
 
 ## Why WAO
 
+### Your host, extended. Not replaced.
+
+Your host is the app your Lead agent runs in. Most of the orchestrators I looked at wanted to
+be the new one: a big standalone program you move into. Moving in means giving up the app you
+know, then waiting for the new one to catch up every time your old host ships a feature.
+
+WAO leaves alone what your host already does well and adds only what it lacks: workers from
+other vendors, a separate worktree for each delivery, a record you can check, and progress
+across projects. That gives you:
+
+- **Nothing to give up.** Chat, editing, remote control and computer use stay where they are.
+- **No new app to learn.** To hand off work, tell your Lead. To check progress, look at the
+  [dashboard](#a-dashboard-that-lives-in-your-host) docked beside the chat.
+- **Host upgrades keep coming.** When the vendor ships something new, you can use it right away,
+  without waiting for WAO to rebuild it.
+- **No lock-in.** Switch hosts, and your workers, run history and dashboard stay the same.
+
+WAO itself stays small: an MCP server with 17 MCP tools, plus a CLI.
+
 ### AaaU: Agent as a User
 
 SaaS is built for people. WAO is built for your Lead agent, so I made an agent its Chief
@@ -79,25 +98,6 @@ shows who is good at what on one screen: star ratings for coding, bug-catching a
 mixing models helps: [OpenRouter
 Fusion](https://openrouter.ai/blog/announcements/fusion-beats-frontier),
 [Mixture-of-Agents](https://arxiv.org/abs/2406.04692).
-
-### Your host, extended. Not replaced.
-
-Your host is the app your Lead agent runs in. Most of the orchestrators I looked at wanted to
-be the new one: a big standalone program you move into. Moving in means giving up the app you
-know, then waiting for the new one to catch up every time your old host ships a feature.
-
-WAO leaves alone what your host already does well and adds only what it lacks: workers from
-other vendors, a separate worktree for each delivery, a record you can check, and progress
-across projects. That gives you:
-
-- **Nothing to give up.** Chat, editing, remote control and computer use stay where they are.
-- **No new app to learn.** To hand off work, tell your Lead. To check progress, look at the
-  [dashboard](#a-dashboard-that-lives-in-your-host) docked beside the chat.
-- **Host upgrades keep coming.** When the vendor ships something new, you can use it right away,
-  without waiting for WAO to rebuild it.
-- **No lock-in.** Switch hosts, and your workers, run history and dashboard stay the same.
-
-WAO itself stays small: an MCP server with 17 MCP tools, plus a CLI.
 
 ### Work comes back with a receipt
 
