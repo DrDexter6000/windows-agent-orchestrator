@@ -34,7 +34,7 @@ import test, { after } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { EventEmitter } from "node:events";
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { lstatSync, mkdirSync, mkdtempSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, relative } from "node:path";
 import { PassThrough } from "node:stream";
@@ -91,7 +91,9 @@ function fakeExecFile({ icacls = { ok: true, stdout: "", stderr: "" } } = {}) {
   const calls = [];
   const fn = (file, args, options, callback) => {
     calls.push({ file, args: [...args], options });
-    const script = file === "icacls" ? icacls : { ok: false, exit: null, stderr: `unexpected command ${file}` };
+    const script = file === "icacls"
+      ? (typeof icacls === "function" ? icacls(args) : icacls)
+      : { ok: false, exit: null, stderr: `unexpected command ${file}` };
     if (script.ok) {
       callback(null, script.stdout ?? "", script.stderr ?? "");
       return;
@@ -105,13 +107,21 @@ function fakeExecFile({ icacls = { ok: true, stdout: "", stderr: "" } } = {}) {
   return fn;
 }
 
-function makeBackend({ execFileFn = fakeExecFile(), exitWaitMs = undefined, homeDirFn = () => TEST_HOME_ROOT } = {}) {
+function makeBackend({
+  execFileFn = fakeExecFile(),
+  exitWaitMs = undefined,
+  homeDirFn = () => TEST_HOME_ROOT,
+  lstatFn = undefined,
+  realpathFn = undefined,
+} = {}) {
   // 树杀用注入桩：测试里绝不真起 taskkill；execFile 缺省替身 = 授权成功。
   return new AntigravityCliBackend({
     killSpawnFn: () => ({ on() {} }),
     execFileFn,
     homeDirFn,
     ...(exitWaitMs === undefined ? {} : { exitWaitMs }),
+    ...(lstatFn === undefined ? {} : { lstatFn }),
+    ...(realpathFn === undefined ? {} : { realpathFn }),
   });
 }
 
@@ -153,40 +163,58 @@ function applyAgentsLayout(agents, workspace, mainRoot) {
  * `agents` 造 `.agents` 的三种布局（主仓库根 = <root>/repo）：见 applyAgentsLayout。
  * `parentDir` 给了就建在它下面（超长路径用例用；`mkdtempSync` 在超长父目录下不可用）。
  */
-function makeLinkedWorktree({ tamper = null, relativePointer = false, agents = null, parentDir = null } = {}) {
+function makeLinkedWorktree({
+  tamper = null, relativePointer = false, agents = null, parentDir = null, insideRepo = false, nodeModules = null,
+} = {}) {
   const root = parentDir === null ? mkdtempSync(join(tmpdir(), "wao-agy-git-")) : join(parentDir, "layout");
-  mkdirSync(root, { recursive: true });
-  const repoGit = join(root, "repo", ".git");
-  const worktreeGitDir = join(repoGit, "worktrees", "wt1");
-  const workspace = join(root, "ws");
-  mkdirSync(worktreeGitDir, { recursive: true });
-  mkdirSync(workspace, { recursive: true });
-  const dotGitFile = join(workspace, ".git");
-  writeFileSync(join(worktreeGitDir, "gitdir"), `${dotGitFile}\n`, "utf8");
-  writeFileSync(join(worktreeGitDir, "commondir"), "../..\n", "utf8");
-  const pointer = relativePointer ? relative(workspace, worktreeGitDir) : worktreeGitDir;
-  writeFileSync(dotGitFile, `gitdir: ${pointer}\n`, "utf8");
-  if (tamper === "dotgit") {
-    const other = join(root, "other", "worktrees", "wt9");
-    mkdirSync(other, { recursive: true });
-    writeFileSync(join(other, "gitdir"), join(root, "another-workspace", ".git") + "\n", "utf8");
-    writeFileSync(join(other, "commondir"), "../..\n", "utf8");
-    writeFileSync(dotGitFile, `gitdir: ${other}\n`, "utf8");
+  try {
+    mkdirSync(root, { recursive: true });
+    const repoDir = join(root, "repo");
+    const repoGit = join(repoDir, ".git");
+    const worktreeGitDir = join(repoGit, "worktrees", "wt1");
+    const workspace = insideRepo ? join(repoDir, ".wao-worktrees", "wt1") : join(root, "ws");
+    mkdirSync(worktreeGitDir, { recursive: true });
+    mkdirSync(workspace, { recursive: true });
+    const dotGitFile = join(workspace, ".git");
+    writeFileSync(join(worktreeGitDir, "gitdir"), `${dotGitFile}\n`, "utf8");
+    writeFileSync(join(worktreeGitDir, "commondir"), "../..\n", "utf8");
+    const pointer = relativePointer ? relative(workspace, worktreeGitDir) : worktreeGitDir;
+    writeFileSync(dotGitFile, `gitdir: ${pointer}\n`, "utf8");
+    if (tamper === "dotgit") {
+      const other = join(root, "other", "worktrees", "wt9");
+      mkdirSync(other, { recursive: true });
+      writeFileSync(join(other, "gitdir"), join(root, "another-workspace", ".git") + "\n", "utf8");
+      writeFileSync(join(other, "commondir"), "../..\n", "utf8");
+      writeFileSync(dotGitFile, `gitdir: ${other}\n`, "utf8");
+    }
+    if (tamper === "commondir") {
+      writeFileSync(join(worktreeGitDir, "commondir"), "../../..\n", "utf8");
+    }
+    if (tamper === "dotgit-unparseable") {
+      writeFileSync(dotGitFile, "this is not a gitdir pointer\n", "utf8");
+    }
+    const nodeModulesPath = join(repoDir, "node_modules");
+    if (nodeModules === "dir") mkdirSync(nodeModulesPath, { recursive: true });
+    if (nodeModules === "file") writeFileSync(nodeModulesPath, "not a directory\n", "utf8");
+    if (nodeModules === "junction") {
+      const outside = join(root, "outside-node-modules");
+      mkdirSync(outside, { recursive: true });
+      symlinkSync(outside, nodeModulesPath, "junction");
+    }
+    if (agents !== null) applyAgentsLayout(agents, workspace, repoDir);
+    return {
+      root,
+      repoDir,
+      repoGit,
+      nodeModules: nodeModulesPath,
+      worktreeGitDir,
+      workspace,
+      cleanup: () => rmSync(root, { recursive: true, force: true }),
+    };
+  } catch (error) {
+    try { rmSync(root, { recursive: true, force: true }); } catch { /* 清理失败不盖原错 */ }
+    throw error;
   }
-  if (tamper === "commondir") {
-    writeFileSync(join(worktreeGitDir, "commondir"), "../../..\n", "utf8");
-  }
-  if (tamper === "dotgit-unparseable") {
-    writeFileSync(dotGitFile, "this is not a gitdir pointer\n", "utf8");
-  }
-  if (agents !== null) applyAgentsLayout(agents, workspace, join(root, "repo"));
-  return {
-    root,
-    repoGit,
-    worktreeGitDir,
-    workspace,
-    cleanup: () => rmSync(root, { recursive: true, force: true }),
-  };
 }
 
 /** 造一个 `.git` 是目录的工作树（普通仓库；可再带一个异常的 commondir 文件）。 */
@@ -2003,5 +2031,354 @@ test("进程零退出却没有 result：共享兜底的 completed 改判为 done
   assert.equal(dones[0].reason, "failed", "零退出但没有 result 不是成功");
   assert.match(dones[0].error, /没有收到 result 帧就结束/);
   assert.ok(!events.some((ev) => ev.kind === "done" && ev.reason === "completed"), "不再落 completed");
+});
+
+// ── 第 317 批：链接工作树所属主仓库 `<仓库根>\node_modules` 沙箱只读授权 ─────────
+
+test("依赖目录授权：工作区在仓库根内且 <仓库根>\\node_modules 存在且合格 → 授 git 公共目录 + node_modules 各一次", async () => {
+  const layout = makeLinkedWorktree({ insideRepo: true, nodeModules: "dir" });
+  try {
+    const execFileFn = fakeExecFile();
+    const { child, events } = await runStream(
+      baseAgent({ cwd: layout.workspace }),
+      { prompt: "x" },
+      minimalLinesFor(layout.workspace),
+      { backend: makeBackend({ execFileFn }) },
+    );
+
+    assert.equal(execFileFn.calls.length, 2, "git 公共目录 + node_modules 各授权一次");
+    assert.deepEqual(execFileFn.calls[0].args, [realIcaclsPath(layout.repoGit), "/grant", ANTIGRAVITY_APP_CONTAINER_SDDL],
+      "git 公共目录授权行为不变");
+    const nmTarget = realIcaclsPath(layout.nodeModules);
+    const nmCall = execFileFn.calls[1];
+    assert.equal(nmCall.file, "icacls");
+    assert.deepEqual(nmCall.args, [nmTarget, "/grant", ANTIGRAVITY_APP_CONTAINER_SDDL],
+      "依赖目录参数数组正确，目标为反斜杠绝对真实路径");
+    if (process.platform === "win32") assert.ok(!nmTarget.includes("/"), "Windows 目标路径用反斜杠");
+    assert.ok(!nmCall.args.includes("/T"), "不加 /T");
+    assert.deepEqual(Object.keys(nmCall.options).sort(), ["timeout", "windowsHide"]);
+    assert.equal(nmCall.options.timeout, 120_000);
+
+    const facts = systemFacts(events);
+    assert.equal(facts.length, 2, "两条授权成功事实");
+    assert.equal(events[0], facts[0]);
+    assert.equal(events[1], facts[1]);
+    assert.match(facts[0].parts[0].text, /granted AppContainer read/);
+    assert.ok(facts[0].parts[0].text.includes(realIcaclsPath(layout.repoGit)));
+    assert.match(facts[1].parts[0].text, /granted AppContainer read/);
+    assert.ok(facts[1].parts[0].text.includes(nmTarget), "依赖授权事实写明 node_modules 目标路径");
+    assert.equal(runEventIsUsableEffect(facts[1]), false);
+    assert.ok(typeof child.stdinEnd === "string", "派发照常");
+    assert.equal(events.filter((ev) => ev.kind === "done")[0].reason, "completed");
+
+    // 正斜杠写法的工作区路径也照常归一并在真实路径上对 node_modules 授权
+    const slashExec = fakeExecFile();
+    const slashWorkspace = layout.workspace.replace(/\\/g, "/");
+    await runStream(
+      baseAgent({ cwd: slashWorkspace }),
+      { prompt: "x" },
+      minimalLinesFor(slashWorkspace),
+      { backend: makeBackend({ execFileFn: slashExec }) },
+    );
+    assert.equal(slashExec.calls.length, 2);
+    assert.deepEqual(slashExec.calls[1].args, [nmTarget, "/grant", ANTIGRAVITY_APP_CONTAINER_SDDL]);
+  } finally {
+    layout.cleanup();
+  }
+});
+
+test("依赖目录授权：工作区在仓库根内但 node_modules 不存在 → 只授 git 公共目录，不授 node_modules、不记多余事实", async () => {
+  const layout = makeLinkedWorktree({ insideRepo: true, nodeModules: null });
+  try {
+    const execFileFn = fakeExecFile();
+    const { events } = await runStream(
+      baseAgent({ cwd: layout.workspace }),
+      { prompt: "x" },
+      minimalLinesFor(layout.workspace),
+      { backend: makeBackend({ execFileFn }) },
+    );
+    assert.equal(execFileFn.calls.length, 1, "只有 git 公共目录一次 icacls");
+    assert.deepEqual(execFileFn.calls[0].args, [realIcaclsPath(layout.repoGit), "/grant", ANTIGRAVITY_APP_CONTAINER_SDDL]);
+    const facts = systemFacts(events);
+    assert.equal(facts.length, 1, "目录不存在是正常情况：不落多余事实");
+    assert.ok(facts[0].parts[0].text.includes(realIcaclsPath(layout.repoGit)));
+  } finally {
+    layout.cleanup();
+  }
+});
+
+test("依赖目录授权：node_modules 是真实 junction → 不授依赖目录、记核对事实且不给手动命令（git 公共目录照常授权）", async () => {
+  const layout = makeLinkedWorktree({ insideRepo: true, nodeModules: "junction" });
+  try {
+    const execFileFn = fakeExecFile();
+    const { child, events } = await runStream(
+      baseAgent({ cwd: layout.workspace }),
+      { prompt: "x" },
+      minimalLinesFor(layout.workspace),
+      { backend: makeBackend({ execFileFn }) },
+    );
+    assert.equal(execFileFn.calls.length, 1, "只授权 git 公共目录，绝不授权 junction 的 node_modules");
+    assert.deepEqual(execFileFn.calls[0].args, [realIcaclsPath(layout.repoGit), "/grant", ANTIGRAVITY_APP_CONTAINER_SDDL]);
+    const facts = systemFacts(events);
+    assert.equal(facts.length, 2, "核对事实 + git 授权事实");
+    assert.match(facts[0].parts[0].text, /symbolic link or junction/);
+    assert.match(facts[0].parts[0].text, /not granting anything/);
+    assert.ok(!facts[0].parts[0].text.includes("可手动执行"), "核对不符不提供手动命令");
+    assert.ok(typeof child.stdinEnd === "string", "不阻止派发");
+    assert.equal(events.filter((ev) => ev.kind === "done")[0].reason, "completed");
+  } finally {
+    layout.cleanup();
+  }
+});
+
+test("依赖目录授权：node_modules 是普通文件 / lstat 报错 / lstat 判符号链接 → 不授并记明确核对事实（无手动命令）", async () => {
+  // 1) 普通文件（真实文件）
+  const fileLayout = makeLinkedWorktree({ insideRepo: true, nodeModules: "file" });
+  try {
+    const execFileFn = fakeExecFile();
+    const { child, events } = await runStream(
+      baseAgent({ cwd: fileLayout.workspace }),
+      { prompt: "x" },
+      minimalLinesFor(fileLayout.workspace),
+      { backend: makeBackend({ execFileFn }) },
+    );
+    assert.equal(execFileFn.calls.length, 1, "非目录不授权");
+    assert.deepEqual(execFileFn.calls[0].args, [realIcaclsPath(fileLayout.repoGit), "/grant", ANTIGRAVITY_APP_CONTAINER_SDDL]);
+    const facts = systemFacts(events);
+    assert.equal(facts.length, 2);
+    assert.match(facts[0].parts[0].text, /not a directory/);
+    assert.match(facts[0].parts[0].text, /not granting anything/);
+    assert.ok(!facts[0].parts[0].text.includes("可手动执行"));
+    assert.ok(typeof child.stdinEnd === "string");
+  } finally {
+    fileLayout.cleanup();
+  }
+
+  // 2) 注入 lstatFn 覆盖符号链接（可在沙箱内无权限创建真实符号链接时确定性验证）与读失败
+  const dirLayout = makeLinkedWorktree({ insideRepo: true, nodeModules: "dir" });
+  try {
+    const targetNm = realpathSync.native(dirLayout.nodeModules);
+    const linkExec = fakeExecFile();
+    const linkBackend = makeBackend({
+      execFileFn: linkExec,
+      lstatFn: (p) => (realpathSync.native(p) === targetNm
+        ? { isSymbolicLink: () => true, isDirectory: () => false }
+        : lstatSync(p)),
+    });
+    const linkRun = await runStream(baseAgent({ cwd: dirLayout.workspace }), { prompt: "x" }, minimalLinesFor(dirLayout.workspace), {
+      backend: linkBackend,
+    });
+    assert.equal(linkExec.calls.length, 1, "lstat 报符号链接时不授权 node_modules");
+    const linkFacts = systemFacts(linkRun.events);
+    assert.match(linkFacts[0].parts[0].text, /symbolic link or junction/);
+    assert.ok(!linkFacts[0].parts[0].text.includes("可手动执行"));
+
+    const permExec = fakeExecFile();
+    const permBackend = makeBackend({
+      execFileFn: permExec,
+      lstatFn: (p) => {
+        if (realpathSync.native(p) === targetNm) {
+          throw Object.assign(new Error("EPERM: operation not permitted"), { code: "EPERM" });
+        }
+        return lstatSync(p);
+      },
+    });
+    const permRun = await runStream(baseAgent({ cwd: dirLayout.workspace }), { prompt: "x" }, minimalLinesFor(dirLayout.workspace), {
+      backend: permBackend,
+    });
+    assert.equal(permExec.calls.length, 1, "lstat 非 ENOENT 失败时不授权 node_modules");
+    const permFacts = systemFacts(permRun.events);
+    assert.match(permFacts[0].parts[0].text, /could not inspect the main repository's node_modules/);
+    assert.ok(!permFacts[0].parts[0].text.includes("可手动执行"));
+  } finally {
+    dirLayout.cleanup();
+  }
+});
+
+test("依赖目录授权：真实路径父目录不是仓库根（重解析点绕过 lstat）→ 不授并记核对事实（无手动命令）", async () => {
+  const layout = makeLinkedWorktree({ insideRepo: true, nodeModules: "dir" });
+  const outsideTarget = join(layout.root, "outside-user-home");
+  mkdirSync(outsideTarget, { recursive: true });
+  try {
+    const nmReal = realpathSync.native(layout.nodeModules);
+    const execFileFn = fakeExecFile();
+    const backend = makeBackend({
+      execFileFn,
+      lstatFn: (p) => (realpathSync.native(p) === nmReal
+        ? { isSymbolicLink: () => false, isDirectory: () => true }
+        : lstatSync(p)),
+      realpathFn: (p) => (p.toLowerCase() === nmReal.toLowerCase() ? outsideTarget : realpathSync.native(p)),
+    });
+    const { child, events } = await runStream(
+      baseAgent({ cwd: layout.workspace }),
+      { prompt: "x" },
+      minimalLinesFor(layout.workspace),
+      { backend },
+    );
+    assert.equal(execFileFn.calls.length, 1, "绝不授权仓库根之外的目标");
+    assert.deepEqual(execFileFn.calls[0].args, [realIcaclsPath(layout.repoGit), "/grant", ANTIGRAVITY_APP_CONTAINER_SDDL]);
+    const facts = systemFacts(events);
+    assert.equal(facts.length, 2);
+    assert.match(facts[0].parts[0].text, /real path of the main repository's node_modules does not match/);
+    assert.match(facts[0].parts[0].text, /not granting anything/);
+    assert.ok(!facts[0].parts[0].text.includes("可手动执行"), "核对不符不提供手动命令");
+    assert.ok(typeof child.stdinEnd === "string", "派发继续");
+  } finally {
+    layout.cleanup();
+  }
+});
+
+test("依赖目录授权：工作区不在仓库根内（同级目录或同前缀目录）→ 不授 node_modules（git 公共目录照常授权）", async () => {
+  // 1) 经典同级工作树 <root>/ws，与 <root>/repo 平级
+  const siblingLayout = makeLinkedWorktree({ insideRepo: false, nodeModules: "dir" });
+  try {
+    const execFileFn = fakeExecFile();
+    const { child, events } = await runStream(
+      baseAgent({ cwd: siblingLayout.workspace }),
+      { prompt: "x" },
+      minimalLinesFor(siblingLayout.workspace),
+      { backend: makeBackend({ execFileFn }) },
+    );
+    assert.equal(execFileFn.calls.length, 1, "工作区不在仓库根内 → 只授 git 公共目录，不授 node_modules");
+    assert.deepEqual(execFileFn.calls[0].args,
+      [realIcaclsPath(siblingLayout.repoGit), "/grant", ANTIGRAVITY_APP_CONTAINER_SDDL]);
+    const facts = systemFacts(events);
+    assert.match(facts[0].parts[0].text, /outside the main repository root/);
+    assert.ok(!facts[0].parts[0].text.includes("可手动执行"));
+    assert.ok(typeof child.stdinEnd === "string");
+  } finally {
+    siblingLayout.cleanup();
+  }
+
+  // 2) 前缀混淆陷阱：<root>/repo2/ws 与 <root>/repo 共享前缀，按路径段仍不在仓库根内
+  const prefixRoot = mkdtempSync(join(tmpdir(), "wao-agy-prefix-"));
+  try {
+    const repoGit = join(prefixRoot, "repo", ".git");
+    const worktreeGitDir = join(repoGit, "worktrees", "wt1");
+    const prefixTrapWs = join(prefixRoot, "repo2", "ws");
+    mkdirSync(worktreeGitDir, { recursive: true });
+    mkdirSync(join(prefixRoot, "repo", "node_modules"), { recursive: true });
+    mkdirSync(prefixTrapWs, { recursive: true });
+    writeFileSync(join(worktreeGitDir, "gitdir"), `${join(prefixTrapWs, ".git")}\n`, "utf8");
+    writeFileSync(join(worktreeGitDir, "commondir"), "../..\n", "utf8");
+    writeFileSync(join(prefixTrapWs, ".git"), `gitdir: ${worktreeGitDir}\n`, "utf8");
+
+    const execFileFn = fakeExecFile();
+    const { events } = await runStream(
+      baseAgent({ cwd: prefixTrapWs }),
+      { prompt: "x" },
+      minimalLinesFor(prefixTrapWs),
+      { backend: makeBackend({ execFileFn }) },
+    );
+    assert.equal(execFileFn.calls.length, 1, "前缀相近（repo vs repo2）不算在仓库根内");
+    assert.match(systemFacts(events)[0].parts[0].text, /outside the main repository root/);
+  } finally {
+    rmSync(prefixRoot, { recursive: true, force: true });
+  }
+});
+
+test("依赖目录授权：icacls 失败 → 不阻止派发，事实带界内 stderr 尾与完整手动命令（含超长路径边界）", async (t) => {
+  const layout = makeLinkedWorktree({ insideRepo: true, nodeModules: "dir" });
+  const nmTarget = realIcaclsPath(layout.nodeModules);
+  try {
+    const execFileFn = fakeExecFile({
+      icacls: (args) => (args[0] === nmTarget
+        ? { ok: false, exit: 5, stderr: "Access is denied. ".repeat(200) }
+        : { ok: true, stdout: "", stderr: "" }),
+    });
+    const { child, events } = await runStream(
+      baseAgent({ cwd: layout.workspace }),
+      { prompt: "x" },
+      minimalLinesFor(layout.workspace),
+      { backend: makeBackend({ execFileFn }) },
+    );
+    assert.ok(typeof child.stdinEnd === "string", "依赖授权失败不阻止派发");
+    assert.equal(events.filter((ev) => ev.kind === "done")[0].reason, "completed");
+    assert.equal(execFileFn.calls.length, 2, "git 公共目录与 node_modules 都执行了 icacls");
+    const facts = systemFacts(events);
+    assert.equal(facts.length, 2);
+    assert.match(facts[0].parts[0].text, /granted AppContainer read/);
+    const nmFail = facts[1].parts[0].text;
+    assert.match(nmFail, /WAO 自动授权失败，可手动执行/);
+    assert.ok(nmFail.length <= 500, `事实有界（≤500，实际 ${nmFail.length}）`);
+    assert.ok(nmFail.includes(`icacls "${nmTarget}" /grant "${ANTIGRAVITY_APP_CONTAINER_SDDL}"`),
+      "事实带完整手动命令");
+    assert.match(nmFail, /exit 5/, "退出码保留");
+    assert.ok(!nmFail.includes("Access is denied. ".repeat(30)), "stderr 尾有界");
+  } finally {
+    layout.cleanup();
+  }
+
+  // 超长路径（命令本体放不下）→ 不给残缺命令，指向手册
+  const long = makeLongDirPath(550);
+  if (long === null) {
+    t.skip("这台机器不支持超长（>260 字符）路径：跳过依赖目录超长路径用例");
+    return;
+  }
+  try {
+    const longLayout = makeLinkedWorktree({ parentDir: long.dir, insideRepo: true, nodeModules: "dir" });
+    const longNmTarget = realIcaclsPath(longLayout.nodeModules);
+    assert.ok(longNmTarget.length > 500, `夹具：依赖路径超限（实际 ${longNmTarget.length}）`);
+    const failExec = fakeExecFile({ icacls: { ok: false, exit: 5, stderr: "Access is denied. " } });
+    const { events } = await runStream(
+      baseAgent({ cwd: longLayout.workspace }),
+      { prompt: "x" },
+      minimalLinesFor(longLayout.workspace),
+      { backend: makeBackend({ execFileFn: failExec }) },
+    );
+    const nmText = systemFacts(events)[1].parts[0].text;
+    assert.ok(nmText.length <= 500);
+    assert.ok(!nmText.includes("可手动执行"));
+    assert.ok(!nmText.includes('icacls "'));
+    assert.match(nmText, /路径过长/);
+    assert.ok(nmText.includes("docs/usage/lanes.md"));
+  } finally {
+    long.cleanup();
+  }
+});
+
+test("依赖目录授权：私有克隆、git 核对失败与 .agents 拒绝启动边界", async () => {
+  // 1) 私有克隆（即使位置在 <sourceRoot>/.wao-worktrees/run1 且源仓有 node_modules）→ 不授 node_modules
+  const cloneLayout = makePrivateClone({ layout: "ephemeral" });
+  try {
+    mkdirSync(join(cloneLayout.sourceRoot, "node_modules"), { recursive: true });
+    const execFileFn = fakeExecFile();
+    await runStream(baseAgent({ cwd: cloneLayout.workspace }), cloneTask(cloneLayout), minimalLinesFor(cloneLayout.workspace), {
+      backend: makeBackend({ execFileFn }),
+    });
+    assert.equal(execFileFn.calls.length, 1, "私有克隆只授借用的对象库，不授 node_modules");
+    assert.deepEqual(execFileFn.calls[0].args,
+      [realIcaclsPath(cloneLayout.sourceObjects), "/grant", ANTIGRAVITY_APP_CONTAINER_SDDL]);
+  } finally {
+    cloneLayout.cleanup();
+  }
+
+  // 2) 链接工作树 git 元数据核对失败时（即使仓库根下有 node_modules）→ 不授 node_modules
+  const tampered = makeLinkedWorktree({ tamper: "dotgit", insideRepo: true, nodeModules: "dir" });
+  try {
+    const execFileFn = fakeExecFile();
+    const { events } = await runStream(
+      baseAgent({ cwd: tampered.workspace }),
+      { prompt: "x" },
+      minimalLinesFor(tampered.workspace),
+      { backend: makeBackend({ execFileFn }) },
+    );
+    assert.deepEqual(execFileFn.calls, [], "git 核对失败时不推出仓库根，也不授权 node_modules");
+    assert.equal(systemFacts(events).length, 1);
+  } finally {
+    tampered.cleanup();
+  }
+
+  // 3) .agents 启动前防线拒绝启动时 → git 公共目录与 node_modules 都不调 icacls
+  const blocked = makeLinkedWorktree({ insideRepo: true, nodeModules: "dir", agents: "extra-hooks" });
+  try {
+    const execFileFn = fakeExecFile();
+    const { ok, child } = await spawnOutcome(makeBackend({ execFileFn }), baseAgent({ cwd: blocked.workspace }));
+    assert.equal(ok, false);
+    assert.equal(child, null);
+    assert.deepEqual(execFileFn.calls, [], "拒绝启动时不白改 git 或 node_modules 的 ACL");
+  } finally {
+    blocked.cleanup();
+  }
 });
 

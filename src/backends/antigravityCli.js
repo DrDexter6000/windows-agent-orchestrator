@@ -85,6 +85,18 @@ import { AntigravityCliParser, ANTIGRAVITY_PERMISSION_MODE, normalizeWorkspacePa
 //    普通仓库不授。
 //    事实版面原则：**写「可手动执行」的命令必须完整可用**——目标路径原样出现；放不下时先丢
 //    stderr 尾、再丢说明，命令本身放不下就不给命令（改说路径过长、指向 docs/usage/lanes.md）。
+//    链接工作树的依赖目录（第 317 批）：工作树里没有 `node_modules` 时 Node/tsc 往上找到主仓库的
+//    `<仓库根>\node_modules`，同样需要同一套 AppContainer 只读权限（私有克隆不在 runDir 所属仓
+//    外另授依赖目录）。仓库根只从已核对通过的公共目录 C 的父目录推出（不从工作区往上猜、不跑 git）；
+//    只在工作区真实路径位于仓库根真实路径之内、`<仓库根>\node_modules` 存在且 `lstat` 为普通目录
+//    （非 junction/符号链接/重解析点）、且其真实路径的父目录等于仓库根真实路径时才授 RX（不存在
+//    不落事实；其余核对不符只落核对项事实且不给手动命令；icacls 失败按既有版面给 stderr 尾 + 完整
+//    手动命令）。威胁模型：要防的是被放进仓库根的 junction/符号链接诱使控制面给仓库外目录（如
+//    用户主目录）授 AppContainer 读权限；不防沙箱读到 `node_modules` 内容（这正是目的，且授权只有
+//    RX 没有写）。已知局限：monorepo 子包各自的 `node_modules`、pnpm 全局存储等其他依赖位置
+//    本批不处理；核对与 icacls 之间按路径重开（与 git 公共目录授权同一类竞态），非链接类重解析点
+//    只靠真实路径比较兜底——能在这段时间改动仓库根的进程本来就有用户权限（沙箱进程写不到仓库根），
+//    不在威胁模型内（sol 第 317 批审查，Lead 按口径收口）。
 // 10. 无 result 的退出（复核收尾）：解析器**不为缺 result 发终态**（那会挡掉共享进程兜底的
 //    退出码/stderr 尾，诊断就认不出额度用尽或登录失效）。后端在 handle.events 包装里处理：
 //    收到共享兜底的 `done(completed)` 而本轮从未收到 result（说明是「退出码 0 却没有
@@ -300,18 +312,20 @@ function grantPathFact(before, variable, tail) {
  * 提示与退出码放不下）。命令本体都放不下才不给命令：不写「可手动执行」，改说路径过长、
  * 按 `docs/usage/lanes.md`「git 与沙箱」手动授权。
  */
-function grantFailureFact(target, grant) {
+function grantFailureFact(target, grant, {
+  prefix = "antigravity-cli git sandbox grant",
+  continuation = " — 派发继续，git 命令可能报 not a git repository",
+} = {}) {
   const exit = grant.exit ?? "?";
   const command = `icacls "${target}" /grant "${ANTIGRAVITY_APP_CONTAINER_SDDL}"`;
   const exitNote = `（icacls exit ${exit}）`;
-  const continuation = " — 派发继续，git 命令可能报 not a git repository";
   const stderrSeparator = "；stderr: ";
   // stderr 尾是描述：先归一化空白（受它自己的上限管），再按剩余预算截。
   const stderrDetail = collapseForFact(grant.stderr, MAX_FACT_STDERR_CHARS);
   const heads = [
-    "antigravity-cli git sandbox grant: WAO 自动授权失败，可手动执行 ",
-    "antigravity-cli git sandbox grant: 可手动执行 ",
-    "antigravity-cli git sandbox grant: ",
+    `${prefix}: WAO 自动授权失败，可手动执行 `,
+    `${prefix}: 可手动执行 `,
+    `${prefix}: `,
     "WAO 自动授权失败，可手动执行 ",
     "可手动执行 ",
   ];
@@ -334,7 +348,7 @@ function grantFailureFact(target, grant) {
     return rawFact(core);
   }
   // 命令本体放不下：不给命令、不写「可手动执行」——说清路径过长 + 指向手册。
-  const fallback = "antigravity-cli git sandbox grant: WAO 自动授权失败"
+  const fallback = `${prefix}: WAO 自动授权失败`
     + `（icacls exit ${exit}）；目标路径过长（${target.length} 字符），事实里放不下完整的手动命令——`
     + "请按 docs/usage/lanes.md「git 与沙箱」的做法手动授权";
   const room = MAX_FACT_TEXT_CHARS - fallback.length - stderrSeparator.length - continuation.length;
@@ -489,10 +503,10 @@ function resolveFrom(baseDir, candidate) {
  * **不授权**（fail-closed）。所有比较前一律走这里——否则 `\\?\<工作树>\fake` 这类写法能
  * 骗过按字面字符串的「在工作区内」判断，让控制面对工作区里的伪造目录发 icacls。
  */
-function realPathInfo(candidate) {
+function realPathInfo(candidate, realpathFn = realpathSync.native) {
   if (typeof candidate !== "string" || candidate.trim().length === 0) return null;
   try {
-    const real = realpathSync.native(candidate);
+    const real = realpathFn(candidate);
     const normalized = normalizeWorkspacePath(real);
     return normalized === null ? null : { real, normalized };
   } catch {
@@ -749,7 +763,12 @@ export class AntigravityCliBackend extends ProcessBackend {
 
   constructor(opts = {}) {
     const {
-      execFileFn = execFile, exitWaitMs = AGY_EXIT_WAIT_MS, homeDirFn = homedir, ...superOpts
+      execFileFn = execFile,
+      exitWaitMs = AGY_EXIT_WAIT_MS,
+      homeDirFn = homedir,
+      lstatFn = lstatSync,
+      realpathFn = realpathSync.native,
+      ...superOpts
     } = opts;
     super({
       parserClass: AntigravityCliParser,
@@ -787,6 +806,9 @@ export class AntigravityCliBackend extends ProcessBackend {
     });
     // 沙箱 git 授权用的 execFile 注入缝（测试一律注入替身，绝不真改 ACL）。
     this._execFileFn = execFileFn;
+    // 依赖目录 lstat / realpath 注入缝（测试验证重解析点与真实路径不符分支；缺省系统实现）。
+    this._lstatFn = lstatFn;
+    this._realpathFn = realpathFn;
     // 用户主目录注入缝（同 deepSeekAcp 的 _containmentPatchPathOverride）：测试指向临时主目录，
     // 绝不在这台机器真实的 ~/.wao 下建目录。runtimeEnv 在 spawn 时读它。
     this._homeDirFn = homeDirFn;
@@ -838,7 +860,7 @@ export class AntigravityCliBackend extends ProcessBackend {
   _verifyGitSandbox(agent, { cloneSourceRoot = null } = {}, out) {
     const cwd = typeof agent?.cwd === "string" && agent.cwd.length > 0 ? agent.cwd : null;
     if (cwd === null) return [];
-    const workspace = realPathInfo(cwd);
+    const workspace = realPathInfo(cwd, this._realpathFn);
     if (workspace === null) {
       // 目录都不在 → 按「没有 .git」处理（可能是仓库子目录，也可能根本不是 git 工作树）；
       // 目录在却取不到真实路径（权限/链接异常）→ 记一条事实、不授权（fail-closed）。
@@ -896,8 +918,87 @@ export class AntigravityCliBackend extends ProcessBackend {
     }
     // 全部核对通过：把公共目录的真实路径交回调用方（授权在 `.agents` 检查之后执行，
     // 拒绝启动时不白改 ACL；且回指文件/commondir 都按 X 的真实路径读取）。
-    out.grantTargets.push(resolved.common.real);
+    out.grantTargets.push({ path: resolved.common.real, kind: "git" });
     out.mainRoot = dirname(resolved.common.real);
+    return this._verifyNodeModulesSandbox(workspace, resolved.common, out);
+  }
+
+  /**
+   * 链接工作树所属主仓库的 `<仓库根>\node_modules` 核对（第 317 批，见文件头第 8 条）：
+   * 仓库根只从已核对通过的公共目录 `common` 的父目录推出（不从工作区往上猜、不跑 git）。
+   * 全部成立才把真实路径放进 `out.grantTargets`：
+   *   1) `<仓库根>\node_modules` 存在（ENOENT 是正常情况，不授权也不落事实）；
+   *   2) 工作区真实路径位于仓库根真实路径之内（否则 Node 往上找根本到不了它）；
+   *   3) `lstat` 判定为普通目录，不是 junction / 符号链接 / 其他重解析点；
+   *   4) `realpathSync.native` 可解析，且真实路径的父目录等于仓库根真实路径。
+   * 其余任何核对不符或读取失败：不授权、不阻止派发、记一条 system 事实写明哪一项没核对上
+   * （不给手动命令）。
+   */
+  _verifyNodeModulesSandbox(workspace, common, out) {
+    const mainRootCandidate = dirname(common.real);
+    if (mainRootCandidate === common.real) return [];
+    const repoRoot = realPathInfo(mainRootCandidate, this._realpathFn);
+    if (repoRoot === null) {
+      return [grantPathFact(
+        "antigravity-cli dependency sandbox grant: skipped — could not resolve the main repository root's real path (",
+        mainRootCandidate,
+        "); not granting anything",
+      )];
+    }
+    const nodeModulesPath = join(repoRoot.real, "node_modules");
+    let entry;
+    try {
+      entry = this._lstatFn(nodeModulesPath);
+    } catch (error) {
+      if (error?.code === "ENOENT") return [];
+      return [grantPathFact(
+        "antigravity-cli dependency sandbox grant: skipped — could not inspect the main repository's node_modules (",
+        `${nodeModulesPath}: ${String(error?.message ?? error)}`,
+        "); not granting anything",
+      )];
+    }
+    if (workspace.normalized === repoRoot.normalized
+      || !pathWithinWorkspace(workspace.normalized, repoRoot.normalized)) {
+      return [grantPathFact(
+        "antigravity-cli dependency sandbox grant: skipped — the workspace is outside the main repository root (",
+        repoRoot.real,
+        "); not granting anything",
+      )];
+    }
+    if (entry.isSymbolicLink()) {
+      return [grantPathFact(
+        "antigravity-cli dependency sandbox grant: skipped — the main repository's node_modules is a symbolic link or junction (",
+        nodeModulesPath,
+        "); not granting anything",
+      )];
+    }
+    if (!entry.isDirectory()) {
+      return [grantPathFact(
+        "antigravity-cli dependency sandbox grant: skipped — the main repository's node_modules is not a directory (",
+        nodeModulesPath,
+        "); not granting anything",
+      )];
+    }
+    const nodeModulesReal = realPathInfo(nodeModulesPath, this._realpathFn);
+    if (nodeModulesReal === null) {
+      return [grantPathFact(
+        "antigravity-cli dependency sandbox grant: skipped — the main repository's node_modules has no resolvable real path (",
+        nodeModulesPath,
+        "); not granting anything",
+      )];
+    }
+    const expectedNormalized = normalizeWorkspacePath(nodeModulesPath);
+    if (dirname(nodeModulesReal.normalized) !== repoRoot.normalized
+      || (expectedNormalized !== null && nodeModulesReal.normalized !== expectedNormalized)) {
+      return [grantPathFact(
+        "antigravity-cli dependency sandbox grant: skipped — the real path of the main repository's node_modules does not match a direct child of the repository root (",
+        nodeModulesReal.real,
+        "); not granting anything",
+      )];
+    }
+    if (nodeModulesReal.normalized !== common.normalized) {
+      out.grantTargets.push({ path: nodeModulesReal.real, kind: "dependency" });
+    }
     return [];
   }
 
@@ -1157,26 +1258,32 @@ export class AntigravityCliBackend extends ProcessBackend {
       }
     }
     // 全部核对通过：只授对象库（最小面；公共目录里的其余内容不需要）。
-    out.grantTargets.push(sourceObjects.real);
+    out.grantTargets.push({ path: sourceObjects.real, kind: "git" });
     return [];
   }
 
   /** 对经过核对的目录执行 icacls 授权（拒绝启动时根本不会被调用）。 */
-  async _grantSandboxRead(targetDir) {
-    const target = icaclsTargetPath(targetDir);
+  async _grantSandboxRead(targetEntry) {
+    const isDependency = typeof targetEntry === "object" && targetEntry !== null && targetEntry.kind === "dependency";
+    const rawTarget = typeof targetEntry === "string" ? targetEntry : targetEntry.path;
+    const target = icaclsTargetPath(rawTarget);
+    const prefix = isDependency
+      ? "antigravity-cli dependency sandbox grant"
+      : "antigravity-cli git sandbox grant";
     const grant = await execFileOutcome(this._execFileFn, "icacls", [target, "/grant", ANTIGRAVITY_APP_CONTAINER_SDDL], {
       windowsHide: true,
       timeout: ICACLS_TIMEOUT_MS,
     });
     if (grant.ok) {
       return [grantPathFact(
-        "antigravity-cli git sandbox grant: granted AppContainer read "
-        + `(${ANTIGRAVITY_APP_CONTAINER_SDDL}) to `,
+        `${prefix}: granted AppContainer read (${ANTIGRAVITY_APP_CONTAINER_SDDL}) to `,
         target,
         "",
       )];
     }
-    return [grantFailureFact(target, grant)];
+    return [grantFailureFact(target, grant, isDependency
+      ? { prefix, continuation: " — 派发继续，工作树里依赖主仓 node_modules 的检查可能报 Access is denied." }
+      : undefined)];
   }
 
   /**
