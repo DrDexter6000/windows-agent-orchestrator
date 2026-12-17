@@ -1363,7 +1363,7 @@ test("P12 the token line, folded by default: the word, the window's total with i
   assert.equal(head.getAttribute("data-fk"), "tk:head");
   assert.equal(byClass(head, "k")[0].textContent, "token usage");
   assert.deepEqual([byTag(head, "b")[0].textContent, byTag(head, "b")[0].getAttribute("aria-label")], ["2.42B", "2.42 billion"], "the compact figure on screen, the complete word for the reader");
-  assert.equal(byTag(head, "small")[0].textContent, "95% cached");
+  assert.equal(byTag(head, "small")[0].textContent, "94.6% cached");
   assert.equal(byClass(usageOf(root), "tk-body").length, 0, "folded: no body");
   head.click();
   assert.deepEqual(actions.calls.filter(([name]) => name === "toggleCardFold"), [["toggleCardFold", "tk"]], "the page's own fold mechanism");
@@ -1375,7 +1375,7 @@ test("P12 the token line, folded by default: the word, the window's total with i
   const zh = await histDayOf("zh");
   const zhHead = byClass(usageOf(zh.root), "tk-head")[0];
   assert.deepEqual([byTag(zhHead, "b")[0].textContent, byTag(zhHead, "b")[0].getAttribute("aria-label")], ["24.20 亿", "24.20 亿"]);
-  assert.equal(byTag(zhHead, "small")[0].textContent, "其中缓存 95%");
+  assert.equal(byTag(zhHead, "small")[0].textContent, "其中缓存 94.6%");
   // Nothing counted: "no records", and no cache share to speak of.
   const none = await histDayOf("en", null, periodBody({ usage: { runs: 5, unrecorded: 5, fresh: 0, cached: 0 } }));
   const noneHead = byClass(usageOf(none.root), "tk-head")[0];

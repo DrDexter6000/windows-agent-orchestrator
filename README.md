@@ -134,7 +134,7 @@ The dashboard is a local, read-only web page, designed for a narrow pane first. 
 host's built-in browser and it's a natural side panel: talk to your Lead on the left, see where
 the work stands on the right. Switch hosts and the dashboard stays the same.
 
-![Sample data: two host windows, each with the WAO dashboard docked on the right](docs/assets/dashboard-in-host-en.webp)
+![Sample data: three host windows, each with the WAO dashboard docked on the right (Lanes, Projects, History)](docs/assets/dashboard-in-host-en.webp)
 
 The home page is your lanes: how much quota each subscription has left, and which lanes are at
 work. The tick on a quota bar is the time left until it resets; a bar that ends short of its tick
