@@ -16,11 +16,17 @@
 //      review-forced continuation rounds (a FIX_FIRST verdict bound to the
 //      parent must PREDATE the continuation dispatch; average + distribution);
 //      re-review-still-FIX_FIRST split BY REVIEWING SEAT LANE (denominator =
-//      distinct review-forced continuation rounds per lane); all split by the
-//      lineage's UNION of every round's delivered changed-file paths (1–3 /
-//      4–10 / >10 — a continuation started from an already-accepted delivery
-//      only carries its increment, so the union is the lineage's real size),
-//      plus the total;
+//      distinct review-forced continuation rounds per lane); landed cost &
+//      duration medians across accepted lineages (per-round self usage via
+//      src/metrics.js so session-cumulative continuations do not double-count,
+//      split into fresh tokens and cache reads per backend class declarations;
+//      lineages with any round missing usage or unknown scope are excluded from
+//      the token median and counted as "缺用量 N"; worker duration summed from
+//      dispatch to each round's terminal state event, excluding verification and
+//      Lead wait); all split by the lineage's UNION of every round's delivered
+//      changed-file paths (1–3 / 4–10 / >10 — a continuation started from an
+//      already-accepted delivery only carries its increment, so the union is
+//      the lineage's real size), plus the total;
 //   2. review seats — the tightness facts below plus two correctness proxies
 //      computed from the full records, restricted to lineages inside the time
 //      window (a window outside the lineage's root excludes its 漏判 / 未被采纳
@@ -51,10 +57,11 @@
 //   - continuationFactCandidates / resolveContinuationParentEdge
 //     (src/application/continuationParentEdge.js) — the PROVEN parent edge;
 //     a continuation without a proven edge marks its lineage "关系读不全";
-//   - boundReportScope (src/metrics.js) + findFirstBound / findState /
-//     findStateEvidence / TERMINAL_STATES (src/transcript.js) — dispatch time
-//     (first run.background_submitted, else run.started ts), settlement state and
-//     a seat run's terminal time;
+//   - boundReportScope / runUsageFacts / selfUsages / usageTotals
+//     (src/metrics.js) + findFirstBound / findState / findStateEvidence /
+//     TERMINAL_STATES (src/transcript.js) — dispatch time (first
+//     run.background_submitted, else run.started ts), settlement state,
+//     terminal time, and per-round self token usage (fresh vs cached);
 //   - validateDeliveryFacts (src/transcript.js) — the run-bound delivery verdict
 //     (run.delivery_accepted / run.delivery_rejected) and the DeliveryRef
 //     changed-file list;
@@ -119,7 +126,7 @@ import { continuationFactCandidates, resolveContinuationParentEdge } from "../..
 import { lineageMemberFiles, lineageRootFromEvents } from "../../src/application/lineageClose.js";
 import { diagnoseFailure } from "../../src/diagnosis.js";
 import { gitProbeEnv } from "../../src/delivery.js";
-import { boundReportScope } from "../../src/metrics.js";
+import { boundReportScope, runUsageFacts, selfUsages, usageTotals } from "../../src/metrics.js";
 import { PROJECT_RECORD_NAME, resolveTranscriptPath } from "../../src/projectBuckets.js";
 import {
   findFirstBound,
@@ -813,6 +820,65 @@ function byDispatchThenId(a, b) {
   return a.runId < b.runId ? -1 : a.runId > b.runId ? 1 : 0;
 }
 
+function parseTimestampMs(ts) {
+  if (typeof ts !== "string") return null;
+  const ms = Date.parse(ts);
+  return Number.isFinite(ms) ? ms : null;
+}
+
+function medianOf(values) {
+  if (!Array.isArray(values) || values.length === 0) return null;
+  const sorted = [...values].sort((a, b) => a - b);
+  const middle = Math.floor(sorted.length / 2);
+  return sorted.length % 2 === 1 ? sorted[middle] : (sorted[middle - 1] + sorted[middle]) / 2;
+}
+
+/** 单轮自身用量 → { freshTokens, cachedTokens, usageMissing }；缺用量或口径未知记 missing。 */
+function roundUsageFromSelf(selfResult) {
+  if (!selfResult || selfResult.selfTokens === null) {
+    return { freshTokens: null, cachedTokens: null, usageMissing: true };
+  }
+  if (selfResult.usageScope !== "run" && selfResult.usageScope !== "session") {
+    return { freshTokens: null, cachedTokens: null, usageMissing: true };
+  }
+  if (selfResult.inputIncludesCacheRead !== true && selfResult.inputIncludesCacheRead !== false) {
+    return { freshTokens: null, cachedTokens: null, usageMissing: true };
+  }
+  const totals = usageTotals(
+    selfResult.selfTokens,
+    selfResult.inputIncludesCacheRead,
+    selfResult.outputIncludesReasoning ?? "unknown",
+  );
+  if (totals === null) {
+    return { freshTokens: null, cachedTokens: null, usageMissing: true };
+  }
+  return { freshTokens: totals.fresh, cachedTokens: totals.cached, usageMissing: false };
+}
+
+/** 格式化 token 数为紧凑写法（1.2M / 18M / 450K / 500）。 */
+export function formatTokensShort(n) {
+  if (typeof n !== "number" || !Number.isFinite(n) || n < 0) return "-";
+  for (const [size, suffix] of [[1e9, "B"], [1e6, "M"], [1e3, "K"]]) {
+    if (n >= size) {
+      const scaled = n / size;
+      return `${scaled >= 10 ? String(Math.round(scaled)) : scaled.toFixed(1).replace(/\.0$/, "")}${suffix}`;
+    }
+  }
+  return String(Math.round(n));
+}
+
+/** 格式化毫秒为紧凑时长（23m / 1h15m / 45s）。 */
+export function formatDurationShort(ms) {
+  if (typeof ms !== "number" || !Number.isFinite(ms) || ms < 0) return "-";
+  const totalSeconds = Math.round(ms / 1000);
+  if (totalSeconds < 60) return `${totalSeconds}s`;
+  const totalMinutes = Math.round(ms / 60_000);
+  if (totalMinutes < 60) return `${totalMinutes}m`;
+  const hours = Math.floor(totalMinutes / 60);
+  const minutes = totalMinutes % 60;
+  return minutes === 0 ? `${hours}h` : `${hours}h${minutes}m`;
+}
+
 /**
  * 谱系事实（纯函数）：把各运行的交付/续修事实按线系根分组。
  *
@@ -917,6 +983,45 @@ export function buildLineages({ runs, consults }) {
       for (const path of round.changedFiles) changedUnion.add(path);
     }
     const unionChangedFileCount = anyChangedList ? changedUnion.size : null;
+    let freshTotal = 0;
+    let cachedTotal = 0;
+    let missingUsage = false;
+    let durationTotal = 0;
+    let missingDuration = false;
+    const roundFacts = ordered.map((r) => {
+      const usageKnown = r.usageMissing !== true
+        && typeof r.freshTokens === "number" && Number.isFinite(r.freshTokens)
+        && typeof r.cachedTokens === "number" && Number.isFinite(r.cachedTokens);
+      if (usageKnown) {
+        freshTotal += r.freshTokens;
+        cachedTotal += r.cachedTokens;
+      } else {
+        missingUsage = true;
+      }
+      const durationKnown = typeof r.durationMs === "number" && Number.isFinite(r.durationMs) && r.durationMs >= 0;
+      if (durationKnown) {
+        durationTotal += r.durationMs;
+      } else {
+        missingDuration = true;
+      }
+      return {
+        runId: r.runId,
+        dispatchAt: r.dispatchAt,
+        terminalAt: r.terminalAt ?? null,
+        durationMs: durationKnown ? r.durationMs : null,
+        freshTokens: usageKnown ? r.freshTokens : null,
+        cachedTokens: usageKnown ? r.cachedTokens : null,
+        usageMissing: !usageKnown,
+        parentRunId: r.parentRunId ?? null,
+        terminal: r.terminal === true,
+        decision: r.decision ?? null,
+        decisionTs: r.decisionTs ?? null,
+        verification: r.verification ?? null,
+        hasDelivery: r.hasDelivery === true,
+        changedFiles: Array.isArray(r.changedFiles) ? r.changedFiles : null,
+        transcriptIncomplete: r.transcriptIncomplete === true,
+      };
+    });
     const lineage = {
       rootRunId,
       lane: typeof root?.lane === "string" && root.lane.length > 0 ? root.lane : null,
@@ -932,18 +1037,11 @@ export function buildLineages({ runs, consults }) {
       rootHasComparableVerification: root?.verification === "passed" || root?.verification === "failed",
       firstPassVerified: root?.verification === "passed",
       unionChangedFileCount,
-      rounds: ordered.map((r) => ({
-        runId: r.runId,
-        dispatchAt: r.dispatchAt,
-        parentRunId: r.parentRunId ?? null,
-        terminal: r.terminal === true,
-        decision: r.decision ?? null,
-        decisionTs: r.decisionTs ?? null,
-        verification: r.verification ?? null,
-        hasDelivery: r.hasDelivery === true,
-        changedFiles: Array.isArray(r.changedFiles) ? r.changedFiles : null,
-        transcriptIncomplete: r.transcriptIncomplete === true,
-      })),
+      freshTokens: missingUsage ? null : freshTotal,
+      cachedTokens: missingUsage ? null : cachedTotal,
+      missingUsage,
+      durationMs: missingDuration ? null : durationTotal,
+      rounds: roundFacts,
       forcedRounds,
       reReviewedBy,
     };
@@ -982,8 +1080,11 @@ export function summarizeCodeLineages(lineages) {
     rootWithComparableVerification: 0, firstPassVerified: 0,
     rootNoDelivery: 0, rootNoComparableVerification: 0,
     forcedRounds: 0, forcedDistribution: new Map(), reReviewedBy: new Map(),
+    freshValues: [], cachedValues: [], missingUsage: 0,
+    durationValues: [], missingDuration: 0,
   });
   const perLane = new Map();
+  const lineageRows = [];
   let settled = 0;
   let unsettled = 0;
   for (const lineage of lineages ?? []) {
@@ -1000,17 +1101,45 @@ export function summarizeCodeLineages(lineages) {
       continue;
     }
     settled += 1;
+    const tier = sizeTierOf(lineage.unionChangedFileCount);
+    const hasUsage = lineage.missingUsage === false
+      && typeof lineage.freshTokens === "number" && Number.isFinite(lineage.freshTokens)
+      && typeof lineage.cachedTokens === "number" && Number.isFinite(lineage.cachedTokens);
+    const hasDuration = typeof lineage.durationMs === "number" && Number.isFinite(lineage.durationMs) && lineage.durationMs >= 0;
+    lineageRows.push({
+      rootRunId: lineage.rootRunId,
+      lane: lineage.lane ?? null,
+      sizeTier: tier,
+      accepted: lineage.accepted === true,
+      rounds: Array.isArray(lineage.rounds) ? lineage.rounds.length : 0,
+      freshTokens: hasUsage ? lineage.freshTokens : null,
+      cachedTokens: hasUsage ? lineage.cachedTokens : null,
+      missingUsage: !hasUsage,
+      durationMs: hasDuration ? lineage.durationMs : null,
+    });
     if (typeof lineage.lane !== "string" || lineage.lane.length === 0) continue; // 车道未知不猜
     let tiersOf = perLane.get(lineage.lane);
     if (tiersOf === undefined) {
       tiersOf = Object.fromEntries(tiers.map((t) => [t, emptyTier()]));
       perLane.set(lineage.lane, tiersOf);
     }
-    const tier = sizeTierOf(lineage.unionChangedFileCount);
     for (const key of [tier, "total"]) {
       const c = tiersOf[key];
       c.lineages += 1;
-      if (lineage.accepted) c.accepted += 1;
+      if (lineage.accepted) {
+        c.accepted += 1;
+        if (hasUsage) {
+          c.freshValues.push(lineage.freshTokens);
+          c.cachedValues.push(lineage.cachedTokens);
+        } else {
+          c.missingUsage += 1;
+        }
+        if (hasDuration) {
+          c.durationValues.push(lineage.durationMs);
+        } else {
+          c.missingDuration += 1;
+        }
+      }
       if (lineage.rootHasDelivery) {
         c.rootWithDelivery += 1;
         if (lineage.firstRoundLanded) c.firstRoundLanded += 1;
@@ -1034,14 +1163,22 @@ export function summarizeCodeLineages(lineages) {
     }
   }
   const lanes = Object.fromEntries([...perLane].map(([id, tiersOf]) => [id, Object.fromEntries(
-    Object.entries(tiersOf).map(([key, c]) => [key, {
-      ...c,
-      forcedAverage: c.lineages === 0 ? 0 : Math.round((c.forcedRounds / c.lineages) * 100) / 100,
-      forcedDistribution: Object.fromEntries(c.forcedDistribution),
-      reReviewedBy: Object.fromEntries(c.reReviewedBy),
-    }]),
+    Object.entries(tiersOf).map(([key, c]) => {
+      const { freshValues, cachedValues, durationValues, ...rest } = c;
+      return [key, {
+        ...rest,
+        forcedAverage: c.lineages === 0 ? 0 : Math.round((c.forcedRounds / c.lineages) * 100) / 100,
+        forcedDistribution: Object.fromEntries(c.forcedDistribution),
+        reReviewedBy: Object.fromEntries(c.reReviewedBy),
+        medianFreshTokens: medianOf(freshValues),
+        medianCachedTokens: medianOf(cachedValues),
+        usageSamples: freshValues.length,
+        medianDurationMs: medianOf(durationValues),
+        durationSamples: durationValues.length,
+      }];
+    }),
   )]));
-  return { settledLineages: settled, unsettledLineages: unsettled, lanes };
+  return { settledLineages: settled, unsettledLineages: unsettled, lanes, lineages: lineageRows };
 }
 
 /**
@@ -1564,6 +1701,7 @@ export async function collectRunFacts({
   const partialEvents = new Map(); // 只缓存"读不全"的转录事件：父边/诊断复用，不重复读盘
   const runs = {};
   const parentIds = new Set();
+  const usageFactsList = [];
   let unreadable = 0;
   for (const [runId, path] of pathByRunId) {
     const read = await readEventsTolerant(path, readTranscriptFn);
@@ -1581,9 +1719,18 @@ export async function collectRunFacts({
       || (submitted !== null && submitted.deliveryRequested === true);
     if (!deliveryRun) continue; // 非交付运行不在谱系事实面上
     const scope = boundReportScope(events, runId) ?? events;
-    const state = findState(scope);
+    const evidence = findStateEvidence(scope);
+    const state = evidence.state;
+    const terminal = TERMINAL_STATES.includes(state);
+    const terminalEvent = terminal && evidence.index >= 0 ? scope[evidence.index] : null;
+    const terminalAt = typeof terminalEvent?.ts === "string" ? terminalEvent.ts : null;
     const dispatchAt = typeof submitted?.ts === "string" ? submitted.ts
       : (typeof started?.ts === "string" ? started.ts : null);
+    const dispatchMs = parseTimestampMs(dispatchAt);
+    const terminalMs = parseTimestampMs(terminalAt);
+    const durationMs = terminal && dispatchMs !== null && terminalMs !== null
+      ? Math.max(0, terminalMs - dispatchMs)
+      : null;
     const lane = typeof started?.laneId === "string" && started.laneId.length > 0
       ? started.laneId
       : (typeof started?.agentId === "string" && started.agentId.length > 0 ? started.agentId : null);
@@ -1594,13 +1741,18 @@ export async function collectRunFacts({
       unreadable += 1; // 读得出行、算不出交付事实：同样按不可读处理，不猜
       continue;
     }
+    const usageFacts = runUsageFacts(events, runId);
+    usageFacts.index = usageFactsList.length;
+    usageFactsList.push(usageFacts);
     const facts = {
       runId,
       path,
       lane,
       dispatchAt,
+      terminalAt,
+      durationMs,
       state,
-      terminal: TERMINAL_STATES.includes(state),
+      terminal,
       deliveryRun: true,
       transcriptIncomplete: incomplete,
       cwd: typeof started?.cwd === "string" && started.cwd.length > 0 ? started.cwd : null,
@@ -1608,6 +1760,9 @@ export async function collectRunFacts({
         ? started.worktreePath
         : null,
       ...delivery,
+      freshTokens: null,
+      cachedTokens: null,
+      usageMissing: true,
       rootRunId: null,
       parentRunId: null,
       // 父边没有证据时，子轮自己声明过的父运行只留作"关系不明"的标记（不参与任何
@@ -1655,6 +1810,13 @@ export async function collectRunFacts({
       facts.parentEdge = facts.rootRunId === runId ? "root" : "unresolved";
     }
     runs[runId] = facts;
+  }
+  // 自身用量（复用 src/metrics.js）：续接轮只算本轮新增，不重复算会话累计；口径按各后端类声明。
+  const selfResults = selfUsages(usageFactsList);
+  for (let i = 0; i < usageFactsList.length; i += 1) {
+    const runId = usageFactsList[i].runId;
+    if (typeof runId !== "string" || runs[runId] === undefined) continue;
+    Object.assign(runs[runId], roundUsageFromSelf(selfResults[i]));
   }
   // 只有续修父运行才需要诊断类别与停滞证据（候选清单的排除面）。读不全的父转录
   // 用已读出的事件判（读到多少用多少）。
@@ -1759,7 +1921,26 @@ export function renderLaneStats({
     const entries = Object.entries(map ?? {}).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
     return entries.length === 0 ? "-" : entries.map(([id, c]) => `${id} ${c.fixFirst}/${c.reviewed}`).join(" ");
   };
-  const metricsText = (t) => `谱系 ${t.lineages}，落地 ${ratio(t.accepted, t.lineages)}，一次落地 ${ratio(t.firstRoundLanded, t.rootWithDelivery)}，首轮验证一次通过 ${ratio(t.firstPassVerified, t.rootWithComparableVerification)}，审查逼出续修平均 ${average(t.forcedRounds, t.lineages)} 轮（分布 ${distribution(t.forcedDistribution)}），复审仍 FIX_FIRST：${reviewers(t.reReviewedBy)}`;
+  const withSampleAndMissing = (label, n, valueText, missingLabel, missing) => {
+    const base = `${label}（n=${n}）${valueText}`;
+    return missing > 0 ? `${base}；${missingLabel} ${missing}` : base;
+  };
+  const costText = (t) => {
+    const n = t.usageSamples ?? 0;
+    const hasMedian = n > 0 && t.medianFreshTokens !== null && t.medianFreshTokens !== undefined
+      && t.medianCachedTokens !== null && t.medianCachedTokens !== undefined;
+    const valueText = hasMedian
+      ? `新 ${formatTokensShort(t.medianFreshTokens)} · 缓存 ${formatTokensShort(t.medianCachedTokens)}`
+      : "-";
+    return withSampleAndMissing("落地花费中位", hasMedian ? n : 0, valueText, "缺用量", t.missingUsage ?? 0);
+  };
+  const durationText = (t) => {
+    const n = t.durationSamples ?? 0;
+    const hasMedian = n > 0 && t.medianDurationMs !== null && t.medianDurationMs !== undefined;
+    const valueText = hasMedian ? formatDurationShort(t.medianDurationMs) : "-";
+    return withSampleAndMissing("用时中位", hasMedian ? n : 0, valueText, "缺用时", t.missingDuration ?? 0);
+  };
+  const metricsText = (t) => `谱系 ${t.lineages}，落地 ${ratio(t.accepted, t.lineages)}，一次落地 ${ratio(t.firstRoundLanded, t.rootWithDelivery)}，首轮验证一次通过 ${ratio(t.firstPassVerified, t.rootWithComparableVerification)}，审查逼出续修平均 ${average(t.forcedRounds, t.lineages)} 轮（分布 ${distribution(t.forcedDistribution)}），复审仍 FIX_FIRST：${reviewers(t.reReviewedBy)}，${costText(t)}，${durationText(t)}`;
   const lines = ["写代码（按谱系；归属于根运行的车道）"];
   const laneIds = Object.keys(codeStats?.lanes ?? {}).sort();
   if ((codeStats?.settledLineages ?? 0) === 0) {
