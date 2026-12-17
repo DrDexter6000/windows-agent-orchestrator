@@ -3250,3 +3250,28 @@ test("第 316 批 CLI：窗口外会审记录仍参与审查覆盖归属，文�
   } finally { cleanupDir(dir); }
 });
 
+test("第 320 批：formatTokensShort 四舍五入到 1000 进到上一单位，其余现有输出不变", () => {
+  // 进位边界（任务书四项 + 邻近值）
+  assert.equal(formatTokensShort(999.4), "999");
+  assert.equal(formatTokensShort(999.5), "1K");
+  assert.equal(formatTokensShort(999_499), "999K");
+  assert.equal(formatTokensShort(999_500), "1M");
+  assert.equal(formatTokensShort(999_999), "1M");
+  assert.equal(formatTokensShort(999_499_999), "999M");
+  assert.equal(formatTokensShort(999_500_000), "1B");
+  assert.equal(formatTokensShort(1_000_000_000), "1B");
+  assert.equal(formatTokensShort(999_500_000_000), "1000B");
+
+  // 现有口径与无效值保持不变
+  assert.equal(formatTokensShort(0), "0");
+  assert.equal(formatTokensShort(850), "850");
+  assert.equal(formatTokensShort(1500), "1.5K");
+  assert.equal(formatTokensShort(123_000), "123K");
+  assert.equal(formatTokensShort(1_240_000), "1.2M");
+  assert.equal(formatTokensShort(18_400_000), "18M");
+  assert.equal(formatTokensShort(-1), "-");
+  assert.equal(formatTokensShort(Number.NaN), "-");
+  assert.equal(formatTokensShort(null), "-");
+});
+
+
