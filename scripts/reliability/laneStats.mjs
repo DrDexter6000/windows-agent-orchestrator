@@ -858,16 +858,20 @@ function roundUsageFromSelf(selfResult) {
   return { freshTokens: totals.fresh, cachedTokens: totals.cached, usageMissing: false };
 }
 
+const TOKEN_UNITS = [[1, ""], [1e3, "K"], [1e6, "M"], [1e9, "B"]];
+
 /** 格式化 token 数为紧凑写法（1.2M / 18M / 450K / 500）。 */
 export function formatTokensShort(n) {
   if (typeof n !== "number" || !Number.isFinite(n) || n < 0) return "-";
-  for (const [size, suffix] of [[1e9, "B"], [1e6, "M"], [1e3, "K"]]) {
-    if (n >= size) {
-      const scaled = n / size;
-      return `${scaled >= 10 ? String(Math.round(scaled)) : scaled.toFixed(1).replace(/\.0$/, "")}${suffix}`;
-    }
-  }
-  return String(Math.round(n));
+  let idx = 0;
+  while (idx + 1 < TOKEN_UNITS.length && n >= TOKEN_UNITS[idx + 1][0]) idx += 1;
+  const rounded = Math.round(n / TOKEN_UNITS[idx][0]);
+  // 四舍五入到 1000 时进到上一单位（如 999_500 → 1M，999.5 → 1K），避免出现 "1000K"。
+  if (rounded >= 1000 && idx + 1 < TOKEN_UNITS.length) idx += 1;
+  const [size, suffix] = TOKEN_UNITS[idx];
+  if (idx === 0) return String(rounded);
+  const scaled = n / size;
+  return `${scaled >= 10 ? String(Math.round(scaled)) : scaled.toFixed(1).replace(/\.0$/, "")}${suffix}`;
 }
 
 /** 格式化毫秒为紧凑时长（23m / 1h15m / 45s）。 */
