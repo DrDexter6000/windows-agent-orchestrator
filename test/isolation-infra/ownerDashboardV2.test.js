@@ -2025,7 +2025,7 @@ test("V12 section 01, the quota cells (real chain): a bare cell per running lane
   renderMain(calm, { ...quotaVm, quota: { ...quotaVm.quota, cells: [{ ...quotaVm.quota.cells[0], windows: [], marks: [] }] } }, "en", UI0(), actions);
   assert.deepEqual(hintOf(calm), []);
   const wordOf = (node) => byClass(find(node, (n) => n.getAttribute("data-fk") === "fold:sec:quota")[0], "sec-x").map((n) => n.textContent);
-  assert.deepEqual([wordOf(foldedRoot), wordOf(calm)], [[], ["Show more"]], "Owner 12-18: a hint replaces 'Show more'; without one the word stays");
+  assert.deepEqual([wordOf(foldedRoot), wordOf(calm), wordOf(root)], [[], ["Show more"], ["Show less"]], "Owner 12-18: a hint replaces 'Show more'; without one the word stays; open keeps 'Show less'");
   const quotaFold = find(foldedRoot, (n) => n.getAttribute("data-fk") === "fold:sec:quota")[0];
   assert.equal(quotaFold.getAttribute("aria-expanded"), "false");
   quotaFold.click();

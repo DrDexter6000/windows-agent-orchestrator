@@ -932,6 +932,8 @@ test("X2 (236b, 237b) 'Waiting for the Lead': what has STOPPED, one compact row 
   const enFolded = await drawNow("en");
   assert.match(byClass(find(enFolded.root, (n) => n.getAttribute("data-fk") === "fold:sec:wait")[0], "q-hint")[0].textContent, /^longest wait \d/);
   const { root } = await drawNow("zh", { folds: { "sec:wait": true } });
+  const openHead = find(root, (n) => n.getAttribute("data-fk") === "fold:sec:wait")[0];
+  assert.deepEqual([byClass(openHead, "q-hint").length, byClass(openHead, "sec-x").map((n) => n.textContent)], [0, ["收起"]], "opened: no hint, the close word stays");
   const rows = rowsAfter(root, "等主控处理");
   assert.equal(rows.length, vm.wait.items.length);
   const since = rows.map((row) => Number(byClass(row, "dur")[0].getAttribute("data-dial")));
