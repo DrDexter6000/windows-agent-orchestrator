@@ -36,16 +36,17 @@ const okReading = ({ limits, windows = [w(300, 26)], balances = [] } = {}) => qu
 const failed = quotaReadingFailed("http_error", iso(T0), "fake-source");
 
 const entry = (backend = "codex") => ({ backend, cwd: "D:/wao-quota-board" });
-const handleOf = (entries, holds = {}, rows = []) => ({
-  effectiveEntries: () => entries, dispatchHolds: () => holds, lanesDoc: { lanes: rows },
+const handleOf = (entries, holds = {}, rows = [], hidden = []) => ({
+  effectiveEntries: () => entries, dispatchHolds: () => holds, dashboardHiddenLanes: () => new Set(hidden),
+  lanesDoc: { lanes: rows },
 });
 
 /** byLane：车道 id → [读数, 缓存键]。calls 记每一轮读了哪些车道；gate 让一轮停在读取中。 */
-function makeBoard({ entries = [["sonnet", entry()]], holds, rows, byLane = {}, brands = {}, readRegistryFn, clock = makeClock(), gate } = {}) {
+function makeBoard({ entries = [["sonnet", entry()]], holds, rows, hidden, byLane = {}, brands = {}, readRegistryFn, clock = makeClock(), gate } = {}) {
   const calls = [];
   const board = createQuotaBoard({
     registryPath: "D:/wao-quota-board/agents.json",
-    readRegistryFn: readRegistryFn ?? (async () => handleOf(entries, holds, rows)),
+    readRegistryFn: readRegistryFn ?? (async () => handleOf(entries, holds, rows, hidden)),
     brandFor: (agent) => brands[agent.id] ?? null,
     collect: async ({ lanes, agents }) => {
       calls.push(lanes.map(({ id }) => id));
@@ -133,6 +134,37 @@ test("读哪些车道：生效的，去掉暂停的和条目坏的；停用与�
   assert.deepEqual(bad.calls, []);
 });
 
+test("hideOnDashboard：被藏的车道不读额度、不出卡片；logo 仍在名册（历史统计照旧）", async () => {
+  const { answer, calls } = await settled({
+    entries: [["sonnet", entry()], ["quiet", entry()]],
+    hidden: ["quiet", "alpha"],
+    // 被藏的车道也有读数与缓存键：真被读了就会冒出第二格订阅，断言直接抓住。
+    byLane: { sonnet: [okReading(), "K1"], quiet: [okReading(), "K2"] },
+    brands: { sonnet: "claude", quiet: "glm" },
+  });
+  assert.deepEqual(calls, [["sonnet"]], "被藏的车道不进读取清单");
+  assert.deepEqual(answer.hiddenLanes, ["alpha", "quiet"], "被藏车道 id 随应答给出（排序）");
+  assert.deepEqual(answer.subscriptions, [{
+    brand: "claude", lanes: ["sonnet"], status: "ok",
+    windows: [{ windowMins: 300, leftPercent: 74, resetsAt: null, regen: false }],
+    balances: [],
+  }]);
+  assert.equal(answer.laneBrands.quiet, "glm", "被藏的车道 logo 仍在名册里");
+});
+
+test("hideOnDashboard：两条同缓存键的车道只藏一条，订阅卡留给另一条照常出", async () => {
+  const { answer, calls } = await settled({
+    entries: [["a1", entry()], ["a2", entry()]],
+    hidden: ["a2"],
+    byLane: { a1: [okReading(), "K"], a2: [okReading(), "K"] },
+    brands: { a1: "claude", a2: "claude" },
+  });
+  assert.deepEqual(calls, [["a1"]]);
+  assert.deepEqual(answer.hiddenLanes, ["a2"]);
+  assert.deepEqual(answer.subscriptions.map((s) => s.lanes), [["a1"]], "藏一条不连累同键的另一条");
+  assert.deepEqual(answer.laneBrands, { a1: "claude", a2: "claude" });
+});
+
 test("刷新门：普通请求满 10 分钟才起一轮（按上次读取开始算）", async () => {
   const clock = makeClock();
   const { board, calls } = makeBoard({ clock });
@@ -200,7 +232,7 @@ test("一轮在途：先给手上的结果，logo 不等额度；后来的请求
   assert.deepEqual(board.read(), { ...EMPTY_QUOTA_BOARD, refreshing: true });
   await new Promise((resolve) => { setImmediate(resolve); });
   clock.advance(QUOTA_BOARD_MIN_INTERVAL_MS);
-  assert.deepEqual(board.read({ refresh: true }), { refreshing: true, readAt: null, subscriptions: [], laneBrands: { sonnet: "claude" } });
+  assert.deepEqual(board.read({ refresh: true }), { refreshing: true, readAt: null, subscriptions: [], laneBrands: { sonnet: "claude" }, hiddenLanes: [] });
   board.close();
   release();
   await board.idle();
@@ -249,7 +281,7 @@ test("peek：只给手上的结果，任何时机都不起一轮——从来没�
   const clock = makeClock();
   const { board, calls } = makeBoard({ clock });
   // 从没读过：peek 是空表（与 read 缺省应答同一形状），且不因这次调用起读取。
-  assert.deepEqual(board.peek(), { refreshing: false, readAt: null, subscriptions: [], laneBrands: {} });
+  assert.deepEqual(board.peek(), { refreshing: false, readAt: null, subscriptions: [], laneBrands: {}, hiddenLanes: [] });
   assert.equal(calls.length, 0);
   // 读过一轮之后：peek 给手上的订阅；过了刷新门也一样——peek 绝不起一轮。
   board.read();

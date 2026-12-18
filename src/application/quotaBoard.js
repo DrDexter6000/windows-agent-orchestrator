@@ -1,7 +1,8 @@
 // src/application/quotaBoard.js
 //
-// 看板"车道"页的额度服务（GET /api/quota）：生效且没被个人设定暂停的车道各读一次额度，
-// 读的是同一份（collectLaneQuota 的缓存键相同）就合并成一格订阅。
+// 看板"车道"页的额度服务（GET /api/quota）：生效、没被个人设定暂停、也没被
+// hideOnDashboard 藏掉的车道各读一次额度，读的是同一份（collectLaneQuota 的缓存键相同）
+// 就合并成一格订阅。
 //
 // 没有定时器：请求进来先用手上的结果应答；从没读过、或距上次读取**开始**满 10 分钟（手动刷新
 // 满 30 秒），就在后台起一次。没有页面开着就不读。应答只有下面投影挑出的字段，没有错误原文。
@@ -18,6 +19,7 @@ export const QUOTA_BRANDS = Object.freeze([
 /** 还没读过、或没有配置注册表时的应答。 */
 export const EMPTY_QUOTA_BOARD = Object.freeze({
   refreshing: false, readAt: null, subscriptions: Object.freeze([]), laneBrands: Object.freeze({}),
+  hiddenLanes: Object.freeze([]),
 });
 
 export const QUOTA_BOARD_MIN_INTERVAL_MS = 10 * 60_000;
@@ -58,9 +60,10 @@ export function projectSubscriptions({ lanes, readings, cacheKeys, laneBrands })
     .sort((a, b) => rank(a) - rank(b) || (a.lanes[0] < b.lanes[0] ? -1 : 1));
 }
 
-/** 注册表句柄 → 要读的车道、它们的条目，以及名册里每条车道的品牌（认不出 = null；停用、暂停的也算：历史里还有它们）。 */
+/** 注册表句柄 → 要读的车道、它们的条目，以及名册里每条车道的品牌（认不出 = null；停用、暂停、藏起的也算：历史里还有它们）。 */
 function lanesOf(handle, brandFor) {
   const holds = handle.dispatchHolds();
+  const hidden = handle.dashboardHiddenLanes();
   const lanes = [];
   const agents = {};
   const laneBrands = {};
@@ -73,11 +76,11 @@ function lanesOf(handle, brandFor) {
     let agent;
     try { agent = normalizeAgent(id, raw); } catch { continue; } // 坏条目 = 没有这条车道
     mark(id, agent);
-    if (Object.hasOwn(holds, id)) continue;
+    if (Object.hasOwn(holds, id) || hidden.has(id)) continue; // 暂停或被藏起：不读额度、不出卡片（logo 已记）
     lanes.push({ id, wiring: "wired" });
     agents[id] = agent;
   }
-  return { lanes, agents, laneBrands };
+  return { lanes, agents, laneBrands, hiddenLanes: [...hidden].sort() };
 }
 
 /**
@@ -99,10 +102,10 @@ export function createQuotaBoard({
   async function round() {
     const readAt = new Date(startedAt).toISOString(); // 开始读的时刻：读的途中新出现的"额度用尽"不算旧
     try {
-      const { lanes, agents, laneBrands } = lanesOf(await readRegistryFn(registryPath), brandFor);
-      board = { ...board, laneBrands }; // logo 不等额度读完
+      const { lanes, agents, laneBrands, hiddenLanes } = lanesOf(await readRegistryFn(registryPath), brandFor);
+      board = { ...board, laneBrands, hiddenLanes }; // logo 不等额度读完
       const { readings, cacheKeys } = await collect({ lanes, agents }, { cache, now });
-      board = { laneBrands, readAt, subscriptions: projectSubscriptions({ lanes, readings, cacheKeys, laneBrands }) };
+      board = { laneBrands, hiddenLanes, readAt, subscriptions: projectSubscriptions({ lanes, readings, cacheKeys, laneBrands }) };
     } catch {
       // 这一轮没读成（多半是注册表正在被改写）：留着上次的结果和时间；照常轮询的从这一轮开始算 30 秒后再试，手动刷新随时可以。
       startedAt += QUOTA_BOARD_REFRESH_MIN_INTERVAL_MS - QUOTA_BOARD_MIN_INTERVAL_MS;

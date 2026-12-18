@@ -240,7 +240,7 @@ interface AgentDef {
 }
 ```
 
-`registry.js` 的 `normalizeAgent(id, agent)` 是条目规范化单一真相：校验 id 形状、backend 闭集成员与各 backend 必填字段，错误固定安全、不回显原始 id。`readRegistry` 句柄提供 `listAgents()`/`getAgent(id, overrides)`（遇坏条目即抛）、`effectiveEntries()`（未 normalize，部分投影），同一次合成还带 `laneView()`/`laneProfiles()`/`laneById()`/`dispatchHolds()`/`laneUsages()`；走 `listAgents()` 的有 CLI `registry list`/`serve`/CLI `run` 与 MCP 按车道+角色派发，坏条目整体失败；CLI `registry validate` 逐条 normalize、汇总问题，有问题 exit 1；MCP `lead_preflight` workers 走部分投影（`docs/usage/host.md`）。
+`registry.js` 的 `normalizeAgent(id, agent)` 是条目规范化单一真相：校验 id 形状、backend 闭集成员与各 backend 必填字段，错误固定安全、不回显原始 id。`readRegistry` 句柄含 `listAgents()`/`getAgent(id, overrides)`（坏条目抛）、`effectiveEntries()`（未 normalize 部分投影），同次合成带 `laneView()`/`laneProfiles()`/`laneById()`/`dispatchHolds()`/`dashboardHiddenLanes()`/`laneUsages()`；走 `listAgents()` 的 CLI `registry list`/`serve`/`run` 与 MCP 按车道+角色派发，坏条目整体失败；CLI `registry validate` 逐条 normalize、汇总问题，有则 exit 1；MCP `lead_preflight` workers 走部分投影（`docs/usage/host.md`）。
 
 **生效条目**：任何路径的注册表都与本安装 `config/lanes.json` 合成——车道四轴
 （backend、model.id、model.providerID、reasoning.effort）与默认接线（wiring）来自车道表，

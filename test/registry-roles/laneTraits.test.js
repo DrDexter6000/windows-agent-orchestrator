@@ -357,7 +357,7 @@ test("0087 隔离钉反例（夹具合成清单——不触 src/）：白名单�
 
 // ── 第 275 批：个人设定住私有注册表（ownerRules / lanePolicy） ─────────────────
 
-import { registryFromDoc, validateRegistryBlocks, validOwnerRules, readLaneTraits, validUse, USE_MAX_CHARS } from "../../src/registry.js";
+import { registryFromDoc, validateRegistryBlocks, validOwnerRules, readLaneTraits, validUse, USE_MAX_CHARS, makeLaneFactsHandle } from "../../src/registry.js";
 import { lanesDocFromRaw } from "../../src/dispatchResolution.js";
 import { buildLaneRules, RULES_EMPTY_HINT, RULES_UNAVAILABLE_REASON } from "../../src/application/laneRules.js";
 
@@ -544,6 +544,49 @@ test("lanePolicy.use 误写进 laneOverrides：配置错误即拒，validate 点
   assert.throws(() => registryFromDoc(doc, PERSONAL_LANES), /私有注册表/, "use 误入覆盖即拒（注册表合成抛错）");
   const v = validateRegistryBlocks(doc, PERSONAL_LANES);
   assert.ok(v.issues.some((s) => s.includes('"use"') && s.includes("私有注册表")), "validate 同报 issue");
+});
+
+test("327 lanePolicy.hideOnDashboard：字面 true 进句柄藏卡集合；其他值一条 issue 按未给；未知键照旧 INFO", () => {
+  const handle = registryFromDoc({
+    laneOverrides: { sol: { cwd: "." } },
+    lanePolicy: { sol: { hideOnDashboard: true } },
+  }, PERSONAL_LANES, { laneTraits: EMPTY_TRAITS });
+  assert.deepEqual([...handle.dashboardHiddenLanes()], ["sol"], "字面 true 收进藏卡集合");
+  assert.deepEqual(handle.dispatchHolds(), {}, "藏卡不是暂停：暂停映射为空");
+  assert.equal(handle.laneById("sol").dispatchHold, null, "车道视图的暂停说明不受藏卡影响");
+  assert.ok([...handle.effectiveEntries()].every(([, entry]) => !("hideOnDashboard" in entry)), "hideOnDashboard 不出现在 effectiveEntries()");
+  assert.ok(handle.listAgents().every((a) => !("hideOnDashboard" in a)), "hideOnDashboard 不出现在 listAgents()");
+  // 降级车道事实句柄与注册表句柄同一次合成：藏卡集合同形。
+  const facts = makeLaneFactsHandle(PERSONAL_LANES, {
+    laneTraits: EMPTY_TRAITS,
+    personal: { ownerRules: [], lanePolicy: { sol: { hideOnDashboard: true } }, issues: [], infos: [] },
+  });
+  assert.deepEqual([...facts.dashboardHiddenLanes()], ["sol"], "降级句柄同形");
+  assert.deepEqual(facts.dispatchHolds(), {});
+  const unusable = makeLaneFactsHandle(
+    { ok: false, sha256: "00".repeat(32), issues: [], lanes: [{ id: "sol" }] },
+    { laneTraits: EMPTY_TRAITS, personal: { ownerRules: [], lanePolicy: { sol: { hideOnDashboard: true } }, issues: [], infos: [] } },
+  );
+  assert.deepEqual([...unusable.dashboardHiddenLanes()], [], "车道表不可用：dashboardHiddenLanes() 为空");
+
+  // 只认字面 true：false/"yes"/1/"true"/null 各一条 issue 按未给处理，集合保持空。
+  for (const bad of [false, "yes", 1, "true", null]) {
+    const v = validateRegistryBlocks({ lanePolicy: { sol: { hideOnDashboard: bad } } }, PERSONAL_LANES);
+    assert.equal(v.issues.length, 1, `hideOnDashboard=${JSON.stringify(bad)} 恰一条 issue`);
+    assert.ok(v.issues[0].includes('lanePolicy["sol"].hideOnDashboard 不合法'), "validate 点名车道与字段");
+    assert.deepEqual(v.infos, []);
+    const degraded = registryFromDoc({
+      laneOverrides: { sol: { cwd: "." } },
+      lanePolicy: { sol: { hideOnDashboard: bad } },
+    }, PERSONAL_LANES, { laneTraits: EMPTY_TRAITS });
+    assert.deepEqual([...degraded.dashboardHiddenLanes()], [], "坏值按未给：集合为空");
+    assert.ok(degraded.laneProfiles().observations.some((o) => o.includes('lanePolicy["sol"].hideOnDashboard 不合法')), "坏值进读取面观察");
+  }
+
+  // 加键不动未知键判定：custom 照旧 INFO（只认清单里的键）。
+  const vUnknown = validateRegistryBlocks({ lanePolicy: { sol: { hideOnDashboard: true, custom: "x" } } }, PERSONAL_LANES);
+  assert.deepEqual(vUnknown.issues, [], "合法值不产生 issue");
+  assert.ok(vUnknown.infos.some((s) => s.includes('lanePolicy["sol"].custom 是未知键')), "未知键照旧 INFO");
 });
 
 // ── 第 277 批：Owner 评分（私有评分）住 lanePolicy.ratings ─────────────────────
