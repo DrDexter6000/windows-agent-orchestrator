@@ -928,6 +928,7 @@ test("X2 (236b, 237b) 'Waiting for the Lead': what has STOPPED, one compact row 
   const head = byClass(find(folded.root, (n) => n.getAttribute("data-fk") === "fold:sec:wait")[0], "sec")[0];
   assert.match(byClass(head, "q-hint")[0].textContent, /^最久已等 \d/, "the folded head names the oldest wait");
   assert.equal(byClass(head, "q-hint")[0].getAttribute("data-dial"), String(vm.wait.sinceMs), "the hint ticks from the oldest wait");
+  assert.equal(byClass(head, "sec-x").length, 0, "Owner 12-18: the warning takes the place of 'Show more' (one short head line)");
   const enFolded = await drawNow("en");
   assert.match(byClass(find(enFolded.root, (n) => n.getAttribute("data-fk") === "fold:sec:wait")[0], "q-hint")[0].textContent, /^longest wait \d/);
   const { root } = await drawNow("zh", { folds: { "sec:wait": true } });
