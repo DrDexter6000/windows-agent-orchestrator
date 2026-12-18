@@ -366,7 +366,7 @@ function usageBody(tk, period, lang, actions, brands) {
     "div",
     { class: "tk-body" },
     h("div", { class: "tk-seg" }, seg("lane", "tk.by.lane"), seg("proj", "tk.by.proj"), seg("sub", "tk.by.sub"), seg("tps", "tk.by.tps")),
-    rows,
+    tk.by === "tps" || rows.length === 0 ? rows : h("div", { class: "tk-rows" }, rows),
     emptyNote,
     tk.by === "tps"
       ? null

@@ -2494,10 +2494,11 @@ test("第 325 批: 看板 token 卡片按车道/按项目行内缓存命中率�
   const zhSub = await histDayOf("zh", null, period, TK({ open: true, by: "sub" }));
   assert.equal(byClass(zhSub.root, "tk-cache").length, 0, "按订阅页不加行内缓存率");
 
-  // 5) 行内命中率与订阅页同一排版：总数后接固定宽度、右对齐的小字列
+  // 5) 行内命中率与订阅页同一排版：各行共用网格，总数右对齐成一列，小字紧随其后
   const smallRule = /\.tk-r strong small\s*\{([^}]*)\}/.exec(cssSource)?.[1] ?? "";
-  assert.match(smallRule, /min-width:\s*\d+px/);
-  assert.match(smallRule, /text-align:\s*right/);
+  assert.match(/\.tk-rows\s*\{([^}]*)\}/.exec(cssSource)?.[1] ?? "", /grid-template-columns:\s*minmax\(0, 1fr\) auto auto/);
+  assert.match(/\.tk-rows > \.tk-r > strong\s*\{([^}]*)\}/.exec(cssSource)?.[1] ?? "", /grid-template-columns:\s*subgrid/);
+  assert.equal(byClass(zhLane.root, "tk-rows").length, 1, "按车道各行共用一张网格");
   assert.equal(byTag(byTag(zhLaneRows[0], "strong")[0], "small")[0].className, "tk-cache", "行内命中率用与订阅页相同的 small 列");
   assert.doesNotMatch(smallRule, /display:\s*none/);
 });
