@@ -255,13 +255,13 @@ function usageRowNode(name, row, max, lang, nameClass = "n") {
     : t(lang, "tk.row.cached", { p: row.cachedPct });
   return h(
     "div",
-    { class: "tk-r tk-r-usage" },
+    { class: "tk-r" },
     h("span", { class: nameClass }, name),
     h(
       "strong",
       { title: usageRowTip(row, lang) },
       tokenWords(lang, row.total, "b", max),
-      h("span", { class: "tk-cache", text: ` · ${cacheText}` }),
+      h("small", { class: "tk-cache", text: cacheText }),
     ),
     max > 0 ? usageBar(row, max) : null,
   );

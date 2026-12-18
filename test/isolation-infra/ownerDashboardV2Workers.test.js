@@ -4525,7 +4525,7 @@ test("第 313 批: 详情顶部 tps 位于运行时间左侧，含口径与最�
   for (const bad of [null, { decode: 0.02, step: null, turn: null }, { decode: 120_000, step: null, turn: null }]) {
     const none = await draw(snapLive("run_tps_ui_live"), { tokensPerSec: bad });
     assert.equal(byClass(none.root, "stat-tps").length, 0);
-    assert.doesNotMatch(byClass(none.root, "stat")[0].textContent, /tok\/s|\b0\b/);
+    assert.doesNotMatch(byClass(none.root, "stat")[0].textContent, /tok\/s/); // the elapsed time ("… 0 小时") may legitimately hold a 0
   }
 
   // Live run: decode wins, sits LEFT of .stat-dial inside .stat-right, title/aria-label name window & basis

@@ -2433,18 +2433,18 @@ test("第 325 批: 看板 token 卡片按车道/按项目行内缓存命中率�
   assert.equal(byTag(byClass(pureKnownHist.root, "tk-head")[0], "small")[0].getAttribute("title"), null, "全部已知时顶栏不加混合说明");
   const zhLaneRows = byClass(zhLane.root, "tk-r");
   assert.equal(zhLaneRows.length, 8, "7 条 + 其余 2 条");
-  assert.equal(byTag(zhLaneRows[0], "strong")[0].textContent, "8.27 亿 · 缓存 97%");
+  assert.equal(byTag(zhLaneRows[0], "strong")[0].textContent, "8.27 亿缓存 97%");
   assert.equal(byTag(zhLaneRows[0], "strong")[0].getAttribute("title"), "新读写 2,480 万 · 缓存 8.02 亿 · 命中率 97%");
-  assert.equal(byTag(zhLaneRows[1], "strong")[0].textContent, "2.00 亿 · 缓存 50%", "混合行按已知子集算百分比（50/100），非 25% 也非 —");
+  assert.equal(byTag(zhLaneRows[1], "strong")[0].textContent, "2.00 亿缓存 50%", "混合行按已知子集算百分比（50/100），非 25% 也非 —");
   assert.equal(
     byTag(zhLaneRows[1], "strong")[0].getAttribute("title"),
     "新读写 1.50 亿 · 缓存 5,000 万 · 命中率 50% · 命中率只统计上报了缓存的运行",
     "混合行 hover 说明注明仅统计上报了缓存的运行，且用语与图例一致（新读写）",
   );
-  assert.equal(byClass(zhLaneRows[2], "tk-cache")[0].textContent, " · 缓存 0%", "已上报 0 缓存显示 0%");
-  assert.equal(byClass(zhLaneRows[3], "tk-cache")[0].textContent, " · —", "全部未上报缓存显示 — 而非 0%");
+  assert.equal(byClass(zhLaneRows[2], "tk-cache")[0].textContent, "缓存 0%", "已上报 0 缓存显示 0%");
+  assert.equal(byClass(zhLaneRows[3], "tk-cache")[0].textContent, "—", "全部未上报缓存显示 — 而非 0%");
   assert.equal(byTag(zhLaneRows[3], "strong")[0].getAttribute("title"), "新读写 8,000 万 · 缓存 未上报 · 命中率 —");
-  assert.equal(byClass(zhLaneRows[7], "tk-cache")[0].textContent, " · 缓存 50%", "其余 N 项混合行同样按已知子集算命中率");
+  assert.equal(byClass(zhLaneRows[7], "tk-cache")[0].textContent, "缓存 50%", "其余 N 项混合行同样按已知子集算命中率");
   assert.match(byTag(zhLaneRows[7], "strong")[0].getAttribute("title"), /命中率只统计上报了缓存的运行$/);
 
   const enLane = await histDayOf("en", null, period, TK({ open: true, by: "lane" }));
@@ -2452,29 +2452,29 @@ test("第 325 批: 看板 token 卡片按车道/按项目行内缓存命中率�
   assert.equal(enHeadPct.textContent, "80% cached");
   assert.equal(enHeadPct.getAttribute("title"), "Hit rate counts only runs with cache data");
   const enLaneRows = byClass(enLane.root, "tk-r");
-  assert.equal(byTag(enLaneRows[0], "strong")[0].textContent, "826.6M · 97% cached");
+  assert.equal(byTag(enLaneRows[0], "strong")[0].textContent, "826.6M97% cached");
   assert.equal(byTag(enLaneRows[0], "strong")[0].getAttribute("title"), "New 24.8M · Cached 801.8M · Cache hit 97%");
-  assert.equal(byTag(enLaneRows[1], "strong")[0].textContent, "200.0M · 50% cached");
+  assert.equal(byTag(enLaneRows[1], "strong")[0].textContent, "200.0M50% cached");
   assert.equal(
     byTag(enLaneRows[1], "strong")[0].getAttribute("title"),
     "New 150.0M · Cached 50.0M · Cache hit 50% · Hit rate counts only runs with cache data",
   );
-  assert.equal(byClass(enLaneRows[3], "tk-cache")[0].textContent, " · —");
+  assert.equal(byClass(enLaneRows[3], "tk-cache")[0].textContent, "—");
   assert.equal(byTag(enLaneRows[3], "strong")[0].getAttribute("title"), "New 80.0M · Cached not reported · Cache hit —");
-  assert.equal(byClass(enLaneRows[7], "tk-cache")[0].textContent, " · 50% cached");
+  assert.equal(byClass(enLaneRows[7], "tk-cache")[0].textContent, "50% cached");
 
   // 2) 按项目（含 1 位小数命中率、混合项目与 —）
   const zhProj = await histDayOf("zh", null, period, TK({ open: true, by: "proj" }));
   const zhProjRows = byClass(zhProj.root, "tk-r");
-  assert.equal(byClass(zhProjRows[0], "tk-cache")[0].textContent, " · 缓存 96.6%");
-  assert.equal(byClass(zhProjRows[1], "tk-cache")[0].textContent, " · 缓存 40%");
+  assert.equal(byClass(zhProjRows[0], "tk-cache")[0].textContent, "缓存 96.6%");
+  assert.equal(byClass(zhProjRows[1], "tk-cache")[0].textContent, "缓存 40%");
   assert.match(byTag(zhProjRows[1], "strong")[0].getAttribute("title"), /命中率只统计上报了缓存的运行$/);
-  assert.equal(byClass(zhProjRows[2], "tk-cache")[0].textContent, " · —");
+  assert.equal(byClass(zhProjRows[2], "tk-cache")[0].textContent, "—");
   const enProj = await histDayOf("en", null, period, TK({ open: true, by: "proj" }));
   const enProjRows = byClass(enProj.root, "tk-r");
-  assert.equal(byClass(enProjRows[0], "tk-cache")[0].textContent, " · 96.6% cached");
-  assert.equal(byClass(enProjRows[1], "tk-cache")[0].textContent, " · 40% cached");
-  assert.equal(byClass(enProjRows[2], "tk-cache")[0].textContent, " · —");
+  assert.equal(byClass(enProjRows[0], "tk-cache")[0].textContent, "96.6% cached");
+  assert.equal(byClass(enProjRows[1], "tk-cache")[0].textContent, "40% cached");
+  assert.equal(byClass(enProjRows[2], "tk-cache")[0].textContent, "—");
 
   // 3) 其余行与顶栏全部未上报缓存时回退为 — / 隐去卡片头百分比
   const unkPeriod = periodBody({
@@ -2488,18 +2488,16 @@ test("第 325 批: 看板 token 卡片按车道/按项目行内缓存命中率�
   });
   const unkHist = await histDayOf("zh", null, unkPeriod, TK({ open: true, by: "lane" }));
   assert.equal(byTag(byClass(unkHist.root, "tk-head")[0], "small").length, 0, "全部未上报缓存时卡片头不显示 0%");
-  assert.equal(byClass(byClass(unkHist.root, "tk-r").at(-1), "tk-cache")[0].textContent, " · —", "其余行全部未上报缓存 → —");
+  assert.equal(byClass(byClass(unkHist.root, "tk-r").at(-1), "tk-cache")[0].textContent, "—", "其余行全部未上报缓存 → —");
 
   // 4) 按订阅页不显示行内缓存率
   const zhSub = await histDayOf("zh", null, period, TK({ open: true, by: "sub" }));
   assert.equal(byClass(zhSub.root, "tk-cache").length, 0, "按订阅页不加行内缓存率");
 
-  // 5) CSS 窄屏可换行且不隐藏命中率，防止撑出横向滚动
-  const usageRowRule = /\.tk-r\.tk-r-usage\s*\{([^}]*)\}/.exec(cssSource)?.[1] ?? "";
-  assert.match(usageRowRule, /flex-wrap:\s*wrap/);
-  const usageStrongRule = /\.tk-r\.tk-r-usage\s+strong\s*\{([^}]*)\}/.exec(cssSource)?.[1] ?? "";
-  assert.match(usageStrongRule, /max-width:\s*100%/);
-  assert.match(usageStrongRule, /flex-wrap:\s*wrap/);
-  const cacheSpanRule = /\.tk-cache\s*\{([^}]*)\}/.exec(cssSource)?.[1] ?? "";
-  assert.doesNotMatch(cacheSpanRule, /display:\s*none/);
+  // 5) 行内命中率与订阅页同一排版：总数后接固定宽度、右对齐的小字列
+  const smallRule = /\.tk-r strong small\s*\{([^}]*)\}/.exec(cssSource)?.[1] ?? "";
+  assert.match(smallRule, /min-width:\s*\d+px/);
+  assert.match(smallRule, /text-align:\s*right/);
+  assert.equal(byTag(byTag(zhLaneRows[0], "strong")[0], "small")[0].className, "tk-cache", "行内命中率用与订阅页相同的 small 列");
+  assert.doesNotMatch(smallRule, /display:\s*none/);
 });
