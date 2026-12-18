@@ -431,7 +431,7 @@ const SHARED_CLAUSE_GENERATION_OUTPUTS =
 // 这一块不进 transcript 的 prompt.sent（那里只记 Lead 的原始任务正文，与角色合同同一
 // 纪律）；它只从 run.started 持久化的交付事实 + 原始正文即可重算出来。
 export const DELIVERY_VERIFICATION_HEADER =
-  "DELIVERY VERIFICATION (WAO control plane): after your turn, WAO runs these commands in your working directory, in this order; the delivery counts as verified only if each one exits 0. Run only the tests your task needs; do not run the project's full test suite unless the task asks for it. The Lead runs the merge gate.";
+  "DELIVERY VERIFICATION (WAO control plane): after your turn, WAO runs these commands in your working directory, in this order; the delivery counts as verified only if each one exits 0. Run only the tests your task needs; do not run the project's full test suite unless the Lead's brief asks you to, even when it is listed below: WAO runs these commands itself after your turn. The Lead runs the merge gate.";
 
 // 声明了单命令超时（verificationTimeoutMs）时那行的固定尾巴：超时即杀掉该命令并计入失败
 // （deliveryVerification.js 的 setup_timeout / command_timeout 语义）。

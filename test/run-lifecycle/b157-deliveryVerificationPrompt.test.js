@@ -139,7 +139,7 @@ const RAW_PROMPT = "按任务书改代码，改完报告";
 const COMMANDS = ["npm run test:one -- test/a.test.js", "npm run test:one -- test/b.test.js"];
 const SETUP = ["npm ci"];
 // 第 329 批：头部新增的测试范围句（独立钉一份，不引用源码常量拼接）。
-const TEST_SCOPE_SENTENCE = "Run only the tests your task needs; do not run the project's full test suite unless the task asks for it. The Lead runs the merge gate.";
+const TEST_SCOPE_SENTENCE = "Run only the tests your task needs; do not run the project's full test suite unless the Lead's brief asks you to, even when it is listed below: WAO runs these commands itself after your turn. The Lead runs the merge gate.";
 
 // 第 329 批：验证块头部带测试范围句——只跑任务需要的测试；任务没要求不跑全量套件；门禁归
 // Lead。只进任务正文（标准输入/API 通道），不走命令行执行合同（.cmd 预算放不下）。
