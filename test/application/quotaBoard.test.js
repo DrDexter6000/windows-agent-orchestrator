@@ -137,12 +137,13 @@ test("读哪些车道：生效的，去掉暂停的和条目坏的；停用与�
 test("hideOnDashboard：被藏的车道不读额度、不出卡片；logo 仍在名册（历史统计照旧）", async () => {
   const { answer, calls } = await settled({
     entries: [["sonnet", entry()], ["quiet", entry()]],
-    hidden: ["quiet"],
+    hidden: ["quiet", "alpha"],
     // 被藏的车道也有读数与缓存键：真被读了就会冒出第二格订阅，断言直接抓住。
     byLane: { sonnet: [okReading(), "K1"], quiet: [okReading(), "K2"] },
     brands: { sonnet: "claude", quiet: "glm" },
   });
   assert.deepEqual(calls, [["sonnet"]], "被藏的车道不进读取清单");
+  assert.deepEqual(answer.hiddenLanes, ["alpha", "quiet"], "被藏车道 id 随应答给出（排序）");
   assert.deepEqual(answer.subscriptions, [{
     brand: "claude", lanes: ["sonnet"], status: "ok",
     windows: [{ windowMins: 300, leftPercent: 74, resetsAt: null, regen: false }],
@@ -159,6 +160,7 @@ test("hideOnDashboard：两条同缓存键的车道只藏一条，订阅卡留�
     brands: { a1: "claude", a2: "claude" },
   });
   assert.deepEqual(calls, [["a1"]]);
+  assert.deepEqual(answer.hiddenLanes, ["a2"]);
   assert.deepEqual(answer.subscriptions.map((s) => s.lanes), [["a1"]], "藏一条不连累同键的另一条");
   assert.deepEqual(answer.laneBrands, { a1: "claude", a2: "claude" });
 });
@@ -230,7 +232,7 @@ test("一轮在途：先给手上的结果，logo 不等额度；后来的请求
   assert.deepEqual(board.read(), { ...EMPTY_QUOTA_BOARD, refreshing: true });
   await new Promise((resolve) => { setImmediate(resolve); });
   clock.advance(QUOTA_BOARD_MIN_INTERVAL_MS);
-  assert.deepEqual(board.read({ refresh: true }), { refreshing: true, readAt: null, subscriptions: [], laneBrands: { sonnet: "claude" } });
+  assert.deepEqual(board.read({ refresh: true }), { refreshing: true, readAt: null, subscriptions: [], laneBrands: { sonnet: "claude" }, hiddenLanes: [] });
   board.close();
   release();
   await board.idle();
@@ -279,7 +281,7 @@ test("peek：只给手上的结果，任何时机都不起一轮——从来没�
   const clock = makeClock();
   const { board, calls } = makeBoard({ clock });
   // 从没读过：peek 是空表（与 read 缺省应答同一形状），且不因这次调用起读取。
-  assert.deepEqual(board.peek(), { refreshing: false, readAt: null, subscriptions: [], laneBrands: {} });
+  assert.deepEqual(board.peek(), { refreshing: false, readAt: null, subscriptions: [], laneBrands: {}, hiddenLanes: [] });
   assert.equal(calls.length, 0);
   // 读过一轮之后：peek 给手上的订阅；过了刷新门也一样——peek 绝不起一轮。
   board.read();

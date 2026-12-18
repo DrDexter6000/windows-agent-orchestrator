@@ -1047,6 +1047,17 @@ test("P20 buildQuota (real chain): a lane's throttle mark rides the cell that ow
   // cell (the mark must stay visible), the running lane theirs.
   const bare = workers.buildQuota({ quota: null, overview: bodies.overview });
   assert.deepEqual(bare.cells.map((cell) => [cell.key, cell.marks.length]), [["lane:kimi", 1], ["lane:sol", 0]]);
+  // Hidden lanes (hideOnDashboard) get no bare cell — running or marked: only the unhidden marked lane stays.
+  const hidden = workers.buildQuota({
+    quota: { body: { refreshing: false, readAt: ago(2 * HOUR), subscriptions: [], laneBrands: {}, hiddenLanes: ["sol"] }, refreshing: false },
+    overview: bodies.overview,
+  });
+  assert.deepEqual(hidden.cells.map((cell) => [cell.key, cell.marks.length]), [["lane:kimi", 1]], "hidden running lane gets no bare cell");
+  const allHidden = workers.buildQuota({
+    quota: { body: { refreshing: false, readAt: ago(2 * HOUR), subscriptions: [], laneBrands: {}, hiddenLanes: ["sol", "kimi"] }, refreshing: false },
+    overview: bodies.overview,
+  });
+  assert.deepEqual(allHidden.cells, [], "hidden marked lane gets no bare cell either");
 });
 
 test("P21 Overview block order (real chain): needs-you first, then alerts, then latest progress; idle one-liners last — an idle project with items is ordered by its items", async () => {

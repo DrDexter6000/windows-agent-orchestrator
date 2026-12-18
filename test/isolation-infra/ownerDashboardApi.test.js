@@ -2137,7 +2137,7 @@ test("QUOTA: 没配注册表的服务器——三者都空、没有任何读取�
   const r = await drive(s.handler, { url: "/api/quota", headers: auth() });
   assert.equal(r.status, 200);
   assertSafeHeaders(r);
-  assert.deepEqual(jsonOf(r), { refreshing: false, readAt: null, subscriptions: [], laneBrands: {} });
+  assert.deepEqual(jsonOf(r), { refreshing: false, readAt: null, subscriptions: [], laneBrands: {}, hiddenLanes: [] });
   assert.equal(jsonOf(await drive(s.handler, { url: "/api/quota?refresh=1", headers: auth() })).refreshing, false);
   // 与其它数据接口同一道门：坏 Host、跨站 Fetch Metadata、非 GET。
   const badHost = await drive(s.handler, { url: "/api/quota", headers: { host: "attacker.example" } });

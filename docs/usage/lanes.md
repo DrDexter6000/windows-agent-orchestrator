@@ -80,7 +80,7 @@ read_when: 配置一条车道、写 Owner 的个人设定、kimi / deepseek / mi
 }
 ```
 
-都可不写（没启用的车道也能写）。不进派发解析/运行记录；`dispatchHold`/`use` 在 `wao lanes`、`lead_preflight`、派发回执提示里显示，只告知不拦截，派不派由 Lead 决定（认证与看板读额度跳过有 `dispatchHold` 的；`hideOnDashboard` 只把看板 Lanes 页的车道卡片藏掉，车道照常可派）。写错只作废那一处，`wao registry validate` 指出位置；写进 `laneOverrides` 整表报错。
+都可不写（未启用也行）。不进派发/运行记录；`dispatchHold`/`use` 见 `wao lanes`、`lead_preflight`、派发回执，只提示；认证跳过 `dispatchHold`，看板读额度两者跳过：`hideOnDashboard` 车道页无卡、历史页「按订阅」（列看板读的）不列，同订阅全藏否则漏 token；派发照旧。写错废一处，`wao registry validate` 点名；写进 `laneOverrides` 整表报错。
 
 ### 旧格式迁移
 

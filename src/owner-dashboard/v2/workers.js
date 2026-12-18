@@ -1547,17 +1547,20 @@ export function parseQuota(body) {
   for (const [lane, brand] of Object.entries(body.laneBrands !== null && typeof body.laneBrands === "object" ? body.laneBrands : {})) {
     if (lane !== "") laneBrands[lane] = knownBrand(brand) ? brand : null; // null: a registered lane with no known logo
   }
-  return { subscriptions, laneBrands, readAtMs: msOf(body.readAt), refreshing: body.refreshing === true };
+  const hiddenLanes = [...new Set((Array.isArray(body.hiddenLanes) ? body.hiddenLanes : [])
+    .filter((lane) => typeof lane === "string" && lane !== ""))].sort();
+  return { subscriptions, laneBrands, hiddenLanes, readAtMs: msOf(body.readAt), refreshing: body.refreshing === true };
 }
 
 /**
  * The quota cells of the lanes page: one per subscription (the running count is the sum of the
  * overview's lanes[].running over the subscription's lanes; a lane's throttle / quota mark travels
  * with the cell that owns it), then — last — a bare cell per lane that is running or marked but in
- * NO subscription (no quota source: only its name, its count and its mark).
+ * NO subscription and not hidden (no quota source: only its name, its count and its mark).
  */
 export function buildQuota({ quota, overview }) {
   const parsed = parseQuota(quota?.body ?? null);
+  const hidden = new Set(parsed?.hiddenLanes ?? []);
   const runningByLane = new Map();
   const markByLane = new Map();
   for (const lane of Array.isArray(overview?.lanes) ? overview.lanes : []) {
@@ -1592,7 +1595,7 @@ export function buildQuota({ quota, overview }) {
     };
   });
   for (const [lane, running] of runningByLane) {
-    if (covered.has(lane) || (running === 0 && !markByLane.has(lane))) continue;
+    if (covered.has(lane) || hidden.has(lane) || (running === 0 && !markByLane.has(lane))) continue;
     cells.push({
       key: `lane:${lane}`,
       brand: parsed?.laneBrands?.[lane] ?? null,

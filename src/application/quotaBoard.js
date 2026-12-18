@@ -19,6 +19,7 @@ export const QUOTA_BRANDS = Object.freeze([
 /** 还没读过、或没有配置注册表时的应答。 */
 export const EMPTY_QUOTA_BOARD = Object.freeze({
   refreshing: false, readAt: null, subscriptions: Object.freeze([]), laneBrands: Object.freeze({}),
+  hiddenLanes: Object.freeze([]),
 });
 
 export const QUOTA_BOARD_MIN_INTERVAL_MS = 10 * 60_000;
@@ -79,7 +80,7 @@ function lanesOf(handle, brandFor) {
     lanes.push({ id, wiring: "wired" });
     agents[id] = agent;
   }
-  return { lanes, agents, laneBrands };
+  return { lanes, agents, laneBrands, hiddenLanes: [...hidden].sort() };
 }
 
 /**
@@ -101,10 +102,10 @@ export function createQuotaBoard({
   async function round() {
     const readAt = new Date(startedAt).toISOString(); // 开始读的时刻：读的途中新出现的"额度用尽"不算旧
     try {
-      const { lanes, agents, laneBrands } = lanesOf(await readRegistryFn(registryPath), brandFor);
-      board = { ...board, laneBrands }; // logo 不等额度读完
+      const { lanes, agents, laneBrands, hiddenLanes } = lanesOf(await readRegistryFn(registryPath), brandFor);
+      board = { ...board, laneBrands, hiddenLanes }; // logo 不等额度读完
       const { readings, cacheKeys } = await collect({ lanes, agents }, { cache, now });
-      board = { laneBrands, readAt, subscriptions: projectSubscriptions({ lanes, readings, cacheKeys, laneBrands }) };
+      board = { laneBrands, hiddenLanes, readAt, subscriptions: projectSubscriptions({ lanes, readings, cacheKeys, laneBrands }) };
     } catch {
       // 这一轮没读成（多半是注册表正在被改写）：留着上次的结果和时间；照常轮询的从这一轮开始算 30 秒后再试，手动刷新随时可以。
       startedAt += QUOTA_BOARD_REFRESH_MIN_INTERVAL_MS - QUOTA_BOARD_MIN_INTERVAL_MS;
