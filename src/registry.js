@@ -245,7 +245,8 @@ function normalizeModelPolicy(id, agent) {
  *     接线条目、暂停说明、画像条目与校验结果、ratingsState）；
  *   - laneProfiles()  —— 画像文件读取/形状校验结果（scale/costTierScale/ownerRules/
  *     issues/observations/invalidIds/sha256），首次调用时读一次并缓存；
- *   - laneById(id) / dispatchHolds() —— 按车道的投影与暂停映射（每条车道一个值）。
+ *   - laneById(id) / dispatchHolds() —— 按车道的投影与暂停映射（每条车道一个值）；
+ *     dashboardHiddenLanes() 给看板额度面要藏掉的车道 id 集合。
  * 只读投影面（wao lanes / registry list / lead_preflight / 派发回执 / 会审选席 /
  * onboarding / doctor）只从这里取；application 里只留投影，不再自己读盘或另算合成。
  *
@@ -843,7 +844,7 @@ export function pairedDefaultRegistryPath(codeRoot = CODE_ROOT) {
 }
 
 /** lanePolicy.<车道> 的合法键（单一清单：未知键判定与下面的覆盖禁止键共用）。 */
-const LANE_POLICY_KEYS = Object.freeze(["costTier", "dispatchHold", "ratings", "ratedAgainst", "use"]);
+const LANE_POLICY_KEYS = Object.freeze(["costTier", "dispatchHold", "hideOnDashboard", "ratings", "ratedAgainst", "use"]);
 
 /** 本机覆盖里禁止出现的键：写进覆盖即配置错误（报错点名正确位置）。 */
 export const LANE_OVERRIDE_FORBIDDEN_KEYS = Object.freeze([
@@ -860,13 +861,14 @@ function laneOverrideKeyHomeText(key) {
 // ===== 个人设定：私有注册表顶层 ownerRules / lanePolicy =====
 //
 //   "ownerRules": ["…"]  （可选；条数 ≤上限、每条非空、无控制字符、合计 ≤总预算）
-//   "lanePolicy": { "<laneId>": { "costTier": 1.5, "dispatchHold": "原话", "use": "只做会审",
-//                                  "ratings": { "design": { "stars": 4, "note": "…" } },
+//   "lanePolicy": { "<laneId>": { "costTier": 1.5, "dispatchHold": "原话", "hideOnDashboard": true,
+//                                  "use": "只做会审", "ratings": { "design": { "stars": 4, "note": "…" } },
 //                                  "ratedAgainst": { "backend": "…", "modelId": "…",
 //                                                    "providerID": null, "effort": "high" } } }
 //                        （可选；每条车道每个字段都可缺席）
 // 只进车道视图与名册 join——composeLaneEntry、后端输入、运行记录、认证指纹都
-// 看不到它；车道是否启用仍只看 laneOverrides 的键，未启用的车道也能有
+// 看不到它（hideOnDashboard 只给看板 Lanes 页的额度面挑车道，藏卡不暂停）；
+// 车道是否启用仍只看 laneOverrides 的键，未启用的车道也能有
 // lanePolicy。坏值只降级那一处 + 一条说清位置的话，不拦派发；validate 按
 // issues/infos 分报。
 // ratings 稀疏（只写要评的维度），依据恒为 owner、不写；须带 ratedAgainst（四键与
@@ -931,6 +933,12 @@ function personalFromDoc(doc, laneIds = null) {
           const hold = validDispatchHold(rawHold);
           if (hold !== null) policy.dispatchHold = hold;
           else issues.push(`lanePolicy["${shownId}"].dispatchHold 不合法（去首尾空白后非空、≤${DISPATCH_HOLD_MAX_CHARS} 字符、无控制字符或行分隔符），按未给处理`);
+        }
+        // 藏看板卡片只认字面 true，其余值一条 issue 按未给处理——显示偏好，不是暂停。
+        const rawHide = entry.hideOnDashboard;
+        if (rawHide !== undefined) {
+          if (rawHide === true) policy.hideOnDashboard = true;
+          else issues.push(`lanePolicy["${shownId}"].hideOnDashboard 不合法（只有字面 true 生效），按未给处理`);
         }
         const rawUse = entry.use;
         if (rawUse !== undefined) {
@@ -2003,21 +2011,24 @@ function mergePersonalIntoTraits(base, personal) {
  * （makeLaneFactsHandle）共用本函数——全仓只有这一份合成/读取算法。
  * 个人设定在挂接前由调用方提取好传入（`personalFromDoc` 的产物：lanePolicy 条目
  * 只带合法值）；暂停原话按 id 取成一张 Map，composeLaneView 的行与 dispatchHolds()
- * 共用（按自有属性取，id 可能叫 constructor 这类名字）。表是否"可用"由读取面
+ * 共用，hideOnDashboard 车道按 id 收成一张 Set 给 dashboardHiddenLanes()（按自有
+ * 属性取，id 可能叫 constructor 这类名字）。表是否"可用"由读取面
  * （dispatchHolds 的过滤）决定。
  * @private
  */
 function attachLaneFacts(handle, lanesDoc, overrides, options, personal = null) {
   const traitsReader = makeLaneTraitsReader(options);
   const lanePolicy = isPlainObjectValue(personal?.lanePolicy) ? personal.lanePolicy : null;
-  // 暂停原话与"成本档+用途"按 id 各一份（自有属性取）：车道视图的行与两个视图
-  // 共用同一次逐行取值。
+  // 暂停原话、"成本档+用途"与藏卡集合按 id 各一份（自有属性取）：车道视图的行
+  // 与各读取面共用同一次逐行取值。
   const holdsById = new Map();
   const usagesById = new Map();
+  const hiddenById = new Set();
   for (const lane of (Array.isArray(lanesDoc?.lanes) ? lanesDoc.lanes : [])) {
     if (!lane || typeof lane.id !== "string") continue;
     const policyEntry = lanePolicyEntryOf(lanePolicy, lane.id);
     if (policyEntry.dispatchHold != null) holdsById.set(lane.id, policyEntry.dispatchHold);
+    if (policyEntry.hideOnDashboard === true) hiddenById.add(lane.id);
     const usage = {};
     if (policyEntry.costTier !== undefined) usage.costTier = policyEntry.costTier;
     if (policyEntry.use != null) usage.use = policyEntry.use;
@@ -2033,6 +2044,7 @@ function attachLaneFacts(handle, lanesDoc, overrides, options, personal = null) 
   let laneProfilesCache = null;
   let laneViewCache = null;
   let holdsCache = null;
+  let hiddenCache = null;
   const laneProfilesOf = () => {
     if (laneProfilesCache === null) {
       const base = traitsReader();
@@ -2080,6 +2092,13 @@ function attachLaneFacts(handle, lanesDoc, overrides, options, personal = null) 
       if (holdsCache === null) holdsCache = lanesUsable ? Object.fromEntries(holdsById) : {};
       return holdsCache;
     },
+    // 看板 Lanes 页要藏掉的车道 id 集合（lanePolicy.hideOnDashboard=true；车道表
+    // 不可用时为空集合）——只给看板额度面挑车道用，与暂停无关：dispatchHolds
+    // 不含它，派发、wao lanes、lead_preflight 都照常。
+    dashboardHiddenLanes() {
+      if (hiddenCache === null) hiddenCache = lanesUsable ? hiddenById : new Set();
+      return hiddenCache;
+    },
     // 按车道的成本档与用途（lanePolicy 子投影，值 {costTier, use} 只带给过的键；
     // 车道表不可用时为空对象）——名册 join（registryInventory）与 dispatchHolds
     // 同一条路取。
@@ -2102,7 +2121,7 @@ function attachLaneFacts(handle, lanesDoc, overrides, options, personal = null) 
  * @param {object} [lanesDoc] 车道表（缺席=本安装 config/lanes.json；null=无表缝）
  * @param {object} [options] `laneTraits` 注入本次请求已读到的画像结果；
  *   `registryPath` 注册表路径（降级句柄带个人设定用）；`personal` 已提取的个人设定
- * @returns {object} {lanesDoc, laneProfiles(), laneView(), laneById(), laneWiring(), dispatchHolds()}
+ * @returns {object} {lanesDoc, laneProfiles(), laneView(), laneById(), laneWiring(), dispatchHolds(), dashboardHiddenLanes()}
  */
 export function makeLaneFactsHandle(lanesDoc, options = {}) {
   const doc = lanesDoc === undefined ? loadLanesConfig() : (lanesDoc ?? EMPTY_LANES_DOC);

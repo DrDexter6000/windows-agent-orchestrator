@@ -72,6 +72,7 @@ read_when: 配置一条车道、写 Owner 的个人设定、kimi / deepseek / mi
   "<车道>": {
     "costTier": 1.5, // 0.5–5、步长 0.5，越小越便宜
     "dispatchHold": "暂停原话", // ≤200 字
+    "hideOnDashboard": true, // 只认字面 true
     "use": "只做会审", // ≤24 字
     "ratings": { "design": { "stars": 4, "note": "可选" } }, // 公开实测优先
     "ratedAgainst": { "backend": "codex", "modelId": "…", "providerID": null, "effort": "high" } // 有 ratings 必填（评分车道）
@@ -79,7 +80,7 @@ read_when: 配置一条车道、写 Owner 的个人设定、kimi / deepseek / mi
 }
 ```
 
-都可不写（没启用的车道也能写）。不进派发解析/运行记录；`dispatchHold`/`use` 在 `wao lanes`、`lead_preflight`、派发回执提示里显示，只告知不拦截，派不派由 Lead 决定（认证与看板读额度跳过有 `dispatchHold` 的）。写错只作废那一处，`wao registry validate` 指出位置；写进 `laneOverrides` 整表报错。
+都可不写（没启用的车道也能写）。不进派发解析/运行记录；`dispatchHold`/`use` 在 `wao lanes`、`lead_preflight`、派发回执提示里显示，只告知不拦截，派不派由 Lead 决定（认证与看板读额度跳过有 `dispatchHold` 的；`hideOnDashboard` 只把看板 Lanes 页的车道卡片藏掉，车道照常可派）。写错只作废那一处，`wao registry validate` 指出位置；写进 `laneOverrides` 整表报错。
 
 ### 旧格式迁移
 

@@ -1,7 +1,8 @@
 // src/application/quotaBoard.js
 //
-// 看板"车道"页的额度服务（GET /api/quota）：生效且没被个人设定暂停的车道各读一次额度，
-// 读的是同一份（collectLaneQuota 的缓存键相同）就合并成一格订阅。
+// 看板"车道"页的额度服务（GET /api/quota）：生效、没被个人设定暂停、也没被
+// hideOnDashboard 藏掉的车道各读一次额度，读的是同一份（collectLaneQuota 的缓存键相同）
+// 就合并成一格订阅。
 //
 // 没有定时器：请求进来先用手上的结果应答；从没读过、或距上次读取**开始**满 10 分钟（手动刷新
 // 满 30 秒），就在后台起一次。没有页面开着就不读。应答只有下面投影挑出的字段，没有错误原文。
@@ -58,9 +59,10 @@ export function projectSubscriptions({ lanes, readings, cacheKeys, laneBrands })
     .sort((a, b) => rank(a) - rank(b) || (a.lanes[0] < b.lanes[0] ? -1 : 1));
 }
 
-/** 注册表句柄 → 要读的车道、它们的条目，以及名册里每条车道的品牌（认不出 = null；停用、暂停的也算：历史里还有它们）。 */
+/** 注册表句柄 → 要读的车道、它们的条目，以及名册里每条车道的品牌（认不出 = null；停用、暂停、藏起的也算：历史里还有它们）。 */
 function lanesOf(handle, brandFor) {
   const holds = handle.dispatchHolds();
+  const hidden = handle.dashboardHiddenLanes();
   const lanes = [];
   const agents = {};
   const laneBrands = {};
@@ -73,7 +75,7 @@ function lanesOf(handle, brandFor) {
     let agent;
     try { agent = normalizeAgent(id, raw); } catch { continue; } // 坏条目 = 没有这条车道
     mark(id, agent);
-    if (Object.hasOwn(holds, id)) continue;
+    if (Object.hasOwn(holds, id) || hidden.has(id)) continue; // 暂停或被藏起：不读额度、不出卡片（logo 已记）
     lanes.push({ id, wiring: "wired" });
     agents[id] = agent;
   }
