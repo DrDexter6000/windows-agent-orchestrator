@@ -72,7 +72,7 @@ read_when: 配置一条车道、写 Owner 的个人设定、kimi / deepseek / mi
   "<车道>": {
     "costTier": 1.5, // 0.5–5、步长 0.5，越小越便宜
     "dispatchHold": "暂停原话", // ≤200 字
-    "hideOnDashboard": true, // 只认字面 true
+    "hideOnDashboard": true,
     "use": "只做会审", // ≤24 字
     "ratings": { "design": { "stars": 4, "note": "可选" } }, // 公开实测优先
     "ratedAgainst": { "backend": "codex", "modelId": "…", "providerID": null, "effort": "high" } // 有 ratings 必填（评分车道）
@@ -80,7 +80,7 @@ read_when: 配置一条车道、写 Owner 的个人设定、kimi / deepseek / mi
 }
 ```
 
-都可不写（未启用也行）。不进派发/运行记录；`dispatchHold`/`use` 见 `wao lanes`、`lead_preflight`、派发回执，只提示；认证跳过 `dispatchHold`，看板读额度两者跳过：`hideOnDashboard` 车道页无卡、历史页「按订阅」（列看板读的）不列，同订阅全藏否则漏 token；派发照旧。写错废一处，`wao registry validate` 点名；写进 `laneOverrides` 整表报错。
+都可不写（没启用的车道也能写）。不进派发解析/运行记录；`dispatchHold`/`use` 在 `wao lanes`、`lead_preflight`、派发回执里提示，不拦截。认证跳过 `dispatchHold` 车道；看板读额度两者都跳过：`hideOnDashboard` 车道照常可派，车道页无卡、历史页「按订阅」不列，同一订阅要全藏才不少算 token。写错只作废那一处，`wao registry validate` 指出位置；写进 `laneOverrides` 整表报错。
 
 ### 旧格式迁移
 
