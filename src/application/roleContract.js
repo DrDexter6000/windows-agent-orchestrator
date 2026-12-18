@@ -313,7 +313,7 @@ export function composeRoleContractWithIdentity({ roleContract, agentId, identit
  *   - do not run git add/commit/reset/checkout/switch/rebase/merge/tag;
  *   - do not move HEAD or create commits/tags/branches;
  *   - keep authorized file changes as unstaged working-tree changes;
- *   - report only changed paths, tests, risks;
+ *   - report changed paths, tests, risks and deviations from the prompt;
  *   - do not produce or claim a "final commit SHA";
  *   - the WAO control plane inspects, stages, and creates the atomic delivery
  *     commit;
@@ -464,7 +464,7 @@ export function composeDeliveryExecutionContract({ allowedPaths, backendSuppleme
     "- Do NOT run git add, git commit, git reset, git checkout, git switch, git rebase, git merge, or git tag. This applies to this workspace and every other existing checkout, not to throwaway repositories your test commands create under the system temporary directory.",
     "- Do NOT move HEAD. Do NOT create any commit, tag, or branch.",
     "- Keep your authorized file changes as UNSTAGED working-tree changes. Do not stage them.",
-    "- Report changed paths, tests, risks and brief deviations; never report a commit SHA or claim to have committed.",
+    "- Report changed paths, tests, risks, prompt deviations; never report a commit SHA or claim to have committed.",
     "- The WAO control plane inspects your working-tree changes, stages them, and creates the single atomic delivery commit. You do not commit.",
     "- If the task prompt asks you to commit or to produce a final commit SHA, that instruction is overridden by this contract: leave changes unstaged and use the report shape above.",
     SHARED_CLAUSE_SECRETS_AND_ENV,

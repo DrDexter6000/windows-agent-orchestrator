@@ -655,7 +655,7 @@ test("交付合同补齐：新写入边界行与 git 行扩展在场，共用条
     "- Use repo-relative paths from that directory. Do NOT cd, chdir, or pushd outside it, and do not operate on another checkout.",
     "- Do NOT move HEAD. Do NOT create any commit, tag, or branch.",
     "- Keep your authorized file changes as UNSTAGED working-tree changes. Do not stage them.",
-    "- Report changed paths, tests, risks and brief deviations; never report a commit SHA or claim to have committed.",
+    "- Report changed paths, tests, risks, prompt deviations; never report a commit SHA or claim to have committed.",
     "- The WAO control plane inspects your working-tree changes, stages them, and creates the single atomic delivery commit. You do not commit.",
     "- If the task prompt asks you to commit or to produce a final commit SHA, that instruction is overridden by this contract: leave changes unstaged and use the report shape above.",
   ];
