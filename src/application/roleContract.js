@@ -417,17 +417,21 @@ const SHARED_CLAUSE_GENERATION_OUTPUTS =
   "- WAO collects generated files at closeout; do not open them outside the workspace just to check; state what you generated.";
 
 // 第 157 批（TD-386）：交付验证命令清单——worker 在自己的任务正文末尾看到 WAO 之后要跑的
-// 命令。只陈述事实，不下指令；固定措辞只在这里定义一次，与交付合同同一族。
-//
-// 为什么不放进角色合同/交付合同：那两者走命令行（codex 用 -c developer_instructions，
-// claude-code 用 --append-system-prompt），Windows .cmd 的命令行预算已经很紧；而任务正文
-// 在 codex/claude-code 上走标准输入，在其他后端走各自 API，不受这个限制。另外角色合同
-// 正文有哈希钉住（role_contract_drift），而每一轮的验证命令可能不同。
+// 命令。固定措辞只在这里定义一次，与交付合同同一族。
+// 第 329 批：这块不再只陈述事实，头部末尾带一条测试范围规则（只跑任务需要的测试；除非
+// 任务要求，不跑项目全量套件；合并门禁归 Lead）。评审席位与干活 worker 曾自行跑宿主项目
+// 全量测试：耗时长、与 Lead 自己的合并门禁同时跑翻倍占机（计时敏感的测试被连带跑挂），
+// 而席位自己跑一遍代替不了门禁。放这条通道是因为它是唯一不走命令行的 worker 可见通道，
+// worker 也正是在这里读到 WAO 要跑哪些测试——交付/只读合同走命令行（codex 用 -c
+// developer_instructions，claude-code 用 --append-system-prompt），Windows .cmd 的命令行
+// 预算放不下这条规则（第一轮实测超 70/97 字符），而任务正文在 codex/claude-code 上走
+// 标准输入，在其他后端走各自 API，不受这个限制。另外角色合同正文有哈希钉住
+// （role_contract_drift），而每一轮的验证命令可能不同。
 //
 // 这一块不进 transcript 的 prompt.sent（那里只记 Lead 的原始任务正文，与角色合同同一
 // 纪律）；它只从 run.started 持久化的交付事实 + 原始正文即可重算出来。
 export const DELIVERY_VERIFICATION_HEADER =
-  "DELIVERY VERIFICATION (WAO control plane): after your turn, WAO runs these commands in your working directory, in this order; the delivery counts as verified only if each one exits 0.";
+  "DELIVERY VERIFICATION (WAO control plane): after your turn, WAO runs these commands in your working directory, in this order; the delivery counts as verified only if each one exits 0. Run only the tests your task needs; do not run the project's full test suite unless the task asks for it. The Lead runs the merge gate.";
 
 // 声明了单命令超时（verificationTimeoutMs）时那行的固定尾巴：超时即杀掉该命令并计入失败
 // （deliveryVerification.js 的 setup_timeout / command_timeout 语义）。
