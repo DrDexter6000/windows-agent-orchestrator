@@ -87,3 +87,147 @@ export class LineStreamParser {
     return [];
   }
 }
+
+const finiteMs = (value) => (typeof value === "number" && Number.isFinite(value) ? value : null);
+
+/**
+ * 第 325 批：单轮工具执行区间计时与并集汇总（codex / minimax 共用）。
+ *
+ * 按工具项开始与结束时刻记录区间，重叠/并行只计一次（并集），未收到结束的区间
+ * 截到轮结束；若发生时钟倒退或扣后 ≤ 0 / 不可信则 finishTurn 返回 null。
+ */
+export class TurnToolTimer {
+  constructor() {
+    this.reset(null);
+  }
+
+  reset(turnStartedAt = null) {
+    this.turnStartedAt = finiteMs(turnStartedAt);
+    this._openByKey = new Map();
+    this._openAnon = new Map();
+    this._closed = [];
+    this._seenKeys = new Set();
+    this._corrupt = false;
+  }
+
+  hasOpen(key, anonKey = null) {
+    if (key !== null && key !== undefined) return this._openByKey.has(key);
+    if (anonKey !== null && anonKey !== undefined) {
+      const list = this._openAnon.get(anonKey);
+      return Boolean(list && list.length > 0);
+    }
+    return false;
+  }
+
+  startTool(key, timeFn, anonKey = null) {
+    if (key !== null && key !== undefined) {
+      if (this._openByKey.has(key) || this._seenKeys.has(key)) return;
+      const now = finiteMs(timeFn());
+      if (now === null) {
+        this._corrupt = true;
+        return;
+      }
+      this._openByKey.set(key, { start: now });
+      return;
+    }
+    if (anonKey !== null && anonKey !== undefined) {
+      const now = finiteMs(timeFn());
+      if (now === null) {
+        this._corrupt = true;
+        return;
+      }
+      const list = this._openAnon.get(anonKey) ?? [];
+      list.push({ start: now });
+      this._openAnon.set(anonKey, list);
+    }
+  }
+
+  endTool(key, timeFn, anonKey = null) {
+    if (key !== null && key !== undefined) {
+      const entry = this._openByKey.get(key);
+      if (!entry) return;
+      this._openByKey.delete(key);
+      this._seenKeys.add(key);
+      const now = finiteMs(timeFn());
+      if (now === null || now < entry.start) {
+        this._corrupt = true;
+        return;
+      }
+      this._closed.push({ start: entry.start, end: now });
+      return;
+    }
+    if (anonKey !== null && anonKey !== undefined) {
+      const list = this._openAnon.get(anonKey);
+      if (!list || list.length === 0) return;
+      const entry = list.shift();
+      if (list.length === 0) this._openAnon.delete(anonKey);
+      const now = finiteMs(timeFn());
+      if (now === null || now < entry.start) {
+        this._corrupt = true;
+        return;
+      }
+      this._closed.push({ start: entry.start, end: now });
+    }
+  }
+
+  finishTurn(endedAt, rawTurnMs) {
+    const endMs = finiteMs(endedAt);
+    if (endMs === null || this._corrupt) return null;
+    if (this.turnStartedAt !== null && endMs < this.turnStartedAt) return null;
+
+    let turnDurationMs;
+    if (rawTurnMs !== undefined) {
+      const raw = finiteMs(rawTurnMs);
+      if (raw === null || raw <= 0) return null;
+      turnDurationMs = raw;
+    } else {
+      if (this.turnStartedAt === null || endMs <= this.turnStartedAt) return null;
+      turnDurationMs = endMs - this.turnStartedAt;
+    }
+
+    const windowStart = this.turnStartedAt !== null ? this.turnStartedAt : endMs - turnDurationMs;
+    const windowEnd = endMs;
+    const intervals = [];
+
+    for (const item of this._closed) {
+      if (this.turnStartedAt !== null && item.start < this.turnStartedAt) return null;
+      if (item.end > windowEnd) return null;
+      intervals.push(item);
+    }
+    const openItems = [...this._openByKey.values(), ...[...this._openAnon.values()].flat()];
+    for (const item of openItems) {
+      if (this.turnStartedAt !== null && item.start < this.turnStartedAt) return null;
+      if (item.start > windowEnd) return null;
+      intervals.push({ start: item.start, end: windowEnd });
+    }
+
+    // 轮已开始时，前面已要求工具起点不早于轮起点（绝不静默截断）。
+    // 仅在没有轮起点时由时长倒推 windowStart，将起点静默截进该窗是有意兜底。
+    const nonEmpty = [];
+    for (const { start, end } of intervals) {
+      const s = Math.max(windowStart, start);
+      if (end > s) nonEmpty.push([s, end]);
+    }
+    nonEmpty.sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+
+    let unionMs = 0;
+    let curStart = null;
+    let curEnd = null;
+    for (const [s, e] of nonEmpty) {
+      if (curStart === null) {
+        curStart = s;
+        curEnd = e;
+      } else if (s <= curEnd) {
+        if (e > curEnd) curEnd = e;
+      } else {
+        unionMs += curEnd - curStart;
+        curStart = s;
+        curEnd = e;
+      }
+    }
+    if (curStart !== null) unionMs += curEnd - curStart;
+
+    const generationMs = turnDurationMs - unionMs;
+    return Number.isFinite(generationMs) && generationMs > 0 ? generationMs : null;
+  }
+}

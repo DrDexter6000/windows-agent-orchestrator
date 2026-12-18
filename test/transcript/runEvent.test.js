@@ -128,6 +128,11 @@ test("第 312 批: modelRequestEvent — closed basis, numbers only, optional fi
   assert.deepEqual(modelRequestEvent({ basis: "turn", outputTokens: 9, generationMs: 100, endedAtMs: 5000 }), {
     kind: "model_request", basis: "turn", outputTokens: 9, generationMs: 100, endedAtMs: 5000,
   });
+  assert.deepEqual(modelRequestEvent({ basis: "turn", outputTokens: 9, generationMs: 100, endedAtMs: 5000, excludesToolTime: true }), {
+    kind: "model_request", basis: "turn", outputTokens: 9, generationMs: 100, endedAtMs: 5000, excludesToolTime: true,
+  });
+  assert.equal("excludesToolTime" in modelRequestEvent({ basis: "turn", outputTokens: 9, generationMs: 100, excludesToolTime: false }), false);
+  assert.equal("excludesToolTime" in modelRequestEvent({ basis: "turn", outputTokens: 9, generationMs: 100, excludesToolTime: "yes" }), false);
   assert.equal("endedAtMs" in modelRequestEvent({ basis: "turn", outputTokens: 9, generationMs: 100, endedAtMs: -1 }), false);
   assert.equal(isOwnerOnlyTelemetryEvent({ kind: "model_request" }), true);
   assert.equal(isOwnerOnlyTelemetryEvent({ type: "run.event", kind: "model_request" }), true);

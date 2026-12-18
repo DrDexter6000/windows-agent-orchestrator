@@ -807,15 +807,42 @@ export const PERIOD_CELLS = Object.freeze(["dispatched", "planReview", "planDone
 /** A non-negative integer off the wire; anything else is not a count. */
 const countOf = (value) => (Number.isInteger(value) && value >= 0 ? value : null);
 
+/** One-decimal cache percentage from known-cache totals; null when knownTotal <= 0. */
+const cachedPctOf = (knownCached, knownTotal) => (
+  knownTotal > 0 ? Math.round((knownCached / knownTotal) * 1000) / 10 : null
+);
+
+/** Known-cache subset pair on a wire usage row/summary: falls back cleanly for legacy `cacheKnown:false`. */
+const cachePairOf = (raw, fresh, cached) => {
+  const total = fresh + cached;
+  const hasPairFields = Object.hasOwn(raw, "cacheKnownCached") || Object.hasOwn(raw, "cacheKnownTotal");
+  const pairCached = countOf(raw.cacheKnownCached);
+  const pairTotal = countOf(raw.cacheKnownTotal);
+  if (hasPairFields) {
+    if (pairCached !== null && pairTotal !== null && pairTotal <= total && pairCached <= pairTotal) {
+      return { knownCached: pairCached, knownTotal: pairTotal, hasUnknownCache: true };
+    }
+    return { knownCached: 0, knownTotal: 0, hasUnknownCache: true };
+  }
+  if (raw.cacheKnown === false) {
+    return { knownCached: 0, knownTotal: 0, hasUnknownCache: true };
+  }
+  return { knownCached: cached, knownTotal: total, hasUnknownCache: false };
+};
+
+const withCacheSummary = (base, raw, fresh, cached) => {
+  const pair = cachePairOf(raw, fresh, cached);
+  return { ...base, fresh, cached, total: fresh + cached, ...pair, cachedPct: cachedPctOf(pair.knownCached, pair.knownTotal) };
+};
+
 /** A lane's usage row: the wire's own key, nothing made up. Lists only what was counted (fresh + cached > 0). */
 const laneUsageRows = (list) => (Array.isArray(list) ? list : []).flatMap((raw) => {
   if (raw === null || typeof raw !== "object") return [];
   const lane = typeof raw.lane === "string" && raw.lane !== "" ? raw.lane : null; // null: the unassigned row
   const fresh = countOf(raw.fresh);
   const cached = countOf(raw.cached);
-  if (fresh === null || cached === null) return [];
-  const row = { key: lane ?? "", lane, fresh, cached, total: fresh + cached };
-  return row.total > 0 ? [row] : [];
+  if (fresh === null || cached === null || fresh + cached <= 0) return [];
+  return [withCacheSummary({ key: lane ?? "", lane }, raw, fresh, cached)];
 });
 
 /**
@@ -828,9 +855,8 @@ const projectUsageRows = (list) => (Array.isArray(list) ? list : []).flatMap((ra
   const name = typeof raw.name === "string" && raw.name !== "" ? raw.name : null;
   const fresh = countOf(raw.fresh);
   const cached = countOf(raw.cached);
-  if (fresh === null || cached === null) return [];
-  const row = { key: slug ?? "", slug, name, fresh, cached, total: fresh + cached };
-  return row.total > 0 ? [row] : [];
+  if (fresh === null || cached === null || fresh + cached <= 0) return [];
+  return [withCacheSummary({ key: slug ?? "", slug, name }, raw, fresh, cached)];
 });
 
 /** The biggest total first; a tie reads by the row's key (the wire id, the slug — "" for the unassigned). */
@@ -863,14 +889,29 @@ const subscriptionUsageRows = (list) => (Array.isArray(list) ? list : []).flatMa
 
 /** The drawn rows of a usage list: at most eight — the first seven, then one row carrying the rest's sum. */
 const USAGE_TOP_ROWS = 7;
-const topUsageRows = (rows) => (rows.length <= USAGE_TOP_ROWS + 1 ? { rows, rest: null } : {
-  rows: rows.slice(0, USAGE_TOP_ROWS),
-  rest: {
-    n: rows.length - USAGE_TOP_ROWS,
-    fresh: rows.slice(USAGE_TOP_ROWS).reduce((sum, row) => sum + row.fresh, 0),
-    cached: rows.slice(USAGE_TOP_ROWS).reduce((sum, row) => sum + row.cached, 0),
-  },
-});
+const topUsageRows = (rows) => {
+  if (rows.length <= USAGE_TOP_ROWS + 1) return { rows, rest: null };
+  const tail = rows.slice(USAGE_TOP_ROWS);
+  const fresh = tail.reduce((sum, row) => sum + row.fresh, 0);
+  const cached = tail.reduce((sum, row) => sum + row.cached, 0);
+  const knownCached = tail.reduce((sum, row) => sum + row.knownCached, 0);
+  const knownTotal = tail.reduce((sum, row) => sum + row.knownTotal, 0);
+  const hasUnknownCache = tail.some((row) => row.hasUnknownCache === true);
+  const cachedPct = cachedPctOf(knownCached, knownTotal);
+  return {
+    rows: rows.slice(0, USAGE_TOP_ROWS),
+    rest: {
+      n: tail.length,
+      fresh,
+      cached,
+      total: fresh + cached,
+      knownCached,
+      knownTotal,
+      hasUnknownCache,
+      cachedPct,
+    },
+  };
+};
 
 /** Batch 312: speed lanes/bases closed set (mirrors runEvent.MODEL_REQUEST_BASES). */
 const PERIOD_SPEED_BASES = Object.freeze(["decode", "step", "turn"]);
@@ -928,6 +969,7 @@ export function buildPeriod(body) {
     else missingNamed.push(row.lane);
   }
   const speedMissingLanes = hasMissingUnassigned ? [...missingNamed, null] : missingNamed;
+  const usagePair = cachePairOf(usageIn, fresh, cached);
   return {
     days,
     refMs: msOf(body.generatedAt),
@@ -936,7 +978,8 @@ export function buildPeriod(body) {
       runs,
       unrecorded,
       total: fresh + cached,
-      cachedPct: fresh + cached > 0 ? Math.round((cached / (fresh + cached)) * 1000) / 10 : null, // one decimal: 99.1 reads differently from 99
+      cachedPct: cachedPctOf(usagePair.knownCached, usagePair.knownTotal),
+      hasUnknownCache: usagePair.hasUnknownCache,
       lanes: topUsageRows(allLaneRows),
       projects: topUsageRows(projectUsageRows(usageIn.projects).sort(byUsage)),
       subscriptions: subscriptionUsageRows(body.subscriptions),

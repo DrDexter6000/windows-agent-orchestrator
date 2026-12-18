@@ -1115,7 +1115,12 @@ test("第 312 批修订 tokensPerSec：按 basis 分开；5 分钟窗按请求�
   });
   b.clock(T0 + 4100).add("run.event", {
     kind: "model_request", basis: "turn", outputTokens: 50, generationMs: 500,
-    endedAtMs: NOW - 1000,
+    excludesToolTime: true, endedAtMs: NOW - 1000,
+  });
+  // 第 325 批：不带 excludesToolTime 的旧 turn 样本不计入（近 5 分钟与全程都排除）
+  b.clock(T0 + 4150).add("run.event", {
+    kind: "model_request", basis: "turn", outputTokens: 9999, generationMs: 100,
+    endedAtMs: NOW - 500,
   });
   b.clock(T0 + 4200).add("run.event", {
     kind: "model_request", basis: "step", outputTokens: 30, generationMs: 200,
@@ -1159,6 +1164,24 @@ test("第 312 批修订 tokensPerSec：按 basis 分开；5 分钟窗按请求�
     env: {},
   });
   assert.deepEqual(fromSnap.overallTokensPerSec, { decode: 300, step: null, turn: null });
+  const fromLegacyTurnSnap = await projectWorkerDetail({
+    run: { ...row("run_rate_legacy_snap"), modelRequests: { turn: { outputTokens: 600, generationMs: 1000, requests: 1 } } },
+    snapshot: { generatedAt: iso(NOW), consults: [], runs: [] },
+    runsById: new Map(),
+    events: [],
+    now: NOW,
+    env: {},
+  });
+  assert.deepEqual(fromLegacyTurnSnap.overallTokensPerSec, { decode: null, step: null, turn: null }, "快照回退也排除旧 turn");
+  const fromNewTurnSnap = await projectWorkerDetail({
+    run: { ...row("run_rate_new_snap"), modelRequests: { turn: { outputTokens: 600, generationMs: 1000, requests: 1, excludesToolTime: true } } },
+    snapshot: { generatedAt: iso(NOW), consults: [], runs: [] },
+    runsById: new Map(),
+    events: [],
+    now: NOW,
+    env: {},
+  });
+  assert.deepEqual(fromNewTurnSnap.overallTokensPerSec, { decode: null, step: null, turn: 600 });
 });
 
 test("Run 轴：启动阶段有依据给阶段与年龄；没有阶段依据写 stage_unknown，不编造起点", async () => {

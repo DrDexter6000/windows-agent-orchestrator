@@ -586,6 +586,7 @@ function metricsEventFromSteps(newMsgs, anchorIds) {
     for (const part of Array.isArray(message?.parts) ? message.parts : []) {
       if (part?.type !== "step-finish" || !Number.isFinite(part.tokens?.input)) continue;
       const { input, output, reasoning, cache } = part.tokens;
+      // 未做真实样本核对，保持原行为：tokens.cache.{read,write} 缺失按 0 计。
       const step = { output, reasoning, cacheRead: cache?.read, cacheWrite: cache?.write };
       for (const key of Object.keys(step)) if (!Number.isFinite(step[key])) step[key] = 0;
       step.input = Math.max(0, input - step.cacheRead);

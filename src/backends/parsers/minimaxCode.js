@@ -1,4 +1,4 @@
-import { LineStreamParser } from "./lineStream.js";
+import { LineStreamParser, TurnToolTimer } from "./lineStream.js";
 import { boundThinkingText } from "../../secretRedaction.js";
 import {
   messageEvent,
@@ -152,6 +152,9 @@ export class MinimaxCodeParser extends LineStreamParser {
     this._redactor = opts?.redactor ?? null;
     // 第 312 批修订：模型请求完成时刻（优先帧上的 timestampMs，否则本地到达时刻）。
     this._clock = typeof opts?.clock === "function" ? opts.clock : () => Date.now();
+    // 第 325 批：单轮区间计时（开始/工具执行/结束），扣除工具并集时长。
+    this._turnStartedAt = null;
+    this._toolTimer = new TurnToolTimer();
     // 未收口的写入意图：toolCallId → path（终态据此发 file_written / 失败收口）。
     this._pendingWrites = new Map();
     // 已发布过写入意图的子调用（含缺 id 的 "unknown" 桶）：重复帧不重发意图。
@@ -168,6 +171,13 @@ export class MinimaxCodeParser extends LineStreamParser {
     this._failure = null;
     this._done = false;
     this._activityCount = 0;
+  }
+
+  /** 优先使用帧自带 timestampMs，缺失时落到注入时钟（避免同步喂真实 fixture 时时钟差为 0）。 */
+  _eventTime(obj) {
+    return typeof obj?.timestampMs === "number" && Number.isFinite(obj.timestampMs)
+      ? obj.timestampMs
+      : this._clock();
   }
 
   /** 可选接口（见 LineStreamParser#failureReason）：运行时自报的失败原话。 */
@@ -320,6 +330,19 @@ export class MinimaxCodeParser extends LineStreamParser {
       const toolCallId = rawId ?? UNKNOWN_TOOL_CALL_ID;
       const stableId = rawId !== null;
       const status = toolCall.status;
+      // 第 325 批：只有 status === 1 或缺失时才进入工具执行区间（status 4/5 等非执行帧不扣）；
+      // 终态（item.completed 或 status 2/3）闭合区间。
+      const terminal = isTerminalToolFrame(phase, status);
+      const executing = !terminal && (status === 1 || status === undefined || status === null);
+      if (terminal) {
+        this._toolTimer.endTool(stableId ? toolCallId : null, () => this._eventTime(obj), stableId ? null : "tool_call");
+      } else if (executing) {
+        if (stableId) {
+          this._toolTimer.startTool(toolCallId, () => this._eventTime(obj));
+        } else if (!this._toolTimer.hasOpen(null, "tool_call")) {
+          this._toolTimer.startTool(null, () => this._eventTime(obj), "tool_call");
+        }
+      }
       const input = toolCall.input && typeof toolCall.input === "object" ? toolCall.input : {};
       if (WRITE_TOOLS.has(toolCall.name)) {
         return this._handleWriteToolCall({
@@ -365,14 +388,29 @@ export class MinimaxCodeParser extends LineStreamParser {
         return [];
       case "session.started":
         return [runtimeActivityEvent("initialized")];
-      case "turn.started":
+      case "turn.started": {
+        const startedAt = this._eventTime(obj);
+        this._turnStartedAt = startedAt;
+        this._toolTimer.reset(startedAt);
         return [];
+      }
       case "item.started":
       case "item.updated":
       case "item.completed":
         return this._handleItem(obj);
       case "turn.completed": {
         const events = [];
+        const endedAtMs = this._eventTime(obj);
+        const rawDuration = obj.durationMs;
+        const hasDuration = rawDuration !== undefined && rawDuration !== null;
+        const rawTurnMs = hasDuration
+          ? (typeof rawDuration === "number" && Number.isFinite(rawDuration) && rawDuration >= 0 ? rawDuration : null)
+          : undefined;
+        const generationMs = rawTurnMs === null
+          ? null
+          : this._toolTimer.finishTurn(endedAtMs, rawTurnMs);
+        this._turnStartedAt = null;
+        this._toolTimer.reset(null);
         const usage = obj.usage && typeof obj.usage === "object" ? obj.usage : null;
         if (usage !== null) {
           const metrics = metricsEvent({
@@ -385,20 +423,24 @@ export class MinimaxCodeParser extends LineStreamParser {
           });
           if (Object.keys(metrics.tokens).length > 0) events.push(metrics);
           // 第 312 批：整轮一条 turn；outputIncludesReasoning="unknown" → 只用 output。
-          const endedAtMs = typeof obj.timestampMs === "number" && Number.isFinite(obj.timestampMs)
-            ? obj.timestampMs : this._clock();
-          const request = modelRequestEvent({
-            basis: "turn",
-            outputTokens: usage.outputTokens,
-            generationMs: obj.durationMs,
-            endedAtMs,
-          });
-          if (request !== null) events.push(request);
+          // 第 325 批：扣除工具执行区间并集时长，减后 ≤0 或不可信时不发，带 excludesToolTime:true。
+          if (generationMs !== null) {
+            const request = modelRequestEvent({
+              basis: "turn",
+              outputTokens: usage.outputTokens,
+              generationMs,
+              endedAtMs,
+              excludesToolTime: true,
+            });
+            if (request !== null) events.push(request);
+          }
         }
         events.push(...this._complete());
         return events;
       }
       case "turn.failed": {
+        this._turnStartedAt = null;
+        this._toolTimer.reset(null);
         const message = isNonBlankString(obj.error?.message)
           ? obj.error.message.replace(/\r\n/g, "\n").trim()
           : null;

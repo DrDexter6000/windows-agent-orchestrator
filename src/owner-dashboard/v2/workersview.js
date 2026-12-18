@@ -228,13 +228,41 @@ function usageBar(row, max) {
   return bar;
 }
 
-/** One usage row: its name and total (a subscription's small word beside it) over the two-segment bar. `nameClass` is the name span's own: plain "n", or "n pj" for the plain-text views. */
+/** Full hover explanation for a lane/project usage row: fresh input, cached read, and hit rate. */
+function usageRowTip(row, lang) {
+  const freshText = formatTokens(lang, row.fresh).text;
+  if (row.cachedPct === null || row.cachedPct === undefined) {
+    return [
+      t(lang, "tk.row.tip.fresh", { t: freshText }),
+      t(lang, "tk.row.tip.cachedUnknown"),
+      t(lang, "tk.row.tip.hitUnknown"),
+    ].join(" · ");
+  }
+  const cachedText = formatTokens(lang, row.cached).text;
+  const parts = [
+    t(lang, "tk.row.tip.fresh", { t: freshText }),
+    t(lang, "tk.row.tip.cached", { t: cachedText }),
+    t(lang, "tk.row.tip.hit", { p: row.cachedPct }),
+  ];
+  if (row.hasUnknownCache === true) parts.push(t(lang, "tk.row.tip.partial"));
+  return parts.join(" · ");
+}
+
+/** One usage row: its name, total, inline cache rate (with full hover breakdown) over the two-segment bar. */
 function usageRowNode(name, row, max, lang, nameClass = "n") {
+  const cacheText = row.cachedPct === null || row.cachedPct === undefined
+    ? "—"
+    : t(lang, "tk.row.cached", { p: row.cachedPct });
   return h(
     "div",
     { class: "tk-r" },
     h("span", { class: nameClass }, name),
-    h("strong", {}, tokenWords(lang, row.total, "b", max)),
+    h(
+      "strong",
+      { title: usageRowTip(row, lang) },
+      tokenWords(lang, row.total, "b", max),
+      h("small", { class: "tk-cache", text: cacheText }),
+    ),
     max > 0 ? usageBar(row, max) : null,
   );
 }
@@ -248,10 +276,7 @@ function speedBar(rate, max) {
   return bar;
 }
 
-function speedRowNode(row, max, lang, brands, split) {
-  const basisTag = row.basis === "step" || row.basis === "turn"
-    ? h("span", { class: "tk-basis", text: t(lang, `tk.tps.basis.${row.basis}`) })
-    : null;
+function speedRowNode(row, max, lang, brands) {
   const nameNode = row.lane === null ? h("span", { text: t(lang, "tk.unassigned") }) : laneNameNode(row.lane, brands);
   const meta = [];
   if (row.basis === "decode") {
@@ -261,8 +286,8 @@ function speedRowNode(row, max, lang, brands, split) {
   meta.push(`n=${row.requests}`);
   return h(
     "div",
-    { class: split ? "tk-r tk-r-split" : "tk-r" },
-    h("span", { class: "n tk-n" }, nameNode, basisTag),
+    { class: "tk-r" },
+    h("span", { class: "n tk-n" }, nameNode),
     h("strong", {}, h("b", { text: formatTps(row.tokensPerSec) }), h("span", { class: "tk-tps-meta", text: ` · ${meta.join(" · ")}` })),
     speedBar(row.tokensPerSec, max),
   );
@@ -305,7 +330,11 @@ function usageBody(tk, period, lang, actions, brands) {
       emptyNote = h("p", { class: "tk-tps-empty", text: t(lang, "tk.tps.empty") });
     } else {
       for (const [groupIndex, group] of groups.entries()) {
-        group.rows.forEach((row, rowIndex) => rows.push(speedRowNode(row, group.max, lang, brands, groupIndex > 0 && rowIndex === 0)));
+        rows.push(h("p", {
+          class: groupIndex > 0 ? "tk-tps-desc tk-tps-desc-split" : "tk-tps-desc",
+          text: t(lang, `tk.tps.group.${group.basis}`),
+        }));
+        for (const row of group.rows) rows.push(speedRowNode(row, group.max, lang, brands));
       }
       missingLanes.forEach((lane, index) => rows.push(missingSpeedRowNode(lane, lang, brands, index === 0)));
     }
@@ -328,8 +357,7 @@ function usageBody(tk, period, lang, actions, brands) {
       rows.push(usageRowNode(name, row, max, lang, tk.by === "proj" ? "n pj" : "n"));
     }
     if (view.rest !== null) {
-      const rest = { ...view.rest, total: view.rest.fresh + view.rest.cached };
-      rows.push(usageRowNode(t(lang, tk.by === "proj" ? "tk.moreProjects" : "tk.moreLanes", { n: rest.n }), rest, max, lang, "n pj"));
+      rows.push(usageRowNode(t(lang, tk.by === "proj" ? "tk.moreProjects" : "tk.moreLanes", { n: view.rest.n }), view.rest, max, lang, "n pj"));
     }
     // The note only says how many runs were left out when some were.
     if (usage.unrecorded > 0) note = t(lang, "tk.note.runs", { runs: groupedNumber(usage.runs), n: groupedNumber(usage.unrecorded) });
@@ -338,7 +366,7 @@ function usageBody(tk, period, lang, actions, brands) {
     "div",
     { class: "tk-body" },
     h("div", { class: "tk-seg" }, seg("lane", "tk.by.lane"), seg("proj", "tk.by.proj"), seg("sub", "tk.by.sub"), seg("tps", "tk.by.tps")),
-    rows,
+    tk.by === "tps" || rows.length === 0 ? rows : h("div", { class: "tk-rows" }, rows),
     emptyNote,
     tk.by === "tps"
       ? null
@@ -376,7 +404,12 @@ function usageCard(tk, period, lang, actions, brands) {
       : total === 0
         ? h("b", { text: t(lang, "tk.none") })
         : tokenWords(lang, total, "b"),
-    usage?.cachedPct !== null && usage !== null ? h("small", { text: t(lang, "tk.cached", { p: usage.cachedPct }) }) : null,
+    usage?.cachedPct !== null && usage !== null
+      ? h("small", {
+        text: t(lang, "tk.cached", { p: usage.cachedPct }),
+        ...(usage.hasUnknownCache === true ? { title: t(lang, "tk.row.tip.partial") } : {}),
+      })
+      : null,
     chevron(tk.open),
   );
   if (!tk.open || usage === null) return h("section", { class: "tk" }, head);

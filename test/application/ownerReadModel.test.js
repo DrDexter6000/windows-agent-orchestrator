@@ -3641,7 +3641,7 @@ test("第 312 批：读模型每运行行从 model_request 按 basis 分组累�
       kind: "model_request", basis: "step", outputTokens: 20, generationMs: 1000, endedAtMs: NOW - 299_000,
     });
     live.clock(T0 + 2500).add("run.event", {
-      kind: "model_request", basis: "turn", outputTokens: 99, generationMs: 1000, endedAtMs: NOW - 301_000,
+      kind: "model_request", basis: "turn", outputTokens: 99, generationMs: 1000, excludesToolTime: true, endedAtMs: NOW - 301_000,
     });
     s.write(s.bucket(ALPHA.slug), "run_live_requests", live.events);
     await model.refresh();
@@ -3671,6 +3671,74 @@ test("第 312 批：读模型每运行行从 model_request 按 basis 分组累�
     const afterDone = model.snapshot({ now: NOW });
     assert.equal(runOf(afterDone, "run_live_requests").tokensPerSec, null, "结束后即使最近 5 分钟内有样本也不再给近 5 分钟 tokensPerSec");
     assert.equal(runOf(afterDone, "run_live_requests").modelRequests.decode.outputTokens, 318, "全程聚合 modelRequests 不受清空样本影响");
+  } finally {
+    s.cleanup();
+  }
+});
+
+test("第 325 批：读模型仅统计带 excludesToolTime=true 的 turn 样本，且仅在声明与 cacheRead 完备时认定 cacheKnown", async () => {
+  const s = makeStore();
+  try {
+    s.writeProject(ALPHA);
+
+    // 1) 在跑与已结束运行：不带 excludesToolTime 的旧 turn 被排除（modelRequests / tokensPerSec / recentModelSamples）
+    const mix = builder("run_turn_filter");
+    head(mix, {});
+    working(mix, { at: T0 + 3000 });
+    mix.clock(T0 + 3200).add("run.event", {
+      kind: "model_request", basis: "turn", outputTokens: 999, generationMs: 500, endedAtMs: NOW - 1000,
+    });
+    mix.clock(T0 + 3500).add("run.event", {
+      kind: "model_request", basis: "turn", outputTokens: 120, generationMs: 1000, excludesToolTime: true, endedAtMs: NOW - 1000,
+    });
+    mix.clock(T0 + 3700).add("run.event", {
+      kind: "model_request", basis: "decode", outputTokens: 80, generationMs: 500, firstTokenMs: 100, endedAtMs: NOW - 1000,
+    });
+
+    // 2) cacheKnown：known 后端 + 数字 cacheRead（含 0）→ known；缺 cacheRead 或未知后端 → cacheKnown:false
+    const knownZero = builder("run_cache_known_zero");
+    head(knownZero, {});
+    working(knownZero, { at: T0 + 3000 });
+    knownZero.clock(T0 + 4000).add("run.metrics", { tokens: { input: 100, output: 50, cacheRead: 0 } });
+    terminal(knownZero, { at: T0 + 5000 });
+
+    const missingCache = builder("run_cache_missing_field");
+    head(missingCache, {});
+    working(missingCache, { at: T0 + 3000 });
+    missingCache.clock(T0 + 4000).add("run.metrics", { tokens: { input: 100, output: 50 } });
+    terminal(missingCache, { at: T0 + 5000 });
+
+    const unknownBackend = builder("run_cache_unknown_backend");
+    unknownBackend.clock(T0).add("run.background_submitted", { background: true, cwd: CWD, project: projectFact(ALPHA) });
+    unknownBackend.add("run.state_change", { from: null, to: "pending", reason: "background_spawned" });
+    unknownBackend.clock(T0 + 1000).add("run.started", { backend: "custom-no-decl", cwd: CWD, laneId: "glm-pro" });
+    unknownBackend.clock(T0 + 2000).add("prompt.sent", { prompt: "# u\n" });
+    working(unknownBackend, { at: T0 + 3000 });
+    unknownBackend.clock(T0 + 4000).add("run.metrics", { tokens: { input: 100, output: 50, cacheRead: 25 } });
+    terminal(unknownBackend, { at: T0 + 5000 });
+
+    s.write(s.bucket(ALPHA.slug), "run_turn_filter", mix.events);
+    s.write(s.bucket(ALPHA.slug), "run_cache_known_zero", knownZero.events);
+    s.write(s.bucket(ALPHA.slug), "run_cache_missing_field", missingCache.events);
+    s.write(s.bucket(ALPHA.slug), "run_cache_unknown_backend", unknownBackend.events);
+
+    const model = createOwnerReadModel({ runDir: s.runDir });
+    await model.refresh();
+    const snap = model.snapshot({ now: NOW });
+
+    const turnRow = runOf(snap, "run_turn_filter");
+    assert.deepEqual(turnRow.modelRequests, {
+      decode: { outputTokens: 80, generationMs: 500, requests: 1, ttftP50Ms: 100 },
+      turn: { outputTokens: 120, generationMs: 1000, requests: 1, excludesToolTime: true },
+    });
+    assert.deepEqual(turnRow.tokensPerSec, { decode: 160, step: null, turn: 120 });
+
+    const facts = modelRequestFactsForRun(mix.events, false);
+    assert.equal(facts.recentModelSamples.length, 2, "旧 turn 样本也不进 recentModelSamples");
+
+    assert.deepEqual(runOf(snap, "run_cache_known_zero").usage, { fresh: 150, cached: 0 }, "reported 0 keeps cacheKnown implied");
+    assert.deepEqual(runOf(snap, "run_cache_missing_field").usage, { fresh: 150, cached: 0, cacheKnown: false });
+    assert.deepEqual(runOf(snap, "run_cache_unknown_backend").usage, { fresh: 150, cached: 25, cacheKnown: false });
   } finally {
     s.cleanup();
   }

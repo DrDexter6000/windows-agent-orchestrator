@@ -674,6 +674,22 @@ test("zcode ④: step-finish(stop) → user echo + assistant text + metrics + do
   child.kill();
 });
 
+test("zcode ④a（第 325 批复核）: step-finish 缺 cache.read 或显式报 0 时均按 0 计（保持原行为）", async () => {
+  for (const stepTokens of [STEP_TOKENS, { input: 60, output: 30, cache: { read: 0, write: 0 } }]) {
+    const scenario = await runScenario({
+      peerOptions: {
+        messages: (n) => (n <= 1
+          ? []
+          : [userMsg("do the task"), assistantPartsMsg([{ type: "text", text: "ok" }, { type: "step-finish", reason: "stop", tokens: stepTokens }])]),
+      },
+    });
+    const m = (await collect(scenario.handle)).find((e) => e.kind === "metrics");
+    assert.deepEqual(m.tokens, { input: 60, output: 30, reasoning: 0, cacheRead: 0, cacheWrite: 0 });
+    assert.deepEqual(m.firstRequest, { input: 60, cacheRead: 0 });
+    scenario.child.kill();
+  }
+});
+
 test("zcode ④b: 中间 step-finish(非 stop|error) 不算完成；step-finish(error) → done(failed)", async () => {
   // 轮内多 step：中间 step-finish（如 tool 轮）reason 不在闭集 → 继续等。
   const progressing = (n) => {

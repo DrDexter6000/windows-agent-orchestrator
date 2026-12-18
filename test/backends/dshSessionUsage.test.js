@@ -224,4 +224,16 @@ test("dsh 用量：尾帧半截时前面的完整帧不丢，补齐后拿到完�
   setTimeout(() => appendFileSync(s.file, endBytes.subarray(endBytes.length - 2)), 120);
   const usage = await s.read();
   assert.deepEqual(usage.tokens, { input: 7, output: 3, cacheRead: 0, cacheWrite: 0 });
+  assert.deepEqual(usage.firstRequest, { input: 7, cacheRead: 0 });
+});
+
+test("dsh 用量：缺失与显式 0 的 cacheReadTokens 均按 0 计（与上游冷启动省略一致）", async (t) => {
+  for (const rawUsage of [{ inputTokens: 12, outputTokens: 4 }, { inputTokens: 12, outputTokens: 4, cacheReadTokens: 0 }]) {
+    const s = session(t);
+    s.append(request(rawUsage), END);
+    assert.deepEqual(await s.read(), {
+      tokens: { input: 12, output: 4, cacheRead: 0, cacheWrite: 0 },
+      firstRequest: { input: 12, cacheRead: 0 },
+    });
+  }
 });

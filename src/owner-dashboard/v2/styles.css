@@ -1670,12 +1670,17 @@ button.seat:hover { background: var(--accent-soft); }
 .tk-r .n.tk-n { display: inline-flex; align-items: center; gap: 6px; }
 .tk-r .n.tk-n .lane-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .tk-r .n.pj { color: var(--fg); }
-.tk-basis { flex: none; font: 400 11px/15px var(--font); color: var(--mute); border: 1px solid var(--line2); padding: 0 4px; }
+.tk-tps-desc { margin: 0; font: 400 12px/17px var(--font); color: var(--mute); }
+.tk-tps-desc-split { margin-top: 2px; border-top: 1px solid var(--line); padding-top: 9px; }
 .tk-tps-meta { font-weight: 400; color: var(--mute); font-size: 12px; }
 .tk-tps-empty { margin: 2px 0 0; font: 400 12.5px/18px var(--font); color: var(--mute); }
 .tk-r strong { font-weight: 600; font-variant-numeric: tabular-nums; }
-/* One width for the word beside the total, so the totals line up whichever word it is. */
-.tk-r strong small { display: inline-block; min-width: 84px; font-weight: 400; font-size: 12px; text-align: right; color: var(--mute); margin-left: 8px; }
+.tk-r strong small { font-weight: 400; font-size: 12px; color: var(--mute); }
+/* Usage rows share one grid: totals right-aligned in one column, the word beside each in the next, one small gap between. */
+.tk-rows { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; row-gap: 9px; column-gap: 8px; min-width: 0; }
+.tk-rows > .tk-r { grid-column: 1 / -1; grid-template-columns: subgrid; }
+.tk-rows > .tk-r > strong { display: grid; grid-column: 2 / 4; grid-template-columns: subgrid; align-items: baseline; }
+.tk-rows > .tk-r > strong > b { text-align: right; }
 .tk-bar { grid-column: 1 / -1; height: 5px; display: flex; background: var(--line2); }
 .tk-bar u { background: var(--accent); }
 .tk-bar i { background: var(--fg); opacity: 0.45; }
