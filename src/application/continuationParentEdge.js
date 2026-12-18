@@ -25,7 +25,15 @@ import { readTranscript } from "../transcript.js";
 import { resolveTranscriptPath } from "../projectBuckets.js";
 import { isValidRunId } from "../delivery.js";
 import { verifyRunWorkspaceOwnership } from "./runWorkspaceOwnership.js";
-import { continuableLineageFact } from "./runContinue.js";
+// 第 328 批：纯父边事实与谱系成员判定移到 core 的 sessionReuse（application →
+// core 下向），避免 continuationParentEdge → runContinue 的边与本批的会话前任解析
+// 形成环；运行连续性判断本身（父边证明）不变。
+import {
+  continuableLineageFact,
+  continuationFactCandidates,
+} from "./sessionReuse.js";
+
+export { continuationFactCandidates };
 
 export const SINCE_PARENT_NO_PARENT_TEXT =
   "--since-parent is only available for a continuation child run: no bound parent run fact";
@@ -49,25 +57,11 @@ export function sinceParentRejection(text) {
   return error;
 }
 
-/**
- * Count the runId-BOUND run.background_submitted continuation facts. Shared by
- * the getRunDeliveryReview gate (so a duplicated fact is classified as the
- * closed-set ambiguity rejection BEFORE the workspace-ownership verifier would
- * reject the same transcript for a less specific reason) and by
- * resolveContinuationParentEdge (the authoritative shape checks).
- * @param {object[]} events
- * @param {string} runId
- * @returns {object[]}
- */
-export function continuationFactCandidates(events, runId) {
-  const candidates = [];
-  for (const e of events) {
-    if (!e || e.runId !== runId) continue;
-    if (e.type !== "run.background_submitted" || e.continuation !== true) continue;
-    candidates.push(e);
-  }
-  return candidates;
-}
+// `continuationFactCandidates` is re-exported above from sessionReuse.js: shared
+// by the getRunDeliveryReview gate (so a duplicated fact is classified as the
+// closed-set ambiguity rejection BEFORE the workspace-ownership verifier would
+// reject the same transcript for a less specific reason) and by
+// resolveContinuationParentEdge (the authoritative shape checks).
 
 /**
  * Resolve the PROVEN parent edge for a continuation child run.

@@ -11,13 +11,14 @@
 // branching lives here. Layering bucket: this module is core(2) via the
 // CORE_MEMBERS member exception in test/isolation-infra/layering.test.js
 // (TD-122) — it consumes ../transcript.js (core) and is a service, not a
-// leaf. Its 5 static consumers are all legal edges (zero upward violations):
+// leaf. Its static consumers are all legal edges (zero upward violations):
 //   - registry.js            (closed-set validation of `sessionReuse` policy)
 //   - runManager.js          (capability gate + pass routing to backend.spawn)
 //   - runContinue.js         (lineage turn resolution + rollback claim release)
 //   - runDispatch.js         (resolve a reuse turn, thread routing to argv,
 //                             busy-check before transcript/fork)
 //   - backgroundRunner.js    (parse the threaded routing)
+//   - continuationParentEdge.js (第 328 批：共用续修父边/谱系成员纯判定)
 // claudeCode.js consumes the routing envelope indirectly via backend.spawn
 // args (translate to --session-id / --resume) — not an import edge.
 //
@@ -1481,6 +1482,204 @@ export async function releaseLineageFirstTurn({ runDir, claim, reuseStore }) {
   }, { runDir, purpose: LINEAGE_REUSE_SLOT_LOCK_PURPOSE, noWrite: (released) => released === false });
 }
 
+// ===== 第 328 批：spawn 阶段失败且从未消耗 provider 会话的续修子运行 =====
+//
+// 真实事故：根 R 正常完成（有 session.created + delivery commit），续修子 C1
+// 在 backend.spawn 抛错（zcode session/resume 超时）：C1 转录里有首条续修事实、
+// run.session_reuse、run.started、prompt.sent、run.error{phase:"spawn"} 与
+// pending→failed{reason:"spawn_error"}，但没有 session.created /
+// run.provider_session_bound。provider 对话本身还在 R 上；只是 WAO 的账记丢了
+// R。这里统一判定"这个运行从未消耗过 provider 会话"，并在它要被当作续接前任时
+// 沿它自己 run.session_reuse 记录的 priorRunId 回溯到真正的会话前任；所有选
+// "要恢复哪个运行的会话"的地方都调这一个 helper，保证预检、只读 inspect 与真实
+// 认领永不分叉。
+
+const RESUMABLE_PRIOR_MAX_HOPS = 16;
+
+function isValidRunIdComponent(value) {
+  return typeof value === "string" && RUN_ID_RE.test(value) && !/^[.-]/.test(value);
+}
+
+/**
+ * 第 328 批：续修父边候选（runId 绑定的 run.background_submitted、
+ * continuation:true）。与 src/application/continuationParentEdge.js 的证明
+ * 共用这一份实现（避免 application/core 之间成环）。
+ * @param {object[]} events
+ * @param {string} runId
+ * @returns {object[]}
+ */
+export function continuationFactCandidates(events, runId) {
+  const candidates = [];
+  for (const e of Array.isArray(events) ? events : []) {
+    if (!e || e.runId !== runId) continue;
+    if (e.type !== "run.background_submitted" || e.continuation !== true) continue;
+    candidates.push(e);
+  }
+  return candidates;
+}
+
+/**
+ * 决定 0112：谱系成员判定纯函数——continueRun 第 5 步的资格条件逐条照搬
+ *（不增不减），供资格检查与交付收口时的可续提示（deliveryContinuableHint）
+ * 共用，两处对"什么是 continuable 谱系成员"永不分叉。
+ *
+ * 取绑定本 run 的最后一条 `run.session_reuse`（findLatestBound，与 continueRun
+ * 的既有读法一致），满足全部条件时返回 `{ rootRunId, turn }`，否则返回 null。
+ * Pure：无 I/O，调用方保证 events 是数组。
+ *
+ * @param {object[]} events — transcript 快照（envelope-bearing）
+ * @param {string} runId
+ * @returns {{rootRunId: string, turn: string}|null}
+ */
+export function continuableLineageFact(events, runId) {
+  const lineageEvent = findLatestBound(events, "run.session_reuse", runId);
+  if (!lineageEvent
+    || lineageEvent.runId !== runId
+    || lineageEvent.mode !== "run_lineage"
+    || (lineageEvent.turn !== "first" && lineageEvent.turn !== "resume")
+    || typeof lineageEvent.rootRunId !== "string"
+    || !isValidRunIdComponent(lineageEvent.rootRunId)
+    || (lineageEvent.turn === "first" && lineageEvent.rootRunId !== runId)) {
+    return null;
+  }
+  return { rootRunId: lineageEvent.rootRunId, turn: lineageEvent.turn };
+}
+
+/**
+ * 第 328 批：一个运行是否"死在 spawn 阶段且从未消耗 provider 会话"：
+ *   - 终态是 failed，且那是 pending→failed 的 spawn_error 状态变更（绑定本 run）；
+ *   - 有绑定本 run 的 run.error{phase:"spawn"}；
+ *   - 没有绑定本 run 的 session.created，也没有绑定本 run 的
+ *     run.provider_session_bound。
+ * 只要会话事实在场（后续失败也好、spawn_error 也好）就不跳过——只有从未建过/绑过
+ * 会话的运行才被跳，因此解析出的前任会话永远是谱系里最新的一条。
+ */
+export function isSpawnFailedWithoutProviderSession(events, runId) {
+  if (!Array.isArray(events) || events.length === 0) return false;
+  let terminalStateChange = null;
+  let hasSpawnError = false;
+  let hasProviderSessionFact = false;
+  for (const e of events) {
+    if (!e || e.runId !== runId) continue;
+    if (e.type === "run.state_change") {
+      terminalStateChange = e;
+    } else if (e.type === "run.error" && e.phase === "spawn") {
+      hasSpawnError = true;
+    } else if (e.type === "session.created" || e.type === PROVIDER_SESSION_BOUND_EVENT) {
+      hasProviderSessionFact = true;
+    }
+  }
+  return terminalStateChange !== null
+    && terminalStateChange.from === "pending"
+    && terminalStateChange.to === "failed"
+    && terminalStateChange.reason === "spawn_error"
+    && hasSpawnError
+    && !hasProviderSessionFact;
+}
+
+/**
+ * 第 328 批续修：解析续修子运行在认领槽位时记下的真实会话前任（同一条
+ * run.session_reuse 事件的 `priorRunId`，仅 turn:"resume" 有；绑定本 run、
+ * 合法 runId、不是自己、rootRunId 合法）。旧转录没有该字段 → null（不回溯）。
+ */
+function resumePriorFact(events, runId) {
+  const lineageEvent = findLatestBound(events, "run.session_reuse", runId);
+  if (!lineageEvent
+    || lineageEvent.runId !== runId
+    || lineageEvent.mode !== "run_lineage"
+    || lineageEvent.turn !== "resume"
+    || typeof lineageEvent.rootRunId !== "string"
+    || !isValidRunIdComponent(lineageEvent.rootRunId)
+    || typeof lineageEvent.priorRunId !== "string"
+    || !isValidRunIdComponent(lineageEvent.priorRunId)
+    || lineageEvent.priorRunId === runId) {
+    return null;
+  }
+  return { priorRunId: lineageEvent.priorRunId, rootRunId: lineageEvent.rootRunId };
+}
+
+/**
+ * 第 328 批：证明一条续修父边——与 continuationParentEdge.js 的已证明父边同形，
+ * 任何缺失/重复/不一致都返回 null（调用方停止回溯、保持今日的 no_provider_session）。
+ *   - 绑定本 run 的 continuation 事实恰一条，且必须是转录第一条事件；
+ *   - parentRunId / rootRunId 是合法 runId，且不是自己；
+ *   - 本 run 自己的 run.session_reuse 谱系根等于事实根。
+ */
+function provenContinuationParentFact(events, runId) {
+  if (!Array.isArray(events)) return null;
+  const candidates = continuationFactCandidates(events, runId);
+  if (candidates.length !== 1) return null;
+  const factEvent = candidates[0];
+  if (events[0] !== factEvent) return null;
+  if (!isValidRunIdComponent(factEvent.parentRunId)
+    || !isValidRunIdComponent(factEvent.rootRunId)
+    || factEvent.parentRunId === runId) {
+    return null;
+  }
+  const childLineage = continuableLineageFact(events, runId);
+  if (!childLineage || childLineage.rootRunId !== factEvent.rootRunId) return null;
+  return { parentRunId: factEvent.parentRunId, rootRunId: factEvent.rootRunId };
+}
+
+/**
+ * 第 328 批：解析"续接要恢复哪个运行的会话"。若候选前任是死在 spawn 阶段、从未
+ * 消耗 provider 会话的续修子运行，就沿它自己 run.session_reuse 记下的真实会话
+ * 前任 `priorRunId`（不是 run.background_submitted.parentRunId——续修槽位的前任
+ * 可能与派发父不同）回溯，重复直到前任不是这种运行（或证明不成立/超出固定跳数
+ * 上限：此时停在当前运行，由既有会话读取器给出今天的 no_provider_session 拒绝）。
+ * 旧转录没有 `priorRunId` 字段时不回溯。只读、无副作用。
+ *
+ * Known, accepted limit: if a backend delivered the prompt to the provider and
+ * then threw inside `spawn`, the ancestor's conversation holds an extra user
+ * message; resuming it is still the same conversation. Do not try to detect it.
+ *
+ * @param {object} input
+ * @param {string} input.runDir
+ * @param {string} input.runId — the candidate prior run id
+ * @param {object[]} [input.events] — snapshot of input.runId's transcript; read
+ *   from disk when omitted
+ * @param {Function} [input.readTranscriptFn] — path reader (default readTranscript)
+ * @returns {Promise<{runId: string, events: object[]|null}>}
+ */
+export async function resolveResumablePriorRun({
+  runDir, runId, events, readTranscriptFn = readTranscript,
+}) {
+  if (!isValidRunIdComponent(runId)
+    || typeof runDir !== "string" || runDir.length === 0) {
+    return { runId, events: Array.isArray(events) ? events : null };
+  }
+  let currentRunId = runId;
+  let currentEvents = Array.isArray(events) ? events : null;
+  if (currentEvents === null) {
+    try {
+      const loaded = await readTranscriptFn(resolveTranscriptPath(runDir, currentRunId));
+      currentEvents = Array.isArray(loaded) ? loaded : null;
+    } catch {
+      currentEvents = null;
+    }
+  }
+  for (let hop = 0; hop < RESUMABLE_PRIOR_MAX_HOPS; hop += 1) {
+    if (!isSpawnFailedWithoutProviderSession(currentEvents, currentRunId)) break;
+    // 续修父边事实仍须自洽（首条续修事实/谱系根），但回溯目标是记录的会话前任。
+    const fact = provenContinuationParentFact(currentEvents, currentRunId);
+    if (!fact) break;
+    const priorFact = resumePriorFact(currentEvents, currentRunId);
+    if (!priorFact || priorFact.rootRunId !== fact.rootRunId) break;
+    let priorEvents = null;
+    try {
+      const loaded = await readTranscriptFn(resolveTranscriptPath(runDir, priorFact.priorRunId));
+      priorEvents = Array.isArray(loaded) ? loaded : null;
+    } catch {
+      priorEvents = null;
+    }
+    const priorLineage = continuableLineageFact(priorEvents ?? [], priorFact.priorRunId);
+    if (!priorLineage || priorLineage.rootRunId !== priorFact.rootRunId) break;
+    currentRunId = priorFact.priorRunId;
+    currentEvents = priorEvents;
+  }
+  return { runId: currentRunId, events: currentEvents };
+}
+
 /**
  * Decide the lineage turn for a CORRECTION CONTINUATION of a terminal parent.
  *
@@ -1518,9 +1717,12 @@ export async function releaseLineageFirstTurn({ runDir, claim, reuseStore }) {
  * @param {Function} [input.validatePriorRunId] — async (finalPriorRunId) => void;
  *   awaited INSIDE the lock on the FINAL prior before the claim is written.
  *   Throws to refuse (propagates; nothing has been written).
+ * @param {Function} [input.validateRequestedPriorRunId] — async
+ *   (requestedPriorRunId) => void; awaited INSIDE the lock on the REQUESTED prior
+ *   (slot owner / requested parent) BEFORE walking back past a spawn-failed run.
  * @returns {Promise<{kind:"resume", routing:{mode:"run_lineage", opaqueUuid:string, turn:"resume"}} | {kind:"busy", activeRunId:string}>}
  */
-export async function resolveLineageContinuationTurn({ runDir, runId, parentRunId, rootRunId, workspace, agentId, laneFingerprint, roleSha256, reuseStore, now, validatePriorRunId = null }) {
+export async function resolveLineageContinuationTurn({ runDir, runId, parentRunId, rootRunId, workspace, agentId, laneFingerprint, roleSha256, reuseStore, now, validatePriorRunId = null, validateRequestedPriorRunId = null }) {
   const store = reuseStore ?? defaultLineageStore(runDir);
   // 第 256 批：时钟在锁内取（同 resolveLineageFirstTurn）。
   const clockNow = () => (typeof now === "number" ? now : Date.now());
@@ -1573,9 +1775,21 @@ export async function resolveLineageContinuationTurn({ runDir, runId, parentRunI
     // written, and reused verbatim in the returned routing below. A validation
     // refusal propagates before writeEntry: the slot's original entry bytes
     // stay untouched and zero child-side effects exist (no rollback theater).
-    const finalPriorRunId = (entry && typeof entry.runId === "string" && entry.runId.length > 0)
+    const requestedPriorRunId = (entry && typeof entry.runId === "string" && entry.runId.length > 0)
       ? entry.runId
       : parentRunId;
+    // 第 328 批续修：被跳过的请求前任（槽 owner / 请求父）的收尾门也要先过，
+    // 不能因为回溯到祖先就绕开它还在清理的状态。
+    if (typeof validateRequestedPriorRunId === "function") {
+      await validateRequestedPriorRunId(requestedPriorRunId);
+    }
+    // 第 328 批：spawn 阶段失败、从未消耗 provider 会话的前任（如 C1）沿它自己
+    // 记录的 priorRunId 回溯到真正持有会话的祖先；校验与 routing.priorRunId 都用
+    // 解析后的运行。
+    const finalPriorRunId = (await resolveResumablePriorRun({
+      runDir,
+      runId: requestedPriorRunId,
+    })).runId;
     if (typeof validatePriorRunId === "function") {
       await validatePriorRunId(finalPriorRunId);
     }
@@ -1606,14 +1820,16 @@ export async function resolveLineageContinuationTurn({ runDir, runId, parentRunI
  *
  * `terminalTransitionRunId`：本次预检里视为"马上到终态"的 runId（要停的父运行）。
  * 槽的现任 owner 恰是它时，即使转录还是非终态也按可让位处理；最终前任照常做
- * 与真实续跑相同的可续性校验（只读）。
+ * 与真实续跑相同的可续性校验（只读）。`validateRequestedPriorRunId` 与真实认领
+ * 同义：回溯前先校验槽 owner / 请求父。
  *
  * @returns {Promise<{kind:"resume", routing:{mode:"run_lineage", opaqueUuid:string, turn:"resume", priorRunId:string}}
  *   | {kind:"busy", activeRunId:string}>}
  */
 export async function inspectLineageContinuationTurn({
   runDir, parentRunId, rootRunId, workspace, agentId, laneFingerprint, roleSha256,
-  reuseStore, now, validatePriorRunId = null, terminalTransitionRunId = null,
+  reuseStore, now, validatePriorRunId = null, validateRequestedPriorRunId = null,
+  terminalTransitionRunId = null,
 }) {
   const store = reuseStore ?? defaultLineageStore(runDir);
   const clock = typeof now === "number" ? now : Date.now();
@@ -1637,9 +1853,18 @@ export async function inspectLineageContinuationTurn({
       if (age < STALE_MS) return { kind: "busy", activeRunId: entry.runId };
     }
   }
-  const finalPriorRunId = (entry && typeof entry.runId === "string" && entry.runId.length > 0)
+  const requestedPriorRunId = (entry && typeof entry.runId === "string" && entry.runId.length > 0)
     ? entry.runId
     : parentRunId;
+  // 第 328 批续修：与 resolveLineageContinuationTurn 同判——先过请求前任的收尾门，
+  // 再沿记录的前任回溯；解析成功后再校验最终运行。
+  if (typeof validateRequestedPriorRunId === "function") {
+    await validateRequestedPriorRunId(requestedPriorRunId);
+  }
+  const finalPriorRunId = (await resolveResumablePriorRun({
+    runDir,
+    runId: requestedPriorRunId,
+  })).runId;
   if (typeof validatePriorRunId === "function") {
     await validatePriorRunId(finalPriorRunId);
   }

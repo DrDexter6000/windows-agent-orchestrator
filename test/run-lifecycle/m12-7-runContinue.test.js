@@ -22,6 +22,7 @@ import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
 
 import { readTranscript, findState, findLatest, JsonlTranscript } from "../../src/transcript.js";
+import { prepareContinuationWorktree } from "../../src/delivery.js";
 import { continueRun as continueRunService, continuableLineageFact } from "../../src/application/runContinue.js";
 import { registryFromDoc } from "../../src/registry.js";
 import { loadLanesConfig } from "../../src/dispatchResolution.js";
@@ -1969,4 +1970,594 @@ test("R3-1b（242a 第 3 轮）: 线系里还有没裁决的子轮 → 整棵树
     rmSync(dir, { recursive: true, force: true });
     rmSync(repo, { recursive: true, force: true });
   }
+});
+
+// ===== 第 328 批：spawn 阶段失败的续修子运行不再阻断谱系 =====
+
+function seedLineageSlot(dir, repo, rootRunId, ownerRunId) {
+  const key = deriveLineageReuseKeyHash({
+    workspace: repo, agentId: "coder_hq", rootRunId,
+    laneFingerprint: laneFingerprint(deriveStartedIdentity({ backend: "claude-code" })),
+    roleSha256: "none",
+  });
+  mkdirSync(join(dir, ".lineage-reuse"), { recursive: true });
+  writeFileSync(join(dir, ".lineage-reuse", `${key}.json`), JSON.stringify({ runId: ownerRunId, updatedAt: 2000 }), "utf8");
+}
+
+// 按真实事故形状落一条续修子运行转录：首条续修事实 → pending → 会话复用事实
+// （含真实会话前任 priorRunId）→ run.started（带交付块）→ [可选 session.created /
+// provider_session_bound] → prompt.sent → run.error（默认 phase:"spawn"）→
+// failed（默认 reason:"spawn_error"）。提前退出路径不写 run.cleanup_done（无法
+// 证明 worker 已停）；需要模拟安静窗已过时由测试把 ts 回拨（quietElapsed）。
+async function seedSpawnFailedContinuation({
+  runDir, runId, parentRunId, rootRunId, agentId = "coder_hq", cwd,
+  backend = "claude-code", worktreePath, worktreeBranch, baseCommit,
+  allowedPaths = ["src", "keep.txt"],
+  withContinuationFact = true,
+  continuationFactFirst = true,
+  continuationFactOverrides = {},
+  duplicateContinuationFact = false,
+  lineageRootRunId = rootRunId,
+  priorRunId = parentRunId,
+  withPriorRunId = true,
+  withSessionCreated = false,
+  withProviderSessionBound = false,
+  errorPhase = "spawn",
+  failureReason = "spawn_error",
+  errorText = "zcode session/resume timed out after 60000ms",
+  quietElapsed = false,
+}) {
+  mkdirSync(runDir, { recursive: true });
+  const t = new JsonlTranscript(join(runDir, `${runId}.jsonl`), { runId, agentId });
+  const fact = {
+    background: true, cwd, deliveryRequested: true,
+    continuation: true, parentRunId, rootRunId,
+    ...continuationFactOverrides,
+  };
+  if (withContinuationFact && continuationFactFirst) {
+    await t.append("run.background_submitted", fact);
+  }
+  await t.transitionState(null, "pending", "background_spawned");
+  if (withContinuationFact && !continuationFactFirst) {
+    await t.append("run.background_submitted", fact);
+  }
+  if (duplicateContinuationFact) {
+    await t.append("run.background_submitted", fact);
+  }
+  await t.append("run.session_reuse", {
+    mode: "run_lineage",
+    turn: "resume",
+    rootRunId: lineageRootRunId,
+    ...(withPriorRunId ? { priorRunId } : {}),
+  });
+  await t.append("run.started", {
+    backend, cwd, worktreePath, worktreeBranch,
+    delivery: { mode: "git_commit_v1", baseCommit, allowedPaths, verificationCommands: ["node --test"] },
+  });
+  if (withSessionCreated) {
+    await t.append("session.created", { backend, backendSessionId: `provider-session-${runId}`, serveUrl: null });
+  }
+  if (withProviderSessionBound) {
+    await t.append("run.provider_session_bound", {
+      backend,
+      backendSessionId: "proc_12345",
+      providerSessionId: `native-provider-${runId}`,
+    });
+  }
+  await t.append("prompt.sent", { prompt: "continue the lineage" });
+  await t.append("run.error", { phase: errorPhase, error: errorText });
+  await t.transitionState("pending", "failed", failureReason);
+  if (quietElapsed) {
+    backdateTranscript(join(runDir, `${runId}.jsonl`), new Date(Date.now() - 10 * 60 * 1000).toISOString());
+  }
+  return t;
+}
+
+test("b328-RC-1: continuing a spawn-failed child C1 resolves to root R and resumes R's provider session (real worktree)", async () => {
+  const repo = makeRepo();
+  const R = "run_b328_rc1_root";
+  const C1 = "run_b328_rc1_child";
+  const parent = buildCommittedParent(repo, R);
+  const dir = mkdtempSync(join(tmpdir(), "wao-b328-rc1-"));
+  const { fakeSpawn, calls } = makeFakeSpawn();
+  try {
+    await seedParent({
+      runDir: dir, runId: R, agentId: "coder_hq", cwd: repo,
+      worktreePath: parent.wt, worktreeBranch: parent.branch, baseCommit: parent.base,
+      deliveryCommit: parent.deliveryCommit, allowedPaths: ["src", "keep.txt"],
+    });
+    await seedSpawnFailedContinuation({
+      runDir: dir, runId: C1, parentRunId: R, rootRunId: R, cwd: repo,
+      worktreePath: parent.wt, worktreeBranch: `wao/${C1}`, baseCommit: parent.base,
+      allowedPaths: ["keep.txt"], quietElapsed: true,
+    });
+    seedLineageSlot(dir, repo, R, C1);
+    // C1's own continuation transitioned the retained worktree to wao/C1 at base
+    // with R's delivery tree as unstaged candidate, then died inside spawn.
+    prepareContinuationWorktree(parent.wt, {
+      parentRunId: R, childRunId: C1, baseCommit: parent.base, deliveryCommit: parent.deliveryCommit,
+    });
+
+    const result = await continueRun({
+      parentRunId: C1, prompt: "continue from the failed spawn",
+      // delivery omitted → inherited from the REQUESTED parent C1's run.started
+      runDir: dir, registryPath: makeRegistry(dir, { coder_hq: { backend: "claude-code", cwd: repo } }),
+      authorizedWorkspaceRoot: repo, leadSession: "s",
+      spawnFn: fakeSpawn, skipCredentialCheck: true,
+      backendFor: () => ({ supportsSessionReuse: true }),
+    });
+    assert.equal(result.accepted, true, JSON.stringify(result));
+    assert.equal(result.parentRunId, C1);
+    assert.equal(result.rootRunId, R);
+    assert.equal(calls.length, 1, "spawned once");
+    const routing = JSON.parse(argVal(calls, "--session-reuse-json"));
+    assert.equal(routing.mode, "run_lineage");
+    assert.equal(routing.turn, "resume");
+    assert.equal(routing.priorRunId, R, "the resumed provider session is recovered from root R");
+    const childEvents = await readTranscript(result.transcriptPath);
+    const childReuse = findLatest(childEvents, "run.session_reuse");
+    assert.equal(childReuse.priorRunId, R, "child transcript records the actual resume prior");
+    const deliveryArg = JSON.parse(argVal(calls, "--delivery-json"));
+    assert.deepEqual(deliveryArg.allowedPaths, ["keep.txt"],
+      "delivery contract still comes from requested parent C1's run.started");
+    const reuseArg = JSON.parse(argVal(calls, "--reuse-worktree-json"));
+    assert.equal(reuseArg.path, parent.wt);
+    assert.equal(reuseArg.branch, `wao/${result.runId}`);
+    // Worktree proof passed; the cumulative tree is the root's delivery candidate.
+    assert.equal(git("symbolic-ref --short HEAD", parent.wt), `wao/${result.runId}`);
+    assert.equal(git("rev-parse HEAD", parent.wt), parent.base);
+    assert.match(git("status --porcelain=v1 --untracked-files=all", parent.wt), /keep\.txt/);
+    assert.equal(readFileSync(join(parent.wt, "keep.txt"), "utf8"), "keep-changed\n",
+      "cumulative candidate is the root's tree");
+    assert.equal(git(`cat-file -e ${parent.deliveryCommit}`, parent.wt), "", "root delivery commit intact");
+  } finally { rmSync(dir, { recursive: true, force: true }); rmSync(repo, { recursive: true, force: true }); }
+});
+
+test("b328-RC-2: continuing root R while the lineage slot names spawn-failed C1 resolves to R", async () => {
+  const repo = makeRepo();
+  const R = "run_b328_rc2_root";
+  const C1 = "run_b328_rc2_child";
+  const parent = buildCommittedParent(repo, R);
+  const dir = mkdtempSync(join(tmpdir(), "wao-b328-rc2-"));
+  const { fakeSpawn, calls } = makeFakeSpawn();
+  try {
+    await seedParent({
+      runDir: dir, runId: R, agentId: "coder_hq", cwd: repo,
+      worktreePath: parent.wt, worktreeBranch: parent.branch, baseCommit: parent.base,
+      deliveryCommit: parent.deliveryCommit, allowedPaths: ["src", "keep.txt"],
+    });
+    await seedSpawnFailedContinuation({
+      runDir: dir, runId: C1, parentRunId: R, rootRunId: R, cwd: repo,
+      worktreePath: parent.wt, worktreeBranch: `wao/${C1}`, baseCommit: parent.base,
+      quietElapsed: true,
+    });
+    seedLineageSlot(dir, repo, R, C1);
+    prepareContinuationWorktree(parent.wt, {
+      parentRunId: R, childRunId: C1, baseCommit: parent.base, deliveryCommit: parent.deliveryCommit,
+    });
+
+    const result = await continueRun({
+      parentRunId: R, prompt: "continue the root again",
+      runDir: dir, registryPath: makeRegistry(dir, { coder_hq: { backend: "claude-code", cwd: repo } }),
+      authorizedWorkspaceRoot: repo, leadSession: "s",
+      spawnFn: fakeSpawn, skipCredentialCheck: true,
+      backendFor: () => ({ supportsSessionReuse: true }),
+    });
+    assert.equal(result.accepted, true, JSON.stringify(result));
+    assert.equal(result.parentRunId, R);
+    assert.equal(calls.length, 1);
+    const routing = JSON.parse(argVal(calls, "--session-reuse-json"));
+    assert.equal(routing.turn, "resume");
+    assert.equal(routing.priorRunId, R, "slot's spawn-failed C1 resolves back to R");
+    const childEvents = await readTranscript(result.transcriptPath);
+    assert.equal(findLatest(childEvents, "run.session_reuse").priorRunId, R);
+    assert.match(git("status --porcelain=v1 --untracked-files=all", parent.wt), /keep\.txt/);
+  } finally { rmSync(dir, { recursive: true, force: true }); rmSync(repo, { recursive: true, force: true }); }
+});
+
+test("b328-RC-3: two stacked spawn-failed children C1 → C2 resolve back to R", async () => {
+  const repo = makeRepo();
+  const R = "run_b328_rc3_root";
+  const C1 = "run_b328_rc3_child1";
+  const C2 = "run_b328_rc3_child2";
+  const parent = buildCommittedParent(repo, R);
+  const dir = mkdtempSync(join(tmpdir(), "wao-b328-rc3-"));
+  const { fakeSpawn, calls } = makeFakeSpawn();
+  try {
+    await seedParent({
+      runDir: dir, runId: R, agentId: "coder_hq", cwd: repo,
+      worktreePath: parent.wt, worktreeBranch: parent.branch, baseCommit: parent.base,
+      deliveryCommit: parent.deliveryCommit, allowedPaths: ["src", "keep.txt"],
+    });
+    await seedSpawnFailedContinuation({
+      runDir: dir, runId: C1, parentRunId: R, rootRunId: R, cwd: repo,
+      worktreePath: parent.wt, worktreeBranch: `wao/${C1}`, baseCommit: parent.base,
+      quietElapsed: true,
+    });
+    await seedSpawnFailedContinuation({
+      runDir: dir, runId: C2, parentRunId: C1, rootRunId: R, cwd: repo,
+      worktreePath: parent.wt, worktreeBranch: `wao/${C2}`, baseCommit: parent.base,
+      priorRunId: R, quietElapsed: true,
+    });
+    prepareContinuationWorktree(parent.wt, {
+      parentRunId: R, childRunId: C1, baseCommit: parent.base, deliveryCommit: parent.deliveryCommit,
+    });
+    prepareContinuationWorktree(parent.wt, {
+      parentRunId: C1, childRunId: C2, baseCommit: parent.base, deliveryCommit: null,
+    });
+    seedLineageSlot(dir, repo, R, C2);
+
+    const fromC2 = await continueRun({
+      parentRunId: C2, prompt: "continue after two spawn failures",
+      runDir: dir, registryPath: makeRegistry(dir, { coder_hq: { backend: "claude-code", cwd: repo } }),
+      authorizedWorkspaceRoot: repo, leadSession: "s",
+      spawnFn: fakeSpawn, skipCredentialCheck: true,
+      backendFor: () => ({ supportsSessionReuse: true }),
+    });
+    assert.equal(fromC2.accepted, true, JSON.stringify(fromC2));
+    const routing1 = JSON.parse(argVal(calls, "--session-reuse-json"));
+    assert.equal(routing1.priorRunId, R, "C2's recorded prior R resolves the chain to R");
+
+    // 再验槽位多跳：请求从 R 续修、槽位仍指着 C2。
+    seedLineageSlot(dir, repo, R, C2);
+    const fromR = await continueRun({
+      parentRunId: R, prompt: "continue root with stacked slot",
+      runDir: dir, registryPath: makeRegistry(dir, { coder_hq: { backend: "claude-code", cwd: repo } }),
+      authorizedWorkspaceRoot: repo, leadSession: "s",
+      spawnFn: fakeSpawn, skipCredentialCheck: true,
+      backendFor: () => ({ supportsSessionReuse: true }),
+    });
+    assert.equal(fromR.accepted, true, JSON.stringify(fromR));
+    assert.equal(calls.length, 2);
+    const args2 = calls[1].args;
+    const routing2 = JSON.parse(args2[args2.indexOf("--session-reuse-json") + 1]);
+    assert.equal(routing2.priorRunId, R, "slot C2's recorded prior R resolves down to R");
+  } finally { rmSync(dir, { recursive: true, force: true }); rmSync(repo, { recursive: true, force: true }); }
+});
+
+test("b328-RC-4: spawn-failed child with ONLY session.created is not skipped", async () => {
+  const repo = makeRepo();
+  const R = "run_b328_rc4_root";
+  const C1 = "run_b328_rc4_child";
+  const parent = buildCommittedParent(repo, R);
+  const dir = mkdtempSync(join(tmpdir(), "wao-b328-rc4-"));
+  const { fakeSpawn, calls } = makeFakeSpawn();
+  try {
+    await seedParent({
+      runDir: dir, runId: R, agentId: "coder_hq", cwd: repo,
+      worktreePath: parent.wt, worktreeBranch: parent.branch, baseCommit: parent.base,
+      deliveryCommit: parent.deliveryCommit, allowedPaths: ["src", "keep.txt"],
+    });
+    await seedSpawnFailedContinuation({
+      runDir: dir, runId: C1, parentRunId: R, rootRunId: R, cwd: repo,
+      worktreePath: parent.wt, worktreeBranch: `wao/${C1}`, baseCommit: parent.base,
+      withSessionCreated: true, quietElapsed: true,
+    });
+    prepareContinuationWorktree(parent.wt, {
+      parentRunId: R, childRunId: C1, baseCommit: parent.base, deliveryCommit: parent.deliveryCommit,
+    });
+    seedLineageSlot(dir, repo, R, C1);
+
+    const fromC1 = await continueRun({
+      parentRunId: C1, prompt: "continue the spawn-failed child with a session",
+      runDir: dir, registryPath: makeRegistry(dir, { coder_hq: { backend: "claude-code", cwd: repo } }),
+      authorizedWorkspaceRoot: repo, leadSession: "s",
+      spawnFn: fakeSpawn, skipCredentialCheck: true,
+      backendFor: () => ({ supportsSessionReuse: true }),
+    });
+    assert.equal(fromC1.accepted, true, JSON.stringify(fromC1));
+    const routing1 = JSON.parse(argVal(calls, "--session-reuse-json"));
+    assert.equal(routing1.priorRunId, C1, "session.created alone keeps the child as prior: not skipped");
+
+    seedLineageSlot(dir, repo, R, C1);
+    const fromR = await continueRun({
+      parentRunId: R, prompt: "continue root while slot names session-bound spawn-failed C1",
+      runDir: dir, registryPath: makeRegistry(dir, { coder_hq: { backend: "claude-code", cwd: repo } }),
+      authorizedWorkspaceRoot: repo, leadSession: "s",
+      spawnFn: fakeSpawn, skipCredentialCheck: true,
+      backendFor: () => ({ supportsSessionReuse: true }),
+    });
+    assert.equal(fromR.accepted, true, JSON.stringify(fromR));
+    assert.equal(calls.length, 2);
+    const args2 = calls[1].args;
+    const routing2 = JSON.parse(args2[args2.indexOf("--session-reuse-json") + 1]);
+    assert.equal(routing2.priorRunId, C1, "slot names session-bound C1: not skipped");
+  } finally { rmSync(dir, { recursive: true, force: true }); rmSync(repo, { recursive: true, force: true }); }
+});
+
+test("b328-RC-4b: spawn-failed child with ONLY run.provider_session_bound is not skipped", async () => {
+  const repo = makeRepo();
+  const R = "run_b328_rc4b_root";
+  const C1 = "run_b328_rc4b_child";
+  const parent = buildCommittedParent(repo, R);
+  const dir = mkdtempSync(join(tmpdir(), "wao-b328-rc4b-"));
+  const { fakeSpawn, calls } = makeFakeSpawn();
+  try {
+    await seedParent({
+      runDir: dir, runId: R, agentId: "coder_hq", cwd: repo,
+      worktreePath: parent.wt, worktreeBranch: parent.branch, baseCommit: parent.base,
+      deliveryCommit: parent.deliveryCommit, allowedPaths: ["src", "keep.txt"],
+    });
+    await seedSpawnFailedContinuation({
+      runDir: dir, runId: C1, parentRunId: R, rootRunId: R, cwd: repo,
+      worktreePath: parent.wt, worktreeBranch: `wao/${C1}`, baseCommit: parent.base,
+      withProviderSessionBound: true, quietElapsed: true,
+    });
+    seedLineageSlot(dir, repo, R, C1);
+
+    const baseInput = {
+      runDir: dir, registryPath: makeRegistry(dir, { coder_hq: { backend: "claude-code", cwd: repo } }),
+      authorizedWorkspaceRoot: repo, leadSession: "s",
+      spawnFn: fakeSpawn, skipCredentialCheck: true,
+      backendFor: () => ({ supportsSessionReuse: true }),
+    };
+    // Not skipped: the child itself is selected as prior and then fails the existing
+    // session check (no session.created) — a skip to R would have accepted with R.
+    const fromC1 = await continueRun({ ...baseInput, parentRunId: C1, prompt: "continue bound child" });
+    assert.equal(fromC1.accepted, false);
+    assert.equal(fromC1.rejectionReason, "no_provider_session");
+    const fromR = await continueRun({ ...baseInput, parentRunId: R, prompt: "continue root via bound slot" });
+    assert.equal(fromR.accepted, false);
+    assert.equal(fromR.rejectionReason, "no_provider_session");
+    assert.equal(calls.length, 0);
+  } finally { rmSync(dir, { recursive: true, force: true }); rmSync(repo, { recursive: true, force: true }); }
+});
+
+test("b328-RC-4c: a child with session.created that failed later (not spawn phase) is not skipped", async () => {
+  const repo = makeRepo();
+  const R = "run_b328_rc4c_root";
+  const C1 = "run_b328_rc4c_child";
+  const parent = buildCommittedParent(repo, R);
+  const dir = mkdtempSync(join(tmpdir(), "wao-b328-rc4c-"));
+  const { fakeSpawn, calls } = makeFakeSpawn();
+  try {
+    await seedParent({
+      runDir: dir, runId: R, agentId: "coder_hq", cwd: repo,
+      worktreePath: parent.wt, worktreeBranch: parent.branch, baseCommit: parent.base,
+      deliveryCommit: parent.deliveryCommit, allowedPaths: ["src", "keep.txt"],
+    });
+    await seedSpawnFailedContinuation({
+      runDir: dir, runId: C1, parentRunId: R, rootRunId: R, cwd: repo,
+      worktreePath: parent.wt, worktreeBranch: `wao/${C1}`, baseCommit: parent.base,
+      withSessionCreated: true, errorPhase: "provider", failureReason: "backend_error",
+      quietElapsed: true,
+    });
+    prepareContinuationWorktree(parent.wt, {
+      parentRunId: R, childRunId: C1, baseCommit: parent.base, deliveryCommit: parent.deliveryCommit,
+    });
+    seedLineageSlot(dir, repo, R, C1);
+
+    const fromC1 = await continueRun({
+      parentRunId: C1, prompt: "continue the later-failed child",
+      runDir: dir, registryPath: makeRegistry(dir, { coder_hq: { backend: "claude-code", cwd: repo } }),
+      authorizedWorkspaceRoot: repo, leadSession: "s",
+      spawnFn: fakeSpawn, skipCredentialCheck: true,
+      backendFor: () => ({ supportsSessionReuse: true }),
+    });
+    assert.equal(fromC1.accepted, true, JSON.stringify(fromC1));
+    const routing1 = JSON.parse(argVal(calls, "--session-reuse-json"));
+    assert.equal(routing1.priorRunId, C1, "C1 has its own session: not skipped");
+  } finally { rmSync(dir, { recursive: true, force: true }); rmSync(repo, { recursive: true, force: true }); }
+});
+
+test("b328-RC-5: missing/duplicated first-event fact or another root keeps no_provider_session", async () => {
+  const repo = makeRepo();
+  const R = "run_b328_rc5_root";
+  const parent = buildCommittedParent(repo, R);
+  const dir = mkdtempSync(join(tmpdir(), "wao-b328-rc5-"));
+  const { fakeSpawn, calls } = makeFakeSpawn();
+  try {
+    await seedParent({
+      runDir: dir, runId: R, agentId: "coder_hq", cwd: repo,
+      worktreePath: parent.wt, worktreeBranch: parent.branch, baseCommit: parent.base,
+      deliveryCommit: parent.deliveryCommit, allowedPaths: ["src", "keep.txt"],
+    });
+    const variants = [
+      { childId: "run_b328_rc5_no_fact", opts: { withContinuationFact: false } },
+      { childId: "run_b328_rc5_late_fact", opts: { continuationFactFirst: false } },
+      { childId: "run_b328_rc5_dup_fact", opts: { duplicateContinuationFact: true } },
+      {
+        childId: "run_b328_rc5_other_root",
+        opts: { continuationFactOverrides: { rootRunId: "run_b328_other_root" } },
+      },
+      { childId: "run_b328_rc5_no_prior", opts: { withPriorRunId: false } },
+    ];
+    const baseInput = {
+      runDir: dir, registryPath: makeRegistry(dir, { coder_hq: { backend: "claude-code", cwd: repo } }),
+      authorizedWorkspaceRoot: repo, leadSession: "s",
+      spawnFn: fakeSpawn, skipCredentialCheck: true,
+      backendFor: () => ({ supportsSessionReuse: true }),
+    };
+    for (const variant of variants) {
+      await seedSpawnFailedContinuation({
+        runDir: dir, runId: variant.childId, parentRunId: R, rootRunId: R, cwd: repo,
+        worktreePath: parent.wt, worktreeBranch: `wao/${variant.childId}`, baseCommit: parent.base,
+        quietElapsed: true,
+        ...variant.opts,
+      });
+      const direct = await continueRun({
+        ...baseInput, parentRunId: variant.childId, prompt: "continue invalid child",
+      });
+      assert.equal(direct.accepted, false, `${variant.childId}: refused`);
+      assert.equal(direct.rejectionReason, "no_provider_session",
+        `${variant.childId}: missing/duplicated/inconsistent edge keeps today's refusal`);
+      seedLineageSlot(dir, repo, R, variant.childId);
+      const viaRoot = await continueRun({
+        ...baseInput, parentRunId: R, prompt: "continue root through invalid slot",
+      });
+      assert.equal(viaRoot.accepted, false, `${variant.childId}: slot path refused`);
+      assert.equal(viaRoot.rejectionReason, "no_provider_session",
+        `${variant.childId}: slot path keeps no_provider_session`);
+    }
+    assert.equal(calls.length, 0, "zero spawns on every refusal");
+  } finally { rmSync(dir, { recursive: true, force: true }); rmSync(repo, { recursive: true, force: true }); }
+});
+
+test("b328-RC-6: spawn-failed C2 resumes its recorded actual prior C1, not delivery parent R", async () => {
+  const repo = makeRepo();
+  const R = "run_b328_rc6_root";
+  const C1 = "run_b328_rc6_child1";
+  const parent = buildCommittedParent(repo, R);
+  const dir = mkdtempSync(join(tmpdir(), "wao-b328-rc6-"));
+  const { fakeSpawn, calls } = makeFakeSpawn();
+  try {
+    await seedParent({
+      runDir: dir, runId: R, agentId: "coder_hq", cwd: repo,
+      worktreePath: parent.wt, worktreeBranch: parent.branch, baseCommit: parent.base,
+      deliveryCommit: parent.deliveryCommit, allowedPaths: ["src", "keep.txt"],
+    });
+    // C1: completed continuation of R (with its own session; its slot prior was R).
+    const c1 = new JsonlTranscript(join(dir, `${C1}.jsonl`), { runId: C1, agentId: "coder_hq" });
+    await c1.append("run.background_submitted", {
+      background: true, cwd: repo, deliveryRequested: true,
+      continuation: true, parentRunId: R, rootRunId: R,
+    });
+    await c1.transitionState(null, "pending", "background_spawned");
+    await c1.append("run.session_reuse", {
+      mode: "run_lineage", turn: "resume", rootRunId: R, priorRunId: R,
+    });
+    await c1.append("run.started", {
+      backend: "claude-code", cwd: repo, worktreePath: parent.wt, worktreeBranch: `wao/${C1}`,
+      delivery: { mode: "git_commit_v1", baseCommit: parent.base, allowedPaths: ["src", "keep.txt"], verificationCommands: ["node --test"] },
+    });
+    await c1.append("session.created", { backend: "claude-code", backendSessionId: "provider-session-c1", serveUrl: null });
+    await c1.transitionState("pending", "completed", "done");
+    await c1.append("run.cleanup_done", {});
+    prepareContinuationWorktree(parent.wt, {
+      parentRunId: R, childRunId: C1, baseCommit: parent.base, deliveryCommit: parent.deliveryCommit,
+    });
+    seedLineageSlot(dir, repo, R, C1);
+
+    // Continue from R while slot names C1 → C2 really resumes C1's session.
+    const c2 = await continueRun({
+      parentRunId: R, prompt: "continue root again while slot names C1",
+      delivery: { mode: "git_commit_v1", allowedPaths: ["src", "keep.txt"], verificationCommands: ["node --test"] },
+      runDir: dir, registryPath: makeRegistry(dir, { coder_hq: { backend: "claude-code", cwd: repo } }),
+      authorizedWorkspaceRoot: repo, leadSession: "s",
+      spawnFn: fakeSpawn, skipCredentialCheck: true,
+      backendFor: () => ({ supportsSessionReuse: true }),
+    });
+    assert.equal(c2.accepted, true, JSON.stringify(c2));
+    const routingC2 = JSON.parse(argVal(calls, "--session-reuse-json"));
+    assert.equal(routingC2.priorRunId, C1, "C2 resumes C1's session, not R's");
+    const c2Events = await readTranscript(c2.transcriptPath);
+    const c2Reuse = findLatest(c2Events, "run.session_reuse");
+    assert.equal(c2Reuse.rootRunId, R);
+    assert.equal(c2Reuse.priorRunId, C1, "child records actual resume prior, not delivery parent R");
+
+    // C2 spawn-fails in production shape (text after continueRun wrote its head facts).
+    const c2Writer = new JsonlTranscript(c2.transcriptPath, {
+      runId: c2.runId, agentId: "coder_hq", initialSeq: c2Events.at(-1)?.seq ?? 0,
+    });
+    await c2Writer.append("run.started", {
+      backend: "claude-code", cwd: repo, worktreePath: parent.wt, worktreeBranch: `wao/${c2.runId}`,
+      delivery: { mode: "git_commit_v1", baseCommit: parent.base, allowedPaths: ["src", "keep.txt"], verificationCommands: ["node --test"] },
+    });
+    await c2Writer.append("prompt.sent", { prompt: "continue root again while slot names C1" });
+    await c2Writer.append("run.error", { phase: "spawn", error: "zcode session/resume timed out after 60000ms" });
+    await c2Writer.transitionState("pending", "failed", "spawn_error");
+    // No cleanup_done on early exit (cannot prove the worker is gone); let the
+    // quiet window elapse by backdating the recorded event timestamps.
+    backdateTranscript(c2.transcriptPath, new Date(Date.now() - 10 * 60 * 1000).toISOString());
+
+    const next = await continueRun({
+      parentRunId: c2.runId, prompt: "continue after C2 spawn failed",
+      runDir: dir, registryPath: makeRegistry(dir, { coder_hq: { backend: "claude-code", cwd: repo } }),
+      authorizedWorkspaceRoot: repo, leadSession: "s",
+      spawnFn: fakeSpawn, skipCredentialCheck: true,
+      backendFor: () => ({ supportsSessionReuse: true }),
+    });
+    assert.equal(next.accepted, true, JSON.stringify(next));
+    assert.equal(calls.length, 2);
+    const args2 = calls[1].args;
+    const routingNext = JSON.parse(args2[args2.indexOf("--session-reuse-json") + 1]);
+    assert.equal(routingNext.priorRunId, C1, "next continuation resumes C1, not R");
+  } finally { rmSync(dir, { recursive: true, force: true }); rmSync(repo, { recursive: true, force: true }); }
+});
+
+test("b328-RC-7: delivery lineage spawn-failed child is busy until the quiet window, then resumes root", async () => {
+  const repo = makeRepo();
+  const R = "run_b328_rc7_root";
+  const C1 = "run_b328_rc7_child";
+  const parent = buildCommittedParent(repo, R);
+  const dir = mkdtempSync(join(tmpdir(), "wao-b328-rc7-"));
+  const { fakeSpawn, calls } = makeFakeSpawn();
+  try {
+    await seedParent({
+      runDir: dir, runId: R, agentId: "coder_hq", cwd: repo,
+      worktreePath: parent.wt, worktreeBranch: parent.branch, baseCommit: parent.base,
+      deliveryCommit: parent.deliveryCommit, allowedPaths: ["src", "keep.txt"],
+    });
+    await seedSpawnFailedContinuation({
+      runDir: dir, runId: C1, parentRunId: R, rootRunId: R, cwd: repo,
+      worktreePath: parent.wt, worktreeBranch: `wao/${C1}`, baseCommit: parent.base,
+    });
+    // Production shape: spawn-failed early exit writes NO run.cleanup_done.
+    const c1Events = await readTranscript(join(dir, `${C1}.jsonl`));
+    assert.equal(findLatest(c1Events, "run.cleanup_done"), undefined,
+      "spawn-failed fixture has no cleanup_done");
+    prepareContinuationWorktree(parent.wt, {
+      parentRunId: R, childRunId: C1, baseCommit: parent.base, deliveryCommit: parent.deliveryCommit,
+    });
+    seedLineageSlot(dir, repo, R, C1);
+    const input = {
+      parentRunId: C1, prompt: "continue delivery child immediately after spawn failure",
+      runDir: dir, registryPath: makeRegistry(dir, { coder_hq: { backend: "claude-code", cwd: repo } }),
+      authorizedWorkspaceRoot: repo, leadSession: "s",
+      spawnFn: fakeSpawn, skipCredentialCheck: true,
+      backendFor: () => ({ supportsSessionReuse: true }),
+    };
+    const blocked = await continueRun(input);
+    assert.equal(blocked.accepted, false, JSON.stringify(blocked));
+    assert.equal(blocked.rejectionReason, "busy", "no cleanup_done yet and quiet window has not elapsed");
+    assert.equal(calls.length, 0);
+
+    backdateTranscript(join(dir, `${C1}.jsonl`), new Date(Date.now() - 10 * 60 * 1000).toISOString());
+    const accepted = await continueRun(input);
+    assert.equal(accepted.accepted, true, JSON.stringify(accepted));
+    assert.equal(calls.length, 1);
+    const routing = JSON.parse(argVal(calls, "--session-reuse-json"));
+    assert.equal(routing.priorRunId, R, "after the quiet window the child resolves to root R");
+  } finally { rmSync(dir, { recursive: true, force: true }); rmSync(repo, { recursive: true, force: true }); }
+});
+
+test("b328-RC-8: slot owner cleanup gate still runs before walking; quiet window settles it", async () => {
+  const repo = makeRepo();
+  const R = "run_b328_rc8_root";
+  const C1 = "run_b328_rc8_child";
+  const parent = buildCommittedParent(repo, R);
+  const dir = mkdtempSync(join(tmpdir(), "wao-b328-rc8-"));
+  const { fakeSpawn, calls } = makeFakeSpawn();
+  try {
+    await seedParent({
+      runDir: dir, runId: R, agentId: "coder_hq", cwd: repo,
+      worktreePath: parent.wt, worktreeBranch: parent.branch, baseCommit: parent.base,
+      deliveryCommit: parent.deliveryCommit, allowedPaths: ["src", "keep.txt"],
+    });
+    await seedSpawnFailedContinuation({
+      runDir: dir, runId: C1, parentRunId: R, rootRunId: R, cwd: repo,
+      worktreePath: parent.wt, worktreeBranch: `wao/${C1}`, baseCommit: parent.base,
+    });
+    seedLineageSlot(dir, repo, R, C1);
+    prepareContinuationWorktree(parent.wt, {
+      parentRunId: R, childRunId: C1, baseCommit: parent.base, deliveryCommit: parent.deliveryCommit,
+    });
+    const input = {
+      parentRunId: R, prompt: "continue root while slot owner is fresh",
+      runDir: dir, registryPath: makeRegistry(dir, { coder_hq: { backend: "claude-code", cwd: repo } }),
+      authorizedWorkspaceRoot: repo, leadSession: "s",
+      spawnFn: fakeSpawn, skipCredentialCheck: true,
+      backendFor: () => ({ supportsSessionReuse: true }),
+    };
+    const blocked = await continueRun(input);
+    assert.equal(blocked.accepted, false, JSON.stringify(blocked));
+    assert.equal(blocked.rejectionReason, "busy", "requested prior (slot owner) cleanup gate runs before walking");
+    assert.equal(calls.length, 0);
+    backdateTranscript(join(dir, `${C1}.jsonl`), new Date(Date.now() - 10 * 60 * 1000).toISOString());
+    const accepted = await continueRun(input);
+    assert.equal(accepted.accepted, true, JSON.stringify(accepted));
+    assert.equal(calls.length, 1);
+    const routing = JSON.parse(argVal(calls, "--session-reuse-json"));
+    assert.equal(routing.priorRunId, R);
+  } finally { rmSync(dir, { recursive: true, force: true }); rmSync(repo, { recursive: true, force: true }); }
 });
