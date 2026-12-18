@@ -1050,9 +1050,11 @@ function quotaNodes(quota, lang, ui, open, actions, refMs) {
   return parts;
 }
 
-/** A section head that folds: the whole line is the toggle, its word and arrow at the right; the count and, while
- *  folded, the oldest wait, ride on it. The state is the page's own fold record (ui.folds). */
+/** A section head that folds: the whole line is the toggle, with the arrow at the right; the count rides on it. While
+ *  folded, a warning hint takes the place of the "Show more" word so the head stays one short line (Owner 12-18);
+ *  open, the hint is never drawn and the word is "Show less". The state is the page's own fold record (ui.folds). */
 function secFoldNode(foldKey, open, no, name, count, hint, lang, onToggle) {
+  const shownHint = open ? null : hint;
   return h("h2", { class: "q-fold" }, h(
     "button",
     {
@@ -1061,7 +1063,7 @@ function secFoldNode(foldKey, open, no, name, count, hint, lang, onToggle) {
       "data-fk": `fold:${foldKey}`,
       on: { click: onToggle },
     },
-    h("span", { class: "sec" }, h("em", { text: no }), h("b", { text: name }), count === null ? null : h("span", { class: "sec-n mono", text: String(count) }), hint, h("span", { class: "sec-x", text: t(lang, open ? "row.less" : "sec.open") }), chevron(open)),
+    h("span", { class: "sec" }, h("em", { text: no }), h("b", { text: name }), count === null ? null : h("span", { class: "sec-n mono", text: String(count) }), shownHint, shownHint ? null : h("span", { class: "sec-x", text: t(lang, open ? "row.less" : "sec.open") }), chevron(open)),
   ));
 }
 
