@@ -1178,6 +1178,8 @@ function collectModelRequestsFromScope(scope, { collectSamples = true } = {}) {
   for (const e of Array.isArray(scope) ? scope : []) {
     if (!e || e.type !== "run.event" || !isOwnerOnlyTelemetryEvent(e)) continue;
     if (!MODEL_REQUEST_BASES.includes(e.basis)) continue;
+    // 第 325 批：turn 口径只采信已扣除工具并集时长的新样本，旧样本排除（decode/step 不受影响）。
+    if (e.basis === "turn" && e.excludesToolTime !== true) continue;
     if (!nonNegativeFinite(e.outputTokens)) continue;
     // 第 312 批修订：generationMs ≤ 0 的样本成对排除（token 和时长一起排除）。
     if (!nonNegativeFinite(e.generationMs) || e.generationMs <= 0) continue;
@@ -1193,7 +1195,9 @@ function collectModelRequestsFromScope(scope, { collectSamples = true } = {}) {
     if (collectSamples) {
       const completedAtMs = requestCompletedAtMs(e);
       if (completedAtMs !== null) {
-        recentSamples.push({ basis: e.basis, completedAtMs, outputTokens: e.outputTokens, generationMs: e.generationMs });
+        const sample = { basis: e.basis, completedAtMs, outputTokens: e.outputTokens, generationMs: e.generationMs };
+        if (e.basis === "turn") sample.excludesToolTime = true;
+        recentSamples.push(sample);
       }
     }
   }
@@ -1207,6 +1211,7 @@ function collectModelRequestsFromScope(scope, { collectSamples = true } = {}) {
       generationMs: group.generationMs,
       requests: group.requests,
     };
+    if (basis === "turn") entry.excludesToolTime = true;
     if (basis === "decode") {
       entry.ttftP50Ms = medianOf(group.ttftMs);
       Object.defineProperty(entry, "ttftMs", { value: group.ttftMs, enumerable: false });
@@ -1233,6 +1238,7 @@ export function ratesFromSpeedGroups(groups) {
   if (groups === null || typeof groups !== "object") return rates;
   for (const basis of MODEL_REQUEST_BASES) {
     const bucket = groups[basis];
+    if (basis === "turn" && bucket?.excludesToolTime !== true) continue;
     if (bucket && bucket.requests > 0 && nonNegativeFinite(bucket.outputTokens) && nonNegativeFinite(bucket.generationMs) && bucket.generationMs > 0) {
       rates[basis] = bucket.outputTokens / (bucket.generationMs / 1000);
     }
@@ -1246,9 +1252,13 @@ export function recentTokensPerSecFromSamples(samples, now) {
   if (typeof now !== "number" || !Number.isFinite(now) || !Array.isArray(samples) || samples.length === 0) return empty;
   const sums = {};
   for (const s of samples) {
+    if (s.basis === "turn" && s.excludesToolTime !== true) continue;
     const age = now - s.completedAtMs;
     if (age < 0 || age > OWNER_WORKER_SPEED_WINDOW_MS) continue;
-    const bucket = sums[s.basis] ?? (sums[s.basis] = { outputTokens: 0, generationMs: 0, requests: 0 });
+    const bucket = sums[s.basis] ?? (sums[s.basis] = {
+      outputTokens: 0, generationMs: 0, requests: 0,
+      ...(s.basis === "turn" ? { excludesToolTime: true } : {}),
+    });
     bucket.outputTokens += s.outputTokens;
     bucket.generationMs += s.generationMs;
     bucket.requests += 1;
@@ -1273,6 +1283,7 @@ function copyModelRequests(source) {
       generationMs: group.generationMs,
       requests: group.requests,
     };
+    if (basis === "turn" && group.excludesToolTime === true) entry.excludesToolTime = true;
     if (basis === "decode") {
       entry.ttftP50Ms = group.ttftP50Ms ?? null;
       if (Array.isArray(group.ttftMs)) {
@@ -2641,11 +2652,19 @@ export function createOwnerReadModel({ runDir, nowFn = Date.now, batchSize = 200
       // 输出（按 outputIncludesReasoning 声明决定是否另加 reasoning），cached = 缓存读取，
       // 单位 token；自身用量未知（转录没记、会话链减不出、不是 ok 的运行）就是 null。
       // 别的接口的 DTO 按各自白名单挑字段，不带它出去。
-      usage: usageTotals(
-        f?.usageFacts?.selfResult?.selfTokens ?? null,
-        f?.usageFacts?.selfResult?.inputIncludesCacheRead ?? "unknown",
-        f?.usageFacts?.selfResult?.outputIncludesReasoning ?? "unknown",
-      ),
+      usage: (() => {
+        const selfTokens = f?.usageFacts?.selfResult?.selfTokens ?? null;
+        const inputIncludesCacheRead = f?.usageFacts?.selfResult?.inputIncludesCacheRead ?? "unknown";
+        const outputIncludesReasoning = f?.usageFacts?.selfResult?.outputIncludesReasoning ?? "unknown";
+        const totals = usageTotals(selfTokens, inputIncludesCacheRead, outputIncludesReasoning);
+        if (totals === null) return null;
+        // 第 325 批：只有后端声明了已知的缓存口径（inputIncludesCacheRead 为布尔）且
+        // 转录确实上报了数字型 cacheRead 时，行内缓存率才可算；判断不出记 cacheKnown:false。
+        const cacheKnown = (inputIncludesCacheRead === true || inputIncludesCacheRead === false)
+          && typeof selfTokens?.cacheRead === "number"
+          && Number.isFinite(selfTokens.cacheRead);
+        return cacheKnown ? totals : { ...totals, cacheKnown: false };
+      })(),
       // 第 312 批：按 basis 分组的模型请求累计（outputTokens/generationMs/requests/
       // ttftP50Ms）；没有 model_request 的运行是 null（ownerPeriod 不计入、不当 0）。
       modelRequests: copyModelRequests(f?.modelRequests ?? null),

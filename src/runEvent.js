@@ -146,11 +146,13 @@ export function isOwnerOnlyTelemetryEvent(ev) {
 /**
  * 第 312 批：一次模型请求的计时/用量事实（provider-neutral）。
  * outputTokens 是已按后端 outputIncludesReasoning 声明折成"含思考"的生成量；
- * 事件只带非负有限数字，不带文本、模型 id 或会话 id。数字缺失/非法 → null
- * （调用方不发这条）；basis 不在闭集 → 抛错。endedAtMs 是本地/上游请求完成
- * 时刻（epoch ms；Owner 五分钟窗按它划，不按转录写入时间 ts）。
+ * 事件只带非负有限数字（及可选 boolean excludesToolTime），不带文本、模型 id 或会话 id。
+ * 数字缺失/非法 → null（调用方不发这条）；basis 不在闭集 → 抛错。endedAtMs 是本地/上游
+ * 请求完成时刻（epoch ms；Owner 五分钟窗按它划，不按转录写入时间 ts）。
+ * 第 325 批：turn 口径扣除工具执行并集时长后带 `excludesToolTime: true`，读侧据此
+ * 区分新旧口径。
  */
-export function modelRequestEvent({ basis, outputTokens, generationMs, firstTokenMs, endedAtMs } = {}) {
+export function modelRequestEvent({ basis, outputTokens, generationMs, firstTokenMs, endedAtMs, excludesToolTime } = {}) {
   if (!MODEL_REQUEST_BASIS_VALUES.has(basis)) {
     throw new Error("modelRequestEvent basis is invalid");
   }
@@ -159,6 +161,7 @@ export function modelRequestEvent({ basis, outputTokens, generationMs, firstToke
   const event = { kind: "model_request", basis, outputTokens, generationMs };
   if (okNumber(firstTokenMs)) event.firstTokenMs = firstTokenMs;
   if (okNumber(endedAtMs)) event.endedAtMs = endedAtMs;
+  if (excludesToolTime === true) event.excludesToolTime = true;
   return event;
 }
 

@@ -66,11 +66,34 @@ function periodCounts(rows, seatByRun, from) {
   return counts;
 }
 
+/** 分组/汇总格：总数按全部运行累加；已知缓存子集只累加 cacheKnown !== false 的运行。 */
+function createUsageBucket() {
+  return { fresh: 0, cached: 0, knownCached: 0, knownTotal: 0, hasUnknownCache: false, name: null };
+}
+
+function addUsageToBucket(bucket, usage) {
+  bucket.fresh += usage.fresh;
+  bucket.cached += usage.cached;
+  if (usage.cacheKnown === false) {
+    if (usage.fresh + usage.cached > 0) bucket.hasUnknownCache = true;
+    return;
+  }
+  bucket.knownCached += usage.cached;
+  bucket.knownTotal += usage.fresh + usage.cached;
+}
+
+function withKnownCachePair(base, bucket) {
+  if (bucket.hasUnknownCache) {
+    return { ...base, cacheKnownCached: bucket.knownCached, cacheKnownTotal: bucket.knownTotal };
+  }
+  return base;
+}
+
 /** 分组加总格：按键取格子，没有就新建。 */
 function bucketOf(map, key) {
   let entry = map.get(key);
   if (entry === undefined) {
-    entry = { fresh: 0, cached: 0, name: null };
+    entry = createUsageBucket();
     map.set(key, entry);
   }
   return entry;
@@ -92,17 +115,18 @@ function ranked(entries) {
 /** 结束时间不早于 from 的运行。 */
 const endedSince = (rows, from) => rows.filter((row) => (msOf(row.terminalAt) ?? -Infinity) >= from);
 
-/** 合计：个数、没有记录的个数、两种 token。 */
+/** 合计：个数、没有记录的个数、两种 token（混入未知缓存时另带已知子集对）。 */
 function totals(ended) {
-  const sum = { runs: ended.length, unrecorded: 0, fresh: 0, cached: 0 };
+  const bucket = createUsageBucket();
+  let unrecorded = 0;
   for (const { usage } of ended) {
-    if (usage === null) sum.unrecorded += 1;
-    else {
-      sum.fresh += usage.fresh;
-      sum.cached += usage.cached;
-    }
+    if (usage === null) unrecorded += 1;
+    else addUsageToBucket(bucket, usage);
   }
-  return sum;
+  return withKnownCachePair(
+    { runs: ended.length, unrecorded, fresh: bucket.fresh, cached: bucket.cached },
+    bucket,
+  );
 }
 
 /** usage：lanes / projects 只列合计大于 0 的；说不清项目的归在 slug、name 都为 null 的一格。 */
@@ -117,14 +141,13 @@ function periodUsage(rows, from) {
     const project = bucketOf(projects, slug);
     project.name ??= row.project?.name ?? null;
     for (const entry of [bucketOf(lanes, ownerLaneKey(row)), project]) {
-      entry.fresh += usage.fresh;
-      entry.cached += usage.cached;
+      addUsageToBucket(entry, usage);
     }
   }
   return {
     ...totals(ended),
-    lanes: ranked(lanes).map(([lane, { fresh, cached }]) => ({ lane, fresh, cached })),
-    projects: ranked(projects).map(([slug, { name, fresh, cached }]) => ({ slug, name, fresh, cached })),
+    lanes: ranked(lanes).map(([lane, entry]) => withKnownCachePair({ lane, fresh: entry.fresh, cached: entry.cached }, entry)),
+    projects: ranked(projects).map(([slug, entry]) => withKnownCachePair({ slug, name: entry.name, fresh: entry.fresh, cached: entry.cached }, entry)),
   };
 }
 
@@ -151,6 +174,8 @@ function periodSpeed(rows, from) {
     for (const basis of MODEL_REQUEST_BASES) {
       const group = requests[basis];
       if (group === null || typeof group !== "object" || Array.isArray(group)) continue;
+      // 第 325 批：turn 口径只计入带 excludesToolTime:true 的新样本，旧样本排除。
+      if (basis === "turn" && group.excludesToolTime !== true) continue;
       if (!Number.isInteger(group.requests) || group.requests <= 0) continue;
       if (!nonNegativeFinite(group.outputTokens)) continue;
       // 第 312 批修订：generationMs ≤ 0 的样组成对排除（token 和时长一起排除），

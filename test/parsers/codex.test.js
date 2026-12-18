@@ -18,7 +18,8 @@ const CODEX_SAMPLE = [
 ].join("\n");
 
 test("codex 样本：跳过 ERROR 行，emit message + command + tool_result + metrics + model_request + done(completed)", () => {
-  const p = new CodexStreamParser();
+  const times = [1000, 1500];
+  const p = new CodexStreamParser({ clock: () => times.shift() });
   const events = p.feed(CODEX_SAMPLE + "\n");
   // message + command(from command_execution) + tool_result(its aggregated_output, 决定 0070)
   // + metrics(from turn.completed usage) + model_request + done
@@ -35,7 +36,8 @@ test("codex 样本：跳过 ERROR 行，emit message + command + tool_result + m
   assert.equal(events[4].kind, "model_request");
   assert.equal(events[4].basis, "turn");
   assert.equal(events[4].outputTokens, 5, "codex output includes reasoning; no separate reasoning added");
-  assert.ok(Number.isFinite(events[4].generationMs) && events[4].generationMs >= 0);
+  assert.equal(events[4].generationMs, 500);
+  assert.equal(events[4].excludesToolTime, true);
   assert.equal(events[5].kind, "done");
   assert.equal(events[5].reason, "completed");
 });
@@ -46,12 +48,12 @@ test("第 312 批 codex: 本地时钟起止 + turn 会话累计减前一轮", ()
   assert.deepEqual(p.feed('{"type":"turn.started"}\n'), []);
   const first = p.feed('{"type":"turn.completed","usage":{"input_tokens":10,"output_tokens":80,"reasoning_output_tokens":15}}\n');
   assert.deepEqual(first.find((e) => e.kind === "model_request"), {
-    kind: "model_request", basis: "turn", outputTokens: 80, generationMs: 1600, endedAtMs: 2600,
+    kind: "model_request", basis: "turn", outputTokens: 80, generationMs: 1600, endedAtMs: 2600, excludesToolTime: true,
   });
   assert.deepEqual(p.feed('{"type":"turn.started"}\n'), []);
   const second = p.feed('{"type":"turn.completed","usage":{"input_tokens":20,"output_tokens":120,"reasoning_output_tokens":25}}\n');
   assert.deepEqual(second.find((e) => e.kind === "model_request"), {
-    kind: "model_request", basis: "turn", outputTokens: 40, generationMs: 1200, endedAtMs: 4200,
+    kind: "model_request", basis: "turn", outputTokens: 40, generationMs: 1200, endedAtMs: 4200, excludesToolTime: true,
   }, "会话累计口径减掉前一轮累计 output（120 - 80）");
   const missing = p.feed('{"type":"turn.completed","usage":{"output_tokens":130}}\n');
   assert.equal(missing.some((e) => e.kind === "model_request"), false, "没有 turn.started 的帧不发（缺本地开始时刻）");
@@ -63,7 +65,7 @@ test("第 312 批 codex: resume 轮基线（上一轮会话累计 output）从�
   assert.deepEqual(p.feed('{"type":"turn.started"}\n'), []);
   const events = p.feed('{"type":"turn.completed","usage":{"output_tokens":560}}\n');
   assert.deepEqual(events.find((e) => e.kind === "model_request"), {
-    kind: "model_request", basis: "turn", outputTokens: 60, generationMs: 1000, endedAtMs: 2000,
+    kind: "model_request", basis: "turn", outputTokens: 60, generationMs: 1000, endedAtMs: 2000, excludesToolTime: true,
   });
 
   // 续接缺基线：首轮不发（不能把历史累计整笔计入）；同进程后续轮仍可按本进程上一轮求差
@@ -627,4 +629,128 @@ test("自报失败: 缺 message 的失败帧与其它事件一样被忽略（不
   assert.deepEqual(p.feed('{"type":"turn.failed","error":{}}\n'), []);
   assert.deepEqual(p.feed('{"type":"error","message":"   "}\n'), []);
   assert.equal(p.failureReason(), null, "空原话不算失败原话");
+});
+
+test("整轮 TPS 扣除工具时间：单个工具扣减，reasoning 不扣除，带 excludesToolTime", () => {
+  let now = 1000;
+  const p = new CodexStreamParser({ clock: () => now });
+  p.feed('{"type":"turn.started"}\n');
+  now = 1100;
+  p.feed('{"type":"item.started","item":{"id":"r1","type":"reasoning","text":"thinking"}}\n');
+  now = 1500;
+  p.feed('{"type":"item.completed","item":{"id":"r1","type":"reasoning","text":"thinking"}}\n');
+  now = 2000;
+  p.feed('{"type":"item.started","item":{"id":"c1","type":"command_execution","command":"echo hi"}}\n');
+  now = 3500;
+  p.feed('{"type":"item.completed","item":{"id":"c1","type":"command_execution","command":"echo hi","exit_code":0,"aggregated_output":"hi"}}\n');
+  now = 5000;
+  const events = p.feed('{"type":"turn.completed","usage":{"input_tokens":100,"output_tokens":80}}\n');
+  const req = events.find((e) => e.kind === "model_request");
+  assert.ok(req);
+  assert.equal(req.basis, "turn");
+  assert.equal(req.outputTokens, 80);
+  assert.equal(req.generationMs, 2500, "整轮 4000ms - 工具 1500ms = 2500ms；reasoning 400ms 不扣除");
+  assert.equal(req.excludesToolTime, true);
+});
+
+test("整轮 TPS 扣除工具时间：两个重叠工具取并集只扣一次", () => {
+  let now = 1000;
+  const p = new CodexStreamParser({ clock: () => now });
+  p.feed('{"type":"turn.started"}\n');
+  now = 1500;
+  p.feed('{"type":"item.started","item":{"id":"m1","type":"mcp_tool_call","server":"s","tool":"t"}}\n');
+  now = 2000;
+  p.feed('{"type":"item.started","item":{"id":"w1","type":"web_search","query":"wao"}}\n');
+  now = 3000;
+  p.feed('{"type":"item.completed","item":{"id":"m1","type":"mcp_tool_call","server":"s","tool":"t"}}\n');
+  now = 4000;
+  p.feed('{"type":"item.completed","item":{"id":"w1","type":"web_search","query":"wao"}}\n');
+  now = 4500;
+  p.feed('{"type":"item.started","item":{"id":"f1","type":"file_change","changes":[]}}\n');
+  now = 5000;
+  p.feed('{"type":"item.completed","item":{"id":"f1","type":"file_change","changes":[]}}\n');
+  now = 6000;
+  const events = p.feed('{"type":"turn.completed","usage":{"input_tokens":40,"output_tokens":50}}\n');
+  const req = events.find((e) => e.kind === "model_request");
+  assert.ok(req);
+  assert.equal(req.generationMs, 2000, "总 5000ms - (并集 [1500,4000]=2500 + [4500,5000]=500) = 2000ms");
+  assert.equal(req.excludesToolTime, true);
+});
+
+test("整轮 TPS 扣除工具时间：未收到结束的工具区间截到轮结束", () => {
+  let now = 1000;
+  const p = new CodexStreamParser({ clock: () => now });
+  p.feed('{"type":"turn.started"}\n');
+  now = 2000;
+  p.feed('{"type":"item.started","item":{"id":"c1","type":"command_execution","command":"sleep 5"}}\n');
+  now = 3200;
+  const events = p.feed('{"type":"turn.completed","usage":{"input_tokens":20,"output_tokens":40}}\n');
+  const req = events.find((e) => e.kind === "model_request");
+  assert.ok(req);
+  assert.equal(req.generationMs, 1000, "总 2200ms - 截断区间 [2000,3200]=1200ms = 1000ms");
+  assert.equal(req.excludesToolTime, true);
+});
+
+test("整轮 TPS 扣除工具时间：扣完 <= 0 或时钟倒退不可信时不发样本，且不破坏后续轮累计基线", () => {
+  let now = 1000;
+  const p = new CodexStreamParser({ clock: () => now });
+  p.feed('{"type":"turn.started"}\n');
+  p.feed('{"type":"item.started","item":{"id":"c1","type":"command_execution","command":"echo x"}}\n');
+  now = 3000;
+  const ev1 = p.feed('{"type":"turn.completed","usage":{"input_tokens":10,"output_tokens":60}}\n');
+  assert.equal(ev1.find((e) => e.kind === "model_request"), undefined, "工具占满整轮（剩 0ms）不发样本");
+
+  // 下一轮仍应以 60 为累计输出基线
+  now = 4000;
+  p.feed('{"type":"turn.started"}\n');
+  now = 5000;
+  const ev2 = p.feed('{"type":"turn.completed","usage":{"input_tokens":10,"output_tokens":100}}\n');
+  const req2 = ev2.find((e) => e.kind === "model_request");
+  assert.ok(req2);
+  assert.equal(req2.outputTokens, 40);
+  assert.equal(req2.generationMs, 1000);
+  assert.equal(req2.excludesToolTime, true);
+
+  // 时钟倒退 / 不可信也不发样本
+  let backNow = 2000;
+  const pBack = new CodexStreamParser({ clock: () => backNow });
+  pBack.feed('{"type":"turn.started"}\n');
+  backNow = 1500;
+  const evBack = pBack.feed('{"type":"turn.completed","usage":{"input_tokens":5,"output_tokens":10}}\n');
+  assert.equal(evBack.find((e) => e.kind === "model_request"), undefined, "负时长不可信不发样本");
+});
+
+test("整轮 TPS 扣除工具时间：turn.failed 重置轮起点与计时器，工具越界不静默截断", () => {
+  let now = 1000;
+  const pFail = new CodexStreamParser({ clock: () => now });
+  pFail.feed('{"type":"turn.started"}\n');
+  now = 1200;
+  pFail.feed('{"type":"item.started","item":{"id":"c1","type":"command_execution","command":"echo 1"}}\n');
+  now = 2000;
+  pFail.feed('{"type":"turn.failed","error":{"message":"quota"}}\n');
+  now = 3000;
+  const orphanComplete = pFail.feed('{"type":"turn.completed","usage":{"input_tokens":10,"output_tokens":20}}\n');
+  assert.equal(orphanComplete.find((e) => e.kind === "model_request"), undefined, "turn.failed 后不配对的 turn.completed 不发样本");
+
+  // 新一轮恢复后正常计时，不受前一轮未闭合工具影响
+  now = 4000;
+  pFail.feed('{"type":"turn.started"}\n');
+  now = 5000;
+  const evOk = pFail.feed('{"type":"turn.completed","usage":{"input_tokens":10,"output_tokens":50}}\n');
+  const reqOk = evOk.find((e) => e.kind === "model_request");
+  assert.ok(reqOk);
+  assert.equal(reqOk.outputTokens, 30);
+  assert.equal(reqOk.generationMs, 1000);
+
+  // 已闭合工具终点晚于轮终点 → 判不可信不发样本（不静默截断）
+  let outNow = 2000;
+  const pOut = new CodexStreamParser({ clock: () => outNow });
+  pOut.feed('{"type":"turn.started"}\n');
+  outNow = 2200;
+  pOut.feed('{"type":"item.started","item":{"id":"c1","type":"command_execution","command":"echo 2"}}\n');
+  outNow = 3500;
+  pOut.feed('{"type":"item.completed","item":{"id":"c1","type":"command_execution","command":"echo 2","exit_code":0,"aggregated_output":""}}\n');
+  outNow = 3000;
+  const evLate = pOut.feed('{"type":"turn.completed","usage":{"input_tokens":10,"output_tokens":40}}\n');
+  assert.equal(evLate.find((e) => e.kind === "model_request"), undefined, "工具终点晚于轮终点判不可信");
 });

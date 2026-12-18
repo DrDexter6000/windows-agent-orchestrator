@@ -4393,6 +4393,83 @@ test("第 312 批: buildPeriod reads speed into the view model (malformed entrie
   ], "bad rows dropped；bad ttftP50Ms field dropped (not repaired)");
 });
 
+test("第 325 批: buildPeriod calculates row-level cachedPct (known-subset pair, 1-decimal rule), 0% when reported 0, null when all unknown", () => {
+  const mkLanes = [
+    { lane: "l1", fresh: 34, cached: 966 }, // 1000
+    { lane: "l2", fresh: 100, cached: 0 }, // 100
+    { lane: "l3", fresh: 50, cached: 0, cacheKnownCached: 0, cacheKnownTotal: 0 }, // 50
+    { lane: "l4", fresh: 60, cached: 40, cacheKnownCached: 40, cacheKnownTotal: 50 }, // 100 (mixed: 40/50 = 80%)
+    { lane: "l5", fresh: 18, cached: 2 }, // 20
+    { lane: "l6", fresh: 15, cached: 3 }, // 18
+    { lane: "l7", fresh: 12, cached: 4 }, // 16
+    { lane: "l8", fresh: 1, cached: 9 }, // 10 (known 9/10)
+    { lane: "l9", fresh: 8, cached: 2, cacheKnownCached: 1, cacheKnownTotal: 5 }, // 10 (mixed: known 1/5)
+  ];
+  const mkProjs = [
+    { slug: "p1", name: "Proj 1", fresh: 3, cached: 97 },
+    { slug: "p2", name: "Proj 2", fresh: 40, cached: 0, cacheKnown: false }, // legacy all-unknown form
+  ];
+  const period = workers.buildPeriod({
+    status: "ready",
+    generatedAt: GEN,
+    days: 7,
+    counts: { dispatched: 2, planReview: 0, planDone: 2, deliveryReview: 0, errors: 0 },
+    usage: { runs: 10, unrecorded: 0, fresh: 288, cached: 1032, cacheKnownCached: 90, cacheKnownTotal: 100, lanes: mkLanes, projects: mkProjs },
+    subscriptions: [],
+    speed: [],
+  });
+  assert.equal(period.usage.cachedPct, 90, "top usage uses known-subset pair when mixed");
+  assert.equal(period.usage.hasUnknownCache, true);
+  const l1 = period.usage.lanes.rows.find((r) => r.lane === "l1");
+  const l2 = period.usage.lanes.rows.find((r) => r.lane === "l2");
+  const l3 = period.usage.lanes.rows.find((r) => r.lane === "l3");
+  const l4 = period.usage.lanes.rows.find((r) => r.lane === "l4");
+  assert.equal(l1.cachedPct, 96.6, "one-decimal rule matches card head");
+  assert.equal(l1.hasUnknownCache, false);
+  assert.equal("cacheKnown" in l1, false, "row carries no redundant cacheKnown field");
+  assert.equal(l2.cachedPct, 0, "reported 0 cache keeps 0%");
+  assert.equal(l3.cachedPct, null, "knownTotal=0 → null");
+  assert.equal("cacheKnown" in l3, false);
+  assert.equal(l4.cachedPct, 80, "mixed lane uses known subset (40/50)");
+  assert.equal(l4.hasUnknownCache, true);
+  // l8(known 9/10) + l9(known 1/5) folded into rest → knownCached=10, knownTotal=15 → 66.7%
+  assert.equal(period.usage.lanes.rest.cachedPct, 66.7);
+  assert.equal(period.usage.lanes.rest.hasUnknownCache, true);
+  assert.equal("cacheKnown" in period.usage.lanes.rest, false, "rest carries no redundant cacheKnown field");
+  assert.equal(period.usage.projects.rows.find((r) => r.slug === "p1").cachedPct, 97);
+  assert.equal(period.usage.projects.rows.find((r) => r.slug === "p2").cachedPct, null);
+
+  // All tail rows unknown & top usage all unknown → null
+  const tailUnknown = workers.buildPeriod({
+    status: "ready",
+    generatedAt: GEN,
+    days: 7,
+    counts: { dispatched: 1, planReview: 0, planDone: 1, deliveryReview: 0, errors: 0 },
+    usage: {
+      runs: 9, unrecorded: 0, fresh: 100, cached: 0, cacheKnownCached: 0, cacheKnownTotal: 0,
+      lanes: Array.from({ length: 9 }, (_, i) => ({
+        lane: `k${i}`, fresh: 20 - i, cached: i >= 7 ? 0 : 1, ...(i >= 7 ? { cacheKnownCached: 0, cacheKnownTotal: 0 } : {}),
+      })),
+      projects: [],
+    },
+    subscriptions: [],
+  });
+  assert.equal(tailUnknown.usage.lanes.rest.cachedPct, null);
+  assert.equal(tailUnknown.usage.cachedPct, null);
+
+  // Legacy top-level `usage.cacheKnown: false` backward compatibility
+  const legacyHeadUnknown = workers.buildPeriod({
+    status: "ready",
+    generatedAt: GEN,
+    days: 7,
+    counts: { dispatched: 1, planReview: 0, planDone: 1, deliveryReview: 0, errors: 0 },
+    usage: { runs: 2, unrecorded: 0, fresh: 100, cached: 0, cacheKnown: false, lanes: [], projects: [] },
+    subscriptions: [],
+  });
+  assert.equal(legacyHeadUnknown.usage.cachedPct, null);
+  assert.equal(legacyHeadUnknown.usage.hasUnknownCache, true);
+});
+
 test("第 312/313 批: buildSidebar 在跑取近 5 分钟 tokensPerSec、已结束只取全程 overallTokensPerSec（decode → step → turn，越界值舍弃）", async () => {
   const liveRun = snapLive("run_tps_live");
   const liveBody = await bodyOf({ run: liveRun, events: [] });

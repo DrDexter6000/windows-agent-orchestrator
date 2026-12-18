@@ -2285,22 +2285,57 @@ test("第 313 批: TPS tab (grouping decode -> step -> turn, sort desc, per-grou
     "未归属",
   ], "decode desc -> step desc -> turn desc -> missing lanes (including >7th & unassigned last)");
 
-  // Per-row details & tags (zh + en)
+  // Per-row details & group descriptions (zh + en): basis tags removed, dividers + descriptions sit before each group
   const zhRight = (row) => byTag(row, "strong")[0].textContent;
   assert.equal(zhRight(zhRows[0]), "82 tok/s · 首字 1.4s · n=37");
   assert.equal(zhRight(zhRows[1]), "41 tok/s · n=12", "omits TTFT segment when absent");
-  assert.equal(byClass(zhRows[0], "tk-basis").length, 0, "decode carries no basis tag");
-  assert.equal(byClass(zhRows[4], "tk-basis")[0].textContent, "步均");
-  assert.equal(byClass(zhRows[6], "tk-basis")[0].textContent, "轮均");
+  assert.equal(byClass(zh.root, "tk-basis").length, 0, "per-row basis tags removed after group descriptions");
+  assert.equal(byClass(zhRows[4], "tk-tps-meta")[0].textContent, " · n=18");
+  assert.equal(byClass(zhRows[6], "tk-tps-meta")[0].textContent, " · n=9");
   assert.equal(zhRight(zhRows[7]), "—", "missing-speed lane shows —");
   assert.equal(byClass(zhRows[7], "tk-bar").length, 0);
   assert.equal(zhRight(zhRows[9]), "—", "unassigned missing-speed lane at end");
 
+  const zhBodyChildren = byClass(zh.root, "tk-body")[0].children;
+  const zhDescNodes = byClass(zh.root, "tk-tps-desc");
+  assert.deepEqual(
+    zhDescNodes.map((n) => [n.textContent, n.className]),
+    [
+      ["纯生成：只算模型吐字的时间", "tk-tps-desc"],
+      ["步均：每一步的输出 ÷ 这一步的时长", "tk-tps-desc tk-tps-desc-split"],
+      ["整轮（已扣工具时间）：一轮的输出 ÷（整轮时长 − 工具时长）", "tk-tps-desc tk-tps-desc-split"],
+    ],
+  );
+  assert.equal(zhBodyChildren.indexOf(zhDescNodes[0]) + 1, zhBodyChildren.indexOf(zhRows[0]), "decode desc immediately precedes first decode row");
+  assert.equal(zhBodyChildren.indexOf(zhDescNodes[1]) + 1, zhBodyChildren.indexOf(zhRows[4]), "step desc immediately precedes first step row");
+  assert.equal(zhBodyChildren.indexOf(zhDescNodes[2]) + 1, zhBodyChildren.indexOf(zhRows[6]), "turn desc immediately precedes first turn row");
+
   const enRows = byClass(en.root, "tk-r");
   assert.equal(byTag(enRows[0], "strong")[0].textContent, "82 tok/s · TTFT 1.4s · n=37");
-  assert.equal(byClass(enRows[4], "tk-basis")[0].textContent, "per step");
-  assert.equal(byClass(enRows[6], "tk-basis")[0].textContent, "per turn");
+  assert.equal(byClass(en.root, "tk-basis").length, 0);
+  assert.deepEqual(
+    byClass(en.root, "tk-tps-desc").map((n) => [n.textContent, n.className]),
+    [
+      ["Decode: model token generation time only", "tk-tps-desc"],
+      ["Per step: each step's output ÷ step duration", "tk-tps-desc tk-tps-desc-split"],
+      ["Per turn (tools excluded): turn output ÷ (turn duration − tool time)", "tk-tps-desc tk-tps-desc-split"],
+    ],
+  );
   assert.equal(byClass(enRows[9], "n")[0].textContent, "Unassigned");
+
+  // First present group gets no split divider even when decode is absent
+  const stepTurnOnly = await histDayOf("zh", null, periodBody({
+    days: 7,
+    usage: { runs: 10, unrecorded: 0, fresh: 50, cached: 0, lanes: [{ lane: "lane-s", fresh: 30, cached: 0 }, { lane: "lane-t", fresh: 20, cached: 0 }], projects: [] },
+    speed: [
+      { lane: "lane-s", basis: "step", tokensPerSec: 30, requests: 2 },
+      { lane: "lane-t", basis: "turn", tokensPerSec: 12, requests: 2 },
+    ],
+  }), TK({ days: "7", open: true, by: "tps" }));
+  assert.deepEqual(
+    byClass(stepTurnOnly.root, "tk-tps-desc").map((n) => n.className),
+    ["tk-tps-desc", "tk-tps-desc tk-tps-desc-split"],
+  );
 
   // Independent bar normalization within each basis group (step max 30 is 100%, decode 41.2 is ~50% of 82.4)
   const barWidth = (row) => parseFloat(byClass(row, "tk-bar")[0].children[0].style.width);
@@ -2354,4 +2389,117 @@ test("第 313 批: TPS tab (grouping decode -> step -> turn, sort desc, per-grou
   assert.match(menuRule, /position:\s*absolute/, "TD-472: menu anchored relative to .topbar, not viewport fixed");
   assert.doesNotMatch(menuRule, /position:\s*fixed/);
   assert.match(menuRule, /right:\s*max\(var\(--pad\)/);
+});
+
+test("第 325 批: 看板 token 卡片按车道/按项目行内缓存命中率（含混合已知子集口径）、hover 提示、— 回退、其余行与按订阅不显示", async () => {
+  const lanes = [
+    { lane: "lane-cache-hi", fresh: 24_798_000, cached: 801_802_000 }, // 97%
+    { lane: "lane-mix", fresh: 150_000_000, cached: 50_000_000, cacheKnownCached: 50_000_000, cacheKnownTotal: 100_000_000 }, // known 50%
+    { lane: "lane-zero-cache", fresh: 100_000_000, cached: 0 }, // reported 0 -> 0%
+    { lane: "lane-no-cache", fresh: 80_000_000, cached: 0, cacheKnownCached: 0, cacheKnownTotal: 0 }, // all unreported -> —
+    { lane: "lane-5", fresh: 20_000_000, cached: 20_000_000 },
+    { lane: "lane-6", fresh: 10_000_000, cached: 20_000_000 },
+    { lane: "lane-7", fresh: 10_000_000, cached: 10_000_000 },
+    { lane: "lane-8", fresh: 5_000_000, cached: 5_000_000 }, // known 5/10
+    { lane: "lane-9", fresh: 10_000_000, cached: 0, cacheKnownCached: 0, cacheKnownTotal: 0 }, // unknown -> rest mixed: 5M/10M = 50%
+  ];
+  const projects = [
+    { slug: "proj-known", name: "Alpha", fresh: 34_000_000, cached: 966_000_000 }, // 96.6%
+    { slug: "proj-mix", name: "Gamma", fresh: 80_000_000, cached: 20_000_000, cacheKnownCached: 20_000_000, cacheKnownTotal: 50_000_000 }, // known 40%
+    { slug: "proj-unk", name: "Beta", fresh: 25_000_000, cached: 0, cacheKnown: false },
+  ];
+  const period = periodBody({
+    days: 7,
+    usage: {
+      runs: 10,
+      unrecorded: 0,
+      fresh: 409_798_000,
+      cached: 906_802_000,
+      cacheKnownCached: 906_802_000,
+      cacheKnownTotal: 1_133_502_500, // 80%
+      lanes,
+      projects,
+    },
+    subscriptions: subUsage,
+  });
+
+  // 1) 按车道（zh + en）：全已知 / 混合已知子集 / 已报0 / 全未上报 — / 其余混合行 + desktop hover title
+  const zhLane = await histDayOf("zh", null, period, TK({ open: true, by: "lane" }));
+  const zhHeadPct = byTag(byClass(zhLane.root, "tk-head")[0], "small")[0];
+  assert.equal(zhHeadPct.textContent, "其中缓存 80%", "顶栏按已知子集算缓存率，不被未上报拉低");
+  assert.equal(zhHeadPct.getAttribute("title"), "命中率只统计上报了缓存的运行", "顶栏混有未上报运行时给出混合悬停说明");
+  // 纯已知运行：顶栏不带混合说明 title
+  const pureKnownHist = await histDayOf("zh", null, periodBody({}), TK({ open: false }));
+  assert.equal(byTag(byClass(pureKnownHist.root, "tk-head")[0], "small")[0].getAttribute("title"), null, "全部已知时顶栏不加混合说明");
+  const zhLaneRows = byClass(zhLane.root, "tk-r");
+  assert.equal(zhLaneRows.length, 8, "7 条 + 其余 2 条");
+  assert.equal(byTag(zhLaneRows[0], "strong")[0].textContent, "8.27 亿 · 缓存 97%");
+  assert.equal(byTag(zhLaneRows[0], "strong")[0].getAttribute("title"), "新读写 2,480 万 · 缓存 8.02 亿 · 命中率 97%");
+  assert.equal(byTag(zhLaneRows[1], "strong")[0].textContent, "2.00 亿 · 缓存 50%", "混合行按已知子集算百分比（50/100），非 25% 也非 —");
+  assert.equal(
+    byTag(zhLaneRows[1], "strong")[0].getAttribute("title"),
+    "新读写 1.50 亿 · 缓存 5,000 万 · 命中率 50% · 命中率只统计上报了缓存的运行",
+    "混合行 hover 说明注明仅统计上报了缓存的运行，且用语与图例一致（新读写）",
+  );
+  assert.equal(byClass(zhLaneRows[2], "tk-cache")[0].textContent, " · 缓存 0%", "已上报 0 缓存显示 0%");
+  assert.equal(byClass(zhLaneRows[3], "tk-cache")[0].textContent, " · —", "全部未上报缓存显示 — 而非 0%");
+  assert.equal(byTag(zhLaneRows[3], "strong")[0].getAttribute("title"), "新读写 8,000 万 · 缓存 未上报 · 命中率 —");
+  assert.equal(byClass(zhLaneRows[7], "tk-cache")[0].textContent, " · 缓存 50%", "其余 N 项混合行同样按已知子集算命中率");
+  assert.match(byTag(zhLaneRows[7], "strong")[0].getAttribute("title"), /命中率只统计上报了缓存的运行$/);
+
+  const enLane = await histDayOf("en", null, period, TK({ open: true, by: "lane" }));
+  const enHeadPct = byTag(byClass(enLane.root, "tk-head")[0], "small")[0];
+  assert.equal(enHeadPct.textContent, "80% cached");
+  assert.equal(enHeadPct.getAttribute("title"), "Hit rate counts only runs with cache data");
+  const enLaneRows = byClass(enLane.root, "tk-r");
+  assert.equal(byTag(enLaneRows[0], "strong")[0].textContent, "826.6M · 97% cached");
+  assert.equal(byTag(enLaneRows[0], "strong")[0].getAttribute("title"), "New 24.8M · Cached 801.8M · Cache hit 97%");
+  assert.equal(byTag(enLaneRows[1], "strong")[0].textContent, "200.0M · 50% cached");
+  assert.equal(
+    byTag(enLaneRows[1], "strong")[0].getAttribute("title"),
+    "New 150.0M · Cached 50.0M · Cache hit 50% · Hit rate counts only runs with cache data",
+  );
+  assert.equal(byClass(enLaneRows[3], "tk-cache")[0].textContent, " · —");
+  assert.equal(byTag(enLaneRows[3], "strong")[0].getAttribute("title"), "New 80.0M · Cached not reported · Cache hit —");
+  assert.equal(byClass(enLaneRows[7], "tk-cache")[0].textContent, " · 50% cached");
+
+  // 2) 按项目（含 1 位小数命中率、混合项目与 —）
+  const zhProj = await histDayOf("zh", null, period, TK({ open: true, by: "proj" }));
+  const zhProjRows = byClass(zhProj.root, "tk-r");
+  assert.equal(byClass(zhProjRows[0], "tk-cache")[0].textContent, " · 缓存 96.6%");
+  assert.equal(byClass(zhProjRows[1], "tk-cache")[0].textContent, " · 缓存 40%");
+  assert.match(byTag(zhProjRows[1], "strong")[0].getAttribute("title"), /命中率只统计上报了缓存的运行$/);
+  assert.equal(byClass(zhProjRows[2], "tk-cache")[0].textContent, " · —");
+  const enProj = await histDayOf("en", null, period, TK({ open: true, by: "proj" }));
+  const enProjRows = byClass(enProj.root, "tk-r");
+  assert.equal(byClass(enProjRows[0], "tk-cache")[0].textContent, " · 96.6% cached");
+  assert.equal(byClass(enProjRows[1], "tk-cache")[0].textContent, " · 40% cached");
+  assert.equal(byClass(enProjRows[2], "tk-cache")[0].textContent, " · —");
+
+  // 3) 其余行与顶栏全部未上报缓存时回退为 — / 隐去卡片头百分比
+  const unkPeriod = periodBody({
+    usage: {
+      runs: 9, unrecorded: 0, fresh: 100, cached: 0, cacheKnownCached: 0, cacheKnownTotal: 0,
+      lanes: Array.from({ length: 9 }, (_, i) => ({
+        lane: `u${i}`, fresh: 20 - i, cached: 0, ...(i >= 7 ? { cacheKnownCached: 0, cacheKnownTotal: 0 } : {}),
+      })),
+      projects: [],
+    },
+  });
+  const unkHist = await histDayOf("zh", null, unkPeriod, TK({ open: true, by: "lane" }));
+  assert.equal(byTag(byClass(unkHist.root, "tk-head")[0], "small").length, 0, "全部未上报缓存时卡片头不显示 0%");
+  assert.equal(byClass(byClass(unkHist.root, "tk-r").at(-1), "tk-cache")[0].textContent, " · —", "其余行全部未上报缓存 → —");
+
+  // 4) 按订阅页不显示行内缓存率
+  const zhSub = await histDayOf("zh", null, period, TK({ open: true, by: "sub" }));
+  assert.equal(byClass(zhSub.root, "tk-cache").length, 0, "按订阅页不加行内缓存率");
+
+  // 5) CSS 窄屏可换行且不隐藏命中率，防止撑出横向滚动
+  const usageRowRule = /\.tk-r\.tk-r-usage\s*\{([^}]*)\}/.exec(cssSource)?.[1] ?? "";
+  assert.match(usageRowRule, /flex-wrap:\s*wrap/);
+  const usageStrongRule = /\.tk-r\.tk-r-usage\s+strong\s*\{([^}]*)\}/.exec(cssSource)?.[1] ?? "";
+  assert.match(usageStrongRule, /max-width:\s*100%/);
+  assert.match(usageStrongRule, /flex-wrap:\s*wrap/);
+  const cacheSpanRule = /\.tk-cache\s*\{([^}]*)\}/.exec(cssSource)?.[1] ?? "";
+  assert.doesNotMatch(cacheSpanRule, /display:\s*none/);
 });

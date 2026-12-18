@@ -578,6 +578,30 @@ test("ACP 用量：prompt 之后写进 dsh 会话文件的用量成为本轮 met
   assert.equal(events.at(-1).kind, "done");
 });
 
+test("ACP 用量（第 325 批复核）：缺失或显式 0 的 cacheReadTokens 均按 0 计（与改动前一致）", async (t) => {
+  for (const rawUsage of [{ inputTokens: 7, outputTokens: 3 }, { inputTokens: 7, outputTokens: 3, cacheReadTokens: 0 }]) {
+    const home = mkdtempSync(join(tmpdir(), "wao-acp-home-"));
+    t.after(() => rmSync(home, { recursive: true, force: true }));
+    const { events } = await runAcpScenario({
+      agentOverrides: { env: { DSH_HOME: home } },
+      drive: ({ peer, promptRequest }) => {
+        const dir = join(home, "sessions", "--D-repo--", peer.sessionId);
+        mkdirSync(dir, { recursive: true });
+        const records = [
+          { type: "assistant/message", data: { usage: rawUsage } },
+          { type: "turn/end", data: {} },
+        ];
+        writeFileSync(join(dir, "session.v4.jsonl.zstd"), zlib.zstdCompressSync(records.map((r) => JSON.stringify(r)).join("\n")));
+        peer.respond(promptRequest().id, { stopReason: "end_turn", usage: null });
+      },
+    });
+    const metrics = events.find((e) => e.kind === "metrics");
+    assert.ok(metrics);
+    assert.deepEqual(metrics.tokens, { input: 7, output: 3, cacheRead: 0, cacheWrite: 0 });
+    assert.deepEqual(metrics.firstRequest, { input: 7, cacheRead: 0 });
+  }
+});
+
 test("第 312 批 ACP 逐请求 decode：会话文件 step/start + stream + assistant/message 时间 → model_request 先于 metrics/done", async (t) => {
   const home = mkdtempSync(join(tmpdir(), "wao-acp-home-"));
   t.after(() => rmSync(home, { recursive: true, force: true }));

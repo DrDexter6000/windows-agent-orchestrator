@@ -79,10 +79,13 @@ import {
 } from "../secretRedaction.js";
 import { buildChildEnv, compileInvocation } from "./processBackend.js";
 import {
+  accumulateDshUsage,
   createDshRequestTracker,
   createDshSessionReader,
+  createDshUsageAccumulator,
   dshSessionSize,
   extractDshModelRequests,
+  finalizeDshUsage,
 } from "./dshSessionUsage.js";
 import { QUOTA_SOURCE, httpQuotaContext, quotaBrandOfSource, readHttpQuota } from "./httpQuota.js";
 
@@ -1281,12 +1284,10 @@ export class DeepSeekAcpBackend {
         ...(this._dshOpenFn ? { openFn: this._dshOpenFn } : {}),
       });
       let turnEndSeen = false;
-      const usageTokens = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
-      let usageRequests = 0;
-      let firstRequest = null;
+      // 沿用 dshSessionUsage 的 cacheRead 缺失按 0 计（实测 60 个会话 / 6573 条请求中省略多为冷启动或 0 命中）。
+      const usageAcc = createDshUsageAccumulator();
       let usageDamaged = false;
       let liveDrain = null;
-      const usageCount = (value) => (Number.isFinite(value) ? value : 0);
       const drainDshRecords = async () => {
         const events = [];
         let found = false;
@@ -1302,11 +1303,9 @@ export class DeepSeekAcpBackend {
             complete = batch.complete;
             for (const record of batch.records) {
               if (record?.type === "turn/end") turnEndSeen = true;
-              if (record?.type !== "assistant/message" || !record.data?.usage) continue;
-              const usage = record.data.usage;
-              firstRequest ??= { input: usageCount(usage.inputTokens), cacheRead: usageCount(usage.cacheReadTokens) };
-              for (const key of Object.keys(usageTokens)) usageTokens[key] += usageCount(usage[`${key}Tokens`]);
-              usageRequests += 1;
+              if (record?.type === "assistant/message" && record.data?.usage) {
+                accumulateDshUsage(usageAcc, record.data.usage);
+              }
             }
             for (const request of extractDshModelRequests(batch.records, requestTracker)) {
               const event = modelRequestEvent(request);
@@ -1371,8 +1370,9 @@ export class DeepSeekAcpBackend {
         if (terminalQueued) return;
         if (finalRequests.length > 0) queue.push(...finalRequests);
         // 残缺读数不发部分总量（宁可没有，也不少算）；完整且确认 turn/end 才发 metrics。
-        if (turnEndSeen && usageRequests > 0 && !usageDamaged && complete) {
-          queue.push({ ...metricsEvent(usageTokens), firstRequest });
+        const finalUsage = finalizeDshUsage(usageAcc);
+        if (turnEndSeen && finalUsage !== null && !usageDamaged && complete) {
+          queue.push({ ...metricsEvent(finalUsage.tokens), firstRequest: finalUsage.firstRequest });
         }
         queueTerminal(doneFromStopReason(result?.stopReason));
       }).catch((error) => {

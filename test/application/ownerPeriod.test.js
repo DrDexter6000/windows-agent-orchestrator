@@ -327,7 +327,7 @@ test("SPEED: 按车道 × basis 汇总；decode/step 与 turn 分开；窗口外
       runId: "a1", startedAt: NOW - 3 * HOUR, terminalAt: NOW - HOUR, laneId: "lane-a",
       modelRequests: {
         decode: { outputTokens: 100, generationMs: 1000, requests: 1, ttftP50Ms: 200, ttftMs: [200] },
-        turn: { outputTokens: 20, generationMs: 1000, requests: 1 },
+        turn: { outputTokens: 20, generationMs: 1000, requests: 1, excludesToolTime: true },
       },
     }),
     runRow({
@@ -402,4 +402,69 @@ test("SHAPE: 空快照给全零——counts 全 0、usage 全 0 且 lanes/projec
   assert.deepEqual(out.counts, { dispatched: 0, planReview: 0, planDone: 0, deliveryReview: 0, errors: 0 });
   assert.deepEqual(out.usage, { runs: 0, unrecorded: 0, fresh: 0, cached: 0, lanes: [], projects: [] });
   assert.deepEqual(out.speed, []);
+});
+
+test("SPEED: turn 口径只计带 excludesToolTime=true 的新样本，旧 turn 样本排除；decode/step 不受影响", () => {
+  const runs = [
+    runRow({
+      runId: "legacy-turn", startedAt: NOW - 2 * HOUR, terminalAt: NOW - HOUR, laneId: "lane-a",
+      modelRequests: {
+        decode: { outputTokens: 100, generationMs: 1000, requests: 1 },
+        turn: { outputTokens: 9999, generationMs: 1000, requests: 5 },
+      },
+    }),
+    runRow({
+      runId: "new-turn", startedAt: NOW - 2 * HOUR, terminalAt: NOW - HOUR, laneId: "lane-a",
+      modelRequests: {
+        step: { outputTokens: 50, generationMs: 500, requests: 1 },
+        turn: { outputTokens: 400, generationMs: 2000, requests: 2, excludesToolTime: true },
+      },
+    }),
+    runRow({
+      runId: "legacy-only-turn", startedAt: NOW - 2 * HOUR, terminalAt: NOW - HOUR, laneId: "lane-b",
+      modelRequests: {
+        turn: { outputTokens: 240, generationMs: 10000, requests: 1 },
+      },
+    }),
+  ];
+  const { speed } = ownerPeriod({ snapshot: snapshotOf(runs), now: NOW, days: 1, subscriptions: [] });
+  assert.deepEqual(speed, [
+    { lane: "lane-a", basis: "decode", tokensPerSec: 100, requests: 1 },
+    { lane: "lane-a", basis: "step", tokensPerSec: 100, requests: 1 },
+    { lane: "lane-a", basis: "turn", tokensPerSec: 200, requests: 2 },
+  ]);
+});
+
+test("USAGE: 混入未上报缓存的运行按已知子集与总用量分开累加（顶栏与车道/项目同口径）", () => {
+  const runs = [
+    runRow({ runId: "k1", startedAt: NOW - HOUR, terminalAt: NOW - HOUR, laneId: "lane-a", project: "proj-a", usage: { fresh: 20, cached: 80 } }),
+    runRow({ runId: "m1", startedAt: NOW - HOUR, terminalAt: NOW - HOUR, laneId: "lane-mix", project: "proj-mix", usage: { fresh: 10, cached: 40 } }),
+    runRow({ runId: "m2", startedAt: NOW - HOUR, terminalAt: NOW - HOUR, laneId: "lane-mix", project: "proj-mix", usage: { fresh: 50, cached: 0, cacheKnown: false } }),
+    runRow({ runId: "u1", startedAt: NOW - HOUR, terminalAt: NOW - HOUR, laneId: "lane-b", project: "proj-b", usage: { fresh: 70, cached: 0, cacheKnown: false } }),
+  ];
+  const { usage } = ownerPeriod({ snapshot: snapshotOf(runs), now: NOW, days: 1, subscriptions: [] });
+  assert.equal(usage.fresh, 150);
+  assert.equal(usage.cached, 120);
+  // 顶栏已知子集：k1(20+80) + m1(10+40) = knownCached 120, knownTotal 150（u1 与 m2 不拉低分母）
+  assert.equal(usage.cacheKnownCached, 120);
+  assert.equal(usage.cacheKnownTotal, 150);
+  assert.deepEqual(usage.lanes, [
+    { lane: "lane-a", fresh: 20, cached: 80 },
+    { lane: "lane-mix", fresh: 60, cached: 40, cacheKnownCached: 40, cacheKnownTotal: 50 },
+    { lane: "lane-b", fresh: 70, cached: 0, cacheKnownCached: 0, cacheKnownTotal: 0 },
+  ]);
+  assert.deepEqual(usage.projects, [
+    { slug: "proj-a", name: "name-proj-a", fresh: 20, cached: 80 },
+    { slug: "proj-mix", name: "name-proj-mix", fresh: 60, cached: 40, cacheKnownCached: 40, cacheKnownTotal: 50 },
+    { slug: "proj-b", name: "name-proj-b", fresh: 70, cached: 0, cacheKnownCached: 0, cacheKnownTotal: 0 },
+  ]);
+
+  const allUnknown = ownerPeriod({
+    snapshot: snapshotOf([
+      runRow({ runId: "u3", startedAt: NOW - HOUR, terminalAt: NOW - HOUR, laneId: "lane-b", project: "proj-b", usage: { fresh: 50, cached: 0, cacheKnown: false } }),
+    ]),
+    now: NOW, days: 1, subscriptions: [],
+  }).usage;
+  assert.equal(allUnknown.cacheKnownCached, 0);
+  assert.equal(allUnknown.cacheKnownTotal, 0, "全部未上报缓存时已知分母为 0（界面显示 —）");
 });

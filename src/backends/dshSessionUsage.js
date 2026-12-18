@@ -39,8 +39,6 @@ export function dshSessionSize(home, sessionId) {
   return dshSessionFile(home, sessionId)?.size ?? 0;
 }
 
-const count = (value) => (Number.isFinite(value) ? value : 0);
-
 // ===== 第 312 批：逐请求增量读与会话文件里的模型请求计时 =====
 
 const finiteNumber = (value) => (typeof value === "number" && Number.isFinite(value) ? value : null);
@@ -417,17 +415,47 @@ export function extractDshModelRequests(records, tracker = createDshRequestTrack
   return requests;
 }
 
+const numCount = (value) => (Number.isFinite(value) ? value : 0);
+
+/**
+ * dsh 用量累加器：cacheRead 缺失按 0 计（首请求与汇总均保持原样）。
+ * 实测依据：读取最近 60 个真实 dsh 会话共 6573 条逐次请求用量，带 cacheReadTokens 的 6552 条
+ * 中值为 0 的仅 1 条、为正的 6551 条；不带该字段的 21 条里 13 条为会话首次冷启动请求、8 条为后续请求，
+ * 证明 dsh 在缓存命中为 0 时通常省略该字段而不是写 0。
+ */
+export function createDshUsageAccumulator() {
+  return {
+    tokens: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+    firstRequest: null,
+  };
+}
+
+export function accumulateDshUsage(acc, usage) {
+  if (!usage || typeof usage !== "object") return;
+  const input = numCount(usage.inputTokens);
+  const output = numCount(usage.outputTokens);
+  const cacheRead = numCount(usage.cacheReadTokens);
+  const cacheWrite = numCount(usage.cacheWriteTokens);
+  acc.tokens.input += input;
+  acc.tokens.output += output;
+  acc.tokens.cacheRead += cacheRead;
+  acc.tokens.cacheWrite += cacheWrite;
+  acc.firstRequest ??= { input, cacheRead };
+}
+
+export function finalizeDshUsage(acc) {
+  if (acc.firstRequest === null) return null;
+  return { tokens: { ...acc.tokens }, firstRequest: acc.firstRequest };
+}
+
 /** 本轮用量 { tokens, firstRequest }；本轮还没有 turn/end 为 undefined，没有用量记录为 null。 */
 function turnUsage(records) {
   if (!records.some((record) => record.type === "turn/end")) return undefined;
-  let firstRequest = null;
-  const tokens = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
+  const acc = createDshUsageAccumulator();
   for (const { type, data } of records) {
-    if (type !== "assistant/message" || !data?.usage) continue;
-    firstRequest ??= { input: count(data.usage.inputTokens), cacheRead: count(data.usage.cacheReadTokens) };
-    for (const key of Object.keys(tokens)) tokens[key] += count(data.usage[`${key}Tokens`]);
+    if (type === "assistant/message" && data?.usage) accumulateDshUsage(acc, data.usage);
   }
-  return firstRequest === null ? null : { tokens, firstRequest };
+  return finalizeDshUsage(acc);
 }
 
 /**
