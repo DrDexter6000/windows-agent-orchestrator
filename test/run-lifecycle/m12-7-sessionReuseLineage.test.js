@@ -34,6 +34,7 @@ import {
   deriveLineageReuseKeyHash,
   resolveLineageFirstTurn,
   resolveLineageContinuationTurn,
+  inspectLineageContinuationTurn,
 } from "../../src/application/sessionReuse.js";
 import { JsonlTranscript } from "../../src/transcript.js";
 
@@ -518,6 +519,102 @@ async function seedNonTerminalTranscript(runDir, runId, agentId) {
 
 const CONSULT_UUID = "11111111-1111-4111-8111-111111111111";
 const CONSULT_PRIOR = "run_20261129160000000abcde";
+
+// ===== 第 328 批：spawn 阶段失败的前任回溯——inspect 与真实认领同判 =====
+
+async function seedLineageRoot(runDir, runId) {
+  const t = new JsonlTranscript(join(runDir, `${runId}.jsonl`), { runId, agentId: AGENT });
+  await t.append("run.background_submitted", { background: true, cwd: WS });
+  await t.transitionState(null, "pending", "background_spawned");
+  await t.append("run.started", { backend: "claude-code", cwd: WS });
+  await t.append("run.session_reuse", { mode: "run_lineage", turn: "first", rootRunId: runId });
+  await t.append("session.created", { backend: "claude-code", backendSessionId: "root-session-1", serveUrl: null });
+  await t.transitionState("pending", "completed", "done");
+  await t.append("run.cleanup_done", {});
+}
+
+async function seedSpawnFailedLineageChild(runDir, runId, parentRunId, rootRunId) {
+  const t = new JsonlTranscript(join(runDir, `${runId}.jsonl`), { runId, agentId: AGENT });
+  await t.append("run.background_submitted", {
+    background: true, cwd: WS, continuation: true, parentRunId, rootRunId,
+  });
+  await t.transitionState(null, "pending", "background_spawned");
+  await t.append("run.session_reuse", { mode: "run_lineage", turn: "resume", rootRunId, priorRunId: rootRunId });
+  await t.append("run.started", { backend: "claude-code", cwd: WS });
+  await t.append("prompt.sent", { prompt: "continue" });
+  await t.append("run.error", { phase: "spawn", error: "zcode session/resume timed out after 60000ms" });
+  await t.transitionState("pending", "failed", "spawn_error");
+}
+
+test("b328-LIN-1: inspectLineageContinuationTurn 与 resolveLineageContinuationTurn 对同一槽状态解析出同一 spawn-failed 祖先", async () => {
+  const runDir = tmpRunDir();
+  try {
+    const CHILD = "run_spawn_failed_child_1";
+    const key = deriveLineageReuseKeyHash(LINEAGE);
+    await seedLineageRoot(runDir, ROOT);
+    await seedSpawnFailedLineageChild(runDir, CHILD, ROOT, ROOT);
+
+    // 槽里的前任是 spawn-failed 的 C1（真实事故状态：请求从 R 续修、槽位却指着 C1）。
+    const store = memStore();
+    store._entries.set(key, { runId: CHILD, updatedAt: 1000 });
+    const inspected = [];
+    const inspectedTurn = await inspectLineageContinuationTurn({
+      runDir, parentRunId: ROOT, ...LINEAGE, reuseStore: store, now: 2000,
+      validatePriorRunId: async (id) => { inspected.push(id); },
+    });
+    const resolved = [];
+    const claimedTurn = await resolveLineageContinuationTurn({
+      runDir, runId: "run_after_c1", parentRunId: ROOT, ...LINEAGE,
+      reuseStore: store, now: 3000,
+      validatePriorRunId: async (id) => { resolved.push(id); },
+    });
+    assert.equal(inspectedTurn.kind, "resume");
+    assert.equal(claimedTurn.kind, "resume");
+    assert.equal(inspectedTurn.routing.priorRunId, ROOT, "inspect 回溯到真正持有会话的根");
+    assert.equal(claimedTurn.routing.priorRunId, ROOT, "真实认领返回同一解析前任");
+    assert.deepEqual(inspected, [ROOT], "只读预检把校验跑在解析后的前任上");
+    assert.deepEqual(resolved, [ROOT], "真实认领把校验跑在解析后的前任上");
+    assert.equal(store._entries.get(key).runId, "run_after_c1", "槽位由新子运行认领");
+
+    // 没有槽位、请求父本身就是 spawn-failed 的 C1：两边同样回溯到 ROOT。
+    const emptyStore = memStore();
+    const inspectedByParent = await inspectLineageContinuationTurn({
+      runDir, parentRunId: CHILD, ...LINEAGE, reuseStore: emptyStore, now: 2000,
+    });
+    const claimedByParent = await resolveLineageContinuationTurn({
+      runDir, runId: "run_after_c1_by_parent", parentRunId: CHILD, ...LINEAGE,
+      reuseStore: emptyStore, now: 3000,
+    });
+    assert.equal(inspectedByParent.routing.priorRunId, ROOT);
+    assert.equal(claimedByParent.routing.priorRunId, ROOT);
+
+    // 没有记录真实会话前任（旧转录缺 priorRunId）→ 不回溯：孩子自己保持为前任。
+    const oldDir = tmpRunDir();
+    try {
+      const OLD_CHILD = "run_spawn_failed_old_child";
+      await seedLineageRoot(oldDir, ROOT);
+      const oldT = new JsonlTranscript(join(oldDir, `${OLD_CHILD}.jsonl`), { runId: OLD_CHILD, agentId: AGENT });
+      await oldT.append("run.background_submitted", {
+        background: true, cwd: WS, continuation: true, parentRunId: ROOT, rootRunId: ROOT,
+      });
+      await oldT.transitionState(null, "pending", "background_spawned");
+      await oldT.append("run.session_reuse", { mode: "run_lineage", turn: "resume", rootRunId: ROOT });
+      await oldT.append("run.error", { phase: "spawn", error: "spawn failed" });
+      await oldT.transitionState("pending", "failed", "spawn_error");
+      const oldStore = memStore();
+      oldStore._entries.set(key, { runId: OLD_CHILD, updatedAt: 1000 });
+      const oldInspected = await inspectLineageContinuationTurn({
+        runDir: oldDir, parentRunId: ROOT, ...LINEAGE, reuseStore: oldStore, now: 2000,
+      });
+      assert.equal(oldInspected.kind, "resume");
+      assert.equal(oldInspected.routing.priorRunId, OLD_CHILD, "older transcript without priorRunId is not walked");
+    } finally {
+      rmSync(oldDir, { recursive: true, force: true });
+    }
+  } finally {
+    rmSync(runDir, { recursive: true, force: true });
+  }
+});
 
 test("第 163 批：consult_lineage 信封通过同一形状校验（首轮与续接）", () => {
   assert.deepEqual(

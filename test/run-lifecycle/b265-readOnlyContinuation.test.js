@@ -1164,3 +1164,159 @@ test("B265-RO-19: 派发时把没建谱系的原因写进 background_submitted�
     assert.match(text, /--read-only --background --prompt-file/, "重派命令带 --background");
   } finally { cleanup(dir, repo.repo); }
 });
+
+// ===== 第 328 批续修：只读谱系 spawn 失败的收尾事实与前任回溯 =====
+
+function backdateTranscriptFile(filePath, iso) {
+  const lines = readFileSyncImpl(filePath, "utf8").split("\n").filter((line) => line.trim().length > 0);
+  writeFileSync(filePath, `${lines.map((line) => JSON.stringify({ ...JSON.parse(line), ts: iso })).join("\n")}\n`, "utf8");
+}
+
+// 生产形状：spawn 阶段失败（提前退出，无法证明 worker 已停）不写 run.cleanup_done。
+async function seedReadOnlySpawnFailedChild({
+  runDir, repo, fx, childId,
+}) {
+  const child = new JsonlTranscript(join(runDir, `${childId}.jsonl`), { runId: childId, agentId: fx.agentId });
+  await child.append("run.background_submitted", {
+    background: true, cwd: repo, continuation: true,
+    parentRunId: fx.runId, rootRunId: fx.runId, deliveryRequested: false,
+  });
+  await child.transitionState(null, "pending", "background_spawned");
+  await child.append("run.session_reuse", {
+    mode: "run_lineage", turn: "resume", rootRunId: fx.runId, priorRunId: fx.runId,
+  });
+  await child.append("run.started", {
+    backend: "claude-code",
+    cwd: repo,
+    worktreePath: fx.clonePath,
+    worktreeBranch: fx.branch,
+    worktreeForm: "private_clone",
+    worktreeBaseCommit: fx.baseCommit,
+    worktreeStrategy: "ephemeral",
+  });
+  await child.appendReadOnlyDeclared();
+  await child.append("prompt.sent", { prompt: "continue read-only" });
+  await child.append("run.error", { phase: "spawn", error: "zcode session/resume timed out after 60000ms" });
+  await child.transitionState("pending", "failed", "spawn_error");
+  return child;
+}
+
+async function seedLineageSlotForTest(dir, repo, rootRunId, agentId, ownerRunId) {
+  const keyHash = deriveLineageReuseKeyHash({
+    workspace: canonicalizeWorkspacePath(repo),
+    agentId,
+    rootRunId,
+    laneFingerprint: laneFingerprint(deriveStartedIdentity({ backend: "claude-code" })),
+    roleSha256: "none",
+  });
+  const store = createLineageStore(dir);
+  await store.writeEntry(keyHash, { runId: ownerRunId, updatedAt: Date.now() });
+}
+
+test("b328-RO-1: read-only spawn-failed child is busy until the quiet window, then resumes root", async () => {
+  const repo = makeRepo();
+  const dir = mkdtempSync(join(tmpdir(), "wao-b265-b328-ro1-"));
+  const { fakeSpawn, calls } = makeFakeSpawn();
+  const fx = readOnlyRootFixture(repo, dir, "run_ro_b328_root1");
+  const C1 = "run_ro_b328_child1";
+  try {
+    await seedReadOnlyRoot({
+      runDir: dir, runId: fx.runId, agentId: fx.agentId, repo: repo.repo,
+      clonePath: fx.clonePath, branch: fx.branch, baseCommit: fx.baseCommit,
+    });
+    await seedReadOnlySpawnFailedChild({ runDir: dir, repo: repo.repo, fx, childId: C1 });
+    const childEvents = await readTranscript(join(dir, `${C1}.jsonl`));
+    assert.equal(findLatest(childEvents, "run.cleanup_done"), undefined,
+      "spawn-failed child has no cleanup_done");
+    await seedLineageSlotForTest(dir, repo.repo, fx.runId, fx.agentId, C1);
+    const baseInput = {
+      parentRunId: C1,
+      prompt: "follow up after read-only spawn failure",
+      runDir: dir,
+      registryPath: makeRegistry(dir, { coder_hq: { backend: "claude-code", cwd: repo.repo } }),
+      authorizedWorkspaceRoot: repo.repo,
+      skipCredentialCheck: true,
+      spawnFn: fakeSpawn,
+      backendFor: () => ({ supportsSessionReuse: true }),
+    };
+    const blocked = await continueRun(baseInput);
+    assert.equal(blocked.accepted, false, JSON.stringify(blocked));
+    assert.equal(blocked.rejectionReason, "busy", "read-only tree check waits for the quiet window");
+    assert.equal(calls.length, 0);
+
+    const result = await continueRun({
+      ...baseInput,
+      // The existing read-only cleanup clock injection: quiet window elapsed.
+      readOnlyCleanupNowFn: () => Date.now() + 10 * 60 * 1000,
+    });
+    assert.equal(result.accepted, true, JSON.stringify(result));
+    assert.equal(result.readOnlyContinuation, true);
+    const routing = JSON.parse(argVal(calls, "--session-reuse-json"));
+    assert.equal(routing.priorRunId, fx.runId, "resumes the root's provider session after the quiet window");
+  } finally { cleanup(dir, repo.repo); }
+});
+
+test("b328-RO-2: read-only slot owner fresh → busy before walking back; quiet window settles it", async () => {
+  const repo = makeRepo();
+  const dir = mkdtempSync(join(tmpdir(), "wao-b265-b328-ro2-"));
+  const { fakeSpawn, calls } = makeFakeSpawn();
+  const fx = readOnlyRootFixture(repo, dir, "run_ro_b328_root2");
+  const C1 = "run_ro_b328_child2";
+  try {
+    await seedReadOnlyRoot({
+      runDir: dir, runId: fx.runId, agentId: fx.agentId, repo: repo.repo,
+      clonePath: fx.clonePath, branch: fx.branch, baseCommit: fx.baseCommit,
+    });
+    await seedReadOnlySpawnFailedChild({ runDir: dir, repo: repo.repo, fx, childId: C1 });
+    await seedLineageSlotForTest(dir, repo.repo, fx.runId, fx.agentId, C1);
+    const input = {
+      parentRunId: fx.runId,
+      prompt: "follow up from root while slot owner is fresh",
+      runDir: dir,
+      registryPath: makeRegistry(dir, { coder_hq: { backend: "claude-code", cwd: repo.repo } }),
+      authorizedWorkspaceRoot: repo.repo,
+      skipCredentialCheck: true,
+      spawnFn: fakeSpawn,
+      backendFor: () => ({ supportsSessionReuse: true }),
+      readOnlyCleanupWaitMs: 100,
+      readOnlyCleanupPollMs: 10,
+    };
+    const blocked = await continueRun(input);
+    assert.equal(blocked.accepted, false, JSON.stringify(blocked));
+    assert.equal(blocked.rejectionReason, "busy", "requested prior's cleanup/tree disposition gate runs before walking");
+    assert.equal(calls.length, 0);
+    backdateTranscriptFile(join(dir, `${C1}.jsonl`), new Date(Date.now() - 10 * 60 * 1000).toISOString());
+    const accepted = await continueRun(input);
+    assert.equal(accepted.accepted, true, JSON.stringify(accepted));
+    const routing = JSON.parse(argVal(calls, "--session-reuse-json"));
+    assert.equal(routing.priorRunId, fx.runId);
+  } finally { cleanup(dir, repo.repo); }
+});
+
+test("b328-RO-3: normal read-only run without tree disposition stays busy even after the quiet window", async () => {
+  const repo = makeRepo();
+  const dir = mkdtempSync(join(tmpdir(), "wao-b265-b328-ro3-"));
+  const { fakeSpawn, calls } = makeFakeSpawn();
+  const fx = readOnlyRootFixture(repo, dir, "run_ro_b328_root3");
+  try {
+    await seedReadOnlyRoot({
+      runDir: dir, runId: fx.runId, agentId: fx.agentId, repo: repo.repo,
+      clonePath: fx.clonePath, branch: fx.branch, baseCommit: fx.baseCommit,
+      treeDisposition: "none", withCleanup: false,
+    });
+    backdateTranscriptFile(join(dir, `${fx.runId}.jsonl`), new Date(Date.now() - 10 * 60 * 1000).toISOString());
+    const blocked = await continueRun({
+      parentRunId: fx.runId,
+      prompt: "continue normally-ended read-only run without tree disposition",
+      runDir: dir,
+      registryPath: makeRegistry(dir, { coder_hq: { backend: "claude-code", cwd: repo.repo } }),
+      authorizedWorkspaceRoot: repo.repo,
+      skipCredentialCheck: true,
+      spawnFn: fakeSpawn,
+      backendFor: () => ({ supportsSessionReuse: true }),
+    });
+    assert.equal(blocked.accepted, false, JSON.stringify(blocked));
+    assert.equal(blocked.rejectionReason, "busy", "non-spawn-failed runs still require explicit tree disposition");
+    assert.equal(calls.length, 0);
+  } finally { cleanup(dir, repo.repo); }
+});

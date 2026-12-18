@@ -60,14 +60,23 @@ import {
   gitProbeEnv,
 } from "../delivery.js";
 import {
+  continuableLineageFact,
   inspectLineageContinuationTurn,
+  isSpawnFailedWithoutProviderSession,
   releaseLineageContinuationTurn,
   cleanupCompletedAfterTerminal,
   resumeCleanupGate,
   resolveLineageContinuationTurn,
   resolvePriorProviderSessionId,
   resolvePriorProviderSessionIdFromEvents,
+  resolveResumablePriorRun,
 } from "./sessionReuse.js";
+
+// 第 328 批：continuableLineageFact 的实现在 core 的 sessionReuse.js（与
+// continuationParentEdge 共用同一份谱系成员判定）；此处保留原有导出名，既有从本
+// 模块导入的调用方（lineageSupersession / 测试）不变。
+export { continuableLineageFact };
+
 // M12-22: cumulative-scope truth reuses the existing path-validation SSOT and the
 // repository's existing inventory cap — no second path-identity algorithm and no
 // second cap. validateProjectedPath is the same MCP-boundary validator the
@@ -187,34 +196,74 @@ function sameRepositoryRoot(a, b) {
 }
 
 /**
+ * 第 165 批（TD-394）+ 第 300 批续修 2 + 第 328 批续修：一个前任运行的
+ * "停止/收尾/树处置/重放"前置校验（不含会话可恢复性，供被跳过的请求前任与最终
+ * 前任共用）。任何拒绝收敛成内部哨兵，由调用方映射成既有闭集原因。
+ */
+async function validatePriorRunGate({
+  runDir, priorRunId, requireTreeSettled = false, terminalTransitionRunId = null,
+  nowFn = Date.now,
+}) {
+  // 第 165 批（final）：实际前任（会话将从它恢复）只要被崩溃重放过，就不能
+  // 续派——即使请求里的父运行不是它（例如从 A 续、槽里的最终前任是 B）。
+  let priorEvents;
+  try {
+    priorEvents = await readTranscript(resolveTranscriptPath(resolve(runDir), priorRunId));
+  } catch {
+    throw new PriorProviderSessionUnresumableError();
+  }
+  if (Array.isArray(priorEvents)
+    && priorEvents.some((e) => e && e.type === "run.rerun" && e.runId === priorRunId)) {
+    throw new PriorResumedError();
+  }
+  if (priorRunId !== terminalTransitionRunId) {
+    const now = nowFn();
+    const gate = resumeCleanupGate(continuationCleanupFacts(priorEvents, priorRunId), now);
+    if (gate === "busy") throw new PriorCleanupPendingError();
+    if (gate === "stop_unverified") throw new PriorStopUnverifiedError();
+    if (requireTreeSettled && !readOnlyTreeDispositionSettled(priorEvents, priorRunId, now)) {
+      throw new PriorCleanupPendingError();
+    }
+  }
+  return priorEvents;
+}
+
+/**
+ * 第 328 批续修：请求前任（槽 owner / 请求父）在回溯前先过收尾门（只读谱系
+ * 连带树处置落定门）——不能因为跳过 spawn-failed 子运行而跳过它还在清理的状态。
+ */
+function makeValidateRequestedPriorRunId({
+  runDir, requireTreeSettled = false, terminalTransitionRunId = null, nowFn = Date.now,
+}) {
+  return async (requestedPriorRunId) => {
+    await validatePriorRunGate({
+      runDir,
+      priorRunId: requestedPriorRunId,
+      requireTreeSettled,
+      terminalTransitionRunId,
+      nowFn,
+    });
+  };
+}
+
+/**
  * 第 165 批（TD-394）：续跑最终前任的可续性判定。预检与真实认领都用这同一个闭包——
  * 两处对"最终前任能不能续"始终同判。任何拒绝都收敛成内部哨兵，由调用方映射成既有
  * 闭集原因。第 300 批续修 2：实际前任一律走 resumeCleanupGate（收尾还在跑 → busy，
  * aborted 未核验 → parent_stop_unverified）；只读再额外要求树处置已落定。
  * terminalTransitionRunId（run_correct 停之前的那次预检）在停止前不能要求它已收尾，故跳过它自己。
  */
-function makeValidatePriorRunId({ runDir, backend, requireTreeSettled = false, terminalTransitionRunId = null }) {
+function makeValidatePriorRunId({
+  runDir, backend, requireTreeSettled = false, terminalTransitionRunId = null, nowFn = Date.now,
+}) {
   return async (finalPriorRunId) => {
-    // 第 165 批（final）：实际前任（会话将从它恢复）只要被崩溃重放过，就不能
-    // 续派——即使请求里的父运行不是它（例如从 A 续、槽里的最终前任是 B）。
-    let priorEvents;
-    try {
-      priorEvents = await readTranscript(resolveTranscriptPath(resolve(runDir), finalPriorRunId));
-    } catch {
-      throw new PriorProviderSessionUnresumableError();
-    }
-    if (Array.isArray(priorEvents)
-      && priorEvents.some((e) => e && e.type === "run.rerun" && e.runId === finalPriorRunId)) {
-      throw new PriorResumedError();
-    }
-    if (finalPriorRunId !== terminalTransitionRunId) {
-      const gate = resumeCleanupGate(continuationCleanupFacts(priorEvents, finalPriorRunId), Date.now());
-      if (gate === "busy") throw new PriorCleanupPendingError();
-      if (gate === "stop_unverified") throw new PriorStopUnverifiedError();
-      if (requireTreeSettled && !readOnlyTreeDispositionSettled(priorEvents, finalPriorRunId)) {
-        throw new PriorCleanupPendingError();
-      }
-    }
+    await validatePriorRunGate({
+      runDir,
+      priorRunId: finalPriorRunId,
+      requireTreeSettled,
+      terminalTransitionRunId,
+      nowFn,
+    });
     try {
       const recovered = await resolvePriorProviderSessionId({
         runDir,
@@ -477,33 +526,6 @@ export function projectContinueOutcome(result, delivery = undefined) {
         : {}),
     ...(scope ? scope : {}),
   };
-}
-
-/**
- * 决定 0112：谱系成员判定纯函数——continueRun 第 5 步的资格条件逐条照搬
- *（不增不减），供资格检查与交付收口时的可续提示（deliveryContinuableHint）
- * 共用，两处对"什么是 continuable 谱系成员"永不分叉。
- *
- * 取绑定本 run 的最后一条 `run.session_reuse`（findLatestBound，与 continueRun
- * 的既有读法一致），满足全部条件时返回 `{ rootRunId, turn }`，否则返回 null。
- * Pure：无 I/O，调用方保证 events 是数组。
- *
- * @param {object[]} events — transcript 快照（envelope-bearing）
- * @param {string} runId
- * @returns {{rootRunId: string, turn: string}|null}
- */
-export function continuableLineageFact(events, runId) {
-  const lineageEvent = findLatestBound(events, "run.session_reuse", runId);
-  if (!lineageEvent
-    || lineageEvent.runId !== runId
-    || lineageEvent.mode !== "run_lineage"
-    || (lineageEvent.turn !== "first" && lineageEvent.turn !== "resume")
-    || typeof lineageEvent.rootRunId !== "string"
-    || !isValidRunId(lineageEvent.rootRunId)
-    || (lineageEvent.turn === "first" && lineageEvent.rootRunId !== runId)) {
-    return null;
-  }
-  return { rootRunId: lineageEvent.rootRunId, turn: lineageEvent.turn };
 }
 
 /**
@@ -915,8 +937,15 @@ const READ_ONLY_CLEANUP_SETTLED_TYPES = Object.freeze([
   // settle 已证明进程消失：不会再有人处置这棵树。
   "run.process_missing_confirmed",
 ]);
-function readOnlyTreeDispositionSettled(events, runId) {
+function readOnlyTreeDispositionSettled(events, runId, now = Date.now()) {
   if (!Array.isArray(events)) return false;
+  // 第 328 批续修 2：spawn 阶段失败且从未消耗会话的 run，提前退出路径不会写
+  // cleanup_done（无法证明 worker 已停），树处置事实也可能缺席。对它改用同一个
+  // 静默窗：resumeCleanupGate 在安静窗过后给出 resume 才视为树处置落定；
+  // 其它 run 维持原判据（必须有显式树处置/收尾事实）。
+  if (isSpawnFailedWithoutProviderSession(events, runId)) {
+    return resumeCleanupGate(continuationCleanupFacts(events, runId), now) === "resume";
+  }
   return events.some((e) => e && e.runId === runId
     && READ_ONLY_CLEANUP_SETTLED_TYPES.includes(e.type)
     && !(e.type === "run.worktree_release_skipped" && e.reason === "stop_unconfirmed"));
@@ -943,7 +972,7 @@ async function waitForParentCleanup({
   let current = initialEvents;
   if (!Array.isArray(current)) return null;
   const settledNow = (events) => resumeCleanupGate(continuationCleanupFacts(events, parentRunId), nowFn()) !== "busy"
-    && (!requireTreeSettled || readOnlyTreeDispositionSettled(events, parentRunId));
+    && (!requireTreeSettled || readOnlyTreeDispositionSettled(events, parentRunId, nowFn()));
   if (settledNow(current)) return current;
   const deadline = nowFn() + Math.max(0, Number.isFinite(waitMs) ? waitMs : READ_ONLY_CLEANUP_WAIT_MS);
   const poll = Number.isFinite(pollMs) && pollMs > 0 ? pollMs : READ_ONLY_CLEANUP_POLL_MS;
@@ -1140,6 +1169,7 @@ export async function preflightContinue({
   // continueRun 能区分"预检通过的计划"与"闭集拒绝"。
   // 第 265 批：parentRunKind 是内部事实（只给适配层渲染"这是哪类运行"的下一步
   // 文案），不进 wire 投影。
+  const cleanupClockNow = typeof readOnlyCleanupNowFn === "function" ? readOnlyCleanupNowFn : Date.now;
   let parentRunKind = null;
   const refuse = (rejectionReason, extra = {}) => ({
     ok: false,
@@ -1358,7 +1388,16 @@ export async function preflightContinue({
     // 读取故障不阻断（闭态检查是增强门，非授权门——授权门在 decide/闭合侧）。
   }
 
-  if (!parentEvents.some((e) => e.type === "session.created" && e.runId === parentRunId)) {
+  // 第 328 批：请求的父运行死在 spawn 阶段且从未消耗 provider 会话（续修子运行）
+  // 时，沿它自己 run.session_reuse 记下的真实会话前任 priorRunId 回溯到真正持有
+  // 会话的祖先——本次会话门与会话读取预检都用同一个解析 helper（与 sessionReuse
+  // 的 inspect/claim 同判）。
+  const resumablePriorRun = await resolveResumablePriorRun({
+    runDir: resolvedRunDir,
+    runId: parentRunId,
+    events: parentEvents,
+  });
+  if (!resumablePriorRun.events.some((e) => e && e.type === "session.created" && e.runId === resumablePriorRun.runId)) {
     return refuse("no_provider_session");
   }
 
@@ -1400,8 +1439,8 @@ export async function preflightContinue({
   // （run_correct，awaitParentCleanup）对交付与只读都等：停止返回后 cleanup_done
   // 往往晚一两秒，不能直接答 busy；只读再加树处置。
   if (treatParentTerminal !== true) {
-    let gate = resumeCleanupGate(continuationCleanupFacts(parentEvents, parentRunId), Date.now());
-    const treePending = readOnlyParent && !readOnlyTreeDispositionSettled(parentEvents, parentRunId);
+    let gate = resumeCleanupGate(continuationCleanupFacts(parentEvents, parentRunId), cleanupClockNow());
+    const treePending = readOnlyParent && !readOnlyTreeDispositionSettled(parentEvents, parentRunId, cleanupClockNow());
     if (stopThenContinue && (gate === "busy" || treePending)) {
       const settled = await waitForParentCleanup({
         runDir: resolvedRunDir,
@@ -1416,7 +1455,7 @@ export async function preflightContinue({
       });
       if (settled === null) return refuse("busy");
       parentEvents = settled;
-      gate = resumeCleanupGate(continuationCleanupFacts(parentEvents, parentRunId), Date.now());
+      gate = resumeCleanupGate(continuationCleanupFacts(parentEvents, parentRunId), cleanupClockNow());
     }
     if (gate === "busy") return refuse("busy");
     if (gate === "stop_unverified") return refuse("parent_stop_unverified", { parentState });
@@ -1425,7 +1464,7 @@ export async function preflightContinue({
     if (delivery !== undefined) return refuse("read_only_delivery_conflict");
     // 收尾门已在上面判过；这里只管树处置是否落定——未收尾的上一轮可能还在同一棵
     // 克隆树里跑。先停再续已在上面一并等到树处置落定，普通续接直接 busy。
-    if (treatParentTerminal !== true && !readOnlyTreeDispositionSettled(parentEvents, parentRunId)) {
+    if (treatParentTerminal !== true && !readOnlyTreeDispositionSettled(parentEvents, parentRunId, cleanupClockNow())) {
       return refuse("busy");
     }
     if (!started) return refuse("worktree_drift");
@@ -1611,7 +1650,10 @@ export async function preflightContinue({
   //     round; a fresh real run records the binding fact going forward.
   let priorProviderSessionId = null;
   try {
-    priorProviderSessionId = resolvePriorProviderSessionIdFromEvents(parentEvents, parentRunId);
+    priorProviderSessionId = resolvePriorProviderSessionIdFromEvents(
+      resumablePriorRun.events,
+      resumablePriorRun.runId,
+    );
   } catch {
     return refuse("no_provider_session");
   }
@@ -1827,11 +1869,18 @@ export async function preflightContinue({
       workspace: workspaceRoot,
       agentId,
       ...lineageIdentity,
+      validateRequestedPriorRunId: makeValidateRequestedPriorRunId({
+        runDir: resolvedRunDir,
+        requireTreeSettled: readOnlyContinuation,
+        terminalTransitionRunId: treatParentTerminal === true ? parentRunId : null,
+        nowFn: cleanupClockNow,
+      }),
       validatePriorRunId: makeValidatePriorRunId({
         runDir: resolvedRunDir,
         backend,
         requireTreeSettled: readOnlyContinuation,
         terminalTransitionRunId: treatParentTerminal === true ? parentRunId : null,
+        nowFn: cleanupClockNow,
       }),
       terminalTransitionRunId: treatParentTerminal === true ? parentRunId : null,
     });
@@ -1919,8 +1968,11 @@ async function performContinue({
   prepareContinuationWorktreeFn = prepareContinuationWorktree,
   // 第 265 批续修 2：只读续谱线重建克隆的创建缝（测试注入"建成了但证明不过"形状）。
   privateCloneCreateFn,
+  // 第 328 批续修 2：与预检同一时间源（既有只读清理注入缝；缺省 Date.now）。
+  readOnlyCleanupNowFn,
   plan,
 }) {
+  const cleanupClockNow = typeof readOnlyCleanupNowFn === "function" ? readOnlyCleanupNowFn : Date.now;
   const {
     agentId,
     rootRunId,
@@ -1987,10 +2039,16 @@ async function performContinue({
       workspace: workspaceRoot,
       agentId,
       ...lineageIdentity,
+      validateRequestedPriorRunId: makeValidateRequestedPriorRunId({
+        runDir: resolvedRunDir,
+        requireTreeSettled: readOnlyContinuation,
+        nowFn: cleanupClockNow,
+      }),
       validatePriorRunId: makeValidatePriorRunId({
         runDir: resolvedRunDir,
         backend,
         requireTreeSettled: readOnlyContinuation,
+        nowFn: cleanupClockNow,
       }),
     });
   } catch (error) {
@@ -2107,6 +2165,11 @@ async function performContinue({
       mode: contTurn.routing.mode,
       turn: contTurn.routing.turn,
       rootRunId,
+      // 第 328 批：续接子运行记下本次实际恢复会话的前任（槽位最终前任 / 请求父），
+      // 与派发父 parentRunId 不同；供 spawn 失败回溯时找对会话而不是丢一轮。
+      ...(contTurn.routing.turn === "resume" && typeof contTurn.routing.priorRunId === "string"
+        ? { priorRunId: contTurn.routing.priorRunId }
+        : {}),
     });
 
     const runnerEnv = { ...process.env, ...finalCredentials };
