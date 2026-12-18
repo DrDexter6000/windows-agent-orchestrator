@@ -138,6 +138,18 @@ async function eventsOf(runDir, runId) {
 const RAW_PROMPT = "按任务书改代码，改完报告";
 const COMMANDS = ["npm run test:one -- test/a.test.js", "npm run test:one -- test/b.test.js"];
 const SETUP = ["npm ci"];
+// 第 329 批：头部新增的测试范围句（独立钉一份，不引用源码常量拼接）。
+const TEST_SCOPE_SENTENCE = "Run only the tests your task needs; do not run the project's full test suite unless the Lead's brief asks you to, even when it is listed below: WAO runs these commands itself after your turn. The Lead runs the merge gate.";
+
+// 第 329 批：验证块头部带测试范围句——只跑任务需要的测试；任务没要求不跑全量套件；门禁归
+// Lead。只进任务正文（标准输入/API 通道），不走命令行执行合同（.cmd 预算放不下）。
+test("B157-b329: 验证块头部以原句收尾；带验证命令的任务正文恰一次，无验证命令的正文不带", () => {
+  assert.ok(DELIVERY_VERIFICATION_HEADER.endsWith(`exits 0. ${TEST_SCOPE_SENTENCE}`), "头部以原句收尾");
+  const withBlock = composeTaskPromptWithDeliveryVerification(RAW_PROMPT, { commands: COMMANDS });
+  assert.ok(withBlock.startsWith(RAW_PROMPT), "正文原样在前");
+  assert.equal(withBlock.split(TEST_SCOPE_SENTENCE).length - 1, 1, "带验证命令：测试范围句恰一次");
+  assert.equal(composeTaskPromptWithDeliveryVerification(RAW_PROMPT, { commands: [] }), RAW_PROMPT, "无验证命令：正文原样返回、不带这句");
+});
 
 // ===== 1. 开始：块在正文末尾，setup 在前 =====
 
@@ -172,6 +184,9 @@ test("B157-01: 开始——任务正文末尾带验证块，setup 行在 command
     assert.ok(setupIdx >= 0 && commandsIdx > setupIdx, `setup 行在 commands 行前（${setupIdx} < ${commandsIdx}）`);
     assert.deepEqual(jsonLine(block, "VERIFICATION_SETUP_COMMANDS_JSON"), SETUP);
     assert.deepEqual(jsonLine(block, "VERIFICATION_COMMANDS_JSON"), COMMANDS);
+    // 第 329 批：头部带测试范围句（只跑任务需要的测试；门禁归 Lead）——带验证命令的
+    // 交付任务正文恰一次；无验证命令的正文不带。
+    assert.equal(prompt.split(TEST_SCOPE_SENTENCE).length - 1, 1, "测试范围句在任务正文恰一次");
     // 预检与真实 spawn 看到同一份正文。
     assert.equal(preflights.length, 1);
     assert.equal(preflights[0].prompt, prompt, "预检入参与 spawn 入参逐字节相同");

@@ -40,11 +40,13 @@ const MARK = "继续会审的必要性、经济性和ROI";
 const REVIEW_TONE = "以全局为重：先报影响正确性、数据安全、可用性和既定约定的问题；边缘或概率极小的情形可以提，但须在该条开头标注【边缘】，并写明触发条件与可能性。";
 // 第 267 批：口径句后接修复方向句（每条必改附修复方向、结构问题给结构改法）。
 const FIX_DIRECTION = "每条必改附一句修复方向（改哪里、按什么口径，不写代码）；根子在结构上时点明并给结构层面的改法，不只堵症状。";
+// 第 329 批：修复方向句后接测试范围句（评审席位曾自行跑宿主项目全量测试；合并门禁归 Lead）。
+const TEST_SCOPE = "只跑回答问题需要的定向测试；除非任务书要求，不跑项目的全量测试，合并门禁归 Lead。";
 // 第 155 批之前的固定句（历史会审 prompt 落盘的就是它）。
 const OLD_CONTRACT_TEXT = "你只负责逐问给出意见。禁止实现方案、派发或召集其他 agent。任务书中的后续阶段是评审对象，不是执行授权。不得代 Lead 作验收、排期或开阶段决定；缺证据时报告缺口。";
 // 发布过的每一版固定合同正文，按时间顺序；最后一版必须等于当前源码常量。改合同句时把新句
 // 追加到末尾、旧句留着——R155-A2 逐版验证都剥得掉，漏登记源码历史版就红。
-const PUBLISHED_CONTRACT_TEXTS = [OLD_CONTRACT_TEXT, `${OLD_CONTRACT_TEXT}${REVIEW_TONE}`, `${OLD_CONTRACT_TEXT}${REVIEW_TONE}${FIX_DIRECTION}`];
+const PUBLISHED_CONTRACT_TEXTS = [OLD_CONTRACT_TEXT, `${OLD_CONTRACT_TEXT}${REVIEW_TONE}`, `${OLD_CONTRACT_TEXT}${REVIEW_TONE}${FIX_DIRECTION}`, `${OLD_CONTRACT_TEXT}${REVIEW_TONE}${FIX_DIRECTION}${TEST_SCOPE}`];
 
 // ===== helpers =====
 
@@ -178,19 +180,21 @@ async function capture(fn) {
 
 // ===== A. 固定合同 =====
 
-test("R155-A1: 审查口径句在每席 prompt 末尾（有无声明字段都在固定合同里）", async () => {
+test("R155-A1: 审查口径句与测试范围句在每席 prompt 末尾（有无声明字段都在固定合同里）", async () => {
   const world = makeWorld("wao-r155-a1-");
   try {
-    assert.ok(CONSULT_SEAT_CONTRACT_TEXT.endsWith(`${REVIEW_TONE}${FIX_DIRECTION}`), "固定合同正文以审查口径句 + 修复方向句收尾");
+    assert.ok(CONSULT_SEAT_CONTRACT_TEXT.endsWith(`${REVIEW_TONE}${FIX_DIRECTION}${TEST_SCOPE}`), "固定合同正文以审查口径句 + 修复方向句 + 测试范围句收尾");
     assert.ok(CONSULT_SEAT_CONTRACT_TEXT.startsWith(OLD_CONTRACT_TEXT), "原有禁令句一字不动");
     const bare = await consult(world);
     assert.equal(bare.calls.length, 2);
     for (const c of bare.calls) {
-      assert.ok(c.prompt.endsWith(`${CONSULT_SEAT_CONTRACT_MARKER}${OLD_CONTRACT_TEXT}${REVIEW_TONE}${FIX_DIRECTION}`), "无声明：审查口径句在 prompt 末尾");
+      assert.ok(c.prompt.endsWith(`${CONSULT_SEAT_CONTRACT_MARKER}${OLD_CONTRACT_TEXT}${REVIEW_TONE}${FIX_DIRECTION}${TEST_SCOPE}`), "无声明：审查口径句与测试范围句在 prompt 末尾");
+      assert.equal(c.prompt.split(TEST_SCOPE).length - 1, 1, "无声明：测试范围句恰一次");
     }
     const declared = await consult(world, { declaredFields: { Q1: ["PASS", "FIX_FIRST"] } });
     for (const c of declared.calls) {
-      assert.ok(c.prompt.includes(`${OLD_CONTRACT_TEXT}${REVIEW_TONE}${FIX_DIRECTION}\n\n【结论字段格式（声明即合同）】`), "有声明：口径句在固定合同里、格式段之前");
+      assert.ok(c.prompt.includes(`${OLD_CONTRACT_TEXT}${REVIEW_TONE}${FIX_DIRECTION}${TEST_SCOPE}\n\n【结论字段格式（声明即合同）】`), "有声明：口径句与测试范围句在固定合同里、格式段之前");
+      assert.equal(c.prompt.split(TEST_SCOPE).length - 1, 1, "有声明：测试范围句恰一次");
     }
   } finally {
     cleanup(world);
