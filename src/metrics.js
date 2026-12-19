@@ -1,4 +1,4 @@
-import { findState, findLatest, findLatestBound, findFirstBound } from "./transcript.js";
+import { findState, findLatest, findLatestBound, findFirstBound, isWorkerQuestionTerminal } from "./transcript.js";
 import { backendFor } from "./backends/factory.js";
 import { isProcessPlaceholderSessionId } from "./backends/processBackend.js";
 import { isOwnerOnlyTelemetryEvent } from "./runEvent.js";
@@ -545,14 +545,26 @@ export function aggregateRunMetrics(events, runId = null) {
  * @param {Array<Array>} runs 多个 run 的事件序列数组
  * @param {string[]|null} [runIds] 与 runs 等长的权威 runId 数组（文件名 stem）；
  *   缺省逐 run 无绑定（历史读法）
- * @returns {{totalRuns, byState, successRate, totalTokens, avgDurationMs,
+ * 第 331b 批：worker 提问终结（failed / reason worker_question）单独计进 `workerQuestions`，
+ * 且从 successRate 的分母里拿掉（全部是提问时分母为 0 → 0）；byState 仍是原始状态计数。
+ *
+ * @returns {{totalRuns, byState, workerQuestions, successRate, totalTokens, avgDurationMs,
  *   unknownSelfUsageCount}}
  */
+function isWorkerQuestionRun(events, runId) {
+  if (!Array.isArray(events)) return false;
+  const id = typeof runId === "string" && runId.length > 0
+    ? runId
+    : events.find((e) => e && typeof e.runId === "string" && e.runId.length > 0)?.runId;
+  return typeof id === "string" && isWorkerQuestionTerminal(events, id);
+}
+
 export function aggregateSummary(runs, runIds = null) {
   if (runs.length === 0) {
     return {
       totalRuns: 0,
       byState: {},
+      workerQuestions: 0,
       successRate: 0,
       totalTokens: {},
       avgDurationMs: 0,
@@ -562,12 +574,15 @@ export function aggregateSummary(runs, runIds = null) {
   const rows = aggregateRunUsages(runs, runIds);
   const byState = {};
   let successCount = 0;
+  let workerQuestions = 0;
   const totalTokens = {};
   let totalDuration = 0;
   let unknownSelfUsageCount = 0;
 
-  for (const row of rows) {
+  for (let i = 0; i < rows.length; i += 1) {
+    const row = rows[i];
     byState[row.state] = (byState[row.state] ?? 0) + 1;
+    if (isWorkerQuestionRun(runs[i], Array.isArray(runIds) ? runIds[i] : null)) workerQuestions += 1;
     if (row.state === "completed") successCount += 1;
     totalDuration += row.durationMs;
     if (row.selfTokens === null) {
@@ -579,10 +594,12 @@ export function aggregateSummary(runs, runIds = null) {
     }
   }
 
+  const rated = runs.length - workerQuestions;
   return {
     totalRuns: runs.length,
     byState,
-    successRate: successCount / runs.length,
+    workerQuestions,
+    successRate: rated === 0 ? 0 : successCount / rated,
     totalTokens,
     avgDurationMs: Math.round(totalDuration / runs.length),
     unknownSelfUsageCount,

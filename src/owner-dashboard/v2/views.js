@@ -333,6 +333,7 @@ const QUOTE_KEYS = Object.freeze({
   verification_pending: "need.quote.verification_pending",
   delivery_ambiguous: "need.quote.delivery_ambiguous",
   awaiting_decision: "need.quote.awaiting_decision",
+  worker_question: "need.quote.worker_question",
   quota_exhausted: "need.quote.quota_exhausted",
   failed: "need.quote.failed",
   silent: "need.quote.silent",
@@ -801,6 +802,7 @@ export function taskRowNode(entry, lang, actions, open = null, brands = {}) {
 const WAIT_STT = Object.freeze({
   consult_split: "stt.split", awaiting_decision: "stt.delivered", verification_failed: "stt.delivered",
   verification_unavailable: "stt.delivered", verification_pending: "stt.verifying", delivery_ambiguous: "stt.delivered",
+  worker_question: "wk.question.asked",
   failed: "stt.failed",
 });
 
@@ -1384,7 +1386,7 @@ function mapNodes(vm, lang, ui, actions) {
 
 const KIND_KEYS = new Set([
   "consult_split", "verification_failed", "verification_unavailable", "verification_pending", "delivery_ambiguous", "awaiting_decision",
-  "quota_exhausted", "failed", "silent", "process_only", "rate_limited",
+  "worker_question", "quota_exhausted", "failed", "silent", "process_only", "rate_limited",
 ]);
 
 const kindLabel = (kind, lang) => t(lang, KIND_KEYS.has(kind) ? `kind.${kind}` : "kind.other");

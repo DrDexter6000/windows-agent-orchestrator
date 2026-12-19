@@ -152,6 +152,40 @@ test("aggregateSummary: 多 run 聚合（旧事件无范围、后端不可解析
   assert.equal(s.unknownSelfUsageCount, 0);
 });
 
+test("aggregateSummary: worker 提问终态单独计 workerQuestions、不进 successRate 分母；byState 仍是原始状态", () => {
+  const completed = [
+    { type: "run.started", runId: "run_done", backend: "claude-code", ts: "2026-06-15T10:00:00.000Z" },
+    { type: "run.state_change", runId: "run_done", to: "completed" },
+    { type: "run.completed", runId: "run_done", ts: "2026-06-15T10:00:30.000Z" },
+  ];
+  const question = (runId) => ([
+    { type: "run.background_submitted", runId, background: true, deliveryRequested: true },
+    { type: "run.started", runId, backend: "claude-code", ts: "2026-06-15T11:00:00.000Z" },
+    { type: "run.state_change", runId, from: "running", to: "failed", reason: "worker_question" },
+    { type: "run.worker_question", runId, kind: "lead_decision_required" },
+  ]);
+  const failed = [
+    { type: "run.started", runId: "run_failed", backend: "claude-code", ts: "2026-06-15T11:00:00.000Z" },
+    { type: "run.state_change", runId: "run_failed", to: "failed" },
+    { type: "run.completed", runId: "run_failed", ts: "2026-06-15T11:00:10.000Z" },
+  ];
+  // 一个成功 + 一个提问：分母只剩成功那 1 个 → successRate 1；byState.failed 照记 1。
+  const mixed = aggregateSummary([completed, question("run_q1")], ["run_done", "run_q1"]);
+  assert.equal(mixed.totalRuns, 2);
+  assert.equal(mixed.workerQuestions, 1);
+  assert.deepEqual(mixed.byState, { completed: 1, failed: 1 });
+  assert.equal(mixed.successRate, 1);
+  // 全是提问：分母为 0 → successRate 0，不产生 NaN。
+  const allQuestions = aggregateSummary([question("run_q1"), question("run_q2")], ["run_q1", "run_q2"]);
+  assert.equal(allQuestions.workerQuestions, 2);
+  assert.deepEqual(allQuestions.byState, { failed: 2 });
+  assert.equal(allQuestions.successRate, 0);
+  // 普通失败照旧进分母：成功 + 失败 → 0.5。
+  const ordinary = aggregateSummary([completed, failed], ["run_done", "run_failed"]);
+  assert.equal(ordinary.workerQuestions, 0);
+  assert.equal(ordinary.successRate, 0.5);
+});
+
 test("aggregateSummary: 会话累计三轮 100/160/200 → 自身 100/60/40，合计 200 不是 460", () => {
   const root = [
     { type: "run.started", backend: "zcode", runId: "run_root", ts: "2026-06-15T10:00:00.000Z" },
@@ -407,6 +441,7 @@ test("usageScopeForBackend: 在用后端的计量范围声明（读类声明，�
 test("aggregateSummary: 空 runs", () => {
   const s = aggregateSummary([]);
   assert.equal(s.totalRuns, 0);
+  assert.equal(s.workerQuestions, 0);
   assert.equal(s.successRate, 0);
   assert.equal(s.unknownSelfUsageCount, 0);
 });

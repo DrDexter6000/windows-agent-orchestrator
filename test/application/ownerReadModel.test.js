@@ -2855,6 +2855,8 @@ test("快照里没有任何路径：键集是白名单，任何字符串都不�
       "modelRequests",
       // 第 313 批：在跑运行最近 5 分钟按 basis 生成速度；已结束或读不出时 null。
       "tokensPerSec",
+      // 第 331b 批：worker 停手提问事实（kind / 答复子运行 / 答复时刻）| null。
+      "workerQuestion",
     ].sort();
     assert.equal(snap.runs.length, 2, "夹具前提：一个可读运行 + 一个读不出的运行");
     for (const run of snap.runs) {
@@ -2915,6 +2917,88 @@ test("快照里没有任何路径：键集是白名单，任何字符串都不�
       assert.ok(!ABSOLUTE_PATH_SHAPE.test(str), `快照字符串出现了绝对路径形状：${JSON.stringify(str)}`);
     }
     assert.ok(!JSON.stringify(snap).includes("repos"), "连转义后的形式也不得出现");
+  } finally {
+    s.cleanup();
+  }
+});
+
+function workerQuestionEvents(runId, at, kind = "lead_decision_required") {
+  const b = builder(runId);
+  head(b, { at, deliveryRequested: true });
+  working(b, { at: at + 3000 });
+  b.clock(at + 5000).add("run.state_change", { from: "running", to: "failed", reason: "worker_question" });
+  b.add("run.worker_question", { kind });
+  return b.events;
+}
+
+function continuationEvents(runId, at, { parentRunId, rootRunId = parentRunId, priorRunId = null, noStarted = false }) {
+  const b = builder(runId);
+  head(b, { at, deliveryRequested: true, parentRunId, noStarted });
+  b.events[0].rootRunId = rootRunId;
+  if (noStarted) {
+    b.clock(at + 2000).add("run.state_change", { from: "pending", to: "failed", reason: "startup_failed" });
+    return b.events;
+  }
+  if (priorRunId !== null) {
+    b.clock(at + 2500).add("run.session_reuse", { mode: "run_lineage", turn: "resume", rootRunId, priorRunId });
+  }
+  working(b, { at: at + 3000 });
+  return b.events;
+}
+
+test("第 331b 批：快照行的 workerQuestion —— 未答复 / 直接答复（取最早）/ 失败首答后 priorRunId 答复 / 读不出的子运行不算", async () => {
+  const s = makeStore();
+  try {
+    s.writeProject(ALPHA);
+    const bucket = s.bucket(ALPHA.slug);
+    // 1) 直接答复：两个已启动续修子运行都指向 Q，取开始时刻最早的那个。
+    s.write(bucket, "run_wq_direct_q", workerQuestionEvents("run_wq_direct_q", T0, "scope_expansion_required"));
+    s.write(bucket, "run_wq_direct_late", continuationEvents("run_wq_direct_late", T0 + 20_000, { parentRunId: "run_wq_direct_q" }));
+    s.write(bucket, "run_wq_direct_early", continuationEvents("run_wq_direct_early", T0 + 8_000, { parentRunId: "run_wq_direct_q" }));
+    // 2) Q -> C 启动失败 -> G 启动（G.parentRunId=C、G.priorRunId=Q）。
+    s.write(bucket, "run_wq_prod_q", workerQuestionEvents("run_wq_prod_q", T0));
+    s.write(bucket, "run_wq_prod_c", continuationEvents("run_wq_prod_c", T0 + 6_000, { parentRunId: "run_wq_prod_q", noStarted: true }));
+    s.write(bucket, "run_wq_prod_g", continuationEvents("run_wq_prod_g", T0 + 30_000, {
+      parentRunId: "run_wq_prod_c", rootRunId: "run_wq_prod_q", priorRunId: "run_wq_prod_q",
+    }));
+    // 3) 子运行转录读不出 → 不能证明答复，提问保持未答复。
+    s.write(bucket, "run_wq_blind_q", workerQuestionEvents("run_wq_blind_q", T0));
+    const blindFile = s.write(bucket, "run_wq_blind_child", continuationEvents("run_wq_blind_child", T0 + 6_000, { parentRunId: "run_wq_blind_q" }));
+    // 4) 已启动但自己的开始时刻读不出 → 算答复，answeredAt 为 null。
+    s.write(bucket, "run_wq_nostart_q", workerQuestionEvents("run_wq_nostart_q", T0));
+    const noStart = builder("run_wq_nostart_child");
+    noStart.clock(T0 + 6_000).add("run.background_submitted", {
+      background: true, cwd: CWD, deliveryRequested: true, project: projectFact(ALPHA),
+      continuation: true, parentRunId: "run_wq_nostart_q", rootRunId: "run_wq_nostart_q",
+    });
+    noStart.add("run.state_change", { from: null, to: "pending", reason: "background_spawned" });
+    noStart.clock(T0 + 7_000).add("session.created", { backend: "claude-code", backendSessionId: "proc_4242", serveUrl: null });
+    noStart.clock(T0 + 8_000).add("run.state_change", { from: "pending", to: "running", reason: "first_event" });
+    s.write(bucket, "run_wq_nostart_child", noStart.events);
+
+    const model = createOwnerReadModel({ runDir: s.runDir });
+    await model.refresh();
+    let snap = model.snapshot({ now: NOW });
+    const rowOf = (runId) => snap.runs.find((run) => run.runId === runId);
+    assert.deepEqual(rowOf("run_wq_direct_q").workerQuestion, {
+      kind: "scope_expansion_required", answeredByRunId: "run_wq_direct_early", answeredAt: iso(T0 + 9_000),
+    });
+    assert.deepEqual(rowOf("run_wq_prod_q").workerQuestion, {
+      kind: "lead_decision_required", answeredByRunId: "run_wq_prod_g", answeredAt: iso(T0 + 31_000),
+    });
+    assert.equal(rowOf("run_wq_prod_c").workerQuestion, null, "不是提问的运行行 workerQuestion 为 null");
+
+    // 破坏盲子运行转录 → 刷新后 Q 保持未答复（读不出的子运行不能证明答复）。
+    assert.equal(rowOf("run_wq_blind_q").workerQuestion.answeredByRunId, "run_wq_blind_child");
+    writeFileSync(blindFile, "{\"seq\":1,\"type\":\n", "utf8");
+    await model.refresh();
+    snap = model.snapshot({ now: NOW });
+    assert.deepEqual(rowOf("run_wq_blind_q").workerQuestion, {
+      kind: "lead_decision_required", answeredByRunId: null, answeredAt: null,
+    });
+    assert.deepEqual(rowOf("run_wq_nostart_q").workerQuestion, {
+      kind: "lead_decision_required", answeredByRunId: "run_wq_nostart_child", answeredAt: null,
+    });
   } finally {
     s.cleanup();
   }

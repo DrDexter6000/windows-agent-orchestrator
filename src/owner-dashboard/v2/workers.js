@@ -207,6 +207,8 @@ const rowStatusOf = (row, attachment) => runStatusOf({
   superseded: row.superseded === true,
   relationUnknown: row.supersessionUndeterminable === true,
   delivery: deliveryFactsOfRow(row.delivery),
+  // 331b: a worker-question run says so (asked the Lead / question answered), never plain Failed.
+  workerQuestion: row.workerQuestion ?? null,
 });
 
 /** `attached`: model.attachmentsOf of the page's attention (the decide / anomaly items hanging on each run). */
@@ -1247,6 +1249,7 @@ function openFailureItems(attention, rows, projectSlug) {
   const items = [];
   for (const item of Array.isArray(attention?.openFailures) ? attention.openFailures : []) {
     if (!isObject(item) || item.projectSlug !== projectSlug) continue;
+    if (item.kind === "question") continue; // 331b: a worker question is not in the failure copy list
     const runIds = (Array.isArray(item.runIds) ? item.runIds : []).filter((runId) => typeof runId === "string" && runId.length > 0);
     if (runIds.length === 0) continue;
     const latest = [item.latestRunId, ...runIds.slice().reverse()].map((runId) => titles.get(runId)).find((title) => title !== undefined);
@@ -1346,7 +1349,7 @@ export function workersPage(main, view, startingOpen = false, periodBody = null)
 const isWaitingItem = (item) => item.section === "decide" || item.kind === "failed";
 
 /** Which item speaks for a task that has several: the reviewers' disagreement first, the plain failure last. */
-const WAIT_KIND_ORDER = Object.freeze(["consult_split", "quota_exhausted", "verification_failed", "verification_unavailable", "verification_pending", "delivery_ambiguous", "awaiting_decision", "failed"]);
+const WAIT_KIND_ORDER = Object.freeze(["consult_split", "quota_exhausted", "verification_failed", "verification_unavailable", "verification_pending", "delivery_ambiguous", "awaiting_decision", "worker_question", "failed"]);
 
 /**
  * The waiting items, bucketed by the task they hang on (an item names its runs; a split review names the
@@ -1636,7 +1639,7 @@ export function pickedLanesOf(quota, pick) {
  * all). Counts are tasks. A solo entry carries its stage track (inferred by model.trackFromRow); a review
  * entry carries its reviewers.
  */
-const POST_WORK_WAIT_KINDS = new Set(["consult_split", "verification_pending", "awaiting_decision"]);
+const POST_WORK_WAIT_KINDS = new Set(["consult_split", "verification_pending", "awaiting_decision", "worker_question"]);
 
 /** 只数"worker 已交差、正在验证或等验收"的交付；失败待处理（含旧失败）、已落地或已接手均不算。 */
 function isPostWorkDelivery(entry, primary) {

@@ -59,6 +59,11 @@
 //     不参与，仓库读不出就是 null。
 //     谱系关闭（run.lineage_closed）另给 lineageClosedAt：根转录里的那条事件时间，
 //     成员运行从根的 facts 取（主控关掉一条谱系后，谱系里各运行的 failed 事项了结）。
+//   - worker 提问（第 331b 批）：终态 failed reason worker_question 的运行行给 workerQuestion:
+//     { kind, answeredByRunId, answeredAt } | null。kind 取自唯一绑定 run.worker_question 的闭集值；
+//     答复与否看整份快照里已启动的续修子运行（把本运行记为 parentRunId 或绑定 priorRunId，
+//     取开始最早的一个），读不出 / 冲突的子运行不能证明答复。跨运行事实在 snapshot() 组装时算，
+//     不进按文件缓存的 extractFacts。
 //   - 会审：组记录经 loadConsultRecord 校验；Q1 的取文与 observeSeatRun 同一个
 //     extractFinalAssistantText，归组与取值用 attributeReply / compareFields；缓存
 //     只存算出的 Q1 值（键 = 席位转录身份 + 记录声明的 Q1 候选），不存回答原文，
@@ -123,10 +128,13 @@ import {
   findStateEvidence,
   inheritableOwnerTaskType,
   isPersistableOwnerTaskType,
+  isWorkerQuestionTerminal,
   OWNER_TASK_TYPES,
   parseTranscriptText,
+  projectWorkerQuestion,
   REVERIFY_REASONS,
   RUN_STATES,
+  startedContinuationTargets,
   TERMINAL_STATES,
   validateDeliveryFacts,
 } from "../transcript.js";
@@ -942,7 +950,22 @@ function extractFacts(events, runId, redactString) {
     // 第 238 批：本转录里有绑定本 runId 的 run.lineage_closed 时，给出那条事件的时间
     // （主控关掉这条谱系）。成员运行的这个事实在根转录里——projectRun 从根的 facts 取。
     lineageClosedAtMs: safeFact(() => tsMs(findLatestBound(events, "run.lineage_closed", runId)?.ts), null),
+    // 第 331b 批：worker 提问题终结态与闭集 kind；答复与否取决于别的转录（startedContinuationTargets），
+    // 在 snapshot() 组装时跨运行算，不在这里缓存。只缓存本转录自己的续修指向事实。
+    workerQuestionTerminal: safeFact(() => isWorkerQuestionTerminal(events, runId), false),
+    workerQuestionKind: safeFact(() => projectWorkerQuestion(events, runId)?.kind ?? null, null),
+    continuationTargets: safeFact(() => startedContinuationTargets(events, runId), null),
   };
+}
+
+/** 第 331b 批：两个回答候选谁更早（开始时刻早的赢；读不出的排后；同刻按 runId）。 */
+function earlierQuestionAnswer(a, b) {
+  if (a.atMs !== b.atMs) {
+    if (a.atMs === null) return false;
+    if (b.atMs === null) return true;
+    return a.atMs < b.atMs;
+  }
+  return a.runId < b.runId;
 }
 
 const toBytes = (raw) => (Buffer.isBuffer(raw) ? raw : Buffer.from(raw));
@@ -2497,7 +2520,23 @@ export function createOwnerReadModel({ runDir, nowFn = Date.now, batchSize = 200
     selfUsages(runs
       .filter((run) => run.availability === "ok" && run.facts?.usageFacts !== undefined)
       .map((run) => run.facts.usageFacts));
-    const projected = runs.map((run) => projectRun(run, at));
+    // 第 331b 批：worker 提问的答复取决于**别的**转录（已启动的续修子运行），所以在这里
+    // 用整份快照的已缓存事实算，不放进按文件缓存的 extractFacts。读不出 / 冲突的子运行
+    // 不能证明答复，提问保持未答复。
+    const questionAnswers = new Map();
+    for (const candidate of runs) {
+      if (candidate.availability !== "ok" || candidate.facts === null) continue;
+      const targets = candidate.facts.continuationTargets;
+      if (targets === null || targets === undefined) continue;
+      const answer = { runId: candidate.runId, atMs: candidate.facts.startedAtMs ?? null };
+      const targetIds = new Set([targets.parentRunId, targets.priorRunId]);
+      for (const targetId of targetIds) {
+        if (typeof targetId !== "string" || targetId.length === 0 || targetId === candidate.runId) continue;
+        const current = questionAnswers.get(targetId);
+        if (current === undefined || earlierQuestionAnswer(answer, current)) questionAnswers.set(targetId, answer);
+      }
+    }
+    const projected = runs.map((run) => projectRun(run, at, questionAnswers));
     const slugs = new Set([...projectNames.keys()]);
     for (const run of projected) if (run.project !== null) slugs.add(run.project.slug);
     return {
@@ -2541,7 +2580,7 @@ export function createOwnerReadModel({ runDir, nowFn = Date.now, batchSize = 200
     return verificationWaiters.has(runId);
   }
 
-  function projectRun(run, now) {
+  function projectRun(run, now, questionAnswers = null) {
     const ok = run.availability === "ok";
     const f = ok ? run.facts : null;
     const slug = projectSlugOf(run);
@@ -2634,6 +2673,18 @@ export function createOwnerReadModel({ runDir, nowFn = Date.now, batchSize = 200
         : projectDelivery(run.runId, f.delivery, branches, containment, verificationQueuedOf(f, run.runId, superseded)),
       // 失败与额度：只在状态为 failed 时有。每次快照新建对象，不交出缓存里的那个。
       failure: f === null || f.failure === null ? null : { category: f.failure.category, code: f.failure.code },
+      // 第 331b 批：worker 停手提问的终态事实（只在终态是 worker_question 的运行上有）：
+      // kind 来自唯一一条绑定 run.worker_question；answeredByRunId / answeredAt 是整份快照里
+      // 最早的已启动续修子运行（把本运行记为 parentRunId 或 priorRunId），没有答复就是 null。
+      workerQuestion: (() => {
+        if (!ok || f?.workerQuestionTerminal !== true) return null;
+        const answer = questionAnswers?.get(run.runId) ?? null;
+        return {
+          kind: f.workerQuestionKind ?? null,
+          answeredByRunId: answer === null ? null : answer.runId,
+          answeredAt: answer === null ? null : iso(answer.atMs),
+        };
+      })(),
       capacity: f === null || f.capacity === null
         ? null
         : { code: f.capacity.code, observedAt: iso(f.capacity.observedAtMs), observedSeq: f.capacity.observedSeq ?? null },

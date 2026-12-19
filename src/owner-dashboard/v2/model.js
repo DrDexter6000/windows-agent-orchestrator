@@ -408,6 +408,13 @@ export function visitWindow({ storedMs, nowMs }) {
 
 const isRunningRow = (row) => RUNNING_STATES.has(row?.state);
 
+/** A worker-question run is not a failure: its terminal is failed/reason worker_question. */
+function isWorkerQuestionRow(row) {
+  const question = row?.workerQuestion;
+  if (question !== null && question !== undefined && typeof question === "object") return true;
+  return row?.failure?.category === "worker_question";
+}
+
 /** Finished / failed / stopped from `fromMs` on, from the Workers rows. */
 function countSince(rows, fromMs) {
   const out = { finished: 0, failed: 0, stopped: 0 };
@@ -415,7 +422,7 @@ function countSince(rows, fromMs) {
     const at = msOf(row?.terminalAt);
     if (at === null || at < fromMs) continue;
     if (row.state === "completed") out.finished += 1;
-    else if (row.state === "failed" || row.state === "timed_out") out.failed += 1;
+    else if ((row.state === "failed" || row.state === "timed_out") && !isWorkerQuestionRow(row)) out.failed += 1;
     else if (row.state === "aborted") out.stopped += 1;
   }
   return out;
@@ -670,6 +677,7 @@ function itemOf(raw, section, rowsById, projectNames, refMs) {
     resolvedAtMs,
     laneKey: text(raw.laneKey),
     capacityCode: text(raw.capacityCode),
+    questionKind: text(raw.questionKind),
     // failed items: exists | none | unknown, plus the follow-up runs with their current state.
     followUp: raw.followUp === "exists" || raw.followUp === "none" || raw.followUp === "unknown" ? raw.followUp : null,
     followUpRuns,
@@ -930,6 +938,7 @@ export function attachmentsOf(attention) {
     }
   }
   for (const item of Array.isArray(attention?.openFailures) ? attention.openFailures : []) {
+    if (item?.kind === "question") continue; // 331b: a worker question is not an unresolved failure
     for (const runId of Array.isArray(item?.runIds) ? item.runIds : []) {
       if (typeof runId !== "string") continue;
       const entry = byRun.get(runId) ?? { decide: false, anomalyKind: null, any: true, expired: false };
@@ -1005,10 +1014,15 @@ export function deliveryFactsOfAxis(axis) {
  */
 export function runStatusOf({
   state, stage, liveness, decideAttached = false, anomalyKind = null, expiredAttached = false,
-  superseded = false, relationUnknown = false, delivery = null,
+  superseded = false, relationUnknown = false, delivery = null, workerQuestion = null,
 }) {
   const phase = phaseOf(state, stage);
   const ended = phase === "completed" || phase === "failed" || phase === "stopped";
+  // 331b: a worker-question run shows what it is — asked the Lead (orange, while the decide item hangs
+  // on it) or question answered (settled, no failure colour). Not a failure in either state.
+  const question = workerQuestion !== null && typeof workerQuestion === "object" ? workerQuestion : null;
+  const questionAnswered = question !== null && text(question.answeredByRunId) !== null;
+  const questionAsked = question !== null && !questionAnswered && decideAttached === true;
   const outcome = `wk.out.${phase}`;
   // 238: the delivery commit is already on the default branch and nobody recorded the decision — the
   // neutral "Landed · not recorded" instead of "delivered, not taken". "not taken" still needs its branch.
@@ -1030,7 +1044,9 @@ export function runStatusOf({
     && !verifyQueued && delivery?.verificationPending === true;
   let tone;
   let mark;
-  if (decideAttached) [tone, mark] = ["warn", "wk.decision.awaiting"];
+  if (questionAsked) [tone, mark] = ["warn", "wk.question.asked"];
+  else if (questionAnswered) [tone, mark] = ["ok", "wk.question.answered"];
+  else if (decideAttached) [tone, mark] = ["warn", "wk.decision.awaiting"];
   else if (expired) [tone, mark] = ["bad", "wk.status.expired"];
   else if (anomalyKind !== null) [tone, mark] = ["warn", `kind.${anomalyKind}`];
   else if (supersededFact) [tone, mark] = ["idle", "wk.delivery.superseded"];
@@ -1050,10 +1066,13 @@ export function runStatusOf({
   else [tone, mark] = ["run", "wk.status.running"];
   // A failed run is the failure colour, whatever else is said about it: only a decide item (the Lead has to
   // rule) makes it the attention colour. The one place this is decided.
-  if (phase === "failed" && !decideAttached) tone = "bad";
+  if (phase === "failed" && !decideAttached && !questionAnswered) tone = "bad";
   let voice = [mark];
   let ago = false;
-  if (ended && decideAttached) {
+  if (questionAnswered) {
+    voice = [mark];
+    ago = true;
+  } else if (ended && decideAttached) {
     // 255 fix round: the Lead's-turn word and colour stay; the delivery's own fact stays in the same
     // sentence next to it ("waiting for the Lead · delivery relation unclear"). 255r2 adds the
     // awaiting-a-result fact (no queue evidence).

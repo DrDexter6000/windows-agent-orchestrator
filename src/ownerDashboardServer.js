@@ -475,6 +475,8 @@ const ITEM_KEYS = Object.freeze([
   "followUpRuns",
   // 238：主控是否已经在处理（null = 真在等），见 ownerAttention 的"主控在处理"。
   "handling",
+  // 331b：worker 提问事项的闭集 kind（其余种类没有这个键）。
+  "questionKind",
 ]);
 const HANDLING_KEYS = Object.freeze(["kind", "evidence"]);
 const FOLLOW_UP_RUN_KEYS = Object.freeze(["runId", "state"]);
@@ -534,12 +536,23 @@ function itemDto(item) {
 
 // 第 270 批：未收尾清单的一件（openFailuresOf 的输出形状；sinceMs 是这件最早一次失败的时刻，
 // 读不出为 null）。看板只用 runIds（历史页的"未收尾"筛选），其余字段如实透传给页面。
-const OPEN_FAILURE_KEYS = Object.freeze(["projectSlug", "taskKey", "runIds", "latestRunId", "sinceMs", "next"]);
+const OPEN_FAILURE_KEYS = Object.freeze(["projectSlug", "taskKey", "runIds", "latestRunId", "sinceMs", "kind", "next"]);
 
 function openFailureDto(item) {
   const out = pick(item, OPEN_FAILURE_KEYS);
   if (out.runIds !== undefined) out.runIds = [...item.runIds];
   return out;
+}
+
+/** 第 331b 批：worker 停手提问事实的 DTO 白名单（没有就是 null）。 */
+function workerQuestionDto(question) {
+  if (question === null || question === undefined || typeof question !== "object") return null;
+  const textOf = (value) => (typeof value === "string" && value.length > 0 ? value : null);
+  return {
+    kind: textOf(question.kind),
+    answeredByRunId: textOf(question.answeredByRunId),
+    answeredAt: textOf(question.answeredAt),
+  };
 }
 
 /**
@@ -596,6 +609,8 @@ function workerRowDto(row, round) {
     },
     round: { number: round.number, complete: round.complete },
     failure: failureDto(run.failure),
+    // 第 331b 批：worker 停手提问的终态事实（其余运行 null）：kind 与答复它的续修子运行。
+    workerQuestion: workerQuestionDto(run.workerQuestion),
     tokensPerSec: tokensPerSecDto(run),
     attentionIds: [...row.attentionIds],
     // 第 255 批：被后续轮取代 / 判不出是否被取代——只给布尔（行上不带取代者的运行 id）。

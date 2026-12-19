@@ -285,6 +285,7 @@ export async function runsMetricsCommand(args, config) {
     }
     console.log(`Total runs: ${s.totalRuns}`);
     console.log(`Success rate: ${(s.successRate * 100).toFixed(0)}%`);
+    if (s.workerQuestions > 0) console.log(`Worker questions: ${s.workerQuestions}`);
     for (const [state, count] of Object.entries(s.byState).sort()) {
       console.log(`  ${state}: ${count}`);
     }

@@ -496,6 +496,7 @@ export function buildSidebar({ feed, open, nowMs, attention = null, rows = null 
     superseded: decision?.result === "superseded",
     relationUnknown: isObject(body.delivery) && body.delivery.supersessionUndeterminable === true,
     delivery: deliveryFactsOfAxis(body.delivery),
+    workerQuestion: run.workerQuestion ?? null,
   });
   const health = healthOf(body, refMs);
   // The Copy ref follows the detail's own bound event number (the snapshot fact, which survives the

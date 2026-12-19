@@ -290,7 +290,7 @@ test("W2 the row DTO: the current delivery commit (canonical id, no path) and th
   assert.deepEqual(row("run_rev").round, { number: 1, complete: true });
   assert.deepEqual(row("run_cont").round, { number: 2, complete: true }, "a continuation counts its rounds the way the detail does");
   const keys = Object.keys(row("run_rev")).sort();
-  assert.deepEqual(keys, ["attentionIds", "consult", "delivery", "failure", "laneKey", "lastEffectAt", "liveness", "project", "quietSince", "reviewOf", "roleId", "round", "runId", "stage", "startedAt", "state", "subtitle", "superseded", "supersessionUndeterminable", "taskKey", "taskType", "terminalAt", "title", "tokensPerSec"].sort()); // 236a: the task key and the reviewed run; 255: whether a later round superseded it, and whether that could be told; 313: 5m live TPS on active rows
+  assert.deepEqual(keys, ["attentionIds", "consult", "delivery", "failure", "laneKey", "lastEffectAt", "liveness", "project", "quietSince", "reviewOf", "roleId", "round", "runId", "stage", "startedAt", "state", "subtitle", "superseded", "supersessionUndeterminable", "taskKey", "taskType", "terminalAt", "title", "tokensPerSec", "workerQuestion"].sort()); // 236a: the task key and the reviewed run; 255: whether a later round superseded it, and whether that could be told; 313: 5m live TPS on active rows; 331b: worker question
   // A commit that is not a canonical id never reaches the wire.
   const odd = await chain(snapshotOf({ runs: [snapRun("run_odd", { deliveryRequested: true, delivery: snapDelivery({ commit: "not-a-commit" }) })] }));
   assert.equal(odd.workers.workers[0].delivery.commit, null);

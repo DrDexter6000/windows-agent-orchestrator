@@ -2361,6 +2361,96 @@ test("collectRunFacts：空目录与没有交付记录的运行不炸、不猜",
   } finally { cleanupDir(dir); }
 });
 
+test("第 331b 批：worker 提问轮单列 leadQuestionRounds——不算失败轮、不算审查逼出的续修轮，落地分母不变", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "wao-lane-stats-wq-"));
+  try {
+    const runDir = join(dir, "runs");
+    mkdirSync(runDir, { recursive: true });
+    writeJsonl(runDir, "run_wq_root", [
+      deliveryStartedLine("run_wq_root", "sol", "2026-12-01T01:00:00.000Z"),
+      sessionReuseLine("run_wq_root", "sol", "2026-12-01T01:00:00.000Z", "run_wq_root", "first"),
+      ...deliveryLines("run_wq_root", "sol", "2026-12-01T01:05:00.000Z", { verdict: "accepted" }),
+      stateLine("run_wq_root", "sol", "2026-12-01T01:06:00.000Z", "running", "completed", "done"),
+    ]);
+    writeJsonl(runDir, "run_wq_question", [
+      submittedLine("run_wq_question", "sol", "2026-12-01T01:10:00.000Z", { parentRunId: "run_wq_root", rootRunId: "run_wq_root" }),
+      stateLine("run_wq_question", "sol", "2026-12-01T01:10:01.000Z", null, "pending", "background_spawned"),
+      deliveryStartedLine("run_wq_question", "sol", "2026-12-01T01:10:05.000Z"),
+      sessionReuseLine("run_wq_question", "sol", "2026-12-01T01:10:06.000Z", "run_wq_root", "resume"),
+      envelope("run_wq_question", "sol", "run.worker_question", "2026-12-01T01:12:00.000Z", { kind: "lead_decision_required" }),
+      stateLine("run_wq_question", "sol", "2026-12-01T01:12:00.000Z", "running", "failed", "worker_question"),
+    ]);
+    writeJsonl(runDir, "run_wq_answer", [
+      submittedLine("run_wq_answer", "sol", "2026-12-01T01:20:00.000Z", { parentRunId: "run_wq_question", rootRunId: "run_wq_root" }),
+      deliveryStartedLine("run_wq_answer", "sol", "2026-12-01T01:20:05.000Z"),
+      sessionReuseLine("run_wq_answer", "sol", "2026-12-01T01:20:06.000Z", "run_wq_root", "resume"),
+      ...deliveryLines("run_wq_answer", "sol", "2026-12-01T01:25:00.000Z", { verdict: "accepted" }),
+      stateLine("run_wq_answer", "sol", "2026-12-01T01:26:00.000Z", "running", "completed", "done"),
+    ]);
+    const { runs } = await collectRunFacts({ runDir });
+    assert.equal(runs.run_wq_root.workerQuestion, false);
+    assert.equal(runs.run_wq_question.workerQuestion, true);
+    assert.equal(runs.run_wq_answer.workerQuestion, false);
+    const consults = [
+      // 两条判决本来都会让子轮成为"审查逼出"（判决早于子轮派发），但提问轮与其答复轮都不算续修轮。
+      { consultId: "c_root", reviewedRunId: "run_wq_root", seats: [{ lane: "astra", q1: "FIX_FIRST", at: "2026-12-01T01:09:00.000Z" }] },
+      { consultId: "c_question", reviewedRunId: "run_wq_question", seats: [{ lane: "astra", q1: "FIX_FIRST", at: "2026-12-01T01:19:00.000Z" }] },
+    ];
+    const { lineages } = buildLineages({ runs, consults });
+    assert.equal(lineages.length, 1);
+    const lineage = lineages[0];
+    assert.equal(lineage.settled, true);
+    assert.equal(lineage.accepted, true);
+    assert.equal(lineage.leadQuestionRounds, 1);
+    assert.deepEqual(lineage.forcedRounds, [], "提问轮 / 答复提问的续轮不是审查逼出的续修轮");
+    const codeStats = summarizeCodeLineages(lineages);
+    const total = codeStats.lanes.sol.total;
+    assert.equal(total.leadQuestionRounds, 1);
+    assert.equal(total.forcedRounds, 0);
+    assert.equal(total.accepted, 1);
+    assert.equal(total.rootWithDelivery, 1);
+    assert.equal(total.firstRoundLanded, 0, "一次落地口径不变：根轮有一次落地，谱系多轮就不算一次落地");
+    assert.equal(total.firstPassVerified, 1);
+    const text = renderLaneStats({
+      codeStats, skipped: {}, consults: [], lanes: {},
+      candidates: { writeCode: [], writeCodeUncomparable: [], firstFix: [], pass: [] },
+    });
+    assert.ok(text.includes("worker 提问 1 轮"), text);
+    // 没有提问轮时文字里不出现这个数。
+    const zeroStats = summarizeCodeLineages([{ ...lineage, leadQuestionRounds: 0 }]);
+    const zeroText = renderLaneStats({
+      codeStats: zeroStats, skipped: {}, consults: [], lanes: {},
+      candidates: { writeCode: [], writeCodeUncomparable: [], firstFix: [], pass: [] },
+    });
+    assert.ok(!zeroText.includes("worker 提问"), zeroText);
+  } finally { cleanupDir(dir); }
+});
+
+test("第 331b 批：旧转录 empty_diff + workerDeclared 不被当成 worker 提问轮", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "wao-lane-stats-old-wq-"));
+  try {
+    const runDir = join(dir, "runs");
+    mkdirSync(runDir, { recursive: true });
+    writeJsonl(runDir, "run_old_declared", [
+      deliveryStartedLine("run_old_declared", "sol", "2026-12-02T01:00:00.000Z"),
+      sessionReuseLine("run_old_declared", "sol", "2026-12-02T01:00:00.000Z", "run_old_declared", "first"),
+      envelope("run_old_declared", "sol", "run.delivery_failed", "2026-12-02T01:05:00.000Z", {
+        deliveryCode: "empty_diff", workerDeclared: "scope_expansion_required",
+      }),
+      stateLine("run_old_declared", "sol", "2026-12-02T01:05:00.000Z", "running", "failed", "delivery_failed"),
+    ]);
+    const { runs } = await collectRunFacts({ runDir });
+    assert.equal(runs.run_old_declared.workerQuestion, false);
+    assert.equal(runs.run_old_declared.hasDelivery, false);
+    const { lineages } = buildLineages({ runs, consults: [] });
+    assert.equal(lineages[0].leadQuestionRounds, 0);
+    // 该轮是失败的打包运行，没有裁决，谱系照旧未收口；不因旧 workerDeclared 混进提问轮。
+    const codeStats = summarizeCodeLineages(lineages);
+    assert.equal(codeStats.settledLineages, 0);
+    assert.equal(codeStats.unsettledLineages, 1);
+  } finally { cleanupDir(dir); }
+});
+
 // ── 渲染与 CLI 三段 ──
 
 test("renderLaneStats：三段按序输出，缺记录单列，候选只列事实", () => {

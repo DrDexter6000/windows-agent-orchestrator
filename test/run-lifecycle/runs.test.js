@@ -640,6 +640,36 @@ test("runs metrics --summary 聚合多 run", async () => {
   }
 });
 
+test("runs metrics --summary: worker 提问单独计数、不进成功率分母；没有提问时不打印提问行", async () => {
+  const dir = await makeRunDir();
+  try {
+    await writeJsonl(dir, "run_m_done", [
+      { type: "run.started", backend: "claude-code", ts: "2026-06-15T10:00:00.000Z" },
+      { type: "run.state_change", to: "completed" },
+      { type: "run.metrics", tokens: { input: 100, output: 50 } },
+      { type: "run.completed", ts: "2026-06-15T10:00:30.000Z" },
+    ]);
+    await writeJsonl(dir, "run_m_question", [
+      { type: "run.started", backend: "claude-code", ts: "2026-06-15T11:00:00.000Z" },
+      { type: "run.state_change", from: "running", to: "failed", reason: "worker_question" },
+      { type: "run.worker_question", kind: "lead_decision_required" },
+    ]);
+    const output = cli(["runs", "metrics", "--summary"], dir);
+    assert.ok(output.includes("Total runs: 2"));
+    assert.ok(output.includes("Success rate: 100%"), output);
+    assert.ok(output.includes("Worker questions: 1"), output);
+
+    // 没有提问时文本不打印这一行（JSON 里字段照旧为 0）。
+    rmSync(join(dir, "run_m_question.jsonl"), { force: true });
+    const plain = cli(["runs", "metrics", "--summary"], dir);
+    assert.ok(!plain.includes("Worker questions"), plain);
+    const json = JSON.parse(cli(["runs", "metrics", "--summary", "--format", "json"], dir));
+    assert.equal(json.workerQuestions, 0);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test("runs metrics --format json 输出 JSON", async () => {
   const dir = await makeRunDir();
   try {

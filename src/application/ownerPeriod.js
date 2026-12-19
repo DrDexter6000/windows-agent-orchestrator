@@ -2,9 +2,10 @@
 //
 // 看板"历史"页顶上那张时段卡的纯模块（GET /api/period 的数据面）：输入快照、now、
 // days 与订阅列表，一次算好 counts / usage / subscriptions，全站口径、不随项目筛选
-// 变。counts 里会审整场算一件、失败与超时都进 errors；页面那份列表只有 24 小时且可能
-// 被截断，所以在服务端对整份快照一次算好。usage 按**结束时间**落在时段内的运行统计；fresh/cached 是
-// 读模型行上已算好的自身用量（metrics.usageTotals 的口径），这里只加总与分组。
+// 变。counts 里会审整场算一件、失败与超时都进 errors（worker 提问终态不算失败，不进 errors）；
+// 页面那份列表只有 24 小时且可能被截断，所以在服务端对整份快照一次算好。usage 按**结束时间**
+// 落在时段内的运行统计；fresh/cached 是读模型行上已算好的自身用量（metrics.usageTotals 的口径），
+// 这里只加总与分组。
 // 归档的运行不在读模型快照里，因此不在本统计内（runs/ 归档面是另一份读取器）。
 
 import { consultBySeatRun, ownerLaneKey } from "./ownerAttention.js";
@@ -47,7 +48,9 @@ function periodCounts(rows, seatByRun, from) {
   for (const row of rows) {
     const consult = seatByRun.get(row.runId)?.consult ?? null;
     const endedMs = msOf(row.terminalAt);
-    const failed = row.state === "failed" || row.state === "timed_out";
+    const question = (row.workerQuestion !== null && typeof row.workerQuestion === "object")
+      || row.failure?.category === "worker_question";
+    const failed = !question && (row.state === "failed" || row.state === "timed_out");
     if (failed && within(endedMs)) counts.errors += 1;
     if (consult === null) {
       if (within(msOf(row.startedAt))) counts.dispatched += 1;

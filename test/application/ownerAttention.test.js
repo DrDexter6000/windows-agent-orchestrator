@@ -104,6 +104,7 @@ function run(overrides = {}) {
     parentRunId: null,
     delivery: null,
     failure: null,
+    workerQuestion: null,
     capacity: null,
     lineageRootRunId: runId,
     lineageRootConflict: false,
@@ -122,7 +123,7 @@ const unreadable = (overrides = {}) => run({
   agentId: null, laneId: null, roleId: null, readOnly: null, deliveryRequested: null, title: null, titleBasis: null,
   taskType: null, typeBasis: null, startedAt: null, terminalAt: null, stageSince: null, lastEffectAt: null,
   quietSince: null, lastVitalAt: null, lastProcessActiveAt: null, retryOf: null, parentRunId: null, delivery: null,
-  failure: null, capacity: null, lineageRootRunId: null, lineageRootConflict: null, supersessionUndeterminable: null,
+  failure: null, workerQuestion: null, capacity: null, lineageRootRunId: null, lineageRootConflict: null, supersessionUndeterminable: null,
   legalDecision: null, supersededByRunId: null,
   ...overrides,
 });
@@ -1253,12 +1254,87 @@ test("稳定 id: 同一份快照算两次结果相同；换 now 只改时效，i
   assert.deepEqual(ids(first.resolved), ["awaiting_decision:run_decided", "verification_failed:run_decided"]);
 });
 
+// =====================================================================
+// 第 331b 批：worker 停手提问（worker_question）
+// =====================================================================
+const workerQuestionRun = (overrides = {}) => failedRun({
+  workerQuestion: { kind: "lead_decision_required", answeredByRunId: null, answeredAt: null },
+  failure: { category: "worker_question", code: null },
+  deliveryRequested: false,
+  ...overrides,
+});
+
+test("worker_question: 立刻进 decide（不等 60 分钟），不再是 failed；30 小时后也不进 expired，handling 为 null", () => {
+  const snap = snapshot([workerQuestionRun({ runId: "run_wq", terminalAt: ago(2 * MINUTE), terminalSeq: 7 })]);
+  const out = derive(snap);
+  const item = byId(out.decide, "worker_question:run_wq");
+  assert.ok(item, JSON.stringify(out));
+  assert.deepEqual(
+    [item.kind, item.state, item.since, item.handling, item.questionKind],
+    ["worker_question", "open", ago(2 * MINUTE), null, "lead_decision_required"],
+  );
+  assert.deepEqual(item.evidence, [{ runId: "run_wq", at: ago(2 * MINUTE), seq: 7 }]);
+  assert.deepEqual(out.anomalies, []);
+  assert.deepEqual(out.expired, []);
+  nowhere(out, "failed:run_wq");
+  assert.equal(out.counts.decide.open, 1);
+
+  const later = derive(snap, NOW + 30 * HOUR);
+  assert.ok(byId(later.decide, "worker_question:run_wq"), "30 小时后仍在 decide");
+  assert.deepEqual(later.anomalies, []);
+  assert.deepEqual(later.expired, []);
+  nowhere(later, "failed:run_wq");
+  // 默认 Workers 范围仍把这条超 24 小时未答复的提问运行带进来。
+  const listed = selectOwnerWorkers(snap, later, { now: NOW + 30 * HOUR });
+  assert.ok(listed.some((row) => row.run?.runId === "run_wq"), JSON.stringify(listed.map((row) => row.run?.runId)));
+});
+
+test("worker_question: answered 先于 lineage_closed；resolvedAt = answeredAt，证据是答复子运行", () => {
+  const answeredAt = ago(HOUR);
+  const snap = snapshot([workerQuestionRun({
+    runId: "run_wq",
+    terminalAt: ago(4 * HOUR),
+    lineageClosedAt: ago(30 * MINUTE),
+    workerQuestion: { kind: "scope_expansion_required", answeredByRunId: "run_answer", answeredAt },
+  })]);
+  const out = derive(snap);
+  assert.deepEqual(out.decide, []);
+  assert.deepEqual(out.anomalies, []);
+  assert.deepEqual(out.expired, []);
+  const resolved = byId(out.resolved, "worker_question:run_wq");
+  assert.ok(resolved, JSON.stringify(out.resolved));
+  assert.equal(resolved.resolution, "answered");
+  assert.equal(resolved.resolvedAt, answeredAt);
+  assert.equal(resolved.questionKind, "scope_expansion_required");
+  assert.deepEqual(resolved.evidence.at(-1), { runId: "run_answer", at: answeredAt, seq: null });
+  nowhere(out, "failed:run_wq");
+});
+
+test("worker_question: 未答复但谱系已关 → lineage_closed；resolvedAt 为关线时间", () => {
+  const snap = snapshot([workerQuestionRun({
+    runId: "run_wq",
+    terminalAt: ago(4 * HOUR),
+    lineageClosedAt: ago(HOUR),
+  })]);
+  const out = derive(snap);
+  const resolved = byId(out.resolved, "worker_question:run_wq");
+  assert.ok(resolved, JSON.stringify(out.resolved));
+  assert.deepEqual([resolved.resolution, resolved.resolvedAt], ["lineage_closed", ago(HOUR)]);
+  nowhere(out, "failed:run_wq");
+});
+
 test("闭集: 每种事项、每种状态、每种解除都出现，且字段取值都在导出的闭集里", () => {
   // 把剩余的种类与解除依据凑齐（mixedSnapshot 已有会审、等裁决、额度、失败、静默、裁决）。
   const kimis = { laneId: "kimi", agentId: "kimi" };
   const rich = derive(snapshot([
     exhausted(kimis, 2 * HOUR, { runId: "run_q" }), // 之后同车道有运行完成 → later_success
     run({ runId: "run_ok", ...kimis, terminalAt: ago(HOUR), deliveryRequested: false }),
+    workerQuestionRun({ runId: "run_wq_open", terminalAt: ago(2 * HOUR) }),
+    workerQuestionRun({
+      runId: "run_wq_answered",
+      terminalAt: ago(2 * HOUR),
+      workerQuestion: { kind: "lead_decision_required", answeredByRunId: "run_wq_answer", answeredAt: ago(HOUR) },
+    }),
     exhausted(LANE, HOUR, { // overloaded → rate_limited
       runId: "run_rl", failure: { category: "provider_capacity", code: "overloaded" }, capacity: { code: "overloaded", observedAt: ago(HOUR) },
     }),
