@@ -35,55 +35,69 @@ export const MAX_NODES = 5000;
 /** The address's scheme, tried at one place only (sticky: it never searches ahead). */
 const SCHEME = /https?:\/\//y;
 
+/** An inline code span: anything but a backtick between two of them. */
+const CODE = /`[^`]+`/g;
+
 const STAR = 42;
 const OPEN = 91;
 const CLOSE = 93;
 const TICK = 96;
 
-/** Every index of `char` in `text`, ascending (one pass). */
-function positionsOf(text, test) {
-  const out = [];
-  for (let i = 0; i < text.length; i += 1) if (test(text.charCodeAt(i))) out.push(i);
-  return out;
-}
-
 const isStop = (code) => code === 41 /* ) */ || code === 32 || (code >= 9 && code <= 13) || code === 160 || code === 0xfeff || code === 0x2028 || code === 0x2029 || (code >= 0x2000 && code <= 0x200a) || code === 0x1680 || code === 0x202f || code === 0x205f || code === 0x3000;
 
 /**
- * Inline nodes of one text with no code span in it: bold and links; the rest is text. One pass: the "]" and the
- * ")"-or-space positions are listed once and walked with a pointer each, so a "[" costs O(1) however far away its
- * "]" (or the end of its address) is.
+ * Inline nodes of one text: code spans, bold (which may hold code spans) and links; the rest is text. One pass:
+ * the code spans, the "]" and the ends an address can have are listed once and walked with a pointer each, so a
+ * "[" costs O(1) however far away its "]" (or the end of its address) is. Nothing inside a code span opens,
+ * closes or ends anything.
  */
-function formatPlain(text, ctx, withLinks) {
+function inline(text, ctx, withLinks = true, withBold = true) {
   const out = [];
   const n = text.length;
-  const closes = withLinks ? positionsOf(text, (code) => code === CLOSE) : [];
-  const stops = withLinks ? positionsOf(text, isStop) : [];
+  const codeEnd = new Map();
+  for (const span of text.matchAll(CODE)) codeEnd.set(span.index, span.index + span[0].length);
+  const closes = [];
+  const stops = [];
+  for (let at = 0; withLinks && at < n; at += 1) {
+    const code = text.charCodeAt(at);
+    if (code === CLOSE) closes.push(at);
+    else if (isStop(code)) stops.push(at);
+    else if (code === TICK && codeEnd.has(at)) {
+      stops.push(at);
+      at = codeEnd.get(at) - 1;
+    }
+  }
   let closeAt = 0;
   let stopAt = 0;
   let plainFrom = 0;
   let i = 0;
-  const flush = (end) => {
-    if (end > plainFrom) out.push(text.slice(plainFrom, end));
+  // Everything before `i` is drawn: the text since the last node, then `node`; reading goes on at `next`.
+  const take = (node, next) => {
+    if (i > plainFrom) out.push(text.slice(plainFrom, i));
+    out.push(node);
+    i = next;
+    plainFrom = next;
   };
   while (i < n && ctx.left > 0) {
     const code = text.charCodeAt(i);
-    if (code === STAR && text.charCodeAt(i + 1) === STAR) {
-      // **bold**: at least one character that is not a star, then two stars.
+    if (code === TICK && codeEnd.has(i)) {
+      const end = codeEnd.get(i);
+      take(ctx.make("code", null, text.slice(i + 1, end - 1)), end);
+      continue;
+    }
+    if (code === STAR && withBold && text.charCodeAt(i + 1) === STAR) {
+      // **bold**: at least one character, no star outside its code spans, then two stars.
       let k = i + 2;
-      while (k < n && text.charCodeAt(k) !== STAR) k += 1;
-      if (k > i + 2 && text.charCodeAt(k + 1) === STAR && k < n) {
-        flush(i);
-        out.push(ctx.make("b", null, text.slice(i + 2, k)));
-        i = k + 2;
-        plainFrom = i;
+      while (k < n && text.charCodeAt(k) !== STAR) k = codeEnd.get(k) ?? k + 1;
+      if (k > i + 2 && k < n && text.charCodeAt(k + 1) === STAR) {
+        take(ctx.make("b", null, inline(text.slice(i + 2, k), ctx, false, false)), k + 2);
         continue;
       }
     } else if (code === OPEN && withLinks) {
       while (closeAt < closes.length && closes[closeAt] <= i) closeAt += 1;
       const close = closes[closeAt];
       // [label](address): a label of at least one character with no "]" in it, then "(" and an http(s) address
-      // of at least one character with no ")" or space in it, then ")".
+      // of at least one character with no ")", space or code span in it, then ")".
       if (close !== undefined && close > i + 1 && text.charCodeAt(close + 1) === 40) {
         const from = close + 2;
         SCHEME.lastIndex = from;
@@ -92,10 +106,7 @@ function formatPlain(text, ctx, withLinks) {
           while (stopAt < stops.length && stops[stopAt] < from + scheme) stopAt += 1;
           const stop = stopAt < stops.length ? stops[stopAt] : n;
           if (stop > from + scheme && text.charCodeAt(stop) === 41) {
-            flush(i);
-            out.push(ctx.make("a", { href: text.slice(from, stop), target: "_blank", rel: "noopener noreferrer" }, formatPlain(text.slice(i + 1, close), ctx, false)));
-            i = stop + 1;
-            plainFrom = i;
+            take(ctx.make("a", { href: text.slice(from, stop), target: "_blank", rel: "noopener noreferrer" }, inline(text.slice(i + 1, close), ctx, false)), stop + 1);
             continue;
           }
         }
@@ -103,116 +114,7 @@ function formatPlain(text, ctx, withLinks) {
     }
     i += 1;
   }
-  flush(n);
-  return out;
-}
-
-/** Where the bold opened at `i` closes (the index of the closing "**"), or null: the first "**" after
- * it, skipping the code spans that belong to the bold; a single star closes nothing and an empty bold
- * is no bold (both as before). */
-function boldCloseSkippingCode(text, i) {
-  const n = text.length;
-  let k = i + 2;
-  while (k < n) {
-    const code = text.charCodeAt(k);
-    if (code === STAR) return k > i + 2 && text.charCodeAt(k + 1) === STAR ? k : null;
-    if (code === TICK) {
-      const end = text.indexOf("`", k + 1);
-      if (end === -1) {
-        k += 1;
-        continue;
-      }
-      k = end + 1;
-      continue;
-    }
-    k += 1;
-  }
-  return null;
-}
-
-/** The children of one bold: its code spans are code, the rest is the text it is (a link inside a
- * bold stays text, as before). */
-function boldChildren(text, ctx) {
-  const out = [];
-  let plainFrom = 0;
-  let i = 0;
-  while (i < text.length && ctx.left > 0) {
-    if (text.charCodeAt(i) === TICK) {
-      const end = text.indexOf("`", i + 1);
-      if (end >= i + 2) {
-        if (i > plainFrom) out.push(text.slice(plainFrom, i));
-        out.push(ctx.make("code", null, text.slice(i + 1, end)));
-        i = end + 1;
-        plainFrom = i;
-        continue;
-      }
-    }
-    i += 1;
-  }
-  if (text.length > plainFrom) out.push(text.slice(plainFrom));
-  return out;
-}
-
-/** The plain pass: inline code is cut out first (nothing inside backticks is formatted), then bold
- * and links in what is left around the code. */
-function plainWithCode(text, ctx) {
-  return text.split(/(`[^`]+`)/).flatMap((part) => (/^`[^`]+`$/.test(part) ? [ctx.make("code", null, part.slice(1, -1))] : formatPlain(part, ctx, true)));
-}
-
-/** Inline nodes of one line: a bold may wrap inline code, so bold is looked for first — whichever of
- * "**", a code span or a link-shaped "[" starts first wins, and the rest is handed to the plain pass
- * whole (nothing inside backticks is formatted). One pass: each "[" walks a shared "]" pointer, and
- * the ")" search for a far "]" is done once and remembered. */
-function inline(text, ctx) {
-  const out = [];
-  const n = text.length;
-  const closes = positionsOf(text, (code) => code === CLOSE);
-  let closeAt = 0;
-  let parenOf = -1;
-  let parenAt = -1;
-  let plainFrom = 0;
-  let i = 0;
-  const flush = (end) => {
-    if (end > plainFrom) out.push(...plainWithCode(text.slice(plainFrom, end), ctx));
-  };
-  while (i < n && ctx.left > 0) {
-    const code = text.charCodeAt(i);
-    if (code === STAR && text.charCodeAt(i + 1) === STAR) {
-      const close = boldCloseSkippingCode(text, i);
-      if (close !== null) {
-        flush(i);
-        out.push(ctx.make("b", null, boldChildren(text.slice(i + 2, close), ctx)));
-        i = close + 2;
-        plainFrom = i;
-        continue;
-      }
-    } else if (code === TICK) {
-      // A code span stays whole for the plain pass: jump past it, so a "**" inside it is never
-      // taken as bold.
-      const end = text.indexOf("`", i + 1);
-      if (end >= i + 2) {
-        i = end + 1;
-        continue;
-      }
-    } else if (code === OPEN) {
-      // A bracket that looks like a link is left whole for the plain pass too, so a bold in a label
-      // stays inside the link.
-      while (closeAt < closes.length && closes[closeAt] <= i) closeAt += 1;
-      const j = closes[closeAt];
-      if (j !== undefined && text.charCodeAt(j + 1) === 40) {
-        if (parenOf !== j) {
-          parenOf = j;
-          parenAt = text.indexOf(")", j + 1);
-        }
-        if (parenAt !== -1) {
-          i = parenAt + 1;
-          continue;
-        }
-      }
-    }
-    i += 1;
-  }
-  flush(n);
+  if (n > plainFrom) out.push(text.slice(plainFrom));
   return out;
 }
 

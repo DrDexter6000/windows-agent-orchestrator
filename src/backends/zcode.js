@@ -852,7 +852,8 @@ function createZcodeModelRequestMetrics(tracker) {
   const pending = [];
   const okNumber = (value) => typeof value === "number" && Number.isFinite(value) && value >= 0;
   return {
-    // handleFrame 每帧调用；任何字段不合法整条不发（绝不回退猜测口径），绝不抛。
+    // handleFrame 每帧调用；用时、输出量、首字时间不合法整条不发（绝不回退猜测口径），绝不抛。
+    // occurredAt 缺失或不合法时照发、只是没有完成时刻：算进全程平均，不进最近 5 分钟。
     observe(sessionId, p) {
       if (!p || typeof p !== "object") return;
       if (p.sessionId !== sessionId) return;

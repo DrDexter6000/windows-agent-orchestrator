@@ -4081,12 +4081,19 @@ test("N7b Markdown: a bold may wrap inline code — the bold is drawn with the c
   assert.equal(byTag(link, "a")[0].getAttribute("href"), "https://example.com/x");
   assert.deepEqual(byTag(link, "a")[0].children.map((child) => child.tag).filter((tag) => tag === "b"), ["b"]);
   assert.equal(byTag(link, "b")[0].textContent, "bold label");
-  // The same caps as any inline scan: a long line of bold-wrapping-code stays quick and bounded.
-  const started = performance.now();
-  const long = mdOf("**`x`** ".repeat(30000));
-  assert.ok(performance.now() - started < 500, "30K bold-with-code runs render fast");
-  assert.ok(long.textContent.startsWith("x x"), "the first ones are drawn as bold with code inside (just the words)");
-  assert.ok(long.textContent.trimEnd().endsWith("**x** **x** **x**"), "past the node budget the rest is shown as it was: nothing is lost");
+  // Code in a label is drawn inside the link; a "]" or an address end inside a code span closes nothing.
+  const coded = mdOf("[`a]b`](https://example.com/y) and [x `](https://example.com/z)` y");
+  assert.deepEqual(byTag(coded, "a").map((n) => n.getAttribute("href")), ["https://example.com/y"]);
+  assert.deepEqual(byTag(coded, "code").map((n) => n.textContent), ["a]b", "](https://example.com/z)"]);
+  // Hostile lines of a few hundred KB: quick, never thrown on, within the node budget, and no word is lost.
+  for (const [name, part, times] of [["bold with code", "**`x`** ", 30000], ["code spans", "`a` ", 100000], ["links cut short", "[a](", 100000], ["stars and ticks", "**`", 100000]]) {
+    const source = part.repeat(times);
+    const started = performance.now();
+    const root = mdOf(source);
+    assert.ok(performance.now() - started < 500, `${name}: fast`);
+    assert.ok(["b", "code", "a"].reduce((sum, tag) => sum + byTag(root, tag).length, 0) <= markdown.MAX_NODES, `${name}: bounded`);
+    assert.ok(root.textContent.endsWith(source.slice(-30)), `${name}: past the budget the rest is the text it was`);
+  }
 });
 
 test("N8 Markdown scrolls inside its own boxes: tables and code blocks never widen the page", () => {

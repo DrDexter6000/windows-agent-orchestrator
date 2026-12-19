@@ -1929,6 +1929,9 @@ test("标题（第 332 批）：成对的 ** 与成对的单反引号剥掉记�
   assert.equal(deriveOwnerTitle("key is a`b`c-secret end", exactMarks), "key is [REDACTED:TEST_KEY] end");
   // 形状秘密（redactSecretShapes）站在记号里：同样先脱敏后剥记号。
   assert.equal(deriveOwnerTitle("roll **sk-placeholder0123456789** out"), "roll [REDACTED] out");
+  assert.equal(deriveOwnerTitle("roll sk-`placeholder0123456789` out"), "roll [REDACTED] out", "被记号切开的也脱敏");
+  // 限长在剥记号之后：跨在上限处的加粗不留孤星。
+  assert.equal(deriveOwnerTitle(`A **${"long ".repeat(30)}end** tail`).includes("*"), false);
 });
 
 test("路径折叠（共用的 foldAbsolutePaths，第 141 批修正二）：参数值里的路径、加引号的完整路径、带空格或点号的目录都折成 …/末段", () => {
