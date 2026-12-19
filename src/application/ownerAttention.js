@@ -331,7 +331,7 @@ export function ownerLaneKey(run) {
 
 /**
  * 卡片标题：续修运行（lineageRootRunId 不是自己）用谱系根的标题作主标题、本轮标题作
- * 副标题；根不在快照里（或根没有标题）就只用本轮标题。第 334 批：续接的会审席（本场
+ * 副标题；根不在快照里（或根没有标题）就只用本轮标题。第 335 批：续接的会审席（本场
  * 有 follows，consultBySeatRun 给的 round.number > 1）借首轮的标题作主标题、本轮自己的
  * 作副标题——首轮席位运行里第一个有标题的（同一车道者优先）；首轮不在快照里、或链断
  * 了/成环（rootSeatRunIds 为空）时没有可借的，只用本轮标题，与从前一致。谱系根的规则
@@ -1189,7 +1189,7 @@ export function deriveOwnerAttention(snapshot, { now } = {}) {
  * round: 本场会审的轮次, rootSeatRunIds: 首轮全部席位的运行 id }；Workers 行取 consult 与 round，
  * taskKey / reviewOf 取 reviewedRunId（ownerTaskFacts），续接席借标题取 rootSeatRunIds（ownerRunTitles）。
  *
- * round（第 334 批）：{ number, complete }——1 = 没有 follows；沿 follows 链往上数（continuationRound
+ * round（第 335 批）：{ number, complete }——1 = 没有 follows；沿 follows 链往上数（continuationRound
  * 同一口径：声明了父边就至少还有上一轮），父记录不在快照里 / 成环 / 两边项目可读且不同（同项目优先，
  * 与 consultFollowsDescendants 按 consultId 键控一致）时停在原地，complete: false。链一次算好
  * （快照里有一千多场会审，不每席重走）；同一张表里所有席位拿到同一场的轮次。
@@ -1376,7 +1376,7 @@ export function ownerTaskKeyByRun(snapshot) {
  *   consult 是这个运行（当会审席位时）所在会审组的摘要：groupId 是 <项目 slug>:<consultId>，
  *   seatsIn 是几席已到（consultSeatsArrived 口径：已到终态且收到答复），seatsTotal 是总席数，
  *   finished 是整组是否结束（全部席位都到终态；与可见席位无关）；
- *   不是会审席位、或没有会审组记录就是 null；
+ *   不是会审席位、或没有会审组记录就是 null；reviewRound 是那场会审的轮次 { number, complete }（同样可为 null）；
  *   taskKey（非空串）是这一行属于哪件事、reviewOf 是交付审查席位所审的运行 id（其余 null），
  *   派生见 ownerTaskFacts（页面只拿 taskKey 做相等比较）
  */
@@ -1416,10 +1416,10 @@ export function selectOwnerWorkers(snapshot, attention, { now, project = null } 
     rows.push({
       run,
       laneKey: ownerLaneKey(run),
-      // 第 334 批：续接会审席借首轮的标题（与详情页同一份 seatByRun，两边同一个答案）。
       ...ownerRunTitles(run, runsById, consultOf),
       attentionIds: [...(attached.get(run.runId) ?? [])],
       consult: consultOf.get(run.runId)?.consult ?? null,
+      reviewRound: consultOf.get(run.runId)?.round ?? null,
       // 项目筛选只决定哪些行出现；键用整份快照算，不随筛选变。
       ...ownerTaskFacts(run, runsById, consultOf),
     });

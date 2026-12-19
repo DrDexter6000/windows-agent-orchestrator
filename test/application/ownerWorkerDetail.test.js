@@ -1614,7 +1614,7 @@ test("projectWorkerDetail（第 236a 批）：identity.taskKey 与 Workers 行�
   }
 });
 
-test("projectWorkerDetail（第 334 批）：续接会审席的标题借首轮的（同车道优先），本轮标题作副标题；首轮不在快照里用自己的——与 Workers 行同一份派生", async () => {
+test("projectWorkerDetail（第 335 批）：续接会审席的标题借首轮的（同车道优先），本轮标题作副标题；首轮不在快照里用自己的——与 Workers 行同一份派生", async () => {
   const alpha = { slug: "alpha", name: "Alpha" };
   const runRow = (runId, over = {}) => ({
     runId, availability: "ok", state: "completed", terminal: true, liveness: "terminal", stage: "terminal", laneId: "sol", agentId: "sol",

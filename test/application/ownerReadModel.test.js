@@ -57,7 +57,7 @@ import {
 } from "../../src/application/ownerReadModel.js";
 import { execGitReadOnly } from "../../src/application/runBranches.js";
 import { consultSeatsArrived, deriveOwnerAttention, selectOwnerWorkers } from "../../src/application/ownerAttention.js";
-// 第 334 批：续接轮提示的写侧——标题派生跳过的前言行的唯一定义在这里（写读同源）。
+// 第 335 批：续接轮提示的写侧——标题派生跳过的前言行的唯一定义在这里（写读同源）。
 import { CONSULT_RESUME_PROMPT_FIRST_LINE, buildConsultResumePrompt } from "../../src/application/consultLineage.js";
 import { diagnoseFailure } from "../../src/diagnosis.js";
 import {
@@ -1522,7 +1522,7 @@ test("标题（第 240e 批）：行首的 Markdown 块标记（引用符 >、�
   }
 });
 
-test("标题（第 334 批）：续接轮席位 prompt 以 WAO 的前言行开头 → 标题取第一个空行之后的任务书；只在正文提到这一行的不动；前言后面没有正文时回落到现有规则", () => {
+test("标题（第 335 批）：续接轮席位 prompt 以 WAO 的前言行开头 → 标题取第一个空行之后的任务书；只在正文提到这一行的不动；前言后面没有正文时回落到现有规则", () => {
   const facts = deriveOwnerTitleFacts;
   const resume = (body) => buildConsultResumePrompt({ previousSha: "a".repeat(40), currentSha: "b".repeat(40), body });
   // 写侧与读侧同一份首行定义：提示就是 buildConsultResumePrompt 的输出，标题取任务书首行。

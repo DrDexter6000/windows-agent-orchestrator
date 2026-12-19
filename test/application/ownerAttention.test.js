@@ -1572,7 +1572,7 @@ test("selectOwnerWorkers: 续修运行的标题取谱系根，本轮标题作副
 });
 
 // =====================================================================
-// 第 334 批：follows 链的轮次与首轮席位（consultBySeatRun）、续接席借首轮标题（ownerRunTitles）
+// 第 335 批：follows 链的轮次与首轮席位（consultBySeatRun）、续接席借首轮标题（ownerRunTitles）
 // =====================================================================
 const seatEntry = (runId, over = {}) => ({ agentId: "seat", runId, runState: "completed", q1: null, replied: false, ...over });
 

@@ -201,7 +201,7 @@ import { join } from "node:path";
 
 import { isValidRunId } from "./delivery.js";
 import { createOwnerReadModel, OWNER_LIVENESS_VALUES, OWNER_SPEED_BASES } from "./application/ownerReadModel.js";
-import { consultBySeatRun, deriveOwnerAttention, ownerLanes, selectOwnerWorkers } from "./application/ownerAttention.js";
+import { deriveOwnerAttention, ownerLanes, selectOwnerWorkers } from "./application/ownerAttention.js";
 // 第 270 批：未收尾失败清单——每轮发布算一次，/api/overview 的每项目件数与
 // /api/attention 的筛选都读它（看板与 lead_preflight 同一份推导）。
 import { openFailuresOf } from "./application/openFailures.js";
@@ -558,8 +558,7 @@ function workerQuestionDto(question) {
 /**
  * One /api/workers row. `round` is the continuation round of the run (continuationRound, the same
  * count the detail's delivery axis shows): a list card marks a continuation by it. A review seat's row
- * carries its review's round instead (consultBySeatRun's follows chain: 1 = the first round, complete
- * false when it is cut or cyclic — batch 334). Numbers only.
+ * carries its review's round instead (selectOwnerWorkers' reviewRound). Numbers only.
  *
  * No parent / root run ids and no paths, with one deliberate exception: `taskKey`, the row's
  * "which task is this" grouping key (a lineage root run id, the reviewed run's key for a delivery-review
@@ -696,16 +695,10 @@ const READ_MODEL_ROUTES = new Map([
         }
         listed = rows.filter((row) => keep.has(row));
       }
-      const seatByRun = consultBySeatRun(pub.snapshot);
       return {
         ...status,
         truncated: rows.length > WORKERS_ROWS_MAX,
-        workers: listed.slice(0, WORKERS_ROWS_MAX).map((row) => workerRowDto(
-          row,
-          // 第 334 批：会审席的行带它那场会审的轮次（follows 链；1 = 首轮）；不是席位就是续修轮次。
-          // 第 334 批：会审席的行带它那场会审的轮次（follows 链；1 = 首轮）；不是席位就是续修轮次。
-          seatByRun.get(row.run.runId)?.round ?? continuationRound(row.run, runsById),
-        )),
+        workers: listed.slice(0, WORKERS_ROWS_MAX).map((row) => workerRowDto(row, row.reviewRound ?? continuationRound(row.run, runsById))),
       };
     },
   }],
