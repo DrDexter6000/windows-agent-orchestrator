@@ -5,7 +5,7 @@
 // 被取代、被审交付已了结、谱系关线，判定都在 deriveOwnerAttention 里）；时间不能。
 //
 //   - openFailuresOf(snapshot, attention)：纯同步函数。取未了结的 failed 事项（anomalies 里的
-//     failed 加 expired）与未答复 / 未关线的 worker 提问（快照行上的 workerQuestion 事实），
+//     failed 加 expired）与未了结的 worker 提问（decide 里的 worker_question），
 //     按"一件事"归并——键是看板"一件事一行"的 taskKey（同一谱系、同一场会审各算一件）。
 //     每件给出下一步 next，见 nextOf；提问件带 kind:"question" / next:"question"。
 //   - openFailuresOpenItemLine / openFailuresReminderLine：同一份清单落成的两行短句（preflight
@@ -27,7 +27,6 @@ import {
   deliveryStillWithLead,
   deriveOwnerAttention,
   ownerTaskKeyByRun,
-  workerQuestionOf,
 } from "./ownerAttention.js";
 import { createOwnerReadModel } from "./ownerReadModel.js";
 
@@ -45,13 +44,13 @@ function msOf(value) {
   return Number.isNaN(ms) ? null : ms;
 }
 
-/** 未了结的失败，每个运行一条：anomalies 的 failed 与 expired 两栏，同一运行只取一次。 */
-function unresolvedFailures(attention) {
+/** 某几栏里某一种未了结的事项，每个运行一条（同一运行只取一次）。 */
+function unresolvedOf(lists, kind) {
   const out = [];
   const seen = new Set();
-  for (const list of [attention?.anomalies, attention?.expired]) {
+  for (const list of lists) {
     for (const item of Array.isArray(list) ? list : []) {
-      if (item?.kind !== "failed" || item.state === "resolved") continue;
+      if (item?.kind !== kind || item.state === "resolved") continue;
       for (const runId of Array.isArray(item.runIds) ? item.runIds : []) {
         if (typeof runId !== "string" || seen.has(runId)) continue;
         seen.add(runId);
@@ -109,69 +108,30 @@ export function openFailuresOf(snapshot, attention) {
     if (!runsByTask.has(taskKey)) runsByTask.set(taskKey, []);
     runsByTask.get(taskKey).push(run);
   }
+  // 提问与失败各自成组（提问不从普通失败组里被 decide/wait 吞掉）；了结与否都听 attention 的：
+  // 提问只由答复或关线了结，失败另有自己的规则。
   const byTask = new Map();
-  const questionsByTask = new Map();
-  const failures = unresolvedFailures(attention);
-  // 提问单独成类（不从普通失败组里被 decide/wait 吞掉），只由答复或关线了结：直接读快照行上
-  // 的 workerQuestion 事实（答复与否在快照组装时已按整份转录算出），不经 attention——普通
-  // 失败的"后续成功"规则会把没人答复的提问也算了结（`wao retry` 重跑原提示成功，没有答复提问）。
-  const questionRuns = new Map();
-  for (const run of runs) {
-    if (workerQuestionOf(run) !== null) questionRuns.set(run.runId, run);
-  }
-  const questions = [...questionRuns.values()]
-    .filter((run) => {
-      const question = workerQuestionOf(run);
-      const answered = question !== null && question.answeredByRunId !== null;
-      const closed = run.lineageClosedAt !== null && run.lineageClosedAt !== undefined;
-      return !answered && !closed;
-    })
-    .map((run) => ({ runId: run.runId, sinceMs: msOf(run.terminalAt), projectSlug: text(run.project?.slug) }));
-  for (const question of questions) {
-    const taskKey = taskKeyByRun.get(question.runId) ?? `run:${question.runId}`;
-    let group = questionsByTask.get(taskKey);
-    if (group === undefined) {
-      group = { projectSlug: null, taskKey, entries: [] };
-      questionsByTask.set(taskKey, group);
-    }
-    if (group.projectSlug === null) group.projectSlug = question.projectSlug;
-    group.entries.push(question);
-  }
-  for (const failure of failures) {
-    if (questionRuns.has(failure.runId)) continue;
-    const taskKey = taskKeyByRun.get(failure.runId) ?? `run:${failure.runId}`;
-    let group = byTask.get(taskKey);
-    if (group === undefined) {
-      group = { projectSlug: null, taskKey, entries: [] };
-      byTask.set(taskKey, group);
-    }
-    if (group.projectSlug === null) group.projectSlug = failure.projectSlug;
-    group.entries.push(failure);
-  }
+  const group = (kind, entry) => {
+    const taskKey = taskKeyByRun.get(entry.runId) ?? `run:${entry.runId}`;
+    const key = `${kind}\n${taskKey}`;
+    if (!byTask.has(key)) byTask.set(key, { kind, taskKey, projectSlug: null, entries: [] });
+    const found = byTask.get(key);
+    if (found.projectSlug === null) found.projectSlug = entry.projectSlug;
+    found.entries.push(entry);
+  };
+  for (const question of unresolvedOf([attention?.decide], "worker_question")) group("question", question);
+  for (const failure of unresolvedOf([attention?.anomalies, attention?.expired], "failed")) group("failed", failure);
   const out = [];
-  for (const group of questionsByTask.values()) {
-    const entries = group.entries.slice().sort(byFailureTime);
+  for (const { kind, taskKey, projectSlug, entries: unsorted } of byTask.values()) {
+    const entries = unsorted.slice().sort(byFailureTime);
     const timed = entries.filter((entry) => entry.sinceMs !== null);
     out.push({
-      projectSlug: group.projectSlug,
-      taskKey: group.taskKey,
+      projectSlug,
+      taskKey,
       runIds: entries.map((entry) => entry.runId),
       latestRunId: (timed.length > 0 ? timed[timed.length - 1] : entries[entries.length - 1]).runId,
       sinceMs: timed.length === 0 ? null : timed[0].sinceMs,
-      kind: "question",
-      next: "question",
-    });
-  }
-  for (const group of byTask.values()) {
-    const entries = group.entries.slice().sort(byFailureTime);
-    const timed = entries.filter((entry) => entry.sinceMs !== null);
-    out.push({
-      projectSlug: group.projectSlug,
-      taskKey: group.taskKey,
-      runIds: entries.map((entry) => entry.runId),
-      latestRunId: (timed.length > 0 ? timed[timed.length - 1] : entries[entries.length - 1]).runId,
-      sinceMs: timed.length === 0 ? null : timed[0].sinceMs,
-      next: nextOf(runsByTask.get(group.taskKey) ?? []),
+      ...(kind === "question" ? { kind, next: "question" } : { next: nextOf(runsByTask.get(taskKey) ?? []) }),
     });
   }
   return out.sort(byAge);

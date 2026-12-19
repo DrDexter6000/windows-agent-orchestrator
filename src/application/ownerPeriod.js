@@ -8,7 +8,7 @@
 // 这里只加总与分组。
 // 归档的运行不在读模型快照里，因此不在本统计内（runs/ 归档面是另一份读取器）。
 
-import { consultBySeatRun, ownerLaneKey } from "./ownerAttention.js";
+import { consultBySeatRun, ownerLaneKey, workerQuestionOf } from "./ownerAttention.js";
 import { MODEL_REQUEST_BASES } from "../runEvent.js";
 
 /** 时段档位闭集：days 只取这三档（不给 days 等于 1，由路由层定缺省）。 */
@@ -48,9 +48,7 @@ function periodCounts(rows, seatByRun, from) {
   for (const row of rows) {
     const consult = seatByRun.get(row.runId)?.consult ?? null;
     const endedMs = msOf(row.terminalAt);
-    const question = (row.workerQuestion !== null && typeof row.workerQuestion === "object")
-      || row.failure?.category === "worker_question";
-    const failed = !question && (row.state === "failed" || row.state === "timed_out");
+    const failed = workerQuestionOf(row) === null && (row.state === "failed" || row.state === "timed_out");
     if (failed && within(endedMs)) counts.errors += 1;
     if (consult === null) {
       if (within(msOf(row.startedAt))) counts.dispatched += 1;

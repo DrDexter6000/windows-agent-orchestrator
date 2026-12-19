@@ -4119,6 +4119,12 @@ test("X30 (237) the detail lists EVERY round of the task, found by its taskKey a
     ["run_t2", 2, true, "sb.prev.superseded"],
     ["run_t3", 3, false, "wk.stage.active"],
   ]);
+  // 331b: a round that stopped to ask says so, never "failed".
+  for (const [answeredByRunId, word] of [["run_t2", "wk.question.answered"], [null, "wk.fail.workerQuestion"]]) {
+    const asked = rows.map((row) => (row.runId === "run_t1"
+      ? { ...row, state: "failed", delivery: null, workerQuestion: { kind: "lead_decision_required", answeredByRunId, answeredAt: null } } : row));
+    assert.equal(detail.buildSidebar({ feed, open, nowMs: GEN_MS, attention: null, rows: asked }).rounds[0].word, word);
+  }
   // Without the list's rows (or with only one round of the task in them) the chain is the old two-node one.
   assert.deepEqual(detail.buildSidebar({ feed, open, nowMs: GEN_MS, attention: null }).rounds, []);
   assert.deepEqual(detail.buildSidebar({ feed, open, nowMs: GEN_MS, attention: null, rows: rows.filter((row) => row.runId === "run_t2") }).rounds, []);

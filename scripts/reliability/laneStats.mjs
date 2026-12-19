@@ -794,6 +794,24 @@ function isReviewForcedRound(round, times) {
   return list.some((at) => at < round.dispatchAt);
 }
 
+/**
+ * 第 331b 批：worker 提问轮是透明的一跳。一轮的有效父 = 沿已证明的父边越过提问轮后的第一个
+ * 非提问运行；派发时刻取这条提问链里最早那一轮的（审查意见是在它之前给的）。父边断了 → null（不猜）。
+ */
+function acrossQuestionRounds(round, runs) {
+  let first = round;
+  const seen = new Set([round.runId]);
+  for (;;) {
+    if (first.parentEdge !== "proven" || typeof first.parentRunId !== "string") return null;
+    const parent = runs?.[first.parentRunId];
+    if (parent?.workerQuestion !== true || seen.has(parent.runId)) {
+      return { parentRunId: first.parentRunId, dispatchAt: first.dispatchAt };
+    }
+    seen.add(parent.runId);
+    first = parent;
+  }
+}
+
 /** 被审运行 → 它的续修子轮派发时刻列表（子轮自己写的父边）。 */
 function childDispatches(runs) {
   const out = new Map();
@@ -969,10 +987,10 @@ export function buildLineages({ runs, consults }) {
     const reReviewedBy = {};
     for (let i = 1; i < ordered.length; i += 1) {
       const round = ordered[i];
-      if (round.parentEdge !== "proven" || typeof round.parentRunId !== "string") continue;
-      const parent = runs?.[round.parentRunId];
-      if (round.workerQuestion === true || parent?.workerQuestion === true) continue; // 提问轮 / 答复提问的续轮不是续修轮
-      if (!isReviewForcedRound(round, times)) continue;
+      if (round.workerQuestion === true) continue; // 提问轮自己不是续修轮；答复它的那一轮按有效父判
+      const effective = acrossQuestionRounds(round, runs);
+      if (effective === null || !isReviewForcedRound(effective, times)) continue;
+      const parent = runs?.[effective.parentRunId];
       // 续修新增测试文件 = 父轮交付提交 → 子轮交付提交的 git 新增（A）清单里的测试
       // 文件；修改（M）与删除（D）不算。git 读不出（addedFiles=null）就不猜。
       const newTestFiles = Array.isArray(round.addedFiles)
@@ -980,7 +998,7 @@ export function buildLineages({ runs, consults }) {
         : null;
       forcedRounds.push({
         runId: round.runId,
-        parentRunId: round.parentRunId,
+        parentRunId: effective.parentRunId,
         dispatchAt: round.dispatchAt,
         changedFiles: Array.isArray(round.changedFiles) ? round.changedFiles : null,
         newTestFiles,

@@ -2392,7 +2392,7 @@ test("第 331b 批：worker 提问轮单列 leadQuestionRounds——不算失败
     assert.equal(runs.run_wq_question.workerQuestion, true);
     assert.equal(runs.run_wq_answer.workerQuestion, false);
     const consults = [
-      // 两条判决本来都会让子轮成为"审查逼出"（判决早于子轮派发），但提问轮与其答复轮都不算续修轮。
+      // 根轮被判 FIX_FIRST → 续修时先提问、答复后才修好：逼出的是一轮（答复轮），提问轮透明、不另计。
       { consultId: "c_root", reviewedRunId: "run_wq_root", seats: [{ lane: "astra", q1: "FIX_FIRST", at: "2026-12-01T01:09:00.000Z" }] },
       { consultId: "c_question", reviewedRunId: "run_wq_question", seats: [{ lane: "astra", q1: "FIX_FIRST", at: "2026-12-01T01:19:00.000Z" }] },
     ];
@@ -2402,11 +2402,13 @@ test("第 331b 批：worker 提问轮单列 leadQuestionRounds——不算失败
     assert.equal(lineage.settled, true);
     assert.equal(lineage.accepted, true);
     assert.equal(lineage.leadQuestionRounds, 1);
-    assert.deepEqual(lineage.forcedRounds, [], "提问轮 / 答复提问的续轮不是审查逼出的续修轮");
+    assert.deepEqual(lineage.forcedRounds.map((r) => [r.runId, r.parentRunId]), [["run_wq_answer", "run_wq_root"]]);
+    assert.deepEqual(buildLineages({ runs, consults: consults.slice(1) }).lineages[0].forcedRounds, [],
+      "没人判根轮 FIX_FIRST：提问与答复都不是审查逼出的");
     const codeStats = summarizeCodeLineages(lineages);
     const total = codeStats.lanes.sol.total;
     assert.equal(total.leadQuestionRounds, 1);
-    assert.equal(total.forcedRounds, 0);
+    assert.equal(total.forcedRounds, 1);
     assert.equal(total.accepted, 1);
     assert.equal(total.rootWithDelivery, 1);
     assert.equal(total.firstRoundLanded, 0, "一次落地口径不变：根轮有一次落地，谱系多轮就不算一次落地");

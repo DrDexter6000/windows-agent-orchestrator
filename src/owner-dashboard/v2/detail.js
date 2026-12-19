@@ -165,6 +165,7 @@ function roundsOf(rows, taskKey, currentRunId) {
       number: Number.isInteger(row.round?.number) && row.round.number >= 1 ? row.round.number : 1,
       complete: row.round?.complete !== false,
       state: text(row.state),
+      question: isObject(row.workerQuestion) ? row.workerQuestion : null,
       decision: row.delivery?.acceptance?.status === "accepted" || row.delivery?.acceptance?.status === "rejected" ? row.delivery.acceptance.status : null,
       startedMs: msOf(row.startedAt),
     }))
@@ -176,6 +177,7 @@ function roundsOf(rows, taskKey, currentRunId) {
     const word = round.decision === "accepted" ? "sb.prev.accepted"
       : round.decision === "rejected" ? "sb.prev.rejected"
         : running ? "wk.stage.active"
+          : round.question !== null ? (text(round.question.answeredByRunId) !== null ? "wk.question.answered" : "wk.fail.workerQuestion")
           : round.state === "failed" || round.state === "timed_out" ? "wk.out.failed"
             : round.state === "aborted" ? "wk.out.stopped"
               : index < last ? "sb.prev.superseded" : "sb.prev.pending";

@@ -1038,7 +1038,7 @@ export function deriveOwnerAttention(snapshot, { now } = {}) {
     if (item.state === "resolved") continue;
     if (!OWNER_ATTENTION_HANDLING_KINDS.includes(item.kind)) continue;
     const branches = runsById.get(item.runIds[0])?.delivery?.branches ?? null;
-    if (item.kind !== "failed" && branches?.landed === true) continue;
+    if (item.kind !== "failed" && item.kind !== "worker_question" && branches?.landed === true) continue;
     pendingOwnerRuns.add(item.runIds[0]);
   }
   // 仓库读不出（branchPresent 为 null）时不说"在处理"：那一轮自己也不会出待裁决事项，两边都不列就漏了。
@@ -1091,7 +1091,7 @@ export function deriveOwnerAttention(snapshot, { now } = {}) {
       }
       const branches = runsById.get(item.runIds[0])?.delivery?.branches ?? null;
       // 已落地（B 优先于 A）：交付提交在默认分支上、还没裁决——看板不列它。
-      if (item.kind !== "failed" && branches?.landed === true) continue;
+      if (item.kind !== "failed" && item.kind !== "worker_question" && branches?.landed === true) continue;
       const mergedBranch = text(branches?.mergedBranch);
       item.handling = item.kind === "worker_question"
         ? null
