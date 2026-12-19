@@ -27,7 +27,8 @@ read_when: 多席只读会审、会审席位记录、审计席测试协议
 # brief = 共享任务书（编号问题 Q1..Qn + 输出格式契约），逐字节发给每席
 npm run cli -- consult run brief.md --seats a,b,c
 
-# 每席视角片段（答题姿势 2-3 句：差异化资产 + 自测问题；原样拼在该席 prompt 尾部）
+# 每席视角片段（答题姿势 2-3 句：差异化资产 + 自测问题，给角度不给结论；原样拼在该席 prompt 尾部）
+# 头脑风暴：任务书只给问题、约束与已知事实，不给倾向答案；可列多方案与取舍
 npm run cli -- consult run brief.md --seats a,b --perspective a=persp-a.md --perspective b=persp-b.md
 
 # 闭集结论字段（声明即合同，见下文"结论字段"）
@@ -65,7 +66,7 @@ npm run cli -- consult show <consultId> --out-dir final/
 
 ### 审查口径与轮次
 
-固定会审合同带审查口径——以全局为重，边缘或概率极小的问题条首标【边缘】并写明触发条件与可能性；每条必改附修复方向，根子在结构上时给结构层面的改法；只跑定向测试，任务书没要求就不跑全量（合并门禁归 Lead）。首轮任务书写明必改口径：必改（用上面那组结论字段时即 `FIX_FIRST`）只给不修就不能合入的问题——正确性、安全、数据——并附现实触发场景；外观、措辞、单处排版这类记备注（`PASS_WITH_NOTES`）。一席判必改不自动等于拦下：修不修、照哪种改法修、再审与否（轮数没有上限）由 Lead 按必要性和 ROI 判断，倾向治根；先治标时在任务书或台账写明理由。轮次由 WAO 算（只在 `src/application/consultRound.js`）：交付会审按被审 run 所在谱系计（被审转录读不出时记 `roundMayBeLow`），`--follows`（MCP `follows`）声明"这是那一场的下一轮"，两者取大。第 2 轮起每轮，开始时、结果与 MCP 回执带一句轮数提醒和 `round`，请 Lead 掂量，不改结论与退出码；原文出口（`consult show --seat` / `--out-dir`、按席分页）不带。
+固定会审合同（原文是 `src/application/consultService.js` 的 `CONSULT_SEAT_CONTRACT_TEXT`）要求以全局为重、边缘问题标【边缘】，必改写清改哪里、怎么改、为什么与要避开的坑，只跑定向测试。首轮任务书写明必改口径：必改（用上面那组结论字段时即 `FIX_FIRST`）只给不修就不能合入的问题——正确性、安全、数据——并附现实触发场景；外观、措辞、单处排版这类记备注（`PASS_WITH_NOTES`）。一席判必改不自动等于拦下：修不修、照哪种改法修、再审与否（轮数没有上限）由 Lead 按必要性和 ROI 判断，倾向治根；先治标时在任务书或台账写明理由。轮次由 WAO 算（只在 `src/application/consultRound.js`）：交付会审按被审 run 所在谱系计（被审转录读不出时记 `roundMayBeLow`），`--follows`（MCP `follows`）声明"这是那一场的下一轮"，两者取大。第 2 轮起每轮，开始时、结果与 MCP 回执带一句轮数提醒和 `round`，请 Lead 掂量，不改结论与退出码；原文出口（`consult show --seat` / `--out-dir`、按席分页）不带。
 
 ### 等待
 
