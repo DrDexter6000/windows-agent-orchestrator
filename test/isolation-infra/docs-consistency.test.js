@@ -2416,11 +2416,8 @@ test("ADR 0021 关系型守卫: troubleshooting delivery runbook 闭集值与代
   const next = rest.indexOf("\n## ");
   const slice = next === -1 ? rest : rest.slice(0, next);
 
-  // 第 331a 批：worker_question readiness 的排障 runbook 行属于后续文档批次
-  // （本批只允许再生成 docs/surface/*，不改 docs/troubleshooting.md）；其余闭集
-  // 成员照旧前向/反向对账。
   const closedSets = [
-    ...DELIVERY_READINESS_STATES.filter((m) => m !== "worker_question"),
+    ...DELIVERY_READINESS_STATES,
     ...SAFE_ISOLATION_VIOLATION_CODES,
     ...RECOVERY_CANDIDATE_KINDS,
     ...REVERIFY_REASONS,
