@@ -306,6 +306,7 @@ async function collectRunBranchOpenItems({
   nowFn = Date.now,
   // 第 270a 批：未收尾失败清单里的 runId（null = 清单读不出）。
   openFailureRunIds = null,
+  listedQuestionRunIds = null,
   // 测试缝：数得清"为延迟派生保留了几条转录"（生产不注入，零开销）。
   onBranchEventsRetainedFn,
   surface = "mcp",
@@ -634,8 +635,8 @@ async function collectRunBranchOpenItems({
       if (openFailureRunIds !== null && !openFailureRunIds.has(candidate.runId)) reclaimBranches += 1;
       continue;
     }
-    // 未收尾清单已单独列出这条提问：不重复列（清单读不全时 openFailureRunIds 为 null，这里补上）。
-    if (openFailureRunIds?.has(candidate.runId)) continue;
+    // 未收尾清单已单独列出这条提问：不重复列。
+    if (listedQuestionRunIds?.has(candidate.runId)) continue;
     workerQuestions.push(candidate);
     if (candidate.fromAnotherWorktree) crossTree.question = true;
   }
@@ -838,6 +839,7 @@ async function collectInboxOpenItem({
  * @param {string} [input.codeCheckoutRoot] — MCP 服务所在的 WAO 代码检出根
  * @param {Function} [input.inboxDirFn] — () => 收件箱根目录 注入缝
  * @param {Function} [input.readDirFn] — readdir 注入缝
+ * @param {Set<string>|null} [input.listedQuestionRunIds] — 第 331a 批：未收尾清单已列出的提问，不再重复列
  * @param {Set<string>|null} [input.openFailureRunIds] — 第 270a 批：未收尾清单里的 runId
  *   （null = 清单读不出）；失败收口的分支只有不在集合里时才计入留待回收
  * @returns {Promise<string[]>}

@@ -23,7 +23,7 @@
 
 import { join } from "node:path";
 
-import { readTranscript, findState, TERMINAL_STATES, extractCanonicalAgentId } from "../transcript.js";
+import { readTranscript, findState, TERMINAL_STATES, extractCanonicalAgentId, isWorkerQuestionTerminal } from "../transcript.js";
 import { resolveTranscriptPath } from "../projectBuckets.js";
 import { isValidRunId } from "../delivery.js";
 import { readRunOutputs } from "../run/runOutputs.js";
@@ -606,6 +606,8 @@ export async function getRunStatus({
     // TD-341：runner 已被证明不在的机器事实（CLI 面据此附 stderr 尾部；MCP 面
     // 不新增输出字段——工具面字节冻结，适配层只消费不透传）。absent = 未证明。
     ...(runnerGone ? { runnerGone: true } : {}),
+    // 第 331a 批：worker 停下提问的终态（MCP 面据此把下钻指向 run_collect，不新增输出字段）。
+    ...(isWorkerQuestionTerminal(events, runId) ? { workerQuestion: true } : {}),
     // 生成类运行收口后的产出文件数（run.outputs）；没有这条事实就缺席。
     ...(outputs !== null ? { outputCount: outputs.files.length } : {}),
   };

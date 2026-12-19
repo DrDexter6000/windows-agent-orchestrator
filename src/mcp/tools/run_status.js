@@ -251,6 +251,7 @@ export function registerRunStatus(ctx) {
           state: payload.state,
           terminal: payload.terminal,
           scorecardFailed: payload.scorecardSummary?.passed === false,
+          category: status.workerQuestion === true ? "worker_question" : null,
         });
         // M11-8B closeout: return the PARSED safe object. The strict output
         // schema is the trust boundary; a malformed service result (extra keys,

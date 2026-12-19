@@ -835,6 +835,24 @@ test("第 331a 批续修：未答复提问作为独立一类——读/答措辞�
   assert.ok(ids.includes("run_open_q2"), "仍然未答复的照列");
 });
 
+test("第 331a 批续修：wao retry 重跑原提示成功不算答复——提问仍在清单里，prune 仍保留它的转录", async () => {
+  const q = failedRun("run_retry_q", {
+    failure: { category: "worker_question", code: null },
+    startedAt: ago(5 * HOUR), terminalAt: ago(4 * HOUR),
+  });
+  const retry = runRow("run_retry_ok", {
+    retryOf: "run_retry_q", state: "completed", terminal: true, failure: null,
+    startedAt: ago(3 * HOUR), terminalAt: ago(2 * HOUR),
+  });
+  const snap = snapshotOf([q, retry]);
+  // 前提：普通失败规则把它算成"后来成功了"。
+  assert.deepEqual(openFailuresOf(snap, attentionOf(snap)), []);
+  const blocked = await pruneBlockedRunIdsForRunDir({
+    runDir: "/runs", nowFn: () => NOW, createReadModelFn: () => fakeReadModel(snap),
+  });
+  assert.ok(blocked.has("run_retry_q"), `提问转录受保护：${JSON.stringify([...blocked])}`);
+});
+
 test("R-270b-3: 读模型取不出来时拒绝（原错误上抛）", async () => {
   await assert.rejects(
     () => pruneBlockedRunIdsForRunDir({

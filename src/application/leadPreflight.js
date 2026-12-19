@@ -87,7 +87,7 @@ import { collectLeadOpenItems } from "./leadOpenItems.js";
 import { collectConsultFailureOpenItems } from "./consultFailures.js";
 // 第 270 批：未收尾失败清单——看板与这里同一份推导（openFailures.js）。这一段只把清单
 // 落成一行；取数器由服务端持有（每项目一个读模型实例），测试可注入 openFailuresFn。
-import { createProjectOpenFailures, openFailuresOpenItemLine } from "./openFailures.js";
+import { createProjectOpenFailures, isWorkerQuestionOpenItem, openFailuresOpenItemLine } from "./openFailures.js";
 // TD-341（第 89 批 C2）：疑似死掉的运行的 runner 缺席证明——候选来自 listRuns
 // 的同一次扫描（unresolved 候选），逐个串行做前置筛选 + 证明；成立的汇成一条
 // `open item: ` 观察行（与决定 0113 同口径）。证明 deps 由调用面注入（非 null 即开）。
@@ -910,8 +910,8 @@ export async function aggregateLeadPreflight({
         const items = Array.isArray(openFailures.items) ? openFailures.items : [];
         // 第 331a 批续修：未答复的 worker 提问单独一行（即使同一棵树还有未裁决交付，
         // 提问也照常显示，不被普通失败/待裁决那一行吞掉）。
-        const questionItems = items.filter((item) => item?.kind === "question" || item?.next === "question");
-        const otherItems = items.filter((item) => !(item?.kind === "question" || item?.next === "question"));
+        const questionItems = items.filter(isWorkerQuestionOpenItem);
+        const otherItems = items.filter((item) => !isWorkerQuestionOpenItem(item));
         const lines = [];
         if (questionItems.length > 0) {
           const questionLine = openFailuresOpenItemLine({
@@ -970,6 +970,10 @@ export async function aggregateLeadPreflight({
         openFailureRunIds: openFailures === null || openFailures.complete === false
           ? null
           : new Set(openFailures.items.flatMap((item) => (Array.isArray(item.runIds) ? item.runIds : []))),
+        // 清单读不全时上面是 null，但已经列出的提问仍不该再报一遍。
+        listedQuestionRunIds: new Set((openFailures?.items ?? [])
+          .filter(isWorkerQuestionOpenItem)
+          .flatMap((item) => (Array.isArray(item.runIds) ? item.runIds : []))),
       });
       for (const line of (Array.isArray(openItemLines) ? openItemLines : [])) {
         if (observations.length >= 64) break;

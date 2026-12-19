@@ -180,6 +180,8 @@ test("第 331a 批续修：run_diagnose 的 worker_question 证据事件给名�
       assert.ok(res.structuredContent.availableDrilldowns.some((d) => d.tool === "run_collect"),
         "run_diagnose 下钻指向 run_collect");
       assert.equal(res.structuredContent.availableDrilldowns[0].tool, "run_collect", "run_collect 排第一");
+      const statusRes = await client.callTool({ name: "run_status", arguments: { runId: qId } });
+      assert.equal(statusRes.structuredContent.availableDrilldowns[0].tool, "run_collect", "run_status 也先指向读问题");
     } finally { await client.close(); await server.close(); }
   } finally { cleanupDir(owned); cleanupDir(aux); }
 });

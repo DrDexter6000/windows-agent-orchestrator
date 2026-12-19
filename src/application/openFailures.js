@@ -157,7 +157,6 @@ function nextOf(members) {
  */
 export function openFailuresOf(snapshot, attention, questionFacts = null) {
   const runs = Array.isArray(snapshot?.runs) ? snapshot.runs : [];
-  const runsById = new Map(runs.map((run) => [run.runId, run]));
   const taskKeyByRun = ownerTaskKeyByRun(snapshot);
   const runsByTask = new Map();
   for (const run of runs) {
@@ -167,25 +166,31 @@ export function openFailuresOf(snapshot, attention, questionFacts = null) {
   }
   const byTask = new Map();
   const questionsByTask = new Map();
-  for (const failure of unresolvedFailures(attention)) {
-    const taskKey = taskKeyByRun.get(failure.runId) ?? `run:${failure.runId}`;
-    const run = runsById.get(failure.runId);
-    if (run?.failure?.category === "worker_question") {
-      // 未答复的提问单独成类（不从普通失败组里被 decide/wait 吞掉）；已由启动的
-      // 续修子运行回答、或谱系已关闭的提问不再列出。
-      const listed = questionFacts?.unansweredQuestionRunIds instanceof Set
-        ? questionFacts.unansweredQuestionRunIds.has(failure.runId)
-        : (run.lineageClosedAt === null || run.lineageClosedAt === undefined);
-      if (!listed) continue;
-      let group = questionsByTask.get(taskKey);
-      if (group === undefined) {
-        group = { projectSlug: null, taskKey, entries: [] };
-        questionsByTask.set(taskKey, group);
-      }
-      if (group.projectSlug === null) group.projectSlug = failure.projectSlug;
-      group.entries.push(failure);
-      continue;
+  const failures = unresolvedFailures(attention);
+  // 提问单独成类（不从普通失败组里被 decide/wait 吞掉），只由答复或关线了结：有提问事实时
+  // 直接取未答复的，不经 attention——普通失败的"后续成功"规则会把没人答复的提问也算了结
+  // （`wao retry` 重跑原提示成功，没有答复提问）。没有提问事实时退回 attention 未了结的那些。
+  const questionRuns = new Map(runs
+    .filter((run) => run?.failure?.category === "worker_question")
+    .map((run) => [run.runId, run]));
+  const unanswered = questionFacts?.unansweredQuestionRunIds;
+  const questions = unanswered instanceof Set
+    ? [...questionRuns.values()].filter((run) => unanswered.has(run.runId))
+      .map((run) => ({ runId: run.runId, sinceMs: msOf(run.terminalAt), projectSlug: text(run.project?.slug) }))
+    : failures.filter((failure) => questionRuns.has(failure.runId));
+  for (const question of questions) {
+    const taskKey = taskKeyByRun.get(question.runId) ?? `run:${question.runId}`;
+    let group = questionsByTask.get(taskKey);
+    if (group === undefined) {
+      group = { projectSlug: null, taskKey, entries: [] };
+      questionsByTask.set(taskKey, group);
     }
+    if (group.projectSlug === null) group.projectSlug = question.projectSlug;
+    group.entries.push(question);
+  }
+  for (const failure of failures) {
+    if (questionRuns.has(failure.runId)) continue;
+    const taskKey = taskKeyByRun.get(failure.runId) ?? `run:${failure.runId}`;
     let group = byTask.get(taskKey);
     if (group === undefined) {
       group = { projectSlug: null, taskKey, entries: [] };

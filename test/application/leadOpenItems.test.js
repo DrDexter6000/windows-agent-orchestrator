@@ -402,7 +402,7 @@ test("第 331a 批续修 OI-A1d: worker 提问单独一行（读/答措辞）；
     const alreadyListed = await runCollect(root, {
       refs: [`wao/${qId}`, `wao/${cId}`], worktrees: [],
       eventsByRun: { [qId]: qEvents, [cId]: cEvents },
-      over: { openFailureRunIds: new Set([qId, cId]) },
+      over: { listedQuestionRunIds: new Set([qId]) },
     });
     assert.ok(!alreadyListed.lines.some((line) => line.includes("unanswered worker question")),
       `清单已列的提问不重复：${JSON.stringify(alreadyListed.lines)}`);
