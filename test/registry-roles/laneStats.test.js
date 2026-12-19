@@ -2382,12 +2382,14 @@ test("第 331b 批：worker 提问轮单列 leadQuestionRounds——不算失败
     ]);
     writeJsonl(runDir, "run_wq_answer", [
       submittedLine("run_wq_answer", "sol", "2026-12-01T01:20:00.000Z", { parentRunId: "run_wq_question", rootRunId: "run_wq_root" }),
-      deliveryStartedLine("run_wq_answer", "sol", "2026-12-01T01:20:05.000Z"),
+      deliveryStartedLine("run_wq_answer", "sol", "2026-12-01T01:20:05.000Z", { cwd: dir }),
       sessionReuseLine("run_wq_answer", "sol", "2026-12-01T01:20:06.000Z", "run_wq_root", "resume"),
       ...deliveryLines("run_wq_answer", "sol", "2026-12-01T01:25:00.000Z", { verdict: "accepted" }),
       stateLine("run_wq_answer", "sol", "2026-12-01T01:26:00.000Z", "running", "completed", "done"),
     ]);
-    const { runs } = await collectRunFacts({ runDir });
+    const { runs } = await collectRunFacts({ runDir, diffAddedFilesFn: async () => ["test/new.test.js"] });
+    assert.deepEqual(runs.run_wq_answer.addedFiles, ["test/new.test.js"], "新增清单越过没有交付的提问轮，和根轮的交付比");
+    assert.equal(runs.run_wq_question.addedFiles ?? null, null);
     assert.equal(runs.run_wq_root.workerQuestion, false);
     assert.equal(runs.run_wq_question.workerQuestion, true);
     assert.equal(runs.run_wq_answer.workerQuestion, false);
@@ -2405,6 +2407,9 @@ test("第 331b 批：worker 提问轮单列 leadQuestionRounds——不算失败
     assert.deepEqual(lineage.forcedRounds.map((r) => [r.runId, r.parentRunId]), [["run_wq_answer", "run_wq_root"]]);
     assert.deepEqual(buildLineages({ runs, consults: consults.slice(1) }).lineages[0].forcedRounds, [],
       "没人判根轮 FIX_FIRST：提问与答复都不是审查逼出的");
+    const late = [{ ...consults[0], seats: [{ lane: "astra", q1: "FIX_FIRST", at: "2026-12-01T01:15:00.000Z" }] }];
+    assert.deepEqual(buildLineages({ runs, consults: late }).lineages[0].forcedRounds, [],
+      "提问之后、答复之前才判的 FIX_FIRST 没有逼出这条链");
     const codeStats = summarizeCodeLineages(lineages);
     const total = codeStats.lanes.sol.total;
     assert.equal(total.leadQuestionRounds, 1);

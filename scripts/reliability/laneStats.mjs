@@ -17,8 +17,9 @@
 //      parent must PREDATE the continuation dispatch; average + distribution);
 //      worker-question rounds (terminal reason worker_question; counted
 //      separately as leadQuestionRounds — never a failed round and never a
-//      review-fix round; landing-rate denominators unchanged; text shows the
-//      number only when above zero);
+//      review-fix round; the round that answers it is judged against the last
+//      non-question ancestor; landing-rate denominators unchanged; text shows
+//      the number only when above zero);
 //      re-review-still-FIX_FIRST split BY REVIEWING SEAT LANE (denominator =
 //      distinct review-forced continuation rounds per lane); review coverage of
 //      accepted lineages (at least one round bound via --reviewed-run, plus
@@ -796,7 +797,8 @@ function isReviewForcedRound(round, times) {
 
 /**
  * 第 331b 批：worker 提问轮是透明的一跳。一轮的有效父 = 沿已证明的父边越过提问轮后的第一个
- * 非提问运行；派发时刻取这条提问链里最早那一轮的（审查意见是在它之前给的）。父边断了 → null（不猜）。
+ * 非提问运行；派发时刻取这条提问链里最早那一轮的：提问之后才给的 FIX_FIRST 没有逼出这条链，不算。
+ * 父边断了 → null（不猜）。
  */
 function acrossQuestionRounds(round, runs) {
   let first = round;
@@ -1930,8 +1932,7 @@ export async function collectRunFacts({
   });
   try {
     for (const run of Object.values(runs)) {
-      if (run.parentEdge !== "proven") continue;
-      const parent = runs[run.parentRunId];
+      const parent = runs[acrossQuestionRounds(run, runs)?.parentRunId]; // 提问轮没有交付提交：越过它
       if (parent === undefined) continue;
       if (typeof parent.deliveryCommit !== "string" || typeof run.deliveryCommit !== "string") continue;
       const candidates = [...new Set([
