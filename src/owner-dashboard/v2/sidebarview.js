@@ -356,9 +356,10 @@ function verificationNode(verification, lang) {
 }
 
 /**
- * One reviewer of a review list, two lines (Owner 240): line 1 the name, the "this reviewer" mark after it and the
- * verdict word; line 2 the run's own state and whether it answered. The lines keep a minimum width, and a narrow
- * column wraps them one under the other — never the right-hand words squeezed into one character per line.
+ * One reviewer of a review list, two lines (Owner 240): line 1 the name and the verdict word; line 2 the run's own
+ * state and whether it answered. The lines keep a minimum width, and a narrow column wraps them one under the other —
+ * never the right-hand words squeezed into one character per line. Every row starts with the same small column; the
+ * reviewer on screen has an arrow in it.
  */
 function seatRow(seat, scope, q1Declared, lang, actions, brands) {
   const seatFacts = { replied: seat.replied, runState: seat.runState, q1Declared };
@@ -372,7 +373,6 @@ function seatRow(seat, scope, q1Declared, lang, actions, brands) {
       "span",
       { class: "seat-line seat-line-main" },
       laneNameNode(seat.lane, brands, "seat-lane"),
-      seat.current ? h("span", { class: "tag", text: t(lang, "sb.d.thisSeat") }) : null,
       h("span", { class: `seat-q1 ${tone === "seat-unfinished" || seat.q1 === "FIX_FIRST" ? "tone-bad" : ""}`.trim(), text: verdict }),
     ),
     h(
@@ -381,8 +381,12 @@ function seatRow(seat, scope, q1Declared, lang, actions, brands) {
       h("span", { class: "seat-state muted", text: seat.replied === null ? state : `${state} · ${t(lang, seat.replied ? "sb.review.replied" : "sb.review.noReply")}` }),
     ),
   );
-  if (seat.runId === null || seat.current) return h("li", { class: "seat-row seat-current" }, body);
-  return h("li", { class: "seat-row" }, h("button", { type: "button", class: "seat-btn", "data-fk": `seat:${scope}:${seat.runId}`, on: { click: () => actions.openWorker(seat.runId) } }, body));
+  const word = t(lang, "sb.d.thisSeat");
+  const mark = seat.current
+    ? h("span", { class: "seat-mark", title: word }, chevron(false), h("span", { class: "sr-only", text: word }))
+    : h("span", { class: "seat-mark" });
+  if (seat.runId === null || seat.current) return h("li", { class: "seat-row" }, mark, body);
+  return h("li", { class: "seat-row" }, mark, h("button", { type: "button", class: "seat-btn", "data-fk": `seat:${scope}:${seat.runId}`, on: { click: () => actions.openWorker(seat.runId) } }, body));
 }
 
 /**

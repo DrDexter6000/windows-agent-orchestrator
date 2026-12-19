@@ -983,11 +983,16 @@ button.row:hover { background: var(--accent-soft); }
 .file-path, .cmd { overflow-wrap: anywhere; }
 .file-stats, .cmd-result { flex: none; color: var(--mute); white-space: nowrap; }
 
-/* Review seats (the Deliverable tab's list): two lines each (Owner 240) — line 1 the name, the "this reviewer"
-   mark and the verdict; line 2 the run's own state and reply. The right-hand line keeps a minimum width, so a
-   narrow column wraps the two lines one under the other instead of squeezing the words to one character per row. */
-.seat-row { display: flex; align-items: baseline; gap: 16px; }
+/* Review seats (the Deliverable tab's list): two lines each (Owner 240) — line 1 the name and the verdict; line 2
+   the run's own state and reply. The right-hand line keeps a minimum width, so a narrow column wraps the two lines
+   one under the other instead of squeezing the words to one character per row. The first column holds the arrow of
+   the reviewer on screen and is as wide without it, so the names stay in line. */
+ul.seats { display: block; margin: 4px 0; padding: 0; list-style: none; }
+.seat-row { display: flex; align-items: baseline; gap: 6px; }
+.seat-mark { flex: none; width: 12px; }
+.seat-mark .chev { border-color: var(--accent); }
 .seat-row .seat-btn { padding: 0; }
+.seat-row > .seat-cells { min-height: 40px; align-content: center; } /* as tall as a row that is a button */
 
 .seat-btn {
   display: block;
@@ -1012,7 +1017,6 @@ button.row:hover { background: var(--accent-soft); }
   font: 400 12px/16px var(--font);
 }
 .seat-q1 { min-width: 120px; }
-.seat-row .tag { margin-left: 0; }
 
 @media (max-width: 520px) {
   .seat-line-main { flex: 1 1 100%; }

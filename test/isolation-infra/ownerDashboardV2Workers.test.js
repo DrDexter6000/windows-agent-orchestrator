@@ -2093,9 +2093,9 @@ test("V10 Deliverable, review seats / research / none / unavailable / images dra
   const consult = snapConsult({ seats: [snapSeat("run_sol", "PASS"), snapSeat("run_astra", "FIX_FIRST"), snapSeat("run_kimi", null)] });
   const seat = panelOf(await bodyOf({ run: seatRows[0], events: quick("run_sol"), runs: seatRows, consults: [consult] }));
   const seatView = panelRoot(seat);
-  assert.deepEqual(textsOf(seatView.root, "seat-row"), ["solthis reviewerpasscompleted · replied", "astrafix firstcompleted · replied", "kimino answer yetrunning · no reply yet"]);
+  assert.deepEqual(textsOf(seatView.root, "seat-row"), ["this reviewersolpasscompleted · replied", "astrafix firstcompleted · replied", "kimino answer yetrunning · no reply yet"]);
   assert.deepEqual(byClass(seatView.root, "seat-btn").length, 2, "this seat is not a link to itself");
-  assert.deepEqual(textsOf(seatView.root, "tag"), ["Reviewers disagree", "A reviewer suggests fixing it first", "this reviewer"]);
+  assert.deepEqual(textsOf(seatView.root, "tag"), ["Reviewers disagree", "A reviewer suggests fixing it first"]);
   const reviewedBtn = find(seatView.root, (n) => n.className === "link-btn" && n.getAttribute("data-fk") === "reviewed-run")[0];
   assert.equal(reviewedBtn.textContent, "Open the reviewed run", "a button in words, not the run's number");
   reviewedBtn.click();
@@ -3839,15 +3839,14 @@ test("X21f (240) the Deliverable's seat list never reads one character per line:
   assert.match(narrow, /\.seat-line-extra\s*\{[^}]*min-width:\s*0/, "and may use the full row");
   // The words do not wrap per character: the supplementary line is a normal flex line.
   assert.match(cssRule(".seat-line"), /display:\s*flex/);
-  // The 'this reviewer' mark rides the name line, not a squeezed column of its own.
+  // The reviewer on screen has an arrow in the first column; the other rows keep that column empty, so the names line up.
   const ready = await consultOf([snapSeat("run_nq_sol", "PASS"), snapSeat("run_nq_astra", null, { runState: "completed", replied: true })], true);
   const root = panelRoot(ready, "en", SUI({ tab: "deliverable" })).root;
-  const current = byClass(root, "seat-row").find((row) => byClass(row, "tag").length > 0);
-  assert.ok(current, "the seat on screen carries the mark");
-  const main = byClass(current, "seat-line-main")[0];
-  assert.ok(main, "line 1 exists");
-  assert.equal(byClass(main, "tag")[0].textContent, "this reviewer", "the mark sits on the name line");
-  assert.ok(byClass(main, "seat-lane")[0], "after the name");
+  const marks = byClass(root, "seat-row").map((row) => row.children[0]);
+  assert.deepEqual(marks.map((mark) => [mark.className, byClass(mark, "chev").length, mark.textContent]), [["seat-mark", 1, "this reviewer"], ["seat-mark", 0, ""]]);
+  assert.equal(byClass(marks[0], "sr-only")[0].textContent, "this reviewer", "the words are for a screen reader and the hover text");
+  assert.equal(marks[0].getAttribute("title"), "this reviewer");
+  assert.match(cssRule(".seat-mark"), /flex:\s*none;\s*width:\s*12px/);
 });
 
 test("X22 (236b) the detail's words: a round says 第 N 轮 (no run number), a newer round exists, the reviewers are 审查人 — and the run reference stays out of the panel", async () => {
