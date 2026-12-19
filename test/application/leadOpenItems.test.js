@@ -398,6 +398,15 @@ test("第 331a 批续修 OI-A1d: worker 提问单独一行（读/答措辞）；
     assert.ok(qLine.includes(qId), qLine);
     assert.ok(!/diagnose|lineage-close/i.test(qLine), `提问行不提示诊断/关线：${qLine}`);
 
+    // 未收尾清单已列出这条提问时，这里不重复列（preflight 只出现一行）。
+    const alreadyListed = await runCollect(root, {
+      refs: [`wao/${qId}`, `wao/${cId}`], worktrees: [],
+      eventsByRun: { [qId]: qEvents, [cId]: cEvents },
+      over: { openFailureRunIds: new Set([qId, cId]) },
+    });
+    assert.ok(!alreadyListed.lines.some((line) => line.includes("unanswered worker question")),
+      `清单已列的提问不重复：${JSON.stringify(alreadyListed.lines)}`);
+
     const withG = await runCollect(root, {
       refs: [`wao/${qId}`, `wao/${cId}`, `wao/${gId}`], worktrees: [],
       eventsByRun: { [qId]: qEvents, [cId]: cEvents, [gId]: gEvents },

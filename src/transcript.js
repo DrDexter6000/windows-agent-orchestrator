@@ -290,18 +290,6 @@ export function startedContinuationTargets(events, childRunId) {
 }
 
 /**
- * 第 331a 批：一个已启动的续修子运行判定（绑定读取）。
- * @param {object[]} events — 子运行转录快照
- * @param {string} childRunId
- * @param {string} parentRunId
- * @returns {boolean}
- */
-export function isStartedContinuationChild(events, childRunId, parentRunId) {
-  const targets = startedContinuationTargets(events, childRunId);
-  return targets !== null && targets.parentRunId === parentRunId;
-}
-
-/**
  * 第 331a 批续修：已启动的续修子运行是否回答了 questionRunId 的提问——它把
  * questionRunId 记为派发父运行，或记为绑定 run.session_reuse.priorRunId（它续的
  * 那一轮会话）。两个控制面推导（openFailures 清单与 worktreeReclaim 缓存事实）

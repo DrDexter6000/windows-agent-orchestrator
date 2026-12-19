@@ -240,10 +240,7 @@ function nextWords(next, runId, surface = "mcp") {
   if (next === "wait") return "next: a run of this task is still going; nothing to close yet";
   if (next === "decide") return "next: a delivery of this task is not decided yet — check it with run_delivery and decide it first; nothing to close yet";
   if (next === "question") {
-    const wording = surface === "cli"
-      ? "the worker asked; read it with wao collect, answer with wao runs continue"
-      : "the worker asked; read it with run_collect, answer with run_continue";
-    return `next: ${wording} (${runId})`;
+    return `next: ${questionWords(surface)} (${runId})`;
   }
   return `next: diagnose with \`wao runs diagnose ${runId}\`, then dispatch again or continue the fix; `
     + `if you will not pursue this line, close it: \`wao runs lineage-close --run-id ${runId} `

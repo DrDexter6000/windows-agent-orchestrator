@@ -634,6 +634,8 @@ async function collectRunBranchOpenItems({
       if (openFailureRunIds !== null && !openFailureRunIds.has(candidate.runId)) reclaimBranches += 1;
       continue;
     }
+    // 未收尾清单已单独列出这条提问：不重复列（清单读不全时 openFailureRunIds 为 null，这里补上）。
+    if (openFailureRunIds?.has(candidate.runId)) continue;
     workerQuestions.push(candidate);
     if (candidate.fromAnotherWorktree) crossTree.question = true;
   }
