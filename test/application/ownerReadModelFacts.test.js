@@ -3089,6 +3089,7 @@ test("快照无路径：遍历覆盖全部新增字段——项目 key、工作�
       "usage", // 时段统计（/api/period 经 ownerPeriod）读的自身用量 { fresh, cached } | null。
       "modelRequests", // 第 312 批：按 basis 累计的请求计时（/api/period 的 speed 读它）。
       "tokensPerSec", // 第 313 批：在跑运行近 5 分钟生成速度（/api/workers 给工作卡）。
+      "workerQuestion", // 第 331b 批：worker 停手提问事实（kind / 答复子运行 / 答复时刻）| null。
     ].sort();
     for (const run of snap.runs) {
       assert.deepEqual(Object.keys(run).sort(), RUN_KEYS, `${run.runId} 的运行行键集`);

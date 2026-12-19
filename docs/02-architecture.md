@@ -737,7 +737,7 @@ scorecard 不碰 backend，`requireFiles` 会查磁盘；**判定来自程序检
 
 ```js
 aggregateRunMetrics(events, runId = null)   // 单 run：{ state, tokens, durationMs, costUsd? }
-aggregateSummary(runs, runIds = null)        // 跨 run：{ totalRuns, byState, successRate, totalTokens, avgDurationMs }
+aggregateSummary(runs, runIds = null)        // 跨 run：{ totalRuns, byState, workerQuestions, successRate, totalTokens, avgDurationMs }
 ```
 
 报表读取按 runId 信封绑定收窄（`boundReportScope` 单一定义处）：带信封 transcript 只见本 run 事件；无信封 legacy transcript 保持历史读法；`--summary` 以文件名 stem 为权威 runId。duration = `run.started.ts` 到最后一条绑定事件；tokens/costUsd 取最后一条 `run.metrics`。

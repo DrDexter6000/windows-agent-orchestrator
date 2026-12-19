@@ -290,7 +290,7 @@ test("W2 the row DTO: the current delivery commit (canonical id, no path) and th
   assert.deepEqual(row("run_rev").round, { number: 1, complete: true });
   assert.deepEqual(row("run_cont").round, { number: 2, complete: true }, "a continuation counts its rounds the way the detail does");
   const keys = Object.keys(row("run_rev")).sort();
-  assert.deepEqual(keys, ["attentionIds", "consult", "delivery", "failure", "laneKey", "lastEffectAt", "liveness", "project", "quietSince", "reviewOf", "roleId", "round", "runId", "stage", "startedAt", "state", "subtitle", "superseded", "supersessionUndeterminable", "taskKey", "taskType", "terminalAt", "title", "tokensPerSec"].sort()); // 236a: the task key and the reviewed run; 255: whether a later round superseded it, and whether that could be told; 313: 5m live TPS on active rows
+  assert.deepEqual(keys, ["attentionIds", "consult", "delivery", "failure", "laneKey", "lastEffectAt", "liveness", "project", "quietSince", "reviewOf", "roleId", "round", "runId", "stage", "startedAt", "state", "subtitle", "superseded", "supersessionUndeterminable", "taskKey", "taskType", "terminalAt", "title", "tokensPerSec", "workerQuestion"].sort()); // 236a: the task key and the reviewed run; 255: whether a later round superseded it, and whether that could be told; 313: 5m live TPS on active rows; 331b: worker question
   // A commit that is not a canonical id never reaches the wire.
   const odd = await chain(snapshotOf({ runs: [snapRun("run_odd", { deliveryRequested: true, delivery: snapDelivery({ commit: "not-a-commit" }) })] }));
   assert.equal(odd.workers.workers[0].delivery.commit, null);
@@ -1075,6 +1075,12 @@ test("D6 header and health (real bodies): title, type, lane, project, elapsed; l
     events: deliveredEvents("run_dn", { decision: "accepted" }),
   }));
   assert.deepEqual([done.status.mark, done.health.terminal, done.status.tone, done.defaultTab], ["wk.out.completed", true, "ok", "deliverable"], "ended opens on Deliverable");
+  // 331b: a run that stopped to ask delivered nothing: it opens on Activity, where its question is the last message.
+  const asked = panelOf(await bodyOf({
+    run: snapRun("run_ask", { state: "failed", failure: { category: "worker_question", code: null }, workerQuestion: { kind: "lead_decision_required", answeredByRunId: null, answeredAt: null } }),
+    events: (() => { const b = builder("run_ask"); head(b); return b.events; })(),
+  }));
+  assert.deepEqual([asked.health.terminal, asked.defaultTab], [true, "activity"]);
   assert.equal(done.elapsedMs, 5000, "an ended run's duration is start to end, not up to now");
   // The title of a continuation is the lineage root's, with this round's first line as the subtitle.
   const root = finishedRow("run_root2", { title: "Search index" });
@@ -4113,6 +4119,12 @@ test("X30 (237) the detail lists EVERY round of the task, found by its taskKey a
     ["run_t2", 2, true, "sb.prev.superseded"],
     ["run_t3", 3, false, "wk.stage.active"],
   ]);
+  // 331b: a round that stopped to ask says so, never "failed".
+  for (const [answeredByRunId, word] of [["run_t2", "wk.question.answered"], [null, "wk.fail.workerQuestion"]]) {
+    const asked = rows.map((row) => (row.runId === "run_t1"
+      ? { ...row, state: "failed", delivery: null, workerQuestion: { kind: "lead_decision_required", answeredByRunId, answeredAt: null } } : row));
+    assert.equal(detail.buildSidebar({ feed, open, nowMs: GEN_MS, attention: null, rows: asked }).rounds[0].word, word);
+  }
   // Without the list's rows (or with only one round of the task in them) the chain is the old two-node one.
   assert.deepEqual(detail.buildSidebar({ feed, open, nowMs: GEN_MS, attention: null }).rounds, []);
   assert.deepEqual(detail.buildSidebar({ feed, open, nowMs: GEN_MS, attention: null, rows: rows.filter((row) => row.runId === "run_t2") }).rounds, []);

@@ -66,6 +66,7 @@ const runRow = (runId, over = {}) => ({
   parentRunId: null,
   delivery: null,
   failure: { category: "provider_error", code: "backend_error" },
+  workerQuestion: null,
   capacity: null,
   lineageRootRunId: runId,
   lineageRootConflict: false,
@@ -663,22 +664,33 @@ test("R-270b-2: 未收尾失败所在的整件事都进集合；读不出 / 孪�
   assert.ok(!blocked.has("run_ok"), "无关的正常运行不进集合");
 });
 
-test("第 331a 批 prune：未答复 worker 提问留；已启动续修子运行回答 / 谱系已关后放行", async () => {
+const workerQuestionFact = (over = {}) => ({
+  kind: "lead_decision_required",
+  answeredByRunId: null,
+  answeredAt: null,
+  ...over,
+});
+
+test("第 331b 批 prune：未答复 worker 提问留；已启动续修子运行回答 / 谱系已关后放行", async () => {
   const qOpen = failedRun("run_q_open", {
     failure: { category: "worker_question", code: null },
+    workerQuestion: workerQuestionFact(),
     startedAt: ago(5 * HOUR), terminalAt: ago(4 * HOUR),
   });
   const qAnswered = failedRun("run_q_answered", {
     failure: { category: "worker_question", code: null },
+    workerQuestion: workerQuestionFact({ answeredByRunId: "run_q_answered_child", answeredAt: ago(3 * HOUR) }),
     startedAt: ago(5 * HOUR), terminalAt: ago(4 * HOUR),
   });
   const qClosed = failedRun("run_q_closed", {
     failure: { category: "worker_question", code: null },
+    workerQuestion: workerQuestionFact(),
     lineageClosedAt: ago(HOUR),
     startedAt: ago(5 * HOUR), terminalAt: ago(4 * HOUR),
   });
   const qPendingChild = failedRun("run_q_pending", {
     failure: { category: "worker_question", code: null },
+    workerQuestion: workerQuestionFact(),
     startedAt: ago(5 * HOUR), terminalAt: ago(4 * HOUR),
   });
   const answeredChild = runRow("run_q_answered_child", {
@@ -690,30 +702,10 @@ test("第 331a 批 prune：未答复 worker 提问留；已启动续修子运行
     state: "failed", startedAt: ago(3 * HOUR), terminalAt: ago(2 * HOUR), failure: { category: "crash", code: null },
   });
   const snapshot = snapshotOf([qOpen, qAnswered, qClosed, qPendingChild, answeredChild, pendingChild]);
-  const eventsByRun = new Map([
-    ["run_q_answered_child", [
-      {
-        type: "run.background_submitted", runId: "run_q_answered_child",
-        continuation: true, parentRunId: "run_q_answered", rootRunId: "run_q_answered",
-      },
-      { type: "session.created", runId: "run_q_answered_child" },
-    ]],
-    ["run_q_pending_child", [
-      {
-        type: "run.background_submitted", runId: "run_q_pending_child",
-        continuation: true, parentRunId: "run_q_pending", rootRunId: "run_q_pending",
-      },
-      { type: "run.state_change", runId: "run_q_pending_child", from: null, to: "pending", reason: "background_spawned" },
-    ]],
-  ]);
-  const model = {
-    ...fakeReadModel(snapshot),
-    async readRunEvents(runId) { return eventsByRun.get(runId) ?? []; },
-  };
   const blocked = await pruneBlockedRunIdsForRunDir({
     runDir: "/runs",
     nowFn: () => NOW,
-    createReadModelFn: () => model,
+    createReadModelFn: () => fakeReadModel(snapshot),
   });
   assert.ok(blocked.has("run_q_open"), "未答复提问保留");
   assert.ok(blocked.has("run_q_pending"), "未启动的子运行不算回答，保留");
@@ -721,11 +713,13 @@ test("第 331a 批 prune：未答复 worker 提问留；已启动续修子运行
   assert.ok(!blocked.has("run_q_closed"), "谱系已关的提问放行");
 });
 
-test("第 331a 批续修 prune 生产形状：Q -> C 启动失败 -> G 启动（G.priorRunId=Q）→ Q 放行；只有 C 时仍保护", async () => {
+test("第 331b 批 prune 生产形状：Q -> C 启动失败 -> G 启动（G.priorRunId=Q）→ Q 放行；只有 C 时仍保护", async () => {
   const q = failedRun("run_pq_q", {
     failure: { category: "worker_question", code: null },
+    workerQuestion: workerQuestionFact(),
     startedAt: ago(5 * HOUR), terminalAt: ago(4 * HOUR),
   });
+  const qAnswered = { ...q, workerQuestion: workerQuestionFact({ answeredByRunId: "run_pq_g", answeredAt: ago(1 * HOUR) }) };
   const c = failedRun("run_pq_c", {
     parentRunId: "run_pq_q", lineageRootRunId: "run_pq_q",
     failure: { category: "crash", code: null },
@@ -736,42 +730,22 @@ test("第 331a 批续修 prune 生产形状：Q -> C 启动失败 -> G 启动（
     state: "completed", terminal: true, failure: null,
     startedAt: ago(1 * HOUR), terminalAt: ago(30 * MIN),
   });
-  const eventsByRun = new Map([
-    ["run_pq_c", [
-      {
-        type: "run.background_submitted", runId: "run_pq_c",
-        continuation: true, parentRunId: "run_pq_q", rootRunId: "run_pq_q",
-      },
-      { type: "run.state_change", runId: "run_pq_c", from: null, to: "pending", reason: "created" },
-      { type: "run.state_change", runId: "run_pq_c", from: "pending", to: "failed", reason: "startup_failed" },
-    ]],
-    ["run_pq_g", [
-      {
-        type: "run.background_submitted", runId: "run_pq_g",
-        continuation: true, parentRunId: "run_pq_c", rootRunId: "run_pq_q",
-      },
-      { type: "run.session_reuse", runId: "run_pq_g", mode: "run_lineage", turn: "resume", rootRunId: "run_pq_q", priorRunId: "run_pq_q" },
-      { type: "session.created", runId: "run_pq_g" },
-    ]],
-  ]);
-  const modelFor = (runs) => ({
-    ...fakeReadModel(snapshotOf(runs)),
-    async readRunEvents(runId) { return eventsByRun.get(runId) ?? []; },
-  });
+  const modelFor = (runs) => fakeReadModel(snapshotOf(runs));
   const onlyC = await pruneBlockedRunIdsForRunDir({
     runDir: "/runs", nowFn: () => NOW, createReadModelFn: () => modelFor([q, c]),
   });
   assert.ok(onlyC.has("run_pq_q"), "只有 C（启动失败）时 Q 仍受保护");
 
   const withG = await pruneBlockedRunIdsForRunDir({
-    runDir: "/runs", nowFn: () => NOW, createReadModelFn: () => modelFor([q, c, g]),
+    runDir: "/runs", nowFn: () => NOW, createReadModelFn: () => modelFor([qAnswered, c, g]),
   });
   assert.ok(!withG.has("run_pq_q"), "G 通过 priorRunId=Q 回答后 Q 放行");
 });
 
-test("第 331a 批续修：未答复提问作为独立一类——读/答措辞（CLI 用 CLI 命令），不提示诊断/重发/关线；同树未裁决交付时不吞掉", async () => {
+test("第 331b 批：未答复提问作为独立一类——读/答措辞（CLI 用 CLI 命令），不提示诊断/重发/关线；同树未裁决交付时不吞掉", async () => {
   const q = failedRun("run_open_q", {
     failure: { category: "worker_question", code: null },
+    workerQuestion: workerQuestionFact(),
     startedAt: ago(5 * HOUR), terminalAt: ago(4 * HOUR),
   });
   const pendingDeliveryMember = runRow("run_open_d", {
@@ -796,13 +770,15 @@ test("第 331a 批续修：未答复提问作为独立一类——读/答措辞�
   const cliReminder = openFailuresReminderLine({ items: [question], now: NOW, surface: "cli" });
   assert.ok(cliReminder.includes("the worker asked; read it with wao collect, answer with wao runs continue"), cliReminder);
 
-  // 已答复 / 谱系已关的提问不进清单（由 deriveQuestionFacts 给出）。
+  // 已答复 / 谱系已关的提问不进清单（快照行上的 workerQuestion 事实）。
   const qAnswered = failedRun("run_open_q_answered", {
     failure: { category: "worker_question", code: null },
+    workerQuestion: workerQuestionFact({ answeredByRunId: "run_open_g", answeredAt: ago(HOUR) }),
     startedAt: ago(5 * HOUR), terminalAt: ago(4 * HOUR),
   });
   const qClosed = failedRun("run_open_q_closed", {
     failure: { category: "worker_question", code: null },
+    workerQuestion: workerQuestionFact(),
     lineageClosedAt: ago(HOUR),
     startedAt: ago(5 * HOUR), terminalAt: ago(4 * HOUR),
   });
@@ -818,26 +794,21 @@ test("第 331a 批续修：未答复提问作为独立一类——读/答措辞�
   });
   const q2 = runRow("run_open_q2", {
     state: "failed", failure: { category: "worker_question", code: null },
+    workerQuestion: workerQuestionFact(),
     startedAt: ago(5 * HOUR), terminalAt: ago(4 * HOUR),
   });
   const snap2 = snapshotOf([qAnswered, qClosed, c, g, q2]);
-  const gEvents = [
-    { type: "run.background_submitted", runId: "run_open_g", continuation: true, parentRunId: "run_open_c", rootRunId: "run_open_q_answered" },
-    { type: "run.session_reuse", runId: "run_open_g", mode: "run_lineage", turn: "resume", rootRunId: "run_open_q_answered", priorRunId: "run_open_q_answered" },
-    { type: "session.created", runId: "run_open_g" },
-  ];
-  const { deriveQuestionFacts } = await import("../../src/application/openFailures.js");
-  const facts = await deriveQuestionFacts(snap2, async (runId) => (runId === "run_open_g" ? gEvents : []));
-  const items2 = openFailuresOf(snap2, attentionOf(snap2), facts);
+  const items2 = openFailuresOf(snap2, attentionOf(snap2));
   const ids = items2.flatMap((item) => item.runIds);
-  assert.ok(!ids.includes("run_open_q_answered"), "已答复（priorRunId 链路）不列");
+  assert.ok(!ids.includes("run_open_q_answered"), "已答复不列");
   assert.ok(!ids.includes("run_open_q_closed"), "谱系已关不列");
   assert.ok(ids.includes("run_open_q2"), "仍然未答复的照列");
 });
 
-test("第 331a 批续修：wao retry 重跑原提示成功不算答复——提问仍在清单里，prune 仍保留它的转录", async () => {
+test("第 331b 批：wao retry 重跑原提示成功不算答复——提问仍在清单里，prune 仍保留它的转录", async () => {
   const q = failedRun("run_retry_q", {
     failure: { category: "worker_question", code: null },
+    workerQuestion: workerQuestionFact(),
     startedAt: ago(5 * HOUR), terminalAt: ago(4 * HOUR),
   });
   const retry = runRow("run_retry_ok", {
@@ -845,8 +816,10 @@ test("第 331a 批续修：wao retry 重跑原提示成功不算答复——提�
     startedAt: ago(3 * HOUR), terminalAt: ago(2 * HOUR),
   });
   const snap = snapshotOf([q, retry]);
-  // 前提：普通失败规则把它算成"后来成功了"。
-  assert.deepEqual(openFailuresOf(snap, attentionOf(snap)), []);
+  const items = openFailuresOf(snap, attentionOf(snap));
+  assert.equal(items.length, 1, JSON.stringify(items));
+  assert.equal(items[0].kind, "question");
+  assert.deepEqual(items[0].runIds, ["run_retry_q"]);
   const blocked = await pruneBlockedRunIdsForRunDir({
     runDir: "/runs", nowFn: () => NOW, createReadModelFn: () => fakeReadModel(snap),
   });

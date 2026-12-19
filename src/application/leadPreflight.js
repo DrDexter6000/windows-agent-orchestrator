@@ -896,6 +896,9 @@ export async function aggregateLeadPreflight({
   // 与 open items 同一纪律——只在工作区已绑定且不在 worker 上下文时调用；facts only：
   // 不进 checkStatus、不影响 complete。
   let openFailures = null;
+  // 5c 的 open items 只跳过这一行**真正点名**的提问 id（openFailuresOpenItemLine 只写最老一件的
+  // latestRunId）：第二条未答复提问（尤其清单读不全时）仍在自己那一行里点名。
+  const listedQuestionRunIds = new Set();
   // 清单的一行与 5d 的会审明细用同一个时钟（同一个"现在"）。
   let failureNow = null;
   try {
@@ -919,7 +922,12 @@ export async function aggregateLeadPreflight({
             complete: openFailures.complete,
             now: failureNow,
           });
-          if (questionLine !== null) lines.push(questionLine);
+          if (questionLine !== null) {
+            lines.push(questionLine);
+            // 这一行按 openFailuresOpenItemLine 的口径只点名 questionItems[0].latestRunId。
+            const namedRunId = questionItems[0]?.latestRunId;
+            if (typeof namedRunId === "string" && namedRunId.length > 0) listedQuestionRunIds.add(namedRunId);
+          }
         }
         if (otherItems.length > 0) {
           const line = openFailuresOpenItemLine({
@@ -970,10 +978,8 @@ export async function aggregateLeadPreflight({
         openFailureRunIds: openFailures === null || openFailures.complete === false
           ? null
           : new Set(openFailures.items.flatMap((item) => (Array.isArray(item.runIds) ? item.runIds : []))),
-        // 清单读不全时上面是 null，但已经列出的提问仍不该再报一遍。
-        listedQuestionRunIds: new Set((openFailures?.items ?? [])
-          .filter(isWorkerQuestionOpenItem)
-          .flatMap((item) => (Array.isArray(item.runIds) ? item.runIds : []))),
+        // 清单读不全时上面是 null，但已经列出的提问仍不该再报一遍（只跳过上面那一行点名的那个 id）。
+        listedQuestionRunIds,
       });
       for (const line of (Array.isArray(openItemLines) ? openItemLines : [])) {
         if (observations.length >= 64) break;

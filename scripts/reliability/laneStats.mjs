@@ -15,6 +15,11 @@
 //      reported on one separate line and never counted as failures);
 //      review-forced continuation rounds (a FIX_FIRST verdict bound to the
 //      parent must PREDATE the continuation dispatch; average + distribution);
+//      worker-question rounds (terminal reason worker_question; counted
+//      separately as leadQuestionRounds — never a failed round and never a
+//      review-fix round; the round that answers it is judged against the last
+//      non-question ancestor; landing-rate denominators unchanged; text shows
+//      the number only when above zero);
 //      re-review-still-FIX_FIRST split BY REVIEWING SEAT LANE (denominator =
 //      distinct review-forced continuation rounds per lane); review coverage of
 //      accepted lineages (at least one round bound via --reviewed-run, plus
@@ -135,6 +140,7 @@ import {
   findFirstBound,
   findState,
   findStateEvidence,
+  isWorkerQuestionTerminal,
   parseTranscriptText,
   readTranscript,
   TERMINAL_STATES,
@@ -789,6 +795,25 @@ function isReviewForcedRound(round, times) {
   return list.some((at) => at < round.dispatchAt);
 }
 
+/**
+ * 第 331b 批：worker 提问轮是透明的一跳。一轮的有效父 = 沿已证明的父边越过提问轮后的第一个
+ * 非提问运行；派发时刻取这条提问链里最早那一轮的：提问之后才给的 FIX_FIRST 没有逼出这条链，不算。
+ * 父边断了 → null（不猜）。
+ */
+function acrossQuestionRounds(round, runs) {
+  let first = round;
+  const seen = new Set([round.runId]);
+  for (;;) {
+    if (first.parentEdge !== "proven" || typeof first.parentRunId !== "string") return null;
+    const parent = runs?.[first.parentRunId];
+    if (parent?.workerQuestion !== true || seen.has(parent.runId)) {
+      return { parentRunId: first.parentRunId, dispatchAt: first.dispatchAt };
+    }
+    seen.add(parent.runId);
+    first = parent;
+  }
+}
+
 /** 被审运行 → 它的续修子轮派发时刻列表（子轮自己写的父边）。 */
 function childDispatches(runs) {
   const out = new Map();
@@ -956,13 +981,18 @@ export function buildLineages({ runs, consults }) {
       && ordered.every((r) => r.terminal === true)
       && typeof last?.decision === "string";
     const accepted = settled && last.decision === "accepted";
+    // 第 331b 批：worker 停手提问的轮次（终态 failed reason worker_question）单独计数：既不是
+    // 失败轮、也不是审查逼出的续修轮；一次落地/验证的分母口径不变（提问轮没有交付记录，
+    // 根轮为提问时本来就不进 rootWithDelivery）。
+    const leadQuestionRounds = ordered.filter((r) => r.workerQuestion === true).length;
     const forcedRounds = [];
     const reReviewedBy = {};
     for (let i = 1; i < ordered.length; i += 1) {
       const round = ordered[i];
-      if (round.parentEdge !== "proven" || typeof round.parentRunId !== "string") continue;
-      if (!isReviewForcedRound(round, times)) continue;
-      const parent = runs?.[round.parentRunId];
+      if (round.workerQuestion === true) continue; // 提问轮自己不是续修轮；答复它的那一轮按有效父判
+      const effective = acrossQuestionRounds(round, runs);
+      if (effective === null || !isReviewForcedRound(effective, times)) continue;
+      const parent = runs?.[effective.parentRunId];
       // 续修新增测试文件 = 父轮交付提交 → 子轮交付提交的 git 新增（A）清单里的测试
       // 文件；修改（M）与删除（D）不算。git 读不出（addedFiles=null）就不猜。
       const newTestFiles = Array.isArray(round.addedFiles)
@@ -970,7 +1000,7 @@ export function buildLineages({ runs, consults }) {
         : null;
       forcedRounds.push({
         runId: round.runId,
-        parentRunId: round.parentRunId,
+        parentRunId: effective.parentRunId,
         dispatchAt: round.dispatchAt,
         changedFiles: Array.isArray(round.changedFiles) ? round.changedFiles : null,
         newTestFiles,
@@ -1074,6 +1104,7 @@ export function buildLineages({ runs, consults }) {
       durationMs: missingDuration ? null : durationTotal,
       rounds: roundFacts,
       forcedRounds,
+      leadQuestionRounds,
       reReviewedBy,
       reviewed,
       reviewedBySeat: Object.fromEntries(reviewedBySeatMap),
@@ -1121,7 +1152,7 @@ export function summarizeCodeLineages(lineages) {
     rootWithDelivery: 0, firstRoundLanded: 0,
     rootWithComparableVerification: 0, firstPassVerified: 0,
     rootNoDelivery: 0, rootNoComparableVerification: 0,
-    forcedRounds: 0, forcedDistribution: new Map(), reReviewedBy: new Map(),
+    forcedRounds: 0, leadQuestionRounds: 0, forcedDistribution: new Map(), reReviewedBy: new Map(),
     freshValues: [], cachedValues: [], missingUsage: 0,
     durationValues: [], missingDuration: 0,
   });
@@ -1203,6 +1234,7 @@ export function summarizeCodeLineages(lineages) {
         c.rootNoComparableVerification += 1;
       }
       c.forcedRounds += lineage.forcedRounds.length;
+      c.leadQuestionRounds += lineage.leadQuestionRounds ?? 0;
       tally(c.forcedDistribution, String(lineage.forcedRounds.length));
       for (const [reviewerLane, counts] of Object.entries(lineage.reReviewedBy ?? {})) {
         const L = c.reReviewedBy.get(reviewerLane) ?? { reviewed: 0, fixFirst: 0 };
@@ -1804,6 +1836,8 @@ export async function collectRunFacts({
       durationMs,
       state,
       terminal,
+      // 第 331b 批：终态为 worker_question（失败原因闭集）的轮次，不是失败轮。
+      workerQuestion: isWorkerQuestionTerminal(events, runId),
       deliveryRun: true,
       transcriptIncomplete: incomplete,
       cwd: typeof started?.cwd === "string" && started.cwd.length > 0 ? started.cwd : null,
@@ -1898,8 +1932,7 @@ export async function collectRunFacts({
   });
   try {
     for (const run of Object.values(runs)) {
-      if (run.parentEdge !== "proven") continue;
-      const parent = runs[run.parentRunId];
+      const parent = runs[acrossQuestionRounds(run, runs)?.parentRunId]; // 提问轮没有交付提交：越过它
       if (parent === undefined) continue;
       if (typeof parent.deliveryCommit !== "string" || typeof run.deliveryCommit !== "string") continue;
       const candidates = [...new Set([
@@ -2001,7 +2034,8 @@ export function renderLaneStats({
     if (seatEntries.length === 0) return base;
     return `${base}（${seatEntries.map(([id, count]) => `${id} ${count}`).join(" · ")}）`;
   };
-  const metricsText = (t) => `谱系 ${t.lineages}，落地 ${ratio(t.accepted, t.lineages)}，一次落地 ${ratio(t.firstRoundLanded, t.rootWithDelivery)}，首轮验证一次通过 ${ratio(t.firstPassVerified, t.rootWithComparableVerification)}，审查逼出续修平均 ${average(t.forcedRounds, t.lineages)} 轮（分布 ${distribution(t.forcedDistribution)}），复审仍 FIX_FIRST：${reviewers(t.reReviewedBy)}，${reviewCoverageText(t)}，${costText(t)}，${durationText(t)}`;
+  const questionText = (t) => ((t.leadQuestionRounds ?? 0) > 0 ? `，worker 提问 ${t.leadQuestionRounds} 轮` : "");
+  const metricsText = (t) => `谱系 ${t.lineages}，落地 ${ratio(t.accepted, t.lineages)}，一次落地 ${ratio(t.firstRoundLanded, t.rootWithDelivery)}，首轮验证一次通过 ${ratio(t.firstPassVerified, t.rootWithComparableVerification)}，审查逼出续修平均 ${average(t.forcedRounds, t.lineages)} 轮（分布 ${distribution(t.forcedDistribution)}），复审仍 FIX_FIRST：${reviewers(t.reReviewedBy)}，${reviewCoverageText(t)}，${costText(t)}，${durationText(t)}${questionText(t)}`;
   const lines = ["写代码（按谱系；归属于根运行的车道；审查覆盖斜杠两边是谱系数，括号内是各车道参与的会审场次，同场同车道算一次）"];
   const laneIds = Object.keys(codeStats?.lanes ?? {}).sort();
   if ((codeStats?.settledLineages ?? 0) === 0) {

@@ -1407,6 +1407,50 @@ test("第 331a 批续修：未答复提问在 preflight 观察里单独成行、
   }
 });
 
+test("第 331b 批：未收尾清单行只点名最老一条提问——只把那个 id 传给 open items，第二条提问仍能自己成行", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "wao-m118-worker-question-two-"));
+  const ws = join(dir, "ws");
+  const runDir = join(ws, "runs");
+  const now = Date.now();
+  const base = {
+    workspaceBinding: { bound: true, source: "call_target", root: ws, gitHead: "a".repeat(40), dirty: false },
+    registryPath: "/r.json", runDir,
+    getRegistryInventoryFn: async () => [],
+    listRunsFn: async () => ({ runs: [], matchedCount: 0 }),
+    workerContextFn: () => null,
+  };
+  try {
+    mkdirSync(ws, { recursive: true });
+    const q1 = {
+      projectSlug: "shop", taskKey: "run_q1", runIds: ["run_q1"], latestRunId: "run_q1",
+      sinceMs: now - 2 * 86_400_000, kind: "question", next: "question",
+    };
+    const q2 = {
+      projectSlug: "shop", taskKey: "run_q2", runIds: ["run_q2"], latestRunId: "run_q2",
+      sinceMs: now - 86_400_000, kind: "question", next: "question",
+    };
+    let seenListed = null;
+    const out = await aggregateLeadPreflight({
+      ...base,
+      openFailuresFn: async () => ({ projectSlug: "shop", items: [q1, q2], complete: false }),
+      openItemsFn: async (input) => {
+        seenListed = input.listedQuestionRunIds;
+        // 模拟真实 collector 的跳过规则：已点名的 id 不再列，没点名的第二条自己成行。
+        return input.listedQuestionRunIds?.has("run_q2") === true
+          ? []
+          : ["open item: 1 unanswered worker question(s); next: the worker asked; read it with run_collect, answer with run_continue (run_q2)"];
+      },
+    });
+    assert.ok(seenListed instanceof Set);
+    assert.deepEqual([...seenListed], ["run_q1"], "只传这一行真正点名的 run_q1，不传未点名的 run_q2");
+    const questionLines = out.observations.filter((line) => line.startsWith("open item: ") && line.includes("unanswered worker question"));
+    assert.ok(questionLines.some((line) => line.includes("run_q1") && line.includes("may be incomplete")), JSON.stringify(questionLines));
+    assert.ok(questionLines.some((line) => line.includes("(run_q2)")), `第二条提问仍有自己的一行：${JSON.stringify(questionLines)}`);
+  } finally {
+    cleanupDir(dir);
+  }
+});
+
 // ===== 242a 第 3 轮（opus 必改 2）：会审失败段不得把整份 preflight 拖垮 =====
 
 const manyFields = () => Object.fromEntries([...Array(9)].map((_, i) => [`Q${i + 1}`, ["PASS", "PASS_WITH_NOTES", "FIX_FIRST"]]));

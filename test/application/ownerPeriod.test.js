@@ -31,7 +31,7 @@ const NOW = Date.UTC(2026, 11, 13, 12, 0, 0);
 const iso = (ms) => new Date(ms).toISOString();
 
 /** 一行快照：给出时段统计真正读的字段，其余按"没有"处理。 */
-function runRow({ runId, startedAt, terminalAt = null, state = "completed", taskType = "code", laneId = "lane-a", agentId = null, project = "proj-a", usage = null, modelRequests = null } = {}) {
+function runRow({ runId, startedAt, terminalAt = null, state = "completed", taskType = "code", laneId = "lane-a", agentId = null, project = "proj-a", usage = null, modelRequests = null, workerQuestion = null } = {}) {
   return {
     runId,
     state,
@@ -44,6 +44,7 @@ function runRow({ runId, startedAt, terminalAt = null, state = "completed", task
     project: project === null ? null : { slug: project, name: `name-${project}` },
     usage,
     modelRequests,
+    workerQuestion,
   };
 }
 
@@ -82,6 +83,17 @@ test("COUNTS: 普通运行进 dispatched/planDone/errors", () => {
   ];
   const { counts } = ownerPeriod({ snapshot: snapshotOf(runs), now: NOW, days: 1, subscriptions: [] });
   assert.deepEqual(counts, { dispatched: 4, planReview: 0, planDone: 1, deliveryReview: 0, errors: 2 });
+});
+
+test("COUNTS: worker 提问终态（failed / reason worker_question）不算 errors", () => {
+  const question = { kind: "lead_decision_required", answeredByRunId: null, answeredAt: null };
+  const runs = [
+    runRow({ runId: "rq1", startedAt: NOW - 2 * HOUR, terminalAt: NOW - HOUR, state: "failed", workerQuestion: question }),
+    // 普通失败照旧进 errors，作对照。
+    runRow({ runId: "rf1", startedAt: NOW - 2 * HOUR, terminalAt: NOW - HOUR, state: "failed" }),
+  ];
+  const { counts } = ownerPeriod({ snapshot: snapshotOf(runs), now: NOW, days: 1, subscriptions: [] });
+  assert.deepEqual(counts, { dispatched: 2, planReview: 0, planDone: 0, deliveryReview: 0, errors: 1 });
 });
 
 test("COUNTS: 边界——恰在窗沿（now − days×24h）那一刻算窗内，早一毫秒不算", () => {

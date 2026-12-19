@@ -105,6 +105,7 @@ function snapRun(runId, over = {}) {
     parentRunId: null,
     delivery: null,
     failure: null,
+    workerQuestion: null,
     capacity: null,
     lineageRootRunId: runId,
     lineageRootConflict: false,
@@ -975,6 +976,111 @@ test("X3 (237b) the waiting row stands for one sentence; the detail's Copy for t
   assert.ok(quote.endsWith(item.ref) && quote.startsWith("看一下"), `a sentence, then the reference: ${quote}`);
   const { root } = await drawNow("zh");
   assert.equal(byClass(root, "copybox").length, 0, "the section copies nothing itself: the detail's head does");
+});
+
+test("X3b (331b) worker 提问：看板与接口把它当提问（未答复橙色等主控答复、已答复是已答复），不算失败、不在未收尾标记与复制清单里", async () => {
+  const questionFact = (over = {}) => ({
+    kind: "lead_decision_required", answeredByRunId: null, answeredAt: null, ...over,
+  });
+  const open = snapRun("run_wq_open", {
+    title: "Ask about scope", state: "failed", startedAt: ago(30 * MIN), terminalAt: ago(2 * MIN), terminalSeq: 33,
+    failure: { category: "worker_question", code: null },
+    workerQuestion: questionFact({ kind: "scope_expansion_required" }),
+  });
+  const answered = snapRun("run_wq_answered", {
+    title: "Ask answered", state: "failed", startedAt: ago(30 * MIN), terminalAt: ago(4 * MIN),
+    failure: { category: "worker_question", code: null },
+    workerQuestion: questionFact({ answeredByRunId: "run_wq_answer", answeredAt: ago(3 * MIN) }),
+  });
+  const answer = snapRun("run_wq_answer", {
+    title: "Answer round", state: "completed", startedAt: ago(3 * MIN), terminalAt: ago(MIN),
+  });
+  const realFail = snapRun("run_wq_fail", {
+    title: "Real failure", state: "failed", startedAt: ago(30 * MIN), terminalAt: ago(6 * MIN),
+    failure: { category: "provider_error", code: "backend_error" },
+  });
+  const bodies = await chain(snapshotOf({ runs: [open, answered, answer, realFail] }));
+  const row = (runId) => bodies.workers.workers.find((entry) => entry.runId === runId);
+  assert.deepEqual(row("run_wq_open").workerQuestion, {
+    kind: "scope_expansion_required", answeredByRunId: null, answeredAt: null,
+  });
+  assert.deepEqual(row("run_wq_answered").workerQuestion, {
+    kind: "lead_decision_required", answeredByRunId: "run_wq_answer", answeredAt: ago(3 * MIN),
+  });
+  assert.equal(row("run_wq_fail").workerQuestion, null);
+
+  // 未了结清单仍把提问列为 kind: "question"（prune/preflight 的同一份数据）；看板附件它只作 decide，不作为未收尾失败。
+  const openItems = bodies.attention.openFailures;
+  const questionItem = openItems.find((item) => item.runIds.includes("run_wq_open"));
+  assert.ok(questionItem && questionItem.kind === "question", JSON.stringify(openItems));
+  assert.ok(!openItems.some((item) => item.runIds.includes("run_wq_answered")));
+  assert.ok(openItems.some((item) => item.runIds.includes("run_wq_fail") && item.kind !== "question"));
+  const attached = model.attachmentsOf(bodies.attention);
+  assert.deepEqual([attached.get("run_wq_open")?.decide, attached.get("run_wq_open")?.expired], [true, false]);
+  assert.deepEqual([attached.get("run_wq_answered")?.decide ?? false, attached.get("run_wq_answered")?.expired ?? false], [false, false]);
+  assert.equal(attached.get("run_wq_fail")?.expired, true, "真失败照旧标未收尾");
+  // "Since your last visit"：提问行不算 failed。
+  const overview = model.buildOverview(
+    { overview: bodies.overview, workers: bodies.workers },
+    { refMs: GEN_MS, visit: model.visitWindow({ storedMs: GEN_MS - 10 * MIN, nowMs: GEN_MS }) },
+  );
+  assert.equal(overview.since.failed, 1, "只有真失败进 failed；提问不算");
+  assert.equal(overview.since.finished, 1);
+
+  // 没人答复就关了线：中性的"停下来问主控"，不是红色的失败。
+  const closed = model.runStatusOf({ state: "failed", stage: "ended", liveness: "terminal", workerQuestion: questionFact() });
+  assert.deepEqual([closed.tone, closed.mark, closed.voice], ["idle", "wk.fail.workerQuestion", ["wk.fail.workerQuestion"]]);
+
+  // 平台图的复制清单不列提问。
+  const pano = workers.buildPano(
+    { overview: bodies.overview, workers: bodies.workers, attention: bodies.attention },
+    { refMs: GEN_MS },
+  );
+  const rest = pano.rests.find((entry) => entry.key === "shop-api");
+  assert.ok(rest, JSON.stringify(pano.rests));
+  assert.deepEqual(rest.failures.map((entry) => entry.runIds), [["run_wq_fail"]]);
+  assert.equal(rest.unresolved, 1, "未收尾件数也不算提问");
+  // 站台图：提问停在主控处理，走过的只有派活与干活；详情与列表的进度同一口径。
+  const asked = pano.projects.flatMap((project) => project.tasks).find((task) => task.runId === "run_wq_open");
+  assert.deepEqual([asked.mode, asked.station, asked.askedAt, asked.failedAt], ["wait", 5, 2, 0]);
+  assert.deepEqual(model.trackFromRow(row("run_wq_open"), true).cells.map((cell) => cell.mark), ["done", "ended", "unknown", "unknown", "current"]);
+  assert.deepEqual(model.trackFromRow(row("run_wq_answered"), false).cells.map((cell) => cell.mark), ["done", "ended", "unknown", "unknown", "unknown"]);
+
+  // Now 页：未答复的提问是等待项（橙色），已答复的不在等待项里。
+  const vm = workers.nowPage({
+    page: "now", project: null, projectName: null, refMs: GEN_MS,
+    bodies: { overview: bodies.overview, workers: bodies.workers, attention: bodies.attention },
+  }, null);
+  const waitItem = vm.wait.items.find((item) => item.kind === "worker_question");
+  assert.ok(waitItem, JSON.stringify(vm.wait.items.map((item) => item.kind)));
+  assert.deepEqual([waitItem.runIds, waitItem.questionKind, waitItem.handling], [["run_wq_open"], "scope_expansion_required", null]);
+  assert.deepEqual([waitItem.face.tone, waitItem.face.mark], ["warn", "wk.question.asked"]);
+  assert.ok(!vm.wait.items.some((item) => item.runIds.includes("run_wq_answered")));
+  assert.equal(i18n.t("en", "kind.worker_question"), "Worker has a question");
+  assert.equal(i18n.t("zh", "kind.worker_question"), "worker 有问题要问");
+  assert.equal(i18n.t("en", "wk.question.asked"), "Asked the Lead");
+  assert.equal(i18n.t("zh", "wk.question.asked"), "在等主控答复");
+  assert.equal(i18n.t("en", "wk.question.answered"), "Question answered");
+  assert.equal(i18n.t("zh", "wk.question.answered"), "问题已答复");
+  assert.ok(needQuote(waitItem, "en").startsWith('Answer the worker\'s question in "Ask about scope"'), needQuote(waitItem, "en"));
+  assert.ok(needQuote(waitItem, "zh").startsWith("回答一下「Ask about scope」里 worker 的问题"), needQuote(waitItem, "zh"));
+
+  const rowOfTitle = (root, title) => find(root, (node) => node.className.split(" ").includes("row")
+    && byClass(node, "row-title")[0]?.textContent === title)[0];
+  const en = (await drawNow("en", { folds: { "sec:wait": true, "sec:done": true } }, vm)).root;
+  const enOpen = rowOfTitle(en, "Ask about scope");
+  const enAnswered = rowOfTitle(en, "Ask answered");
+  assert.ok(enOpen && enAnswered, "两个提问的行都画出来了");
+  assert.equal(byClass(enOpen, "rl-st")[0].textContent, "Asked the Lead");
+  assert.ok(byClass(enOpen, "rl-st")[0].className.split(" ").includes("warn"), "未答复提问是橙色");
+  assert.ok(byClass(enOpen, "sym")[0].className.split(" ").includes("sym-warn"));
+  assert.equal(byClass(enAnswered, "rl-st")[0].textContent, "Question answered");
+  assert.ok(!byClass(enAnswered, "rl-st")[0].className.split(" ").includes("warn"), "已答复不再橙色");
+  assert.ok(!byClass(enAnswered, "sym")[0].className.split(" ").includes("sym-warn"));
+  assert.ok(!byClass(enAnswered, "sym")[0].className.split(" ").includes("sym-bad"), "已答复不是失败色");
+  const zh = (await drawNow("zh", { folds: { "sec:wait": true, "sec:done": true } }, vm)).root;
+  assert.equal(byClass(rowOfTitle(zh, "Ask about scope"), "rl-st")[0].textContent, "在等主控答复");
+  assert.equal(byClass(rowOfTitle(zh, "Ask answered"), "rl-st")[0].textContent, "问题已答复");
 });
 
 test("X4b (240b, 240f) the type hat on a going card covers every known type — code / research / test / image / plan review / delivery review; only untyped carries none; outlined, never filled", async () => {

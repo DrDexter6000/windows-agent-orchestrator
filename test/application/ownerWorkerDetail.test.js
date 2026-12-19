@@ -966,7 +966,7 @@ test("DTO 白名单：顶层与各块的键集固定，没有 deliveryRef / 工�
   assert.deepEqual(Object.keys(d).sort(), ["brief", "consult", "deliverable", "delivery", "generatedAt", "health", "identity", "overallTokensPerSec", "refSeq", "run", "runId", "status", "tokensPerSec"]);
   assert.deepEqual(Object.keys(d.identity).sort(), ["elapsedMs", "laneKey", "project", "roleId", "startedAt", "subtitle", "taskKey", "taskType", "title"]);
   assert.deepEqual(Object.keys(d.health).sort(), ["failure", "lastActiveAt", "lastEffectAt", "lastHeartbeatAt", "lastProcessActiveAt", "lastVitalAt", "liveness"]);
-  assert.deepEqual(Object.keys(d.run).sort(), ["stage", "stageAgeMs", "stageSince", "state", "terminalAt"]);
+  assert.deepEqual(Object.keys(d.run).sort(), ["stage", "stageAgeMs", "stageSince", "state", "terminalAt", "workerQuestion"]);
   assert.deepEqual(Object.keys(d.delivery).sort(), [
     "ambiguous", "awaitingDecision", "branchPresent", "commit", "decision", "isolationFailure", "packagingFailure", "round", "settledAt", "settlement",
     "supersessionUndeterminable", "verification", "verificationPending", "verificationQueued",

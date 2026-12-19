@@ -922,6 +922,16 @@ function boundRefSeq(run) {
   return null;
 }
 
+/** 第 331b 批：快照行上的 worker 提问事实按白名单投影到详情 DTO（没有就是 null）。 */
+function workerQuestionBlock(question) {
+  if (question === null || question === undefined || typeof question !== "object") return null;
+  return {
+    kind: text(question.kind),
+    answeredByRunId: text(question.answeredByRunId),
+    answeredAt: text(question.answeredAt),
+  };
+}
+
 /**
  * 单个 worker 的详情 DTO。
  *
@@ -1072,6 +1082,8 @@ export async function projectWorkerDetail({
       stageSince: text(run.stageSince),
       stageAgeMs: run.stage === "starting" && stageMs !== null ? Math.max(0, now - stageMs) : null,
       terminalAt: text(run.terminalAt),
+      // 第 331b 批：worker 提问事实（只有终态 worker_question 的运行有；其余 null）。
+      workerQuestion: workerQuestionBlock(run.workerQuestion),
     },
     delivery: deliveryAxis(axisRun, runsById),
     consult: seatOf === null ? null : consultAxis(seatOf, run.runId),

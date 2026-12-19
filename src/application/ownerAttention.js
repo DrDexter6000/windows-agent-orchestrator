@@ -3,10 +3,11 @@
 // 决定 0131 §7（第 140c 批）：Owner 看板的事项推导。从一份快照（ownerReadModel.snapshot
 // 的返回值）算出三栏事项与各处计数：
 //   - decide：    值得你拿主意——交付会审结论不一致、交付验证没过 / 没验成 / 收口判定不清、
-//                 等裁决超过 60 分钟、车道额度耗尽；
+//                 等裁决超过 60 分钟、车道额度耗尽、worker 停手提问（worker_question）；
 //   - anomalies： 异常——24 小时内失败且没有后续成功的运行、静默超过 30 分钟的运行、
 //                 只剩进程体征超过 30 分钟的运行、车道被限流 / 上游过载、车道额度用尽
 //                 （quota_exhausted 是 decide 那一件的镜像，两栏各一件，见下"额度"）；
+//                 worker 提问不算失败异常，也不进 expired；
 //   - resolved：  上面各类里已了结、且了结时刻在 24 小时内的，按了结时刻倒序。
 //
 // 边界：
@@ -33,15 +34,17 @@
 //   （evidence 只列给了结论的席位；牵涉的 worker = runIds 的被审运行 + seatRunIds）。
 //   resolvedAt 与 resolution 只在 resolved 时有；此时 evidence 末尾多一条解除证据。
 //   第 238 批：未了结的主控事项（consult_split、verification_failed / unavailable、
-//   verification_pending、delivery_ambiguous、awaiting_decision、failed）另带 handling：null（真在等）或
+//   verification_pending、delivery_ambiguous、awaiting_decision、failed、worker_question）另带 handling：null（真在等）或
 //   { kind: "newer_run" | "merged_elsewhere", evidence }（主控在处理：evidence 是更新的那个
-//   runId，或收进它的那条本地分支名）。见下"主控在处理"。
+//   runId，或收进它的那条本地分支名）。见下"主控在处理"。worker_question 未了结时 handling 恒为
+//   null（答复由 answered 了结，不由"更新的运行"接手）。
 //   个别种类带自己的字段：额度事项带 laneKey 与 capacityCode（quota_exhausted |
 //   rate_limited | overloaded，最后一次观测的码）；failed 事项带 failure（快照里的
 //   failure.{category, code}），未了结时再带 followUp 与 followUpRuns（exists | none | unknown，见
 //   followUpsOf：有链到它的后续运行就是 exists，followUpRuns 列出它们与各自当前状态——运行中、失败等
 //   都只是状态；快照读得全、谱系根已知、没有链到它的后续时才是 none；缺一条证据是 unknown。
-//   "后续"要求在失败之后才开始）。
+//   "后续"要求在失败之后才开始）；worker_question 事项带 questionKind（快照里的
+//   workerQuestion.kind，读不出为 null）。
 //
 // 各类事项的 since 与证据取自哪里：
 //   - consult_split：since 是会审的 createdAt；证据是每个给了结论的席位（runId 是席位
@@ -73,6 +76,9 @@
 //     里距最后一条观测 24 小时以内的那几条（最后一条观测本身一定保留），不把几个月前的老运行
 //     拉回看板。
 //   - failed：since 与证据是失败的终态时刻。
+//   - worker_question（第 331b 批）：worker 按合同停手提问（终态 failed reason worker_question）——
+//     进 decide，不设 24 小时年龄窗口（需要主控现在处理）；since 与证据是终态事件。它取代该运行
+//     的 failed 事项：同一运行绝不也出现在 failed / expired / anomalies 里。
 //   - silent / process_only：since 与证据是 quietSince。
 //
 // 第 238 批：主控在处理（handling）与已落地（不列）。三种事分开，不混在一个"等主控处理"里：
@@ -110,6 +116,11 @@
 //   - subject_settled：交付审查会审（组记录有 reviewedRunId）的席位失败之后，被审的那次
 //     交付有了结论——自己的裁决 / 取代者的裁决 / 所在谱系已关闭，取严格晚于这次失败的最早一个。
 //     证据给那次裁决 / 取代所属的运行（谱系关闭给根 runId）。方案会审不适用。
+//   - answered（第 331b 批）：worker 提问被一个已启动的续修子运行答复了（快照行的
+//     workerQuestion.answeredByRunId 非空——子运行把提问运行记为 parentRunId 或绑定的
+//     run.session_reuse.priorRunId，取最早的一个）。resolvedAt = answeredAt（子运行自己的开始
+//     时刻，读不出为 null），证据是那个子运行。worker_question 只认 answered 与 lineage_closed，
+//     且 answered 优先。
 //   - lineage_closed（第 238 批；第 244 批扩到交付类事项）：主控关掉了这条谱系——根转录里有
 //     run.lineage_closed（`wao runs lineage-close`），谱系里各运行的 failed、以及要等裁决的交付类
 //     事项（verification_failed / verification_unavailable、verification_pending、delivery_ambiguous、
@@ -117,6 +128,7 @@
 //     关线的意思是"这条线结束了，不再需要裁决"；席位自己就是谱系根时同样适用。
 //     只了结关线之前就开始的轮次：这一轮的开始时间（startedAt，读不到就用事项自己的开始时间）
 //     晚于关线事件、或两个时间都读不到的，不了结，事项照常显示（第 244 批续修）。
+//     worker_question 同样认 lineage_closed（排在 answered 之后）。
 //   同一事项多种解除并存时按上面的先后取第一种（lineage_closed 排最后）。
 //   awaiting_decision 只认 decided、superseded 与 lineage_closed；consult_split 不认 reverify_passed。
 //
@@ -137,7 +149,8 @@
 //   - failed 与额度事项的未了结项（open / unknown）按证据时刻列：证据在 24 小时内才列；
 //   - 交付类与会审事项（consult_split、verification_failed / verification_unavailable、
 //     verification_pending、delivery_ambiguous、awaiting_decision）不设年龄窗口：只要分支还在
-//     （delivery.branchPresent === true）就列，收口 / 会审多老都不影响；
+//     （delivery.branchPresent === true）就列，收口 / 会审多老都不影响；worker_question 也不设
+//     年龄窗口（未答复就一直在 decide，不进 expired）；
 //   - silent / process_only 只看现时状态（活性不再是 silent / process_only 就消失）；
 //   - resolved 一律按 resolvedAt 的 24 小时窗口列，与证据多老无关（25 小时前失败、
 //     1 小时前有后续成功 → 只进"已了结"栏）。
@@ -211,6 +224,7 @@ export const OWNER_ATTENTION_DECIDE_KINDS = Object.freeze([
   "verification_pending",
   "delivery_ambiguous",
   "awaiting_decision",
+  "worker_question",
   "quota_exhausted",
 ]);
 // quota_exhausted 两栏都出现：值得拿主意（decide），同时计入异常（Owner 已定：车道限流或额度
@@ -225,6 +239,8 @@ export const OWNER_ATTENTION_RESOLUTIONS = Object.freeze([
   "redispatched",
   // 第 269 批：交付审查会审的失败席位跟着被审交付的结论了结（subject_settled）。
   "subject_settled",
+  // 第 331b 批：worker 提问被已启动的续修子运行答复。
+  "answered",
 ]);
 /** failed 事项的后续：exists 有链到它的后续运行（followUpRuns 带各自当前状态）；none 有证据表明没有；unknown 证据不足。 */
 export const OWNER_ATTENTION_FOLLOW_UPS = Object.freeze(["exists", "none", "unknown"]);
@@ -235,14 +251,15 @@ export const OWNER_ATTENTION_FOLLOW_UP_RUNS_MAX = 5;
  * 额度事项（quota_exhausted）不是"等主控拍板"的事，不参与。
  */
 export const OWNER_ATTENTION_HANDLING_KINDS = Object.freeze([
-  "consult_split", "verification_failed", "verification_unavailable", "verification_pending", "delivery_ambiguous", "awaiting_decision", "failed",
+  "consult_split", "verification_failed", "verification_unavailable", "verification_pending", "delivery_ambiguous", "awaiting_decision", "worker_question", "failed",
 ]);
 /** 主控在处理（handling.kind）的两种证据：更新的运行（evidence = runId）、别的本地分支（evidence = 分支名）。 */
 export const OWNER_ATTENTION_HANDLING_EVIDENCE = Object.freeze(["newer_run", "merged_elsewhere"]);
 
-/** 交付或会审事项：Workers 默认范围里，只有它们能把一个终态超过 24 小时的运行带进来。 */
+/** 交付或会审事项：Workers 默认范围里，只有它们能把一个终态超过 24 小时的运行带进来
+ *  （worker_question 不设年龄窗口，未答复时同样把运行带进列表）。 */
 const DELIVERY_CONSULT_KINDS = new Set([
-  "consult_split", "verification_failed", "verification_unavailable", "verification_pending", "delivery_ambiguous", "awaiting_decision",
+  "consult_split", "verification_failed", "verification_unavailable", "verification_pending", "delivery_ambiguous", "awaiting_decision", "worker_question",
 ]);
 /** 额度码 → 事项种类（rate_limited 与 overloaded 同归 rate_limited）。 */
 const CAPACITY_KINDS = new Map([
@@ -256,6 +273,32 @@ const CAPACITY_ITEM_KINDS = new Set(CAPACITY_KINDS.values());
 
 /** 快照里的字符串字段；不是字符串（含 null / undefined）→ null。 */
 const text = (value) => (typeof value === "string" ? value : null);
+const nonEmptyText = (value) => {
+  const s = text(value);
+  return s !== null && s.length > 0 ? s : null;
+};
+
+/**
+ * 第 331b 批：快照行上的 worker 提问事实（null = 不是提问行）。
+ *   - workerQuestion 是对象 → { kind, answeredByRunId, answeredAt }；
+ *   - workerQuestion 显式为 null → 不是提问；
+ *   - 没有这个键（旧手工夹具）时，failure.category === "worker_question" 仍认作提问（未答复）。
+ */
+export function workerQuestionOf(run) {
+  const raw = run?.workerQuestion;
+  if (raw !== null && typeof raw === "object") {
+    return {
+      kind: nonEmptyText(raw.kind),
+      answeredByRunId: nonEmptyText(raw.answeredByRunId),
+      answeredAt: nonEmptyText(raw.answeredAt),
+    };
+  }
+  if (raw !== null && raw !== undefined) return null;
+  // 没有 workerQuestion 键（或旧形状给 null）但诊断类别是 worker_question：仍认作提问（未答复）。
+  return run?.failure?.category === "worker_question"
+    ? { kind: null, answeredByRunId: null, answeredAt: null }
+    : null;
+}
 
 /** ISO 时刻 → epoch ms；读不出 → null。 */
 function msOf(value) {
@@ -669,6 +712,7 @@ export function deriveOwnerAttention(snapshot, { now } = {}) {
 
     // —— 交付类事项（前提：分支还在）——
     const delivery = run.delivery;
+    const question = workerQuestionOf(run);
     if (delivery !== null && delivery.branchPresent === null) bump(project, "deliveryUnobservable");
     if (delivery !== null && delivery.branchPresent === true) {
       const verification = delivery.verification;
@@ -763,11 +807,36 @@ export function deriveOwnerAttention(snapshot, { now } = {}) {
       }
     }
 
+    // —— worker_question（第 331b 批）：worker 停手提问，需要主控现在处理 ——
+    // 进 decide、不设 24 小时年龄窗口；取代同一运行的 failed 事项（下面不再建 failed）。
+    // 解除顺序：answered（已启动的续修子运行答复）先，lineage_closed 后。
+    if (question !== null) {
+      const answered = question.answeredByRunId === null
+        ? null
+        : {
+          resolution: "answered",
+          resolvedAt: question.answeredAt,
+          evidence: evidenceOf(question.answeredByRunId, question.answeredAt),
+        };
+      const resolution = answered ?? lineageCloseOf(run);
+      const extra = { questionKind: question.kind };
+      if (resolution === null) extra.handling = null;
+      decide.push(makeItem({
+        id: `worker_question:${run.runId}`,
+        kind: "worker_question",
+        state: "open",
+        runIds: [run.runId],
+        projectSlugs: projectSlugsOf(slugOf(run)),
+        since: text(run.terminalAt),
+        evidence: [evidenceOf(run.runId, run.terminalAt, run.terminalSeq)],
+      }, resolution, extra));
+    }
+
     // —— failed ——
     // 列入窗口：未了结的按失败时刻在 24 小时内列；已了结的按 resolvedAt 在 24 小时内列，
     // 与失败多老无关（25 小时前失败、1 小时前有后续成功 → 进"已了结"栏）。
     const failedAtMs = msOf(run.terminalAt);
-    if (run.state === "failed") {
+    if (run.state === "failed" && question === null) {
       const success = failedAtMs === null
         ? null
         : earliestSuccess(runs, (other) => isLaterFollowUp(other, run, failedAtMs), failedAtMs);
@@ -969,7 +1038,7 @@ export function deriveOwnerAttention(snapshot, { now } = {}) {
     if (item.state === "resolved") continue;
     if (!OWNER_ATTENTION_HANDLING_KINDS.includes(item.kind)) continue;
     const branches = runsById.get(item.runIds[0])?.delivery?.branches ?? null;
-    if (item.kind !== "failed" && branches?.landed === true) continue;
+    if (item.kind !== "failed" && item.kind !== "worker_question" && branches?.landed === true) continue;
     pendingOwnerRuns.add(item.runIds[0]);
   }
   // 仓库读不出（branchPresent 为 null）时不说"在处理"：那一轮自己也不会出待裁决事项，两边都不列就漏了。
@@ -1022,11 +1091,13 @@ export function deriveOwnerAttention(snapshot, { now } = {}) {
       }
       const branches = runsById.get(item.runIds[0])?.delivery?.branches ?? null;
       // 已落地（B 优先于 A）：交付提交在默认分支上、还没裁决——看板不列它。
-      if (item.kind !== "failed" && branches?.landed === true) continue;
+      if (item.kind !== "failed" && item.kind !== "worker_question" && branches?.landed === true) continue;
       const mergedBranch = text(branches?.mergedBranch);
-      item.handling = mergedBranch !== null
-        ? { kind: "merged_elsewhere", evidence: mergedBranch }
-        : newerRunOf(item);
+      item.handling = item.kind === "worker_question"
+        ? null
+        : mergedBranch !== null
+          ? { kind: "merged_elsewhere", evidence: mergedBranch }
+          : newerRunOf(item);
       kept.push(item);
     }
     return kept;

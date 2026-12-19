@@ -4,9 +4,10 @@
 // lead_preflight 共用这一份推导。一条失败只有**事实**能了结（后续成功、已重发、裁决、
 // 被取代、被审交付已了结、谱系关线，判定都在 deriveOwnerAttention 里）；时间不能。
 //
-//   - openFailuresOf(snapshot, attention)：纯函数。取未了结的 failed 事项（anomalies 里的
-//     failed 加 expired），按"一件事"归并——键是看板"一件事一行"的 taskKey（同一谱系、同一
-//     场会审各算一件）。每件给出下一步 next，见 nextOf。
+//   - openFailuresOf(snapshot, attention)：纯同步函数。取未了结的 failed 事项（anomalies 里的
+//     failed 加 expired）与未了结的 worker 提问（decide 里的 worker_question），
+//     按"一件事"归并——键是看板"一件事一行"的 taskKey（同一谱系、同一场会审各算一件）。
+//     每件给出下一步 next，见 nextOf；提问件带 kind:"question" / next:"question"。
 //   - openFailuresOpenItemLine / openFailuresReminderLine：同一份清单落成的两行短句（preflight
 //     的 `open item: ` 观察行；裁决回执的提醒），共用件数与年龄的写法。
 //   - pruneBlockedRunIdsForRunDir：`runs prune` 不能清的运行集（整件事 + 读不出/孪生冲突）。
@@ -20,7 +21,6 @@
 // 架构契约：只读；不 import src/commands/*、src/mcp/*、MCP SDK 或 zod。
 
 import { SAFE_BUCKET_SLUG_RE, loadBucketIndex } from "../projectBuckets.js";
-import { isStartedContinuationAnswering } from "../transcript.js";
 import { identifyProjectFromCwd, productionProjectIo } from "../projectIdentity.js";
 import {
   OWNER_ATTENTION_DECIDE_AFTER_MS,
@@ -44,13 +44,13 @@ function msOf(value) {
   return Number.isNaN(ms) ? null : ms;
 }
 
-/** 未了结的失败，每个运行一条：anomalies 的 failed 与 expired 两栏，同一运行只取一次。 */
-function unresolvedFailures(attention) {
+/** 某几栏里某一种未了结的事项，每个运行一条（同一运行只取一次）。 */
+function unresolvedOf(lists, kind) {
   const out = [];
   const seen = new Set();
-  for (const list of [attention?.anomalies, attention?.expired]) {
+  for (const list of lists) {
     for (const item of Array.isArray(list) ? list : []) {
-      if (item?.kind !== "failed" || item.state === "resolved") continue;
+      if (item?.kind !== kind || item.state === "resolved") continue;
       for (const runId of Array.isArray(item.runIds) ? item.runIds : []) {
         if (typeof runId !== "string" || seen.has(runId)) continue;
         seen.add(runId);
@@ -64,62 +64,6 @@ function unresolvedFailures(attention) {
 /** 提问事项判定（openFailuresOf 输出的提问行带 kind:"question" / next:"question"）。 */
 export function isWorkerQuestionOpenItem(item) {
   return item?.kind === "question" || item?.next === "question";
-}
-
-/**
- * 第 331a 批续修：从同一份快照的转录读取"未答复 / 已答复 / 谱系已关"的 worker 提问事实。
- * 已启动续修子运行把提问运行记为直接 parentRunId 或绑定 run.session_reuse.priorRunId
- * 即算答复；子运行转录只读一次（由调用方复用于清单与 prune，不重复读）。
- *
- * @param {object} snapshot — ownerReadModel 快照
- * @param {Function|null} readRunEvents — (runId) => Promise<events[]|null>
- * @returns {Promise<{questionRunIds: Set<string>, unansweredQuestionRunIds: Set<string>,
- *   answeredQuestionRunIds: Set<string>, closedQuestionRunIds: Set<string>}>}
- */
-export async function deriveQuestionFacts(snapshot, readRunEvents) {
-  const runs = Array.isArray(snapshot?.runs) ? snapshot.runs : [];
-  const questionRuns = runs.filter((run) => run?.failure?.category === "worker_question"
-    && typeof run.runId === "string" && run.runId.length > 0);
-  const questionRunIds = new Set(questionRuns.map((run) => run.runId));
-  const lineageRoots = new Set(questionRuns.map((run) =>
-    (typeof run.lineageRootRunId === "string" && run.lineageRootRunId.length > 0
-      ? run.lineageRootRunId : run.runId)));
-  const answeredQuestionRunIds = new Set();
-  const closedQuestionRunIds = new Set();
-  for (const run of questionRuns) {
-    if (run.lineageClosedAt !== null && run.lineageClosedAt !== undefined) {
-      closedQuestionRunIds.add(run.runId);
-    }
-  }
-  if (typeof readRunEvents === "function") {
-    // 只读可能回答这些提问的子运行：直接父边指向提问运行，或共享同一谱系根
-    // （生产形状 Q -> C 启动失败 -> G 启动：G.parentRunId=C、G.priorRunId=Q、root=Q）。
-    const candidates = runs.filter((run) => typeof run?.parentRunId === "string"
-      && run.parentRunId.length > 0
-      && (questionRunIds.has(run.parentRunId)
-        || (typeof run.lineageRootRunId === "string" && lineageRoots.has(run.lineageRootRunId))));
-    for (const child of candidates) {
-      let events = null;
-      try {
-        events = await readRunEvents(child.runId);
-      } catch {
-        events = null;
-      }
-      if (!Array.isArray(events)) continue;
-      for (const question of questionRuns) {
-        if (isStartedContinuationAnswering(events, child.runId, question.runId)) {
-          answeredQuestionRunIds.add(question.runId);
-        }
-      }
-    }
-  }
-  const unansweredQuestionRunIds = new Set();
-  for (const question of questionRuns) {
-    if (!answeredQuestionRunIds.has(question.runId) && !closedQuestionRunIds.has(question.runId)) {
-      unansweredQuestionRunIds.add(question.runId);
-    }
-  }
-  return { questionRunIds, unansweredQuestionRunIds, answeredQuestionRunIds, closedQuestionRunIds };
 }
 
 /** 时刻从早到晚，读不出的排最后；同一时刻用 tie。 */
@@ -155,7 +99,7 @@ function nextOf(members) {
  *   null：年龄未知）；next 见 nextOf。
  *   清单按 sinceMs 从早到晚（年龄未知的排最后），同一时刻按 taskKey。
  */
-export function openFailuresOf(snapshot, attention, questionFacts = null) {
+export function openFailuresOf(snapshot, attention) {
   const runs = Array.isArray(snapshot?.runs) ? snapshot.runs : [];
   const taskKeyByRun = ownerTaskKeyByRun(snapshot);
   const runsByTask = new Map();
@@ -164,65 +108,30 @@ export function openFailuresOf(snapshot, attention, questionFacts = null) {
     if (!runsByTask.has(taskKey)) runsByTask.set(taskKey, []);
     runsByTask.get(taskKey).push(run);
   }
+  // 提问与失败各自成组（提问不从普通失败组里被 decide/wait 吞掉）；了结与否都听 attention 的：
+  // 提问只由答复或关线了结，失败另有自己的规则。
   const byTask = new Map();
-  const questionsByTask = new Map();
-  const failures = unresolvedFailures(attention);
-  // 提问单独成类（不从普通失败组里被 decide/wait 吞掉），只由答复或关线了结：有提问事实时
-  // 直接取未答复的，不经 attention——普通失败的"后续成功"规则会把没人答复的提问也算了结
-  // （`wao retry` 重跑原提示成功，没有答复提问）。没有提问事实时退回 attention 未了结的那些。
-  const questionRuns = new Map(runs
-    .filter((run) => run?.failure?.category === "worker_question")
-    .map((run) => [run.runId, run]));
-  const unanswered = questionFacts?.unansweredQuestionRunIds;
-  const questions = unanswered instanceof Set
-    ? [...questionRuns.values()].filter((run) => unanswered.has(run.runId))
-      .map((run) => ({ runId: run.runId, sinceMs: msOf(run.terminalAt), projectSlug: text(run.project?.slug) }))
-    : failures.filter((failure) => questionRuns.has(failure.runId));
-  for (const question of questions) {
-    const taskKey = taskKeyByRun.get(question.runId) ?? `run:${question.runId}`;
-    let group = questionsByTask.get(taskKey);
-    if (group === undefined) {
-      group = { projectSlug: null, taskKey, entries: [] };
-      questionsByTask.set(taskKey, group);
-    }
-    if (group.projectSlug === null) group.projectSlug = question.projectSlug;
-    group.entries.push(question);
-  }
-  for (const failure of failures) {
-    if (questionRuns.has(failure.runId)) continue;
-    const taskKey = taskKeyByRun.get(failure.runId) ?? `run:${failure.runId}`;
-    let group = byTask.get(taskKey);
-    if (group === undefined) {
-      group = { projectSlug: null, taskKey, entries: [] };
-      byTask.set(taskKey, group);
-    }
-    if (group.projectSlug === null) group.projectSlug = failure.projectSlug;
-    group.entries.push(failure);
-  }
+  const group = (kind, entry) => {
+    const taskKey = taskKeyByRun.get(entry.runId) ?? `run:${entry.runId}`;
+    const key = `${kind}\n${taskKey}`;
+    if (!byTask.has(key)) byTask.set(key, { kind, taskKey, projectSlug: null, entries: [] });
+    const found = byTask.get(key);
+    if (found.projectSlug === null) found.projectSlug = entry.projectSlug;
+    found.entries.push(entry);
+  };
+  for (const question of unresolvedOf([attention?.decide], "worker_question")) group("question", question);
+  for (const failure of unresolvedOf([attention?.anomalies, attention?.expired], "failed")) group("failed", failure);
   const out = [];
-  for (const group of questionsByTask.values()) {
-    const entries = group.entries.slice().sort(byFailureTime);
+  for (const { kind, taskKey, projectSlug, entries: unsorted } of byTask.values()) {
+    const entries = unsorted.slice().sort(byFailureTime);
     const timed = entries.filter((entry) => entry.sinceMs !== null);
     out.push({
-      projectSlug: group.projectSlug,
-      taskKey: group.taskKey,
+      projectSlug,
+      taskKey,
       runIds: entries.map((entry) => entry.runId),
       latestRunId: (timed.length > 0 ? timed[timed.length - 1] : entries[entries.length - 1]).runId,
       sinceMs: timed.length === 0 ? null : timed[0].sinceMs,
-      kind: "question",
-      next: "question",
-    });
-  }
-  for (const group of byTask.values()) {
-    const entries = group.entries.slice().sort(byFailureTime);
-    const timed = entries.filter((entry) => entry.sinceMs !== null);
-    out.push({
-      projectSlug: group.projectSlug,
-      taskKey: group.taskKey,
-      runIds: entries.map((entry) => entry.runId),
-      latestRunId: (timed.length > 0 ? timed[timed.length - 1] : entries[entries.length - 1]).runId,
-      sinceMs: timed.length === 0 ? null : timed[0].sinceMs,
-      next: nextOf(runsByTask.get(group.taskKey) ?? []),
+      ...(kind === "question" ? { kind, next: "question" } : { next: nextOf(runsByTask.get(taskKey) ?? []) }),
     });
   }
   return out.sort(byAge);
@@ -423,14 +332,10 @@ export async function pruneBlockedRunIdsForRunDir({ runDir, nowFn = Date.now, cr
     const snapshot = model.snapshot({ now });
     const attention = deriveOwnerAttention(snapshot, { now });
     const taskKeyByRun = ownerTaskKeyByRun(snapshot);
-    // 第 331a 批续修：同一份提问事实同时供清单与 prune 用——子运行转录只读这一次。
+    // 第 331b 批：同一份快照上的提问事实已带答复/关线结论（read model 组装时算好）。
     // 未答复提问作为清单里的独立一件，其 taskKey 下全部运行被留下；已答复或谱系
     // 已关闭的提问不出现在清单里，因此不再挡住 prune。
-    const questionFacts = await deriveQuestionFacts(
-      snapshot,
-      typeof model.readRunEvents === "function" ? (runId) => model.readRunEvents(runId) : null,
-    );
-    const openTaskKeys = new Set(openFailuresOf(snapshot, attention, questionFacts).map((item) => item.taskKey));
+    const openTaskKeys = new Set(openFailuresOf(snapshot, attention).map((item) => item.taskKey));
     const blocked = new Set();
     for (const run of snapshot.runs) {
       if (run.availability !== "ok") { blocked.add(run.runId); continue; }
@@ -522,13 +427,7 @@ export function createProjectOpenFailures({
     return serialized(slug, async (state) => {
       const { now, snapshot, complete } = await readProject(state);
       const attention = deriveOwnerAttention(snapshot, { now });
-      const questionFacts = await deriveQuestionFacts(
-        snapshot,
-        typeof state.model.readRunEvents === "function"
-          ? (runId) => state.model.readRunEvents(runId)
-          : null,
-      );
-      const items = openFailuresOf(snapshot, attention, questionFacts)
+      const items = openFailuresOf(snapshot, attention)
         .filter((item) => item.projectSlug === null || item.projectSlug === slug);
       return {
         projectSlug: slug,

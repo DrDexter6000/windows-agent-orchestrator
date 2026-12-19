@@ -313,7 +313,7 @@ const EXPECTED_WORKERS = {
     {
       runId: "run_live", project: ALPHA, title: "任务 run_live", subtitle: null, taskType: "code", laneKey: "glm-pro",
       roleId: "coder", state: "running", liveness: "progress", stage: "active", startedAt: ago(HOUR), terminalAt: null,
-      lastEffectAt: ago(3 * HOUR), quietSince: ago(4 * HOUR), delivery: null, failure: null, attentionIds: [], consult: null,
+      lastEffectAt: ago(3 * HOUR), quietSince: ago(4 * HOUR), delivery: null, failure: null, workerQuestion: null, attentionIds: [], consult: null,
       round: { number: 1, complete: true }, taskKey: "run_live", reviewOf: null,
       superseded: false, supersessionUndeterminable: false, tokensPerSec: null,
     },
@@ -322,6 +322,7 @@ const EXPECTED_WORKERS = {
       roleId: "coder", state: "failed", liveness: "terminal", stage: "terminal", startedAt: ago(2 * HOUR),
       terminalAt: ago(HOUR), lastEffectAt: ago(3 * HOUR), quietSince: ago(4 * HOUR), delivery: null,
       failure: { category: "provider_capacity", code: "quota_exhausted" },
+      workerQuestion: null,
       attentionIds: ["capacity:kimi", "capacity_alert:kimi", "failed:run_fail"], consult: null,
       round: { number: 1, complete: true }, taskKey: "run_fail", reviewOf: null,
       superseded: false, supersessionUndeterminable: false, tokensPerSec: null,
@@ -342,7 +343,7 @@ const EXPECTED_WORKERS = {
         verificationQueued: false, // 第 255 批
         verificationPending: false, // 第 255 批续修 2：交付验证待结果
       },
-      failure: null, attentionIds: ["awaiting_decision:run_wait"], consult: null,
+      failure: null, workerQuestion: null, attentionIds: ["awaiting_decision:run_wait"], consult: null,
       round: { number: 1, complete: true }, taskKey: "run_wait", reviewOf: null,
       superseded: false, supersessionUndeterminable: false, tokensPerSec: null,
     },
@@ -755,6 +756,7 @@ test("WHITELIST: 行与事项只有页面要的字段；快照里的敌意附加
   assert.deepEqual(sortedKeys(workers.workers[0]), [
     "attentionIds", "consult", "delivery", "failure", "laneKey", "lastEffectAt", "liveness", "project", "quietSince", "reviewOf", "roleId",
     "round", "runId", "stage", "startedAt", "state", "subtitle", "superseded", "supersessionUndeterminable", "taskKey", "taskType", "terminalAt", "title", "tokensPerSec",
+    "workerQuestion",
   ]);
   assert.deepEqual(sortedKeys(workers.workers[0].project), ["name", "slug"]);
   assert.deepEqual(sortedKeys(workers.workers[2].delivery), ["acceptance", "awaitingDecision", "branchPresent", "changedCount", "commit", "landed", "settlement", "verification", "verificationPending", "verificationQueued"], "第 238 批：交付摘要多一个 landed（提交已在默认分支上）；第 255 批：多一个 verificationQueued（验证在测试闸后排队）；第 262 批：多一个 awaitingDecision（交付轴的结论）");

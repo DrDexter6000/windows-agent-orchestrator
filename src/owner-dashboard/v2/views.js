@@ -333,6 +333,7 @@ const QUOTE_KEYS = Object.freeze({
   verification_pending: "need.quote.verification_pending",
   delivery_ambiguous: "need.quote.delivery_ambiguous",
   awaiting_decision: "need.quote.awaiting_decision",
+  worker_question: "need.quote.worker_question",
   quota_exhausted: "need.quote.quota_exhausted",
   failed: "need.quote.failed",
   silent: "need.quote.silent",
@@ -801,6 +802,7 @@ export function taskRowNode(entry, lang, actions, open = null, brands = {}) {
 const WAIT_STT = Object.freeze({
   consult_split: "stt.split", awaiting_decision: "stt.delivered", verification_failed: "stt.delivered",
   verification_unavailable: "stt.delivered", verification_pending: "stt.verifying", delivery_ambiguous: "stt.delivered",
+  worker_question: "wk.question.asked",
   failed: "stt.failed",
 });
 
@@ -1227,15 +1229,16 @@ function panoWhen(task, lang) {
 /** One task: the words on one line, its track under them with the square standing at its station. */
 function panoTaskNode(task, lang, ui, actions) {
   const stops = [];
-  const to = task.failedAt > 0 ? task.failedAt : task.station;
+  const to = task.failedAt > 0 ? task.failedAt : task.askedAt > 0 ? task.askedAt : task.station;
   for (let i = 1; i <= 5; i += 1) {
-    const state = i < to ? " done" : task.failedAt > 0 && i === task.failedAt ? " fail" : i === task.station ? " cur" : "";
+    const state = i < to || i === task.askedAt ? " done" : task.failedAt > 0 && i === task.failedAt ? " fail" : i === task.station ? " cur" : "";
     stops.push(h("i", { class: `pz-stop${state}`, "data-i": String(i), "aria-hidden": "true" }));
   }
   const tags = [
     task.rounds > 1 ? t(lang, "wk.round", { n: task.rounds }) : null,
     task.reviewers === null ? null : tn(lang, "pz.reviewers", task.reviewers.total),
     task.reviewers !== null && task.reviewers.split ? t(lang, "stt.split") : null,
+    task.askedAt > 0 ? t(lang, "wk.question.asked") : null,
   ].filter((tag) => tag !== null);
   const station = t(lang, `st.${STATION_IDS[task.station - 1]}`);
   const selected = ui.run !== null && ui.run !== undefined && task.runIds.includes(ui.run);
@@ -1384,7 +1387,7 @@ function mapNodes(vm, lang, ui, actions) {
 
 const KIND_KEYS = new Set([
   "consult_split", "verification_failed", "verification_unavailable", "verification_pending", "delivery_ambiguous", "awaiting_decision",
-  "quota_exhausted", "failed", "silent", "process_only", "rate_limited",
+  "worker_question", "quota_exhausted", "failed", "silent", "process_only", "rate_limited",
 ]);
 
 const kindLabel = (kind, lang) => t(lang, KIND_KEYS.has(kind) ? `kind.${kind}` : "kind.other");
