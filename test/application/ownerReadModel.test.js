@@ -1910,6 +1910,11 @@ test("标题（第 332 批）：成对的 ** 与成对的单反引号剥掉记�
   // 它后面真正的成对记号照剥，glob 自身不动。
   assert.equal(deriveOwnerTitle("fix src/**/*.js and **/*.md globs"), "fix src/**/*.js and **/*.md globs");
   assert.equal(deriveOwnerTitle("run src/** then **next**"), "run src/** then next");
+  // 一行两个通配、乘方写法、未闭合的 kwargs 都不是加粗；加粗包着行内代码时两层记号都剥。
+  for (const line of ["Fix src/**/*.js and lib/**/*.ts", "Check **/*.md and docs/**", "2**3 and 4**5", "Call f(**kwargs, **opts)"]) {
+    assert.equal(deriveOwnerTitle(line), line);
+  }
+  assert.equal(deriveOwnerTitle("Run **`src/a.js`** now"), "Run src/a.js now");
   // 三个及以上连排的反引号（围栏形长串）不剥：行内代码的记号原样保留。
   assert.equal(deriveOwnerTitle("```git status``` is the first step"), "```git status``` is the first step");
   // 路径折叠看到的仍是原文：反引号里的绝对路径照旧折成 …/末段，随后才剥记号。
