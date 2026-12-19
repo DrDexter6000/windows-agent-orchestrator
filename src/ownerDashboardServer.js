@@ -200,8 +200,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 
 import { isValidRunId } from "./delivery.js";
-import { MODEL_REQUEST_BASES } from "./runEvent.js";
-import { createOwnerReadModel, OWNER_LIVENESS_VALUES } from "./application/ownerReadModel.js";
+import { createOwnerReadModel, OWNER_LIVENESS_VALUES, OWNER_SPEED_BASES } from "./application/ownerReadModel.js";
 import { deriveOwnerAttention, ownerLanes, selectOwnerWorkers } from "./application/ownerAttention.js";
 // 第 270 批：未收尾失败清单——每轮发布算一次，/api/overview 的每项目件数与
 // /api/attention 的筛选都读它（看板与 lead_preflight 同一份推导）。
@@ -502,7 +501,7 @@ const failureDto = (failure) => (failure === null || failure === undefined ? nul
 function tokensPerSecDto(run) {
   if (run.terminal === true || run.tokensPerSec === null || typeof run.tokensPerSec !== "object") return null;
   const out = {};
-  for (const basis of MODEL_REQUEST_BASES) {
+  for (const basis of OWNER_SPEED_BASES) {
     const v = run.tokensPerSec[basis];
     out[basis] = typeof v === "number" && Number.isFinite(v) && v >= 0 ? v : null;
   }

@@ -56,21 +56,23 @@ async function* withCodexSessionUsage(inner, { reader, now, signal }) {
     reading = null;
   })());
   const settle = async (completed) => {
-    let expired = false;
-    let timer;
-    const deadline = new Promise((resolve) => {
-      timer = setTimeout(() => { expired = true; resolve(); }, completed ? SESSION_COMPLETE_WAIT_MS : SESSION_FAILED_WAIT_MS);
-    });
+    let over = false;
+    let stop;
+    const stopped = new Promise((resolve) => { stop = () => { over = true; resolve(); }; });
+    const timer = setTimeout(stop, completed ? SESSION_COMPLETE_WAIT_MS : SESSION_FAILED_WAIT_MS);
+    signal?.addEventListener("abort", stop, { once: true });
     const drain = async () => {
       await reading;
-      await read();
-      while (completed && found && !sawTaskComplete && !expired && !signal?.aborted) {
-        await new Promise((resolve) => setTimeout(resolve, SESSION_COMPLETE_POLL_MS));
+      while (!over && !sawTaskComplete) {
         await read();
+        if (!completed || !found) return;
+        if (!over && !sawTaskComplete) await new Promise((resolve) => setTimeout(resolve, SESSION_COMPLETE_POLL_MS));
       }
     };
-    await Promise.race([drain(), deadline]);
+    await Promise.race([drain(), stopped]);
+    stop();
     clearTimeout(timer);
+    signal?.removeEventListener("abort", stop);
   };
   for await (const event of inner) {
     if (event?.kind === "done") {

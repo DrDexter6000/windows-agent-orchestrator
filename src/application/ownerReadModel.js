@@ -1190,6 +1190,7 @@ function medianOf(values) {
 
 /** 第 312 批：在跑运行近 5 分钟 tps 的窗口（毫秒）。 */
 export const OWNER_WORKER_SPEED_WINDOW_MS = 5 * 60_000;
+export const OWNER_SPEED_BASES = MODEL_REQUEST_BASES;
 
 function requestCompletedAtMs(event) {
   const raw = event?.endedAtMs ?? event?.completedAtMs ?? event?.endedAt;

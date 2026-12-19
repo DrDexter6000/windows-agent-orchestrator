@@ -466,6 +466,31 @@ test("codex backend: a read that hangs holds up no event, no failure and only a 
   assert.ok(completed.times[2] < 4000, `the end is bounded: ${completed.times}`);
 });
 
+test("codex backend: an abort ends the wait at once, and nothing is read after the end", async () => {
+  const child = makeFakeChild();
+  let polls = 0;
+  let release;
+  const backend = new CodexBackend({
+    spawnFn: () => child,
+    sessionUsage: { size: () => 0, createReader: () => ({ poll: () => { polls += 1; return new Promise((resolve) => { release = resolve; }); } }) },
+  });
+  const handle = await backend.spawn(codexAgent(tmpdir(), tmpdir()), { prompt: "x" });
+  const controller = new AbortController();
+  const iterator = handle.events(controller.signal)[Symbol.asyncIterator]();
+  child.stdout.emit("data", Buffer.from(codexFrame({ type: "turn.completed", usage: { input_tokens: 3, output_tokens: 2 } })));
+  child.emit("close", 0);
+  assert.equal((await iterator.next()).value.kind, "metrics");
+  const end = iterator.next();
+  await new Promise((resolve) => setTimeout(resolve, 25));
+  const at = performance.now();
+  controller.abort();
+  assert.equal((await end).value.kind, "done");
+  assert.ok(performance.now() - at < 500, "the abort does not wait out the 2 s");
+  release({ records: [], found: true, hasMore: false });
+  await new Promise((resolve) => setTimeout(resolve, 150));
+  assert.equal(polls, 1, "a read that returns late starts no other");
+});
+
 test("codex backend: missing session folder (or unreadable reader) leaves the event stream unchanged", async () => {
   const workDir = mkdtempSync(join(tmpdir(), "wao-codex-no-home-"));
   const emptyHome = mkdtempSync(join(tmpdir(), "wao-codex-empty-"));
