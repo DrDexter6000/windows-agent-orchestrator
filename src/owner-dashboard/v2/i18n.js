@@ -363,7 +363,6 @@ const EN = {
   "sb.tps.span.overall": "run average",
   "sb.tps.basis.decode": "decode",
   "sb.tps.basis.step": "per step",
-  "sb.tps.basis.turn": "per turn",
   "sb.a.fullLoading": "Loading the full text…",
   "sb.a.fullFailed": "The full text could not be read.",
   "sb.a.page": "{n} / {total}",
@@ -578,7 +577,6 @@ const EN = {
   "tk.by.tps": "TPS",
   "tk.tps.group.decode": "Decode: model token generation time only",
   "tk.tps.group.step": "Per step: each step's output ÷ step duration",
-  "tk.tps.group.turn": "Per turn (tools excluded): turn output ÷ (turn duration − tool time)",
   "tk.tps.ttft": "TTFT {t}s",
   "tk.tps.empty": "No speed records in this period yet; runs before this feature shipped carry no timing data.",
   "tk.legend.fresh": "New",
@@ -961,7 +959,6 @@ const ZH = {
   "sb.tps.span.overall": "全程平均",
   "sb.tps.basis.decode": "纯生成",
   "sb.tps.basis.step": "步均",
-  "sb.tps.basis.turn": "轮均",
   "sb.a.fullLoading": "全文载入中…",
   "sb.a.fullFailed": "读不到全文。",
   "sb.a.page": "第 {n} / {total} 页",
@@ -1171,7 +1168,6 @@ const ZH = {
   "tk.by.tps": "速度",
   "tk.tps.group.decode": "纯生成：只算模型吐字的时间",
   "tk.tps.group.step": "步均：每一步的输出 ÷ 这一步的时长",
-  "tk.tps.group.turn": "整轮（已扣工具时间）：一轮的输出 ÷（整轮时长 − 工具时长）",
   "tk.tps.ttft": "首字 {t}s",
   "tk.tps.empty": "这段时间还没有速度记录；功能上线前的运行没有计时数据。",
   "tk.legend.fresh": "新读写",
@@ -1401,7 +1397,7 @@ export function formatTps(rate) {
 export function formatTpsNote(lang, tpsText, spanKey, basis) {
   const parts = [tpsText];
   if (spanKey === "recent" || spanKey === "overall") parts.push(t(lang, `sb.tps.span.${spanKey}`));
-  if (basis === "decode" || basis === "step" || basis === "turn") parts.push(t(lang, `sb.tps.basis.${basis}`));
+  if (basis === "decode" || basis === "step") parts.push(t(lang, `sb.tps.basis.${basis}`));
   return parts.join(" · ");
 }
 

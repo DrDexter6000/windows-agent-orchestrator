@@ -254,7 +254,13 @@ test("M12-14: 不泄漏敏感值 —— flag 是常量 '1'，凭据值只出现�
 
 test("M12-14: codex 子进程 env 不含 CLAUDE_CODE_DISABLE_AUTO_MEMORY", async () => {
   const { spawnFn, captures } = makeCapturingSpawn();
-  const backend = new CodexBackend({ spawnFn });
+  const backend = new CodexBackend({
+    spawnFn,
+    sessionUsage: {
+      size: () => 0,
+      createReader: () => ({ poll: async () => ({ records: [], found: false, hasMore: false }) }),
+    },
+  });
   await spawnAndCapture(backend, { id: "c", backend: "codex", binary: "fake-codex", cwd: process.cwd() }, { prompt: "do" });
   assert.equal(envEntriesCaseInsensitive(captures[0].opts.env, MANAGED).length, 0, "codex 不接收 claude-only 变量");
 });

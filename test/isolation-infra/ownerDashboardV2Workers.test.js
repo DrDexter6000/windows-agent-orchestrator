@@ -4400,9 +4400,8 @@ test("第 312 批: buildPeriod reads speed into the view model (malformed entrie
   assert.deepEqual(period.speed, [
     { key: "lane-a|decode", lane: "lane-a", basis: "decode", tokensPerSec: 12.5, ttftP50Ms: 200, requests: 3 },
     { key: "lane-a|step", lane: "lane-a", basis: "step", tokensPerSec: 5, requests: 2 },
-    { key: "|turn", lane: null, basis: "turn", tokensPerSec: 0, requests: 1 },
     { key: "lane-b|decode", lane: "lane-b", basis: "decode", tokensPerSec: 9, requests: 1 },
-  ], "bad rows dropped；bad ttftP50Ms field dropped (not repaired)");
+  ], "bad rows dropped；旧 turn basis 不再属于闭集；bad ttftP50Ms field dropped (not repaired)");
 });
 
 test("第 325 批: buildPeriod calculates row-level cachedPct (known-subset pair, 1-decimal rule), 0% when reported 0, null when all unknown", () => {
@@ -4482,23 +4481,23 @@ test("第 325 批: buildPeriod calculates row-level cachedPct (known-subset pair
   assert.equal(legacyHeadUnknown.usage.hasUnknownCache, true);
 });
 
-test("第 312/313 批: buildSidebar 在跑取近 5 分钟 tokensPerSec、已结束只取全程 overallTokensPerSec（decode → step → turn，越界值舍弃）", async () => {
+test("第 312/313 批: buildSidebar 在跑取近 5 分钟 tokensPerSec、已结束只取全程 overallTokensPerSec（decode → step，越界值舍弃）", async () => {
   const liveRun = snapLive("run_tps_live");
   const liveBody = await bodyOf({ run: liveRun, events: [] });
   assert.equal(panelOf(liveBody).tokensPerSec, null, "no rate yet → null");
   assert.equal(panelOf(liveBody).tokensPerSecBasis, null);
   assert.equal(panelOf(liveBody).tokensPerSecWindow, null);
-  liveBody.tokensPerSec = { decode: 12.5, step: 5, turn: 1 };
+  liveBody.tokensPerSec = { decode: 12.5, step: 5 };
   assert.equal(panelOf(liveBody).tokensPerSec, 12.5, "decode first");
   assert.equal(panelOf(liveBody).tokensPerSecBasis, "decode");
   assert.equal(panelOf(liveBody).tokensPerSecWindow, "recent");
-  liveBody.tokensPerSec = { decode: null, step: 5, turn: 1 };
+  liveBody.tokensPerSec = { decode: null, step: 5 };
   assert.equal(panelOf(liveBody).tokensPerSec, 5, "decode missing → step");
   assert.equal(panelOf(liveBody).tokensPerSecBasis, "step");
   liveBody.tokensPerSec = { decode: "bad", step: null, turn: 1 };
-  assert.equal(panelOf(liveBody).tokensPerSec, 1, "turn last; bad fields dropped");
-  assert.equal(panelOf(liveBody).tokensPerSecBasis, "turn");
-  liveBody.tokensPerSec = { decode: 0.04, step: 150_000, turn: null };
+  assert.equal(panelOf(liveBody).tokensPerSec, null, "turn basis removed; bad fields dropped");
+  assert.equal(panelOf(liveBody).tokensPerSecBasis, null);
+  liveBody.tokensPerSec = { decode: 0.04, step: 150_000 };
   assert.equal(panelOf(liveBody).tokensPerSec, null, "< 0.05 and > 100000 treated as absent");
   liveBody.tokensPerSec = 42.5;
   assert.equal(panelOf(liveBody).tokensPerSec, 42.5, "legacy scalar still read");
@@ -4510,11 +4509,11 @@ test("第 312/313 批: buildSidebar 在跑取近 5 分钟 tokensPerSec、已结�
   // 已结束运行：忽略残留的近 5 分钟 tokensPerSec，只读全程 overallTokensPerSec
   const doneRun = finishedRow("run_tps_done");
   const doneBody = await bodyOf({ run: doneRun, events: deliveredEvents(doneRun.runId, { commit: COMMIT("t") }) });
-  doneBody.tokensPerSec = { decode: 999, step: null, turn: null };
+  doneBody.tokensPerSec = { decode: 999, step: null };
   doneBody.overallTokensPerSec = null;
   assert.equal(panelOf(doneBody).tokensPerSec, null, "ended run ignores recent 5-min tokensPerSec");
   assert.equal(panelOf(doneBody).tokensPerSecWindow, null);
-  doneBody.overallTokensPerSec = { decode: null, step: 44, turn: 10 };
+  doneBody.overallTokensPerSec = { decode: null, step: 44 };
   assert.equal(panelOf(doneBody).tokensPerSec, 44);
   assert.equal(panelOf(doneBody).tokensPerSecBasis, "step");
   assert.equal(panelOf(doneBody).tokensPerSecWindow, "overall");
@@ -4534,14 +4533,14 @@ test("第 313 批: 详情顶部 tps 位于运行时间左侧，含口径与最�
   };
 
   // null or out-of-range (< 0.05 / > 100000) -> omitted completely (never renders 0 tok/s)
-  for (const bad of [null, { decode: 0.02, step: null, turn: null }, { decode: 120_000, step: null, turn: null }]) {
+  for (const bad of [null, { decode: 0.02, step: null }, { decode: 120_000, step: null }]) {
     const none = await draw(snapLive("run_tps_ui_live"), { tokensPerSec: bad });
     assert.equal(byClass(none.root, "stat-tps").length, 0);
     assert.doesNotMatch(byClass(none.root, "stat")[0].textContent, /tok\/s/); // the elapsed time ("… 0 小时") may legitimately hold a 0
   }
 
   // Live run: decode wins, sits LEFT of .stat-dial inside .stat-right, title/aria-label name window & basis
-  const live = await draw(snapLive("run_tps_ui_live"), { tokensPerSec: { decode: 318.4, step: 30, turn: 10 } });
+  const live = await draw(snapLive("run_tps_ui_live"), { tokensPerSec: { decode: 318.4, step: 30 } });
   const rightChildren = byClass(live.root, "stat-right")[0].children;
   assert.deepEqual(rightChildren.map((n) => n.className), ["stat-tps", "stat-dial"], "tok/s placed to the left of dial");
   const liveTps = rightChildren[0];
@@ -4552,8 +4551,8 @@ test("第 313 批: 详情顶部 tps 位于运行时间左侧，含口径与最�
 
   // Ended run: never shows recent 5m value; switches to overall average with 全程平均 / run average
   const done = await draw(finishedRow("run_tps_ui_done"), {
-    tokensPerSec: { decode: 999, step: null, turn: null },
-    overallTokensPerSec: { decode: null, step: 6.4, turn: 2 },
+    tokensPerSec: { decode: 999, step: null },
+    overallTokensPerSec: { decode: null, step: 6.4 },
   });
   const doneTps = byClass(done.root, "stat-tps")[0];
   assert.equal(doneTps.textContent, "6.4 tok/s");
@@ -4564,9 +4563,9 @@ test("第 313 批: 详情顶部 tps 位于运行时间左侧，含口径与最�
   const host = region("aside");
   renderSidebar(host, live.vm, "zh", SUI(), [], {}, recorder());
   assert.equal(byClass(host, "stat-tps")[0].getAttribute("title"), "318 tok/s · 最近 5 分钟 · 纯生成");
-  const switched = await draw(snapLive("run_tps_ui_live"), { tokensPerSec: { decode: null, step: null, turn: 318.4 } });
+  const switched = await draw(snapLive("run_tps_ui_live"), { tokensPerSec: { decode: null, step: 318.4 } });
   renderSidebar(host, switched.vm, "zh", SUI(), [], {}, recorder());
-  assert.equal(byClass(host, "stat-tps")[0].getAttribute("title"), "318 tok/s · 最近 5 分钟 · 轮均");
+  assert.equal(byClass(host, "stat-tps")[0].getAttribute("title"), "318 tok/s · 最近 5 分钟 · 步均");
 
   // Copy for the Lead 改为与项目页同款复制图标按钮：无可见文字(.copy-word)，悬浮说明固定进 .copy-tip，复制成功用 .copied + aria-label，失败拆出可见 .sb-copy-fail/.copy-ref（不截断）
   const copyEn = find(live.enRoot, (n) => n.getAttribute("data-fk") === "sb-copy-lead")[0];

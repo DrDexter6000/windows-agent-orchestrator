@@ -2226,8 +2226,9 @@ test("R5 (273) the map's project row and History's count line copy the SAME text
   assert.equal(fakeSelection.isCollapsed, false);
 });
 
-test("第 313 批: TPS tab (grouping decode -> step -> turn, sort desc, per-group bar scaling, basis tags, TTFT, trailing —, empty state, horizontal scroll CSS) & TD-472 (.menu anchored inside .topbar)", async () => {
-  // Multi-basis speed rows intentionally supplied out of order, plus lanes with runs but no speed data (including beyond top-7 usage rows and null lane).
+test("第 313 批: TPS tab (grouping decode -> step, sort desc, per-group bar scaling, basis tags, TTFT, trailing —, empty state, horizontal scroll CSS) & TD-472 (.menu anchored inside .topbar)", async () => {
+  // Multi-basis speed rows intentionally supplied out of order (old turn basis dropped as missing speed),
+  // plus lanes with runs but no speed data (including beyond top-7 usage rows and null lane).
   const usageLanes = [
     { lane: "lane-idle-high", fresh: 90, cached: 10 },
     { lane: "lane-decode-fast", fresh: 50, cached: 0 },
@@ -2269,7 +2270,7 @@ test("第 313 批: TPS tab (grouping decode -> step -> turn, sort desc, per-grou
   assert.equal(enSegs[3].textContent, "TPS");
   assert.equal(byClass(en.root, "tk-foot").length, 0, "TPS view omits fresh/cached bar swatches");
 
-  // Grouping (decode -> step -> turn -> missing-speed lanes), descending order within each basis
+  // Grouping (decode -> step -> missing-speed lanes), descending order within each basis; old turn row falls back to missing
   const zhRows = byClass(zh.root, "tk-r");
   const zhNames = zhRows.map((row) => byClass(row, "lane-name")[0]?.textContent ?? byClass(row, "n")[0].textContent);
   assert.deepEqual(zhNames, [
@@ -2279,11 +2280,11 @@ test("第 313 批: TPS tab (grouping decode -> step -> turn, sort desc, per-grou
     "lane-u8",
     "lane-step-top",
     "lane-step-low",
-    "lane-turn-only",
     "lane-idle-high",
+    "lane-turn-only",
     "lane-idle-tail",
     "未归属",
-  ], "decode desc -> step desc -> turn desc -> missing lanes (including >7th & unassigned last)");
+  ], "decode desc -> step desc -> missing lanes (including >7th & unassigned last)");
 
   // Per-row details & group descriptions (zh + en): basis tags removed, dividers + descriptions sit before each group
   const zhRight = (row) => byTag(row, "strong")[0].textContent;
@@ -2291,9 +2292,9 @@ test("第 313 批: TPS tab (grouping decode -> step -> turn, sort desc, per-grou
   assert.equal(zhRight(zhRows[1]), "41 tok/s · n=12", "omits TTFT segment when absent");
   assert.equal(byClass(zh.root, "tk-basis").length, 0, "per-row basis tags removed after group descriptions");
   assert.equal(byClass(zhRows[4], "tk-tps-meta")[0].textContent, " · n=18");
-  assert.equal(byClass(zhRows[6], "tk-tps-meta")[0].textContent, " · n=9");
-  assert.equal(zhRight(zhRows[7]), "—", "missing-speed lane shows —");
-  assert.equal(byClass(zhRows[7], "tk-bar").length, 0);
+  assert.equal(zhRight(zhRows[6]), "—", "missing-speed lane shows —");
+  assert.equal(byClass(zhRows[6], "tk-bar").length, 0);
+  assert.equal(zhRight(zhRows[7]), "—", "old turn-only lane has no speed row");
   assert.equal(zhRight(zhRows[9]), "—", "unassigned missing-speed lane at end");
 
   const zhBodyChildren = byClass(zh.root, "tk-body")[0].children;
@@ -2303,12 +2304,10 @@ test("第 313 批: TPS tab (grouping decode -> step -> turn, sort desc, per-grou
     [
       ["纯生成：只算模型吐字的时间", "tk-tps-desc"],
       ["步均：每一步的输出 ÷ 这一步的时长", "tk-tps-desc tk-tps-desc-split"],
-      ["整轮（已扣工具时间）：一轮的输出 ÷（整轮时长 − 工具时长）", "tk-tps-desc tk-tps-desc-split"],
     ],
   );
   assert.equal(zhBodyChildren.indexOf(zhDescNodes[0]) + 1, zhBodyChildren.indexOf(zhRows[0]), "decode desc immediately precedes first decode row");
   assert.equal(zhBodyChildren.indexOf(zhDescNodes[1]) + 1, zhBodyChildren.indexOf(zhRows[4]), "step desc immediately precedes first step row");
-  assert.equal(zhBodyChildren.indexOf(zhDescNodes[2]) + 1, zhBodyChildren.indexOf(zhRows[6]), "turn desc immediately precedes first turn row");
 
   const enRows = byClass(en.root, "tk-r");
   assert.equal(byTag(enRows[0], "strong")[0].textContent, "82 tok/s · TTFT 1.4s · n=37");
@@ -2318,7 +2317,6 @@ test("第 313 批: TPS tab (grouping decode -> step -> turn, sort desc, per-grou
     [
       ["Decode: model token generation time only", "tk-tps-desc"],
       ["Per step: each step's output ÷ step duration", "tk-tps-desc tk-tps-desc-split"],
-      ["Per turn (tools excluded): turn output ÷ (turn duration − tool time)", "tk-tps-desc tk-tps-desc-split"],
     ],
   );
   assert.equal(byClass(enRows[9], "n")[0].textContent, "Unassigned");
@@ -2334,7 +2332,7 @@ test("第 313 批: TPS tab (grouping decode -> step -> turn, sort desc, per-grou
   }), TK({ days: "7", open: true, by: "tps" }));
   assert.deepEqual(
     byClass(stepTurnOnly.root, "tk-tps-desc").map((n) => n.className),
-    ["tk-tps-desc", "tk-tps-desc tk-tps-desc-split"],
+    ["tk-tps-desc"],
   );
 
   // Independent bar normalization within each basis group (step max 30 is 100%, decode 41.2 is ~50% of 82.4)
@@ -2343,7 +2341,6 @@ test("第 313 批: TPS tab (grouping decode -> step -> turn, sort desc, per-grou
   assert.ok(Math.abs(barWidth(zhRows[1]) - (41.2 / 82.4) * 100) < 0.01);
   assert.equal(barWidth(zhRows[4]), 100, "step group scales against step max, NOT decode max");
   assert.equal(barWidth(zhRows[5]), 50, "15 / 30 in step group");
-  assert.equal(barWidth(zhRows[6]), 100, "turn group scales independently");
 
   // Empty speed data state (even when runs exist in the period)
   const emptyPeriod = periodBody({ usage: { runs: 10, unrecorded: 10, fresh: 20, cached: 0, lanes: [{ lane: "lane-old", fresh: 20, cached: 0 }], projects: [] }, speed: [] });

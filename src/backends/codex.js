@@ -5,6 +5,8 @@ import { join, resolve } from "node:path";
 import { ProcessBackend, compileInvocation, isProcessPlaceholderSessionId } from "./processBackend.js";
 import { childEnvValue } from "./cliQuota.js";
 import { CodexStreamParser } from "./parsers/codex.js";
+import { createCodexSessionReader, codexSessionSize, createCodexRequestTracker, extractCodexModelRequests } from "./codexSessionUsage.js";
+import { modelRequestEvent } from "../runEvent.js";
 import {
   APP_SERVER_SUBCOMMAND, QUOTA_SOURCE, quotaContextFor, readCodexQuota,
 } from "./codexQuota.js";
@@ -25,6 +27,70 @@ export const CODEX_WRITE_SANDBOX_ARGS = Object.freeze([
 // sandboxEnforcement 探测的单次 codex sandbox 调用预算（毫秒）。固定写命令理应
 // 秒级完成；给到分钟级只为容忍冷启动。
 const SANDBOX_PROBE_TIMEOUT_MS = 120_000;
+
+// 会话文件速度遥测的节奏：事件经过时最多约每秒读一次新字节；completed 收口时
+// 有界等待本轮 task_complete 落盘（约 2 秒，与 dsh 同款 20×100ms）。
+const SESSION_READ_INTERVAL_MS = 1000;
+const SESSION_COMPLETE_POLL_MS = 100;
+const SESSION_COMPLETE_POLLS = 20;
+
+/**
+ * codex 会话文件的逐请求速度遥测：事件经过时节流读新字节，done 之前排空。
+ * done(completed) 时等本轮 task_complete 落盘（有界）；failed / abort 只读一次、
+ * 不等待。纯遥测：读失败一律当没有记录，绝不影响事件流。
+ */
+async function* withCodexSessionUsage(inner, { reader, now = () => Date.now(), signal = null }) {
+  if (!reader) {
+    yield* inner;
+    return;
+  }
+  const tracker = createCodexRequestTracker();
+  const pending = [];
+  let lastReadAt = -Infinity;
+  let sawTaskComplete = false;
+  let found = false;
+  const drain = async () => {
+    try {
+      const batch = await reader.poll();
+      if (!batch || batch.found !== true) {
+        found = false;
+        return;
+      }
+      found = true;
+      const records = Array.isArray(batch.records) ? batch.records : [];
+      for (const record of records) {
+        if (record?.type === "complete") sawTaskComplete = true;
+      }
+      for (const request of extractCodexModelRequests(records, tracker)) {
+        const event = modelRequestEvent(request);
+        if (event !== null) pending.push(event);
+      }
+    } catch { /* 遥测：任何失败都当没有记录 */ }
+  };
+  const isAborted = () => signal?.aborted === true;
+  for await (const event of inner) {
+    if (event?.kind === "done") {
+      await drain();
+      if (event.reason === "completed" && !isAborted()) {
+        for (let poll = 0; poll < SESSION_COMPLETE_POLLS && !sawTaskComplete && found && !isAborted(); poll += 1) {
+          await new Promise((resolve) => setTimeout(resolve, SESSION_COMPLETE_POLL_MS));
+          await drain();
+        }
+      }
+      while (pending.length > 0) yield pending.shift();
+      yield event;
+      continue;
+    }
+    const tick = now();
+    if (tick - lastReadAt >= SESSION_READ_INTERVAL_MS) {
+      lastReadAt = tick;
+      await drain();
+    }
+    while (pending.length > 0) yield pending.shift();
+    yield event;
+  }
+  while (pending.length > 0) yield pending.shift();
+}
 
 // TD-357（Owner 2026-11-20：生图是 Owner 规则 1 的例外——codex 车道只做会审，
 // 但生图交付照派）。codex 的内置生图工具把图写到它自己的缓存
@@ -125,6 +191,12 @@ export class CodexBackend extends ProcessBackend {
     if (typeof providerSessionId !== "string" || !/^[A-Za-z0-9][A-Za-z0-9_-]{7,127}$/.test(providerSessionId)) {
       return { dirs: [], skipDirNames: [] };
     }
+    const home = this._codexHome(agent, { resolvedCredentials });
+    return { dirs: [join(home, "generated_images", providerSessionId)], skipDirNames: [] };
+  }
+
+  /** 子进程实际拿到的 CODEX_HOME（合并 resolvedCredentials 与 agent.env，相对路径按子进程 cwd 解析）。 */
+  _codexHome(agent = null, { resolvedCredentials = null } = {}) {
     const defaultBackend = this.brandOf();
     const envAgent = agent && typeof agent === "object"
       ? (agent.backend ? agent : { ...agent, backend: defaultBackend })
@@ -133,8 +205,7 @@ export class CodexBackend extends ProcessBackend {
     const envHome = childEnvValue(childEnv, "CODEX_HOME");
     const rawHome = typeof envHome === "string" && envHome.length > 0 ? envHome : join(this._homeDirFn(), ".codex");
     const cwd = typeof envAgent.cwd === "string" && envAgent.cwd.length > 0 ? envAgent.cwd : process.cwd();
-    const home = resolve(cwd, rawHome);
-    return { dirs: [join(home, "generated_images", providerSessionId)], skipDirNames: [] };
+    return resolve(cwd, rawHome);
   }
 
   /**
@@ -157,23 +228,13 @@ export class CodexBackend extends ProcessBackend {
     // model.id and reasoning.effort are fine.
   }
 
-  // 第 312 批：明确区分新会话与续接；续接轮把上一轮会话累计 output 基线交给解析器，
-  // 基线缺失/不可比时解析器不发首条 model_request（绝不把历史累计整笔计入）。
-  parserOptions(agent, task) {
-    const base = super.parserOptions(agent, task) ?? {};
-    const prior = task?.priorSessionOutputTokens;
-    const options = { ...base };
-    if (task?.sessionReuse?.turn === "resume") {
-      options.continuation = true;
-      if (typeof prior === "number" && Number.isFinite(prior) && prior >= 0) {
-        options.priorCumulativeOutput = prior;
-      }
-    }
-    return options;
-  }
-
   constructor(opts = {}) {
-    const { homeDirFn = homedir, ...superOpts } = opts;
+    const {
+      homeDirFn = homedir,
+      sessionUsage = null,
+      sessionUsageClock = null,
+      ...superOpts
+    } = opts;
     super({
       parserClass: CodexStreamParser,
       buildArgs: (agent, task) => {
@@ -243,9 +304,52 @@ export class CodexBackend extends ProcessBackend {
     });
     // 生图目录用的用户主目录注入缝（测试指向临时目录，不碰真实的 ~/.codex）。
     this._homeDirFn = homeDirFn;
+    // 会话文件速度遥测的注入缝（测试给临时 CODEX_HOME 或注入 reader/时钟；生产缺省读真实文件）。
+    this._sessionUsage = sessionUsage && typeof sessionUsage === "object"
+      && typeof sessionUsage.createReader === "function"
+      ? {
+        size: typeof sessionUsage.size === "function" ? sessionUsage.size : () => 0,
+        createReader: sessionUsage.createReader,
+      }
+      : { size: codexSessionSize, createReader: createCodexSessionReader };
+    this._sessionUsageClock = typeof sessionUsageClock === "function" ? sessionUsageClock : () => Date.now();
     // sandboxEnforcement 探测的 spawnSync 注入缝（测试注入假 spawn；生产走
     // node:child_process.spawnSync）。与 _spawnFn 同款纪律。
     this._sandboxProbeSpawnSync = opts.sandboxProbeSpawnSync ?? spawnSync;
+  }
+
+  async spawn(agent, task) {
+    let home = null;
+    try {
+      home = this._codexHome(agent, task);
+    } catch { home = null; }
+    const resumedThreadId = task?.sessionReuse?.turn === "resume"
+      && typeof task.priorProviderSessionId === "string" && task.priorProviderSessionId.length > 0
+      ? task.priorProviderSessionId
+      : null;
+    let offset = 0;
+    if (home !== null && resumedThreadId !== null) {
+      try {
+        const size = this._sessionUsage.size(home, resumedThreadId);
+        if (typeof size === "number" && Number.isFinite(size) && size > 0) offset = Math.floor(size);
+      } catch { offset = 0; }
+    }
+    const handle = await super.spawn(agent, task);
+    let reader = null;
+    try {
+      const getThreadId = () => resumedThreadId
+        ?? (typeof handle.observedSessionId === "function" ? handle.observedSessionId() : null);
+      const created = this._sessionUsage.createReader({ home, threadId: getThreadId, offset });
+      if (created && typeof created.poll === "function") reader = created;
+    } catch { reader = null; }
+    if (reader === null) return handle;
+    const inner = handle.events;
+    handle.events = (signal, opts) => withCodexSessionUsage(inner(signal, opts), {
+      reader,
+      signal: signal ?? null,
+      now: this._sessionUsageClock,
+    });
+    return handle;
   }
 
   async resolveBinary(agent) {

@@ -145,7 +145,12 @@ test("preflight 与 spawn 用同一 buildArgs：注入假 spawn 比对两次解�
   try {
     const agent = { id: "coder_sol", backend: "codex", cwd: dir };
     const task = { prompt: "matrix", sessionReuse: RESUME_ROUTING, priorProviderSessionId: CODEX_THREAD };
-    const backend = new CodexBackend();
+    const backend = new CodexBackend({
+      sessionUsage: {
+        size: () => 0,
+        createReader: () => ({ poll: async () => ({ records: [], found: false, hasMore: false }) }),
+      },
+    });
     // 解析确定性：固定 codex 入口，preflight（pre-worktree）与 spawn（post-worktree）
     // 必须解析出同一 { binary, args }。
     backend.resolveBinary = async () => ({ binary: process.execPath, prependArgs: ["codex.js"] });

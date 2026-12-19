@@ -163,8 +163,8 @@ const nonNegativeFinite = (value) => typeof value === "number" && Number.isFinit
 
 /**
  * 第 312 批：按车道 × basis 的生成速度（跟随 days 的结束时间窗）。速度 = 总输出 ÷
- * 总生成时长（不是各次速度的平均）；decode/step 与 turn 分开给，不合并；没有
- * model_request 的运行不计入、也不当 0。ttftP50Ms 只给 decode（有首字样本时）。
+ * 总生成时长（不是各次速度的平均）；decode/step 分开给，不合并（旧转录的 turn 不计）；
+ * 没有 model_request 的运行不计入、也不当 0。ttftP50Ms 只给 decode（有首字样本时）。
  */
 function periodSpeed(rows, from) {
   const groups = new Map();
@@ -175,8 +175,6 @@ function periodSpeed(rows, from) {
     for (const basis of MODEL_REQUEST_BASES) {
       const group = requests[basis];
       if (group === null || typeof group !== "object" || Array.isArray(group)) continue;
-      // 第 325 批：turn 口径只计入带 excludesToolTime:true 的新样本，旧样本排除。
-      if (basis === "turn" && group.excludesToolTime !== true) continue;
       if (!Number.isInteger(group.requests) || group.requests <= 0) continue;
       if (!nonNegativeFinite(group.outputTokens)) continue;
       // 第 312 批修订：generationMs ≤ 0 的样组成对排除（token 和时长一起排除），

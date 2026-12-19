@@ -42,12 +42,12 @@ export const COMMIT_SHORT_LENGTH = 8;
 /** Generation speed display bounds (tok/s): values below TPS_MIN_VALID or above TPS_MAX_VALID are treated as absent/corrupt. */
 export const TPS_MIN_VALID = 0.05;
 export const TPS_MAX_VALID = 100_000;
-export const TPS_BASES = Object.freeze(["decode", "step", "turn"]);
+export const TPS_BASES = Object.freeze(["decode", "step"]);
 
-/** Valid generation rate (finite number in [0.05, 100000]), else null. */
+/** Valid generation rate (finite number in [0.05, 100000]), or null. */
 export const tpsValueOf = (value) => (typeof value === "number" && Number.isFinite(value) && value >= TPS_MIN_VALID && value <= TPS_MAX_VALID ? value : null);
 
-/** Pick one `{ rate, basis }` in decode -> step -> turn priority (or legacy scalar); `{ rate: null, basis: null }` when absent/out-of-range. */
+/** Pick one `{ rate, basis }` in decode -> step priority (or legacy scalar); `{ rate: null, basis: null }` when absent/out-of-range. */
 export function pickTps(raw) {
   const scalar = tpsValueOf(raw);
   if (scalar !== null) return { rate: scalar, basis: null };

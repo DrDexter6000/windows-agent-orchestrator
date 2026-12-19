@@ -333,7 +333,7 @@ test("SUBSCRIPTIONS: 车道键回退 agentId 也认得（ownerLaneKey 口径）"
 // speed：第 312 批 —— 车道 × basis 的生成速度（总输出 ÷ 总生成时长）
 // =====================================================================
 
-test("SPEED: 按车道 × basis 汇总；decode/step 与 turn 分开；窗口外运行排除；无 model_request 不计", () => {
+test("SPEED: 按车道 × basis 汇总；decode/step 分开；窗口外运行排除；无 model_request 不计", () => {
   const runs = [
     runRow({
       runId: "a1", startedAt: NOW - 3 * HOUR, terminalAt: NOW - HOUR, laneId: "lane-a",
@@ -368,9 +368,8 @@ test("SPEED: 按车道 × basis 汇总；decode/step 与 turn 分开；窗口外
   ];
   const { speed } = ownerPeriod({ snapshot: snapshotOf(runs), now: NOW, days: 1, subscriptions: [] });
   assert.deepEqual(speed, [
-    // 总输出 ÷ 总时长 = 400 ÷ 3s = 133.333...，不是 (100 + 150)/2 = 125。
+    // 总输出 ÷ 总时长 = 400 ÷ 3s = 133.333...，不是 (100 + 150)/2 = 125；旧转录 turn 桶不计。
     { lane: "lane-a", basis: "decode", tokensPerSec: 400 / 3, ttftP50Ms: 300, requests: 3 },
-    { lane: "lane-a", basis: "turn", tokensPerSec: 20, requests: 1 },
     { lane: "lane-b", basis: "step", tokensPerSec: 160, requests: 4 },
   ]);
   const seven = ownerPeriod({ snapshot: snapshotOf(runs), now: NOW, days: 7, subscriptions: [] }).speed;
@@ -416,7 +415,7 @@ test("SHAPE: 空快照给全零——counts 全 0、usage 全 0 且 lanes/projec
   assert.deepEqual(out.speed, []);
 });
 
-test("SPEED: turn 口径只计带 excludesToolTime=true 的新样本，旧 turn 样本排除；decode/step 不受影响", () => {
+test("SPEED: 旧转录 turn 桶一律忽略（带不带 excludesToolTime 都不计）；decode/step 不受影响", () => {
   const runs = [
     runRow({
       runId: "legacy-turn", startedAt: NOW - 2 * HOUR, terminalAt: NOW - HOUR, laneId: "lane-a",
@@ -443,7 +442,6 @@ test("SPEED: turn 口径只计带 excludesToolTime=true 的新样本，旧 turn 
   assert.deepEqual(speed, [
     { lane: "lane-a", basis: "decode", tokensPerSec: 100, requests: 1 },
     { lane: "lane-a", basis: "step", tokensPerSec: 100, requests: 1 },
-    { lane: "lane-a", basis: "turn", tokensPerSec: 200, requests: 2 },
   ]);
 });
 

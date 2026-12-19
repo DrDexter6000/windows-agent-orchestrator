@@ -1279,6 +1279,12 @@ async function makeGitRepo(prefix) {
   return repo;
 }
 
+// 测试进程绝不读真实 ~/.codex：codex 后端注入无操作的会话用量 reader。
+const NO_CODEX_SESSION_USAGE = Object.freeze({
+  size: () => 0,
+  createReader: () => ({ poll: async () => ({ records: [], found: false, hasMore: false }) }),
+});
+
 async function driveDeliveryLineageRoot({ backendName, BackendClass, frames, nativeId, pid, runId, dir, repo, registryPath }) {
   const { spawnFn } = makeScriptedProcessSpawn(frames, { pid, exitCode: 1 });
   const agent = { id: "coder_hq", backend: backendName, cwd: repo, binary: process.execPath };
@@ -1291,7 +1297,7 @@ async function driveDeliveryLineageRoot({ backendName, BackendClass, frames, nat
       }),
       listAgents: () => [],
     }),
-    backendFor: () => new BackendClass({ spawnFn }),
+    backendFor: () => new BackendClass({ spawnFn, sessionUsage: NO_CODEX_SESSION_USAGE }),
   });
   const run = await mgr.start("coder_hq", {
     prompt: "do the delivery",
@@ -1447,7 +1453,11 @@ test("TD188-START-2: start 直接 resume（真实 CodexBackend）proc-only 前�
   const { spawnFn, captures } = makeScriptedProcessSpawn([], { pid: 2, exitCode: 0 });
   try {
     await seedReusePrior(dir, "run_st2_prior", { backendName: "codex", spawnSessionId: "proc_51007" });
-    const mgr = makeReuseResumeManager({ runDir: dir, backend: new CodexBackend({ spawnFn }), backendName: "codex" });
+    const mgr = makeReuseResumeManager({
+      runDir: dir,
+      backend: new CodexBackend({ spawnFn, sessionUsage: NO_CODEX_SESSION_USAGE }),
+      backendName: "codex",
+    });
     await assert.rejects(
       () => mgr.start("coder_hq", {
         prompt: "follow up", cwd: dir, runId: "run_st2_child", runDir: dir,
@@ -1474,7 +1484,11 @@ test("TD188-START-4: start 直接 resume（真实 CodexBackend）有效绑定前
       spawnSessionId: "proc_51007",
       binding: { backend: "process", backendSessionId: "proc_51007", providerSessionId: TD188_CODEX_THREAD },
     });
-    const mgr = makeReuseResumeManager({ runDir: dir, backend: new CodexBackend({ spawnFn }), backendName: "codex" });
+    const mgr = makeReuseResumeManager({
+      runDir: dir,
+      backend: new CodexBackend({ spawnFn, sessionUsage: NO_CODEX_SESSION_USAGE }),
+      backendName: "codex",
+    });
     const run = await mgr.start("coder_hq", {
       prompt: "follow up", cwd: dir, runId: "run_st4_child", runDir: dir,
       sessionReuse: { mode: "run_lineage", opaqueUuid: TD188_REUSE_UUID, turn: "resume", priorRunId: "run_st4_prior" },

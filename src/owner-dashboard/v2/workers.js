@@ -916,7 +916,7 @@ const topUsageRows = (rows) => {
 };
 
 /** Batch 312: speed lanes/bases closed set (mirrors runEvent.MODEL_REQUEST_BASES). */
-const PERIOD_SPEED_BASES = Object.freeze(["decode", "step", "turn"]);
+const PERIOD_SPEED_BASES = Object.freeze(["decode", "step"]);
 
 /** Batch 312: the lane × basis speed rows, malformed entries dropped (never repaired). */
 const speedRows = (list) => (Array.isArray(list) ? list : []).flatMap((raw) => {
@@ -992,7 +992,7 @@ export function buildPeriod(body) {
   };
 }
 
-/** Group and sort period speed rows by basis (decode -> step -> turn, descending within each group) and append lanes without speed data. */
+/** Group and sort period speed rows by basis (decode -> step, descending within each group) and append lanes without speed data. */
 export function periodSpeedGroups(period) {
   const rows = (Array.isArray(period?.speed) ? period.speed : []).filter((row) => tpsValueOf(row.tokensPerSec) !== null);
   const groups = PERIOD_SPEED_BASES.flatMap((basis) => {

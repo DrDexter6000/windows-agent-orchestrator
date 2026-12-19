@@ -1190,7 +1190,6 @@ function medianOf(values) {
 
 /** 第 312 批：在跑运行近 5 分钟 tps 的窗口（毫秒）。 */
 export const OWNER_WORKER_SPEED_WINDOW_MS = 5 * 60_000;
-export const OWNER_SPEED_BASES = MODEL_REQUEST_BASES;
 
 function requestCompletedAtMs(event) {
   const raw = event?.endedAtMs ?? event?.completedAtMs ?? event?.endedAt;
@@ -1204,7 +1203,7 @@ function requestCompletedAtMs(event) {
 
 /**
  * 第 312 批：从绑定作用域的 run.event kind=model_request 按 basis 分组累计（同时提取带完成时间的样本）。
- * 坏字段（非闭集 basis / 非负有限数缺失）丢弃；decode 组另记首字中位数。
+ * 坏字段（非闭集 basis / 非负有限数缺失）丢弃（旧转录里的 turn 也在此忽略）；decode 组另记首字中位数。
  */
 function collectModelRequestsFromScope(scope, { collectSamples = true } = {}) {
   const groups = new Map();
@@ -1212,8 +1211,6 @@ function collectModelRequestsFromScope(scope, { collectSamples = true } = {}) {
   for (const e of Array.isArray(scope) ? scope : []) {
     if (!e || e.type !== "run.event" || !isOwnerOnlyTelemetryEvent(e)) continue;
     if (!MODEL_REQUEST_BASES.includes(e.basis)) continue;
-    // 第 325 批：turn 口径只采信已扣除工具并集时长的新样本，旧样本排除（decode/step 不受影响）。
-    if (e.basis === "turn" && e.excludesToolTime !== true) continue;
     if (!nonNegativeFinite(e.outputTokens)) continue;
     // 第 312 批修订：generationMs ≤ 0 的样本成对排除（token 和时长一起排除）。
     if (!nonNegativeFinite(e.generationMs) || e.generationMs <= 0) continue;
@@ -1229,9 +1226,7 @@ function collectModelRequestsFromScope(scope, { collectSamples = true } = {}) {
     if (collectSamples) {
       const completedAtMs = requestCompletedAtMs(e);
       if (completedAtMs !== null) {
-        const sample = { basis: e.basis, completedAtMs, outputTokens: e.outputTokens, generationMs: e.generationMs };
-        if (e.basis === "turn") sample.excludesToolTime = true;
-        recentSamples.push(sample);
+        recentSamples.push({ basis: e.basis, completedAtMs, outputTokens: e.outputTokens, generationMs: e.generationMs });
       }
     }
   }
@@ -1245,7 +1240,6 @@ function collectModelRequestsFromScope(scope, { collectSamples = true } = {}) {
       generationMs: group.generationMs,
       requests: group.requests,
     };
-    if (basis === "turn") entry.excludesToolTime = true;
     if (basis === "decode") {
       entry.ttftP50Ms = medianOf(group.ttftMs);
       Object.defineProperty(entry, "ttftMs", { value: group.ttftMs, enumerable: false });
@@ -1272,7 +1266,6 @@ export function ratesFromSpeedGroups(groups) {
   if (groups === null || typeof groups !== "object") return rates;
   for (const basis of MODEL_REQUEST_BASES) {
     const bucket = groups[basis];
-    if (basis === "turn" && bucket?.excludesToolTime !== true) continue;
     if (bucket && bucket.requests > 0 && nonNegativeFinite(bucket.outputTokens) && nonNegativeFinite(bucket.generationMs) && bucket.generationMs > 0) {
       rates[basis] = bucket.outputTokens / (bucket.generationMs / 1000);
     }
@@ -1286,13 +1279,9 @@ export function recentTokensPerSecFromSamples(samples, now) {
   if (typeof now !== "number" || !Number.isFinite(now) || !Array.isArray(samples) || samples.length === 0) return empty;
   const sums = {};
   for (const s of samples) {
-    if (s.basis === "turn" && s.excludesToolTime !== true) continue;
     const age = now - s.completedAtMs;
     if (age < 0 || age > OWNER_WORKER_SPEED_WINDOW_MS) continue;
-    const bucket = sums[s.basis] ?? (sums[s.basis] = {
-      outputTokens: 0, generationMs: 0, requests: 0,
-      ...(s.basis === "turn" ? { excludesToolTime: true } : {}),
-    });
+    const bucket = sums[s.basis] ?? (sums[s.basis] = { outputTokens: 0, generationMs: 0, requests: 0 });
     bucket.outputTokens += s.outputTokens;
     bucket.generationMs += s.generationMs;
     bucket.requests += 1;
@@ -1317,7 +1306,6 @@ function copyModelRequests(source) {
       generationMs: group.generationMs,
       requests: group.requests,
     };
-    if (basis === "turn" && group.excludesToolTime === true) entry.excludesToolTime = true;
     if (basis === "decode") {
       entry.ttftP50Ms = group.ttftP50Ms ?? null;
       if (Array.isArray(group.ttftMs)) {

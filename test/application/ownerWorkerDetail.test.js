@@ -1113,11 +1113,11 @@ test("第 312 批修订 tokensPerSec：按 basis 分开；5 分钟窗按请求�
     kind: "model_request", basis: "step", outputTokens: 999, generationMs: 1,
     endedAtMs: NOW - 300001,
   });
+  // 旧转录里的 turn 事件（带不带 excludesToolTime）一律忽略：近 5 分钟与全程都不计。
   b.clock(T0 + 4100).add("run.event", {
     kind: "model_request", basis: "turn", outputTokens: 50, generationMs: 500,
     excludesToolTime: true, endedAtMs: NOW - 1000,
   });
-  // 第 325 批：不带 excludesToolTime 的旧 turn 样本不计入（近 5 分钟与全程都排除）
   b.clock(T0 + 4150).add("run.event", {
     kind: "model_request", basis: "turn", outputTokens: 9999, generationMs: 100,
     endedAtMs: NOW - 500,
@@ -1132,9 +1132,9 @@ test("第 312 批修订 tokensPerSec：按 basis 分开；5 分钟窗按请求�
     endedAtMs: NOW - 500,
   });
   const d = await detail("run_rate", b.events);
-  assert.deepEqual(d.tokensPerSec, { decode: 100, step: 150, turn: 100 }, "按 basis 分开：总输出÷总生成时长，零时长样本成对排除");
+  assert.deepEqual(d.tokensPerSec, { decode: 100, step: 150 }, "按 basis 分开：总输出÷总生成时长，零时长样本成对排除，旧 turn 忽略");
   // 第 313 批：overallTokensPerSec 覆盖全运行全部有效 model_request（不受 5 分钟窗限制，仍排除 generationMs ≤ 0）
-  assert.deepEqual(d.overallTokensPerSec, { decode: 100, step: (999 + 30) / ((1 + 200) / 1000), turn: 100 }, "全程平均纳入 5 分钟窗外的有效样本");
+  assert.deepEqual(d.overallTokensPerSec, { decode: 100, step: (999 + 30) / ((1 + 200) / 1000) }, "全程平均纳入 5 分钟窗外的有效样本");
   assert.equal(d.health.lastActiveAt, iso(T0 + 5000), "model_request 不影响最近动静");
 
   const outside = builder("run_rate_out");
@@ -1147,13 +1147,13 @@ test("第 312 批修订 tokensPerSec：按 basis 分开；5 分钟窗按请求�
   });
   const outDetail = await detail("run_rate_out", outside.events);
   assert.deepEqual(outDetail.tokensPerSec,
-    { decode: null, step: null, turn: null }, "窗外 1ms 不算（即使转录写入 ts 在窗内）");
+    { decode: null, step: null }, "窗外 1ms 不算（即使转录写入 ts 在窗内）");
   assert.deepEqual(outDetail.overallTokensPerSec,
-    { decode: null, step: 100, turn: null }, "已结束运行即使请求早于 5 分钟，overallTokensPerSec 仍给出全程平均");
+    { decode: null, step: 100 }, "已结束运行即使请求早于 5 分钟，overallTokensPerSec 仍给出全程平均");
   assert.deepEqual((await detail("run_rate_none", [])).tokensPerSec,
-    { decode: null, step: null, turn: null }, "没有请求 → 各 basis null");
+    { decode: null, step: null }, "没有请求 → 各 basis null");
   assert.deepEqual((await detail("run_rate_none", [])).overallTokensPerSec,
-    { decode: null, step: null, turn: null });
+    { decode: null, step: null });
   // 转录无 model_request 事件时可回退快照里的 modelRequests
   const fromSnap = await projectWorkerDetail({
     run: { ...row("run_rate_snap"), modelRequests: { decode: { outputTokens: 600, generationMs: 2000, requests: 2 } } },
@@ -1163,7 +1163,7 @@ test("第 312 批修订 tokensPerSec：按 basis 分开；5 分钟窗按请求�
     now: NOW,
     env: {},
   });
-  assert.deepEqual(fromSnap.overallTokensPerSec, { decode: 300, step: null, turn: null });
+  assert.deepEqual(fromSnap.overallTokensPerSec, { decode: 300, step: null });
   const fromLegacyTurnSnap = await projectWorkerDetail({
     run: { ...row("run_rate_legacy_snap"), modelRequests: { turn: { outputTokens: 600, generationMs: 1000, requests: 1 } } },
     snapshot: { generatedAt: iso(NOW), consults: [], runs: [] },
@@ -1172,7 +1172,7 @@ test("第 312 批修订 tokensPerSec：按 basis 分开；5 分钟窗按请求�
     now: NOW,
     env: {},
   });
-  assert.deepEqual(fromLegacyTurnSnap.overallTokensPerSec, { decode: null, step: null, turn: null }, "快照回退也排除旧 turn");
+  assert.deepEqual(fromLegacyTurnSnap.overallTokensPerSec, { decode: null, step: null }, "快照回退也排除旧 turn");
   const fromNewTurnSnap = await projectWorkerDetail({
     run: { ...row("run_rate_new_snap"), modelRequests: { turn: { outputTokens: 600, generationMs: 1000, requests: 1, excludesToolTime: true } } },
     snapshot: { generatedAt: iso(NOW), consults: [], runs: [] },
@@ -1181,7 +1181,7 @@ test("第 312 批修订 tokensPerSec：按 basis 分开；5 分钟窗按请求�
     now: NOW,
     env: {},
   });
-  assert.deepEqual(fromNewTurnSnap.overallTokensPerSec, { decode: null, step: null, turn: 600 });
+  assert.deepEqual(fromNewTurnSnap.overallTokensPerSec, { decode: null, step: null }, "旧 turn 快照同样忽略");
 });
 
 test("Run 轴：启动阶段有依据给阶段与年龄；没有阶段依据写 stage_unknown，不编造起点", async () => {

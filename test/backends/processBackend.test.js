@@ -25,6 +25,12 @@ import {
 
 const NODE = process.execPath;
 
+// 测试进程绝不读真实 ~/.codex：codex 后端用例注入无操作的会话用量 reader。
+const NO_SESSION_USAGE = Object.freeze({
+  size: () => 0,
+  createReader: () => ({ poll: async () => ({ records: [], found: false, hasMore: false }) }),
+});
+
 // mock 子进程：输出预设的 claude 风格 JSONL 后正常退出
 function mockScript(lines, exitCode = 0) {
   // 用 base64 编码 JSONL 行，避免引号转义地狱
@@ -1094,7 +1100,10 @@ test("非 correctable 路径 — -p 不带位置参数，提示词以纯文本�
 test("codex 的提示词同样走 stdin，提示位写 -", async () => {
   const cap = makeCapturingChild();
   const argv = [];
-  const backend = new CodexBackend({ spawnFn: (binary, args) => { argv.push([...args]); return cap.child; } });
+  const backend = new CodexBackend({
+    spawnFn: (binary, args) => { argv.push([...args]); return cap.child; },
+    sessionUsage: NO_SESSION_USAGE,
+  });
   await backend.spawn(makeAgent(), { prompt: "评审这个提交" });
   assert.equal(argv[0][argv[0].length - 1], "-");
   assert.equal(argv[0].includes("评审这个提交"), false);
@@ -1597,7 +1606,10 @@ test("TD-352: 声明了重述的后端都走标准输入送提示词（否则重
 test("TD-352: CodexBackend 真实 spawn 的 resume 轮——stdin 以重述开头，命令行仍恰好一次带 developer_instructions", async () => {
   const cap = makeCapturingChild();
   const argv = [];
-  const backend = new CodexBackend({ spawnFn: (binary, args) => { argv.push([...args]); return cap.child; } });
+  const backend = new CodexBackend({
+    spawnFn: (binary, args) => { argv.push([...args]); return cap.child; },
+    sessionUsage: NO_SESSION_USAGE,
+  });
   await backend.spawn(makeAgent({ backend: "codex" }), {
     prompt: "continue the work",
     roleContract: TD352_CONTRACT,

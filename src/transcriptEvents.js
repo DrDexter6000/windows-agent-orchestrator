@@ -75,7 +75,7 @@ export const TRANSCRIPT_EVENT_REGISTRY = Object.freeze([
   },
   {
     type: "run.event",
-    description: "RunEvent 透传（message/command/tool/write telemetry 等；含 write_intent、file_written、tool_use、tool_result——write_intent 仅是未确认的 containment telemetry；`kind:\"model_request\"` 是逐模型请求计时/用量事实：只有数字与可选布尔标记，basis∈decode（仅可信首字+结束边界都在时；generationMs=首字→结束、firstTokenMs=开始→首字）/step（请求开始→模型完成，含首字等待、不含工具执行：Claude 每轮 result 取 duration_api_ms/ttft_ms，Kimi 从 step.started_at 到模型完成）/turn（整轮扣除工具执行区间并集时长后带 `excludesToolTime: true`，扣后 ≤0 或不可信不发，读侧对 turn 只计带该标记的新样本）；endedAtMs=请求完成时刻，outputTokens 按本后端 outputIncludesReasoning 声明折成含思考生成量，缺数字/边界不足/残缺读数不发；不是可用产出/活性体征，不进证据/活性/诊断计数/Lead 活动/collect/Owner 时间线，汇总读法见 docs/02-architecture.md §1 可观测性；另有 `kind:\"isolation_recheck_passed\"` 的孤立事实：越界判定经短暂复核改判树内时记录首次判定、相对路径与重试次数，不改状态、不告警）。",
+    description: "RunEvent 透传（message/command/tool/write telemetry 等；含 write_intent、file_written、tool_use、tool_result——write_intent 仅是未确认的 containment telemetry；`kind:\"model_request\"` 是逐模型请求计时/用量事实：只有数字，basis∈decode（仅可信首字+结束边界都在时；generationMs=首字→结束、firstTokenMs=开始→首字；minimax-code 整轮扣工具与等待）/step（请求开始→模型完成，含首字等待、不含工具执行：Claude 每轮 result 取 duration_api_ms/ttft_ms，Kimi 从 step.started_at 到模型完成，codex 从会话文件逐请求读）；旧转录的 turn 事件读侧忽略；endedAtMs=请求完成时刻，outputTokens 按本后端 outputIncludesReasoning 声明折成含思考生成量，缺数字/边界不足/残缺读数不发；不是可用产出/活性体征，不进证据/活性/诊断计数/Lead 活动/collect/Owner 时间线，汇总读法见 docs/02-architecture.md §1 可观测性；另有 `kind:\"isolation_recheck_passed\"` 的孤立事实：越界判定经短暂复核改判树内时记录首次判定、相对路径与重试次数，不改状态、不告警）。",
   },
   {
     type: "run.wait_policy",

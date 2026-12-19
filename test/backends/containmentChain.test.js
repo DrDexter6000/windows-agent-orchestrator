@@ -720,9 +720,14 @@ test("containment chain / antigravity-cli: 界内写正对照（write_file + edi
 
 // ===== codex 传输层：CodexBackend + spawnFn 假子进程（穿 ProcessBackend 共享传输层）=====
 
+const NO_CODEX_SESSION_USAGE = Object.freeze({
+  size: () => 0,
+  createReader: () => ({ poll: async () => ({ records: [], found: false, hasMore: false }) }),
+});
+
 async function codexTransportScenario({ effectiveCwd, frames }) {
   const child = fakeProcessChild();
-  const backend = new CodexBackend({ spawnFn: () => child });
+  const backend = new CodexBackend({ spawnFn: () => child, sessionUsage: NO_CODEX_SESSION_USAGE });
   const handle = await backend.spawn(
     { id: "coder_codex_transport", backend: "codex", cwd: effectiveCwd, binary: process.execPath },
     { prompt: "do the task" },
