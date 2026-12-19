@@ -1533,6 +1533,7 @@ button.seat:hover { background: var(--accent-soft); }
 /* break-word: a word is never cut to squeeze a column in; a table too wide scrolls in .md-scroll. */
 .md table { border-collapse: collapse; font-size: 12.5px; overflow-wrap: break-word; }
 .md th, .md td { padding: 4px 8px; border: 1px solid var(--line2); text-align: left; vertical-align: top; }
+.md .md-long { min-width: 12em; }
 
 /* The History page's filter line: four slim triggers under the search box. A trigger shows its word, or
    the chosen value in the accent colour; its thin menu floats over the list (absolute: nothing below

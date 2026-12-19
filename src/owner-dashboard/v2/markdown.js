@@ -19,7 +19,8 @@
 // text in the last cell) and at most MAX_NODES nodes in all — when the budget is spent the rest of the text
 // is shown as plain text, nothing is lost.
 
-const FENCE = /^```/;
+/** A fence line: backticks and at most a language word after them; text with its own backticks is no fence. */
+const FENCE = /^(`{3,})[^`]*$/;
 const HEADING = /^(#{1,3})\s+(.*)$/;
 const BULLET = /^\s*[-*]\s+/;
 const NUMBERED = /^\s*\d+\.\s+/;
@@ -131,7 +132,9 @@ function cappedCells(line) {
   return [...cells.slice(0, MAX_CELLS - 1).map((text) => ({ text, plain: false })), { text: cells.slice(MAX_CELLS - 1).join(" | "), plain: true }];
 }
 
-const cellNode = (tag, cell, ctx) => ctx.make(tag, null, cell.plain ? [cell.text] : inline(cell.text, ctx));
+/** A cell of more than this many characters keeps a readable width (Chinese breaks after any character). */
+const LONG_CELL = 16;
+const cellNode = (tag, cell, ctx) => ctx.make(tag, cell.text.length > LONG_CELL ? { class: "md-long" } : null, cell.plain ? [cell.text] : inline(cell.text, ctx));
 
 function table(lines, start, ctx) {
   const head = cappedCells(lines[start]);
@@ -179,10 +182,12 @@ export function renderMarkdown(src, h) {
       i += 1;
       continue;
     }
-    if (FENCE.test(line)) {
+    const fence = FENCE.exec(line);
+    if (fence !== null) {
       const body = [];
+      const closes = (text) => text.startsWith(fence[1]) && /^`+\s*$/.test(text);
       i += 1;
-      while (i < lines.length && !FENCE.test(lines[i])) body.push(lines[i++]);
+      while (i < lines.length && !closes(lines[i])) body.push(lines[i++]);
       i += 1;
       blocks.push(ctx.make("pre", null, ctx.make("code", null, body.join("\n"))));
       continue;
