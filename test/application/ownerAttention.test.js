@@ -55,8 +55,10 @@ import {
   OWNER_ATTENTION_STATES,
   OWNER_ATTENTION_WINDOW_MS,
   consultSeatsArrived,
+  consultBySeatRun,
   deriveOwnerAttention,
   ownerLanes,
+  ownerRunTitles,
   selectOwnerWorkers,
 } from "../../src/application/ownerAttention.js";
 import { consultFailureVerdict, consultFollowsDescendants } from "../../src/application/consultFailures.js";
@@ -1567,6 +1569,107 @@ test("selectOwnerWorkers: 续修运行的标题取谱系根，本轮标题作副
   // 根运行自己的 lineageRootRunId 就是自己：不给自己当副标题。
   const rootRows = selectOwnerWorkers(snapshot([run({ runId: "run_root", title: "根任务" })]), derive(snapshot([])), { now: NOW });
   assert.deepEqual(rootRows.map((row) => [row.title, row.subtitle]), [["根任务", null]]);
+});
+
+// =====================================================================
+// 第 335 批：follows 链的轮次与首轮席位（consultBySeatRun）、续接席借首轮标题（ownerRunTitles）
+// =====================================================================
+const seatEntry = (runId, over = {}) => ({ agentId: "seat", runId, runState: "completed", q1: null, replied: false, ...over });
+
+test("consultBySeatRun: 会审席带本场会审的轮次（1..3）与首轮席位的运行 id；首轮缺席 / 成环 complete:false 且不借首轮；记录写了轮次就用它；Worker 续修不是会审席", () => {
+  const seatRun = (runId, over = {}) => run({ runId, delivery: null, deliveryRequested: false, ...over });
+  const consults = [
+    consult({ consultId: "consult_r1", seats: [seatEntry("run_r1a"), seatEntry("run_r1b")] }),
+    consult({ consultId: "consult_r2", follows: "consult_r1", seats: [seatEntry("run_r2a")] }),
+    consult({ consultId: "consult_r3", follows: "consult_r2", seats: [seatEntry("run_r3a")] }),
+    // 首轮不在快照里：轮次如实是 2，但链断（complete:false），没有可指的首轮席位。
+    consult({ consultId: "consult_cut", follows: "consult_missing", seats: [seatEntry("run_cut")] }),
+    // 环：两场互指——声明的父边照数（continuationRound 同一口径），complete:false，没有首轮。
+    consult({ consultId: "consult_c1", follows: "consult_c2", seats: [seatEntry("run_c1")] }),
+    consult({ consultId: "consult_c2", follows: "consult_c1", seats: [seatEntry("run_c2")] }),
+    // 自指：一条父边（轮次 2），complete:false。
+    consult({ consultId: "consult_self", follows: "consult_self", seats: [seatEntry("run_self")] }),
+  ];
+  const snap = snapshot(
+    ["run_r1a", "run_r1b", "run_r2a", "run_r3a", "run_cut", "run_c1", "run_c2", "run_self"].map((runId) => seatRun(runId)),
+    consults,
+  );
+  const seats = consultBySeatRun(snap);
+  assert.deepEqual(seats.get("run_r3a").round, { number: 3, complete: true });
+  assert.deepEqual(seats.get("run_r2a").round, { number: 2, complete: true });
+  assert.deepEqual(seats.get("run_r1a").round, { number: 1, complete: true });
+  // 续接的各场都指向第一场的席位；第一场自己没有可借的。
+  assert.deepEqual(seats.get("run_r1a").firstSeatRunIds, []);
+  assert.deepEqual(seats.get("run_r3a").firstSeatRunIds, ["run_r1a", "run_r1b"]);
+  assert.deepEqual(seats.get("run_cut").round, { number: 2, complete: false });
+  assert.deepEqual(seats.get("run_cut").firstSeatRunIds, []);
+  assert.deepEqual(seats.get("run_c1").round, { number: 3, complete: false });
+  assert.deepEqual(seats.get("run_c2").round, { number: 3, complete: false });
+  assert.deepEqual(seats.get("run_self").round, { number: 2, complete: false });
+  // 记录里写了轮次就用它（同一交付反复审、没写 follows 的那种），标题不借别场的。
+  const recorded = consultBySeatRun(snapshot([seatRun("run_rec")], [consult({ consultId: "consult_rec", round: 4, seats: [seatEntry("run_rec")] })]));
+  assert.deepEqual([recorded.get("run_rec").round, recorded.get("run_rec").firstSeatRunIds], [{ number: 4, complete: true }, []]);
+  // Worker 续修（parentRunId）不是会审席：consultBySeatRun 里没有它，轮次口径照旧走 continuationRound。
+  const mixed = snapshot(
+    [seatRun("run_r1a"), live({ runId: "run_cont", parentRunId: "run_r1a", lineageRootRunId: "run_r1a" })],
+    [consult({ consultId: "consult_r1", seats: [seatEntry("run_r1a")] })],
+  );
+  assert.equal(consultBySeatRun(mixed).has("run_cont"), false);
+});
+
+test("ownerRunTitles: 续接会审席借首轮的标题（同车道优先），本轮标题作副标题；首轮不在快照里 / 没有可借的用自己的；谱系根照旧优先；Workers 行与直接调用同一答案", () => {
+  const seatRun = (runId, over = {}) => run({ runId, delivery: null, deliveryRequested: false, ...over });
+  const runs = [
+    // 首轮两席都在车道 sol 上、都有标题：同车道的续接席借它们；别车道的借"第一个有标题的"。
+    seatRun("run_r1a", { title: "车道 sol 的标题" }),
+    seatRun("run_r1b", { title: "第二个 sol 的标题" }),
+    // 首轮另一场会审只有 astra 一席（有标题）。
+    seatRun("run_r1c", { laneId: "astra", agentId: "astra", title: "车道 astra 的标题" }),
+    seatRun("run_r1d", { laneId: "astra", agentId: "astra", title: null }),
+    // 续接轮各席。
+    seatRun("run_r2_sol", { title: "本轮自己的标题" }),
+    seatRun("run_r2_sol_plain", { title: null }),
+    seatRun("run_r2_kimi", { laneId: "kimi", agentId: "kimi", title: null }),
+    seatRun("run_r2_cut", { title: null }),
+    // 首轮标题全空的一场：没有可借的，续接席用自己的。
+    seatRun("run_r1e", { laneId: "opus", agentId: "opus", title: null }),
+    seatRun("run_r2_opus", { laneId: "opus", agentId: "opus", title: null }),
+  ];
+  const consults = [
+    consult({ consultId: "consult_r1", seats: [seatEntry("run_r1a"), seatEntry("run_r1b")] }),
+    consult({ consultId: "consult_r2", follows: "consult_r1", seats: [seatEntry("run_r2_sol"), seatEntry("run_r2_sol_plain"), seatEntry("run_r2_kimi")] }),
+    consult({ consultId: "consult_r3", seats: [seatEntry("run_r1c"), seatEntry("run_r1d")] }),
+    consult({ consultId: "consult_r4", follows: "consult_r3", seats: [seatEntry("run_r2_astra")] }),
+    consult({ consultId: "consult_r5", seats: [seatEntry("run_r1e")] }),
+    consult({ consultId: "consult_r6", follows: "consult_r5", seats: [seatEntry("run_r2_opus")] }),
+    // 首轮不在快照里的断链：没有可借的。
+    consult({ consultId: "consult_cut", follows: "consult_missing", seats: [seatEntry("run_r2_cut")] }),
+  ];
+  runs.push(seatRun("run_r2_astra", { laneId: "astra", agentId: "astra", title: null }));
+  const snap = snapshot(runs, consults);
+  const runsById = new Map(runs.map((r) => [r.runId, r]));
+  const seats = consultBySeatRun(snap);
+  const titlesOf = (runId) => ownerRunTitles(runsById.get(runId), runsById, seats);
+  // 同车道优先：首轮第一席（sol，有标题）不让给 astra 席——astra 席借的是自己车道的那一席。
+  assert.deepEqual(titlesOf("run_r2_astra"), { title: "车道 astra 的标题", subtitle: null });
+  // 没有同车道席位：借第一个有标题的（车道 sol 的第一席）。
+  assert.deepEqual(titlesOf("run_r2_kimi"), { title: "车道 sol 的标题", subtitle: null });
+  // 首轮席位没标题：跳过它借下一个；本轮自己的标题作副标题。
+  assert.deepEqual(titlesOf("run_r2_sol"), { title: "车道 sol 的标题", subtitle: "本轮自己的标题" });
+  assert.deepEqual(titlesOf("run_r2_sol_plain"), { title: "车道 sol 的标题", subtitle: null });
+  // 首轮标题全空 / 首轮不在快照里：用自己的（没有副标题）。
+  assert.deepEqual(titlesOf("run_r2_opus"), { title: null, subtitle: null });
+  assert.deepEqual(titlesOf("run_r2_cut"), { title: null, subtitle: null });
+  // 首轮席（round 1）不借。
+  assert.deepEqual(titlesOf("run_r1a"), { title: "车道 sol 的标题", subtitle: null });
+  // 谱系根照旧优先：续修的 Worker 运行借根的标题（不是会审席时 consultBySeatRun 查不到，照旧走根规则）。
+  const workerCont = seatRun("run_cont", { title: "第 2 轮", parentRunId: "run_r1a", lineageRootRunId: "run_r1a", startedAt: ago(4 * HOUR + MINUTE) });
+  assert.deepEqual(ownerRunTitles(workerCont, new Map([...runsById, [workerCont.runId, workerCont]]), seats), { title: "车道 sol 的标题", subtitle: "第 2 轮" });
+  // Workers 行与直接调用同一答案（同一份 seatByRun 派生）。
+  const rows = selectOwnerWorkers(snap, derive(snap), { now: NOW });
+  for (const row of rows) {
+    assert.deepEqual([row.title, row.subtitle], [titlesOf(row.run.runId).title, titlesOf(row.run.runId).subtitle], row.run.runId);
+  }
 });
 
 test("ownerLanes: 有运行在跑或有额度事项的车道各一行；车道键回退 agentId", () => {

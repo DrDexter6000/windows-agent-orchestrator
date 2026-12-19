@@ -557,7 +557,8 @@ function workerQuestionDto(question) {
 
 /**
  * One /api/workers row. `round` is the continuation round of the run (continuationRound, the same
- * count the detail's delivery axis shows): a list card marks a continuation by it. Numbers only.
+ * count the detail's delivery axis shows): a list card marks a continuation by it. A review seat's row
+ * carries its review's round instead (selectOwnerWorkers' reviewRound). Numbers only.
  *
  * No parent / root run ids and no paths, with one deliberate exception: `taskKey`, the row's
  * "which task is this" grouping key (a lineage root run id, the reviewed run's key for a delivery-review
@@ -697,7 +698,7 @@ const READ_MODEL_ROUTES = new Map([
       return {
         ...status,
         truncated: rows.length > WORKERS_ROWS_MAX,
-        workers: listed.slice(0, WORKERS_ROWS_MAX).map((row) => workerRowDto(row, continuationRound(row.run, runsById))),
+        workers: listed.slice(0, WORKERS_ROWS_MAX).map((row) => workerRowDto(row, row.reviewRound ?? continuationRound(row.run, runsById))),
       };
     },
   }],

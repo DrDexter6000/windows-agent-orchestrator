@@ -71,7 +71,7 @@ import {
   ratesFromSpeedGroups,
   recentTokensPerSecFromEvents,
 } from "./ownerReadModel.js";
-import { consultSeatsArrived, isLineageClosed, ownerLaneKey, ownerRunTitles, ownerTaskKey } from "./ownerAttention.js";
+import { consultBySeatRun, consultSeatsArrived, isLineageClosed, ownerLaneKey, ownerRunTitles, ownerTaskKey } from "./ownerAttention.js";
 import { DELIVERY_VERIFICATION_FAILURE_CODES, DELIVERY_VERIFICATION_STATUSES } from "./runDelivery.js";
 import { headOfRedactedText } from "./runActivityProjection.js";
 // 生成类运行的产出清单（run.outputs）：生成交付物先读它，没有再退回交付提交的 changedFiles。
@@ -1040,7 +1040,7 @@ export async function projectWorkerDetail({
     if (run.terminal === true) elapsedMs = terminalMs === null ? null : Math.max(0, terminalMs - startedMs);
     else elapsedMs = Math.max(0, now - startedMs);
   }
-  const titles = ownerRunTitles(run, runsById);
+  const titles = ownerRunTitles(run, runsById, consultBySeatRun(snapshot));
   const brief = await briefBlock({ run, runsById, events, redactor, consults, readRunEvents });
   const speedScope = boundReportScope(events, run.runId) ?? (Array.isArray(events) ? events : []);
 

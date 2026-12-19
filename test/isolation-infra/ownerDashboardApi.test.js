@@ -979,6 +979,45 @@ test("WORKERS（第 236a 批）: taskKey / reviewOf 经 DTO 带出——续修�
   assertNoPaths(await drive(s.handler, { url: "/api/workers", headers: auth(s) }));
 });
 
+test("WORKERS（第 335 批）: 会审席的行带它那场会审的轮次（follows 链；首轮 1、断链 complete:false）——不是席位的行照旧是续修轮次", async () => {
+  const running = (runId, over = {}) => runRow({
+    runId, state: "running", terminal: false, liveness: "progress", stage: "active", deliveryRequested: false, terminalAt: null,
+    startedAt: ago(HOUR), ...over,
+  });
+  const seat = (runId, agentId) => ({ agentId, runId, runState: "running", q1: null, replied: false });
+  const snap = () => ({
+    generatedAt: NOW_ISO,
+    projects: [{ slug: "alpha", name: "Alpha", repo: "unknown", branchesObservedAt: null, consultRecords: "available" }],
+    runs: [
+      running("run_rev1_a"),
+      running("run_rev2_a"),
+      running("run_rev3_a"),
+      running("run_cut_seat"),
+      // 不是席位的续修：round 照旧是 continuationRound 的数。
+      runRow({ runId: "run_cont", lineageRootRunId: "run_rev1_a", parentRunId: "run_rev1_a", startedAt: ago(2 * HOUR), terminalAt: null, state: "running", terminal: false, liveness: "progress", stage: "active", deliveryRequested: false }),
+    ],
+    consults: [
+      { consultId: "consult_r1", projectSlug: "alpha", createdAt: ago(3 * HOUR), reviewedRunId: null, q1Declared: false, seats: [seat("run_rev1_a", "sol")] },
+      { consultId: "consult_r2", projectSlug: "alpha", createdAt: ago(2 * HOUR), reviewedRunId: null, q1Declared: false, follows: "consult_r1", seats: [seat("run_rev2_a", "sol")] },
+      { consultId: "consult_r3", projectSlug: "alpha", createdAt: ago(HOUR), reviewedRunId: null, q1Declared: false, follows: "consult_r2", seats: [seat("run_rev3_a", "sol")] },
+      { consultId: "consult_cut", projectSlug: "alpha", createdAt: ago(HOUR), reviewedRunId: null, q1Declared: false, follows: "consult_gone", seats: [seat("run_cut_seat", "sol")] },
+    ],
+  });
+  const { model } = fakeReadModel({ snapshotFactory: snap });
+  const s = makeServer({ readModel: model });
+  await s.refreshNow();
+  const rounds = jsonOf(await drive(s.handler, { url: "/api/workers", headers: auth(s) }))
+    .workers.map((row) => [row.runId, [row.round.number, row.round.complete]]);
+  assert.deepEqual(Object.fromEntries(rounds), {
+    run_rev1_a: [1, true], // 首轮席：round 1
+    run_rev2_a: [2, true], // 续接一轮
+    run_rev3_a: [3, true], // 续接两轮
+    run_cut_seat: [2, false], // 首轮不在快照里：轮次如实、complete:false
+    run_cont: [2, true], // Worker 续修：不是席位，照旧是续修轮次
+  });
+  assertNoPaths(await drive(s.handler, { url: "/api/workers", headers: auth(s) }));
+});
+
 test("PROJECT SLUGS: 跨项目额度事项在两边都能查到；Workers attentionIds 与 attention 同一筛选；项目计数与筛选一致", async () => {
   const snap = () => ({
     generatedAt: NOW_ISO,

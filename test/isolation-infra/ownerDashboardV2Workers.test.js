@@ -618,6 +618,53 @@ test("W6 reviews and rounds (real rows): the reviewers of a review hang on the t
   assert.ok(bodies.attention.decide.some((item) => item.kind === "consult_split"), "the split review is a real Needs-you item behind these rows");
 });
 
+test("W6b (334) a follow-up review row carries the review's own round tag; a work task reviewed three times keeps counting work rounds only", async () => {
+  const seat = (runId, over = {}) => snapRun(runId, { taskType: "delivery_review", startedAt: ago(2 * HOUR), terminalAt: ago(HOUR), ...over });
+  // A review-only task (the reviewed run is out of the list): its newest session is round 2, and the row says so.
+  const reviewOnly = await chain(snapshotOf({
+    runs: [
+      seat("run_r1_sol", { laneId: "sol", agentId: "sol" }),
+      seat("run_r1_kimi", { laneId: "kimi", agentId: "kimi" }),
+      seat("run_r2_sol", { laneId: "sol", agentId: "sol", startedAt: ago(30 * MIN), terminalAt: ago(20 * MIN) }),
+    ],
+    consults: [
+      snapConsult({ consultId: "consult_r1", reviewedRunId: "run_gone", createdAt: ago(2 * HOUR), q1Declared: false, seats: [snapSeat("run_r1_sol", "PASS"), snapSeat("run_r1_kimi", "PASS")] }),
+      snapConsult({ consultId: "consult_r2", reviewedRunId: "run_gone", createdAt: ago(30 * MIN), q1Declared: false, follows: "consult_r1", seats: [snapSeat("run_r2_sol", "PASS")] }),
+    ],
+  }));
+  const vm = workers.buildWorkers(reviewOnly, { refMs: GEN_MS, view: workers.emptyView() });
+  const entry = vm.finished.entries.find((e) => e.kind === "group");
+  assert.ok(entry, "fixture: the review is a task of its own (no work round in the list)");
+  assert.equal(entry.rounds, 2, "the task's round is the shown review's own round");
+  const { root } = pageOf(vm, "en");
+  const row = find(root, (n) => n.getAttribute("data-fk") === `row:${entry.cards[0].runId}`)[0];
+  assert.equal(byClass(row, "round-tag")[0]?.textContent, "Round 2", "the existing roundTag draws it");
+  assert.equal(entry.cards[0].title, "title of run_r1_sol", "the seat borrows the first round's title (server-side titles travel with the row)");
+
+  // A work task reviewed three times: the reviewers' rounds never change the task's own number.
+  const workRounds = await chain(snapshotOf({
+    runs: [
+      snapRun("run_work", { title: "Work", deliveryRequested: true, delivery: snapDelivery({ settledAt: ago(30 * MIN) }) }),
+      seat("run_rev1", { startedAt: ago(4 * HOUR), terminalAt: ago(3 * HOUR) }),
+      seat("run_rev2", { startedAt: ago(3 * HOUR), terminalAt: ago(2 * HOUR) }),
+      seat("run_rev3", { startedAt: ago(2 * HOUR), terminalAt: ago(HOUR) }),
+    ],
+    consults: [
+      snapConsult({ consultId: "consult_w1", reviewedRunId: "run_work", createdAt: ago(4 * HOUR), q1Declared: false, seats: [snapSeat("run_rev1", "PASS")] }),
+      snapConsult({ consultId: "consult_w2", reviewedRunId: "run_work", createdAt: ago(3 * HOUR), q1Declared: false, follows: "consult_w1", seats: [snapSeat("run_rev2", "PASS")] }),
+      snapConsult({ consultId: "consult_w3", reviewedRunId: "run_work", createdAt: ago(2 * HOUR), q1Declared: false, follows: "consult_w2", seats: [snapSeat("run_rev3", "PASS")] }),
+    ],
+  }));
+  const workVm = workers.buildWorkers(workRounds, { refMs: GEN_MS, view: workers.emptyView() });
+  const workEntry = workVm.finished.entries.find((e) => e.kind === "card" && e.card.runId === "run_work");
+  assert.ok(workEntry, "fixture: the work round and its three reviews are one task");
+  assert.equal(workEntry.rounds, 1, "a reviewer's round never changes a work task's number");
+  assert.deepEqual(cardOf(workVm, "run_rev3").round, { number: 3, complete: true }, "the third review's seat carries its own round");
+  const workPage = pageOf(workVm, "en").root;
+  const workRow = find(workPage, (n) => n.getAttribute("data-fk") === "row:run_work")[0];
+  assert.equal(byClass(workRow, "round-tag").length, 0, "no round tag on the work task");
+});
+
 // =====================================================================
 // 240b) one task, one row and one creation time — never split or moved by a filter
 // =====================================================================
@@ -2093,9 +2140,9 @@ test("V10 Deliverable, review seats / research / none / unavailable / images dra
   const consult = snapConsult({ seats: [snapSeat("run_sol", "PASS"), snapSeat("run_astra", "FIX_FIRST"), snapSeat("run_kimi", null)] });
   const seat = panelOf(await bodyOf({ run: seatRows[0], events: quick("run_sol"), runs: seatRows, consults: [consult] }));
   const seatView = panelRoot(seat);
-  assert.deepEqual(textsOf(seatView.root, "seat-row"), ["solthis reviewerpasscompleted · replied", "astrafix firstcompleted · replied", "kimino answer yetrunning · no reply yet"]);
+  assert.deepEqual(textsOf(seatView.root, "seat-row"), ["this reviewersolpasscompleted · replied", "astrafix firstcompleted · replied", "kimino answer yetrunning · no reply yet"]);
   assert.deepEqual(byClass(seatView.root, "seat-btn").length, 2, "this seat is not a link to itself");
-  assert.deepEqual(textsOf(seatView.root, "tag"), ["Reviewers disagree", "A reviewer suggests fixing it first", "this reviewer"]);
+  assert.deepEqual(textsOf(seatView.root, "tag"), ["Reviewers disagree", "A reviewer suggests fixing it first"]);
   const reviewedBtn = find(seatView.root, (n) => n.className === "link-btn" && n.getAttribute("data-fk") === "reviewed-run")[0];
   assert.equal(reviewedBtn.textContent, "Open the reviewed run", "a button in words, not the run's number");
   reviewedBtn.click();
@@ -3839,15 +3886,14 @@ test("X21f (240) the Deliverable's seat list never reads one character per line:
   assert.match(narrow, /\.seat-line-extra\s*\{[^}]*min-width:\s*0/, "and may use the full row");
   // The words do not wrap per character: the supplementary line is a normal flex line.
   assert.match(cssRule(".seat-line"), /display:\s*flex/);
-  // The 'this reviewer' mark rides the name line, not a squeezed column of its own.
+  // The reviewer on screen has an arrow in the first column; the other rows keep that column empty, so the names line up.
   const ready = await consultOf([snapSeat("run_nq_sol", "PASS"), snapSeat("run_nq_astra", null, { runState: "completed", replied: true })], true);
   const root = panelRoot(ready, "en", SUI({ tab: "deliverable" })).root;
-  const current = byClass(root, "seat-row").find((row) => byClass(row, "tag").length > 0);
-  assert.ok(current, "the seat on screen carries the mark");
-  const main = byClass(current, "seat-line-main")[0];
-  assert.ok(main, "line 1 exists");
-  assert.equal(byClass(main, "tag")[0].textContent, "this reviewer", "the mark sits on the name line");
-  assert.ok(byClass(main, "seat-lane")[0], "after the name");
+  const marks = byClass(root, "seat-row").map((row) => row.children[0]);
+  assert.deepEqual(marks.map((mark) => [mark.className, byClass(mark, "chev").length, mark.textContent]), [["seat-mark", 1, "this reviewer"], ["seat-mark", 0, ""]]);
+  assert.equal(byClass(marks[0], "sr-only")[0].textContent, "this reviewer", "the words are for a screen reader and the hover text");
+  assert.equal(marks[0].getAttribute("title"), "this reviewer");
+  assert.match(cssRule(".seat-mark"), /flex:\s*none;\s*width:\s*12px/);
 });
 
 test("X22 (236b) the detail's words: a round says 第 N 轮 (no run number), a newer round exists, the reviewers are 审查人 — and the run reference stays out of the panel", async () => {

@@ -159,6 +159,9 @@ import {
   isValidConsultId,
   loadConsultRecord,
 } from "./consultService.js";
+// 第 335 批：续接轮提示的首行唯一定义在写侧 consultLineage.js（buildConsultResumePrompt）；
+// 标题派生按它识别 WAO 自己的前言、跳过去取任务书标题。
+import { CONSULT_RESUME_PROMPT_FIRST_LINE } from "./consultLineage.js";
 import {
   createLineageSupersession,
   declaredLineageRoot,
@@ -512,6 +515,10 @@ function briefFileStem(line) {
  * 为什么是"第一个非空行"而不是"全文第一个标题"：任务书正文里常有"Q1""背景"这类
  * 小节名，全文找标题会取到正文中段；第一个非空行才是任务的开头。会审席的 prompt
  * 是"任务书 + 视角片段 + 分隔线 + 固定合同"，第一个非空行总在任务书里。
+ * 第 335 批：续接轮席位的 prompt 以 WAO 自己写的前言行开头（CONSULT_RESUME_PROMPT_FIRST_LINE，
+ * 唯一定义在写侧 consultLineage.js）。只有 prompt 的第一行逐字等于它才把整段前言（到第一个
+ * 空行为止）跳过，从空行之后的任务书取标题；只在正文里提到这一行的任务书不受影响。空行之后
+ * 什么都没有时回落到上面的现有规则。
  * 纯函数，零 I/O。
  *
  * redactString：环境里秘密值的精确脱敏，作用在**整份**任务正文上、先于取行与截断（含换行的
@@ -523,7 +530,16 @@ function briefFileStem(line) {
  */
 export function deriveOwnerTitleFacts(promptText, redactString = IDENTITY) {
   if (typeof promptText !== "string" || promptText.length === 0) return { title: null, titleBasis: "none" };
-  for (const line of redactString(promptText).split(LINE_BREAK_RE)) {
+  const lines = redactString(promptText).split(LINE_BREAK_RE);
+  // 第 335 批：第一行恰是 WAO 的续接轮前言 → 从第一个空行之后的正文取标题。空行不存在、
+  // 或空行就是最后一行（前言后面没有正文）时不用这条规则，照旧从全文取。
+  let from = 0;
+  if (lines[0] === CONSULT_RESUME_PROMPT_FIRST_LINE) {
+    const sep = lines.findIndex((line, index) => index > 0 && line.trim().length === 0);
+    if (sep !== -1 && sep < lines.length - 1) from = sep + 1;
+  }
+  for (let index = from; index < lines.length; index += 1) {
+    const line = lines[index];
     if (line.trim().length === 0 || isStructuralLine(line)) continue;
     // 第 240e 批：先去掉行首的引用符与列表符，再看这一行是什么（`> ## 文字` 仍是标题行）。
     const bare = stripBlockMarks(line);
@@ -1341,6 +1357,8 @@ function projectConsult(value) {
     projectSlug: value.projectSlug,
     createdAt: value.createdAt,
     reviewedRunId: value.reviewedRunId,
+    ...(value.follows === undefined ? {} : { follows: value.follows }),
+    ...(value.round === undefined ? {} : { round: value.round }),
     q1Declared: value.q1Declared,
     // 写入端追加在席位 prompt 末尾的结论字段声明（Owner 看板据此精确重建并剥离固定合同后缀；
     // 只用于字符串精确匹配，从不输出）。每次快照新建对象。
@@ -2156,9 +2174,11 @@ export function createOwnerReadModel({ runDir, nowFn = Date.now, batchSize = 200
       consultId,
       createdAt: iso(tsMs(record.createdAt)),
       reviewedRunId: isValidRunId(record.reviewedRunId) ? record.reviewedRunId : null,
-      // 第 242a 批：这一场跟进的是哪一场（--follows；没有就不带这个键）。
-      // 只给失败席位的"已重发"了结用，页面不展示。形状不合的串不当谱系边。
+      // 第 242a 批：这一场跟进的是哪一场（--follows；没有就不带这个键）。给失败席位的"已重发"了结与
+      // 续接审查的首轮标题用。形状不合的串不当谱系边。
       ...(typeof record.follows === "string" && isValidConsultId(record.follows) ? { follows: record.follows } : {}),
+      // 第 335 批：这是第几轮（consultRound.js 写进记录的；旧记录没有就不带这个键）。
+      ...(Number.isInteger(record.round) && record.round >= 1 ? { round: record.round } : {}),
       // 记录的 Q1 候选原样保留（compareFields 用它们取值）；是不是"结论题"由闭集判。
       q1Candidates: Array.isArray(declared?.Q1)
         ? declared.Q1.filter((value) => typeof value === "string")
@@ -2228,6 +2248,7 @@ export function createOwnerReadModel({ runDir, nowFn = Date.now, batchSize = 200
       reviewedRunId: spec.reviewedRunId,
       // 第 242a 批：跟进关系（只在记录里有 --follows 时出现；旧记录键缺省）。
       ...(typeof spec.follows === "string" ? { follows: spec.follows } : {}),
+      ...(spec.round === undefined ? {} : { round: spec.round }),
       q1Declared,
       declaredFields: spec.declaredFields,
       seats: rows,

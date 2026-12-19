@@ -331,17 +331,26 @@ export function ownerLaneKey(run) {
 
 /**
  * 卡片标题：续修运行（lineageRootRunId 不是自己）用谱系根的标题作主标题、本轮标题作
- * 副标题；根不在快照里（或根没有标题）就只用本轮标题。Workers 列表与单个 worker 详情
- * （第 141 批）共用这一份。
+ * 副标题；根不在快照里（或根没有标题）就只用本轮标题。第 335 批：续接的会审席（--follows）同样用第一场的
+ * 标题作主标题，取不到就只用本轮标题。Workers 列表与单个 worker 详情（第 141 批）共用这一份。
  * @param {object} run — 快照里的运行行
  * @param {Map<string, object>} runsById — 快照里的运行（按 runId）
+ * @param {Map<string, object>|null} [seatByRun] — consultBySeatRun 的结果（缺省不借首轮标题）
  * @returns {{title: string|null, subtitle: string|null}}
  */
-export function ownerRunTitles(run, runsById) {
+export function ownerRunTitles(run, runsById, seatByRun = null) {
   const own = text(run.title);
   const rootId = text(run.lineageRootRunId);
   const rootTitle = rootId !== null && rootId !== run.runId ? text(runsById.get(rootId)?.title) : null;
-  return { title: rootTitle ?? own, subtitle: rootTitle === null ? null : own };
+  const firstTitle = rootTitle !== null || seatByRun === null ? null
+    : firstRoundTitleOf(seatByRun.get(run.runId), runsById, ownerLaneKey(run));
+  return { title: rootTitle ?? firstTitle ?? own, subtitle: rootTitle === null && firstTitle === null ? null : own };
+}
+
+/** 续接席借的标题：第一场的席位里第一个有标题的，同一车道者优先；没有 → null。 */
+function firstRoundTitleOf(seat, runsById, laneKey) {
+  const titled = (seat?.firstSeatRunIds ?? []).map((runId) => runsById.get(runId)).filter((run) => text(run?.title) !== null);
+  return text((titled.find((run) => ownerLaneKey(run) === laneKey) ?? titled[0])?.title);
 }
 
 /** 事件号：快照里记下的 seq（正整数）；读不到（旧转录、没有这项事实）就是 null，不编造。 */
@@ -1155,20 +1164,39 @@ export function deriveOwnerAttention(snapshot, { now } = {}) {
 
 // ===== Workers 默认范围与车道汇总 =====
 
+/** 沿 follows 往上走到第一场：steps 是第几场；链断在快照之外或成环时 first 为 null。 */
+function followsChain(consult, consultById) {
+  let steps = 1;
+  let first = consult;
+  const seen = new Set([consult]);
+  while (text(first.follows) !== null) {
+    steps += 1;
+    const parent = consultById.get(first.follows);
+    if (parent === undefined || seen.has(parent)) return { steps, first: null };
+    seen.add(parent);
+    first = parent;
+  }
+  return { steps, first };
+}
+
 /**
  * 席位运行 → 它所在会审组的摘要，外加本席自己已给出的结论 q1（闭集；没答复或结论不在闭集内为 null）。
  * 一个运行同时出现在多个组里时取 createdAt 最早的那个组（快照里的 consults 已按 createdAt 升序）。
  * 没有座位或没有 consultId 的组记录不成摘要。
- * 值是 { consult: 上面的摘要, reviewedRunId: 该组记录的被审运行（方案会审为 null） }；Workers 行取 consult，
- * taskKey / reviewOf 取 reviewedRunId（ownerTaskFacts）。
+ * 值是 { consult: 上面的摘要, reviewedRunId: 该组记录的被审运行（方案会审为 null）, round, firstSeatRunIds }；
+ * Workers 行取 consult 与 round，taskKey / reviewOf 取 reviewedRunId（ownerTaskFacts）。
+ * round（第 335 批）{ number, complete }：记录里写的轮次；旧记录没写就沿 follows 数（口径同 continuationRound）。
+ * firstSeatRunIds：续接的一场才有——follows 链第一场的席位运行；不是续接、链断了或成环就是空。
  *
  * finished（第 143b 批修正一）：整组是否结束，按**全部**席位的运行状态判定（每一席都到终态），
  * 与列表上可见的席位无关——按车道等筛选掉还在启动的那一席后，整组仍不能算结束。前端只筛可见卡片，
  * 不再用"看得见的席都结束了"代替整组事实。
  */
 export function consultBySeatRun(snapshot) {
+  const consults = Array.isArray(snapshot?.consults) ? snapshot.consults : [];
+  const consultById = new Map(consults.map((consult) => [text(consult?.consultId), consult]));
   const out = new Map();
-  for (const consult of Array.isArray(snapshot?.consults) ? snapshot.consults : []) {
+  for (const consult of consults) {
     const seats = Array.isArray(consult?.seats) ? consult.seats : [];
     const consultId = text(consult?.consultId);
     if (seats.length === 0 || consultId === null) continue;
@@ -1181,12 +1209,17 @@ export function consultBySeatRun(snapshot) {
     // 交付审查会审记录里的被审运行；方案会审没有（null）。
     const reviewed = text(consult.reviewedRunId);
     const reviewedRunId = reviewed !== null && reviewed.length > 0 ? reviewed : null;
+    const { steps, first } = followsChain(consult, consultById);
+    const round = Number.isInteger(consult.round) ? { number: consult.round, complete: true } : { number: steps, complete: first !== null };
+    const firstSeatRunIds = first === null || first === consult ? [] : (first.seats ?? []).map((seat) => seat?.runId);
     for (const seat of seats) {
       // q1: this seat's own verdict (closed set), only for a seat that has answered; null otherwise.
       if (typeof seat?.runId === "string" && !out.has(seat.runId)) {
         out.set(seat.runId, {
           consult: { ...summary, q1: seat.replied === true && OWNER_CONSULT_Q1_VALUES.includes(seat.q1) ? seat.q1 : null },
           reviewedRunId,
+          round,
+          firstSeatRunIds,
         });
       }
     }
@@ -1284,7 +1317,7 @@ export function ownerTaskKeyByRun(snapshot) {
  *   consult 是这个运行（当会审席位时）所在会审组的摘要：groupId 是 <项目 slug>:<consultId>，
  *   seatsIn 是几席已到（consultSeatsArrived 口径：已到终态且收到答复），seatsTotal 是总席数，
  *   finished 是整组是否结束（全部席位都到终态；与可见席位无关）；
- *   不是会审席位、或没有会审组记录就是 null；
+ *   不是会审席位、或没有会审组记录就是 null；reviewRound 是那场会审的轮次 { number, complete }（同样可为 null）；
  *   taskKey（非空串）是这一行属于哪件事、reviewOf 是交付审查席位所审的运行 id（其余 null），
  *   派生见 ownerTaskFacts（页面只拿 taskKey 做相等比较）
  */
@@ -1324,9 +1357,10 @@ export function selectOwnerWorkers(snapshot, attention, { now, project = null } 
     rows.push({
       run,
       laneKey: ownerLaneKey(run),
-      ...ownerRunTitles(run, runsById),
+      ...ownerRunTitles(run, runsById, consultOf),
       attentionIds: [...(attached.get(run.runId) ?? [])],
       consult: consultOf.get(run.runId)?.consult ?? null,
+      reviewRound: consultOf.get(run.runId)?.round ?? null,
       // 项目筛选只决定哪些行出现；键用整份快照算，不随筛选变。
       ...ownerTaskFacts(run, runsById, consultOf),
     });

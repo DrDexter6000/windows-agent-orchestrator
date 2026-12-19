@@ -57,6 +57,8 @@ import {
 } from "../../src/application/ownerReadModel.js";
 import { execGitReadOnly } from "../../src/application/runBranches.js";
 import { consultSeatsArrived, deriveOwnerAttention, selectOwnerWorkers } from "../../src/application/ownerAttention.js";
+// 第 335 批：续接轮提示的写侧——标题派生跳过的前言行的唯一定义在这里（写读同源）。
+import { CONSULT_RESUME_PROMPT_FIRST_LINE, buildConsultResumePrompt } from "../../src/application/consultLineage.js";
 import { diagnoseFailure } from "../../src/diagnosis.js";
 import {
   findState,
@@ -1518,6 +1520,26 @@ test("标题（第 240e 批）：行首的 Markdown 块标记（引用符 >、�
   for (const line of ["####没有空格", "#5 螺栓松了", "####### 七个井号", "2026.12.07 的记录", "-5 度的修正"]) {
     assert.equal(deriveOwnerTitle(line), line, line);
   }
+});
+
+test("标题（第 335 批）：续接轮席位 prompt 以 WAO 的前言行开头 → 标题取第一个空行之后的任务书；只在正文提到这一行的不动；前言后面没有正文时回落到现有规则", () => {
+  const facts = deriveOwnerTitleFacts;
+  const resume = (body) => buildConsultResumePrompt({ previousSha: "a".repeat(40), currentSha: "b".repeat(40), body });
+  // 写侧与读侧同一份首行定义：提示就是 buildConsultResumePrompt 的输出，标题取任务书首行。
+  assert.deepEqual(facts(resume("修登录崩溃\n\n## Q1 是否修好？")), { title: "修登录崩溃", titleBasis: "first_line" });
+  assert.deepEqual(facts(resume("# 修登录崩溃\n正文")), { title: "修登录崩溃", titleBasis: "heading" }, "任务书首行是标题：照旧按标题处理");
+  assert.deepEqual(facts(resume("读任务书 docs/plan/rotate.md 的要求\n\n正文")), { title: "rotate", titleBasis: "brief_file" }, "任务书首行是读任务书：照旧按文件名取");
+  // 只认第一行逐字相等（CONSULT_RESUME_PROMPT_FIRST_LINE）：第一行带了别的内容就不是 WAO 的前言。
+  const marker = CONSULT_RESUME_PROMPT_FIRST_LINE;
+  assert.deepEqual(facts(`${marker}不是这一场\n\n真正的第一行`), { title: `${marker}不是这一场`, titleBasis: "first_line" });
+  // 只在正文里提到这一行的任务书不受影响。
+  assert.deepEqual(facts(`上一场的结论写在 ${marker} 那条消息里\n\n真正的第一行`), {
+    title: `上一场的结论写在 ${marker} 那条消息里`, titleBasis: "first_line",
+  });
+  // 前言后面没有正文：没有空行（或空行就是最后一行）时回落到现有规则——标题就是前言行。
+  const bare = [marker, `上一轮审查的提交：${"a".repeat(40)}`, `本轮审查的提交：${"b".repeat(40)}`].join("\n");
+  assert.deepEqual(facts(bare), { title: marker, titleBasis: "first_line" });
+  assert.deepEqual(facts(`${bare}\n`), { title: marker, titleBasis: "first_line" }, "空行是最后一行：一样回落");
 });
 
 test("标题：会审席实际派发的 prompt（任务书 + 视角片段 + --- + 固定合同）→ 取任务书首行，不被视角里的标题或合同抢走", async () => {
@@ -3631,6 +3653,14 @@ test("第 242a 批：席位最后一条消息就是服务端过载报错（API E
       ],
     }), "utf8");
 
+    // 第 335 批：跟进的一场——记录里的 follows 与 round 都要一路到快照。
+    const followUpId = "consult_20261207110000000follow";
+    seatRun("run_seat_follow_up", { answered: true });
+    writeFileSync(join(consultsDir, `${followUpId}.json`), JSON.stringify({
+      consultId: followUpId, createdAt: iso(T0 + 7000), follows: consultId, round: 5, budgetMs: 1000, questions: [],
+      seats: [{ agentId: "sol", runId: "run_seat_follow_up", runState: "completed" }],
+    }), "utf8");
+
     const model = createOwnerReadModel({ runDir: s.runDir });
     await model.refresh();
     const snap = model.snapshot({ now: NOW });
@@ -3646,6 +3676,11 @@ test("第 242a 批：席位最后一条消息就是服务端过载报错（API E
     const row = selectOwnerWorkers(snap, attention, { now: NOW }).find((entry) => entry.run.runId === "run_seat_overloaded");
     assert.equal(row.consult.seatsIn, 1);
     assert.equal(row.consult.seatsTotal, 2);
+
+    assert.equal(snap.consults.find((c) => c.consultId === followUpId).follows, consultId);
+    assert.equal("follows" in consult, false, "没有跟进关系的记录不带这个键");
+    const followUp = selectOwnerWorkers(snap, attention, { now: NOW }).find((entry) => entry.run.runId === "run_seat_follow_up");
+    assert.deepEqual(followUp.reviewRound, { number: 5, complete: true });
 
     // 诊断面：同一份转录照旧读出 overloaded（"答没答"与"为什么失败"是两件事）。
     const events = await readTranscript(join(s.bucket(PROJECT.slug), "run_seat_overloaded.jsonl"));

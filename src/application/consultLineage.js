@@ -715,6 +715,12 @@ export async function alignConsultClone({ runDir, sourceRoot, cloneName, targetS
 // ===== 续接轮提示 =====
 
 /**
+ * 续接轮提示的首行（WAO 自己写的前言）。写侧（buildConsultResumePrompt）与读侧
+ * （ownerReadModel.deriveOwnerTitleFacts 跳过它取任务书标题）共用的唯一定义。
+ */
+export const CONSULT_RESUME_PROMPT_FIRST_LINE = "【续接轮】";
+
+/**
  * 续接轮的本轮提示（只追加这一条新消息的任务部分）：两版 SHA + 重读要求 + 本轮简报。
  * 控制面只读合同随角色合同通道在每个后端的每一轮重述（claude-code/codex 在
  * ProcessBackend.turnPrompt 的 [WAO control plane] 头后，其余后端各自的角色合同
@@ -728,7 +734,7 @@ export function buildConsultResumePrompt({ previousSha, currentSha, body }) {
     throw new Error("consultLineage: resume prompt body is required");
   }
   return [
-    "【续接轮】",
+    CONSULT_RESUME_PROMPT_FIRST_LINE,
     `上一轮审查的提交：${previousSha}`,
     `本轮审查的提交：${currentSha}`,
     `请先重新读取这两个提交之间改过、删过或支撑你上一轮结论的文件；本轮的一切引用以 ${currentSha} 为准。`,
