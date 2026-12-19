@@ -325,12 +325,20 @@ test("codex backend: step records arrive while the run is going and before done"
     + codexFrame({ type: "item.completed", item: { id: "m1", type: "agent_message", text: "working" } }),
   ));
   const first = await iterator.next();
-  assert.equal(first.value?.kind, "model_request");
-  assert.deepEqual(first.value, {
+  assert.equal(first.value?.kind, "message", "the read does not hold up the event that starts it");
+  // The record comes with a later event, once the read is done.
+  let record = null;
+  for (let n = 0; n < 200 && record === null; n += 1) {
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    child.stdout.emit("data", Buffer.from(codexFrame({ type: "item.completed", item: { id: `n${n}`, type: "agent_message", text: "more" } })));
+    const next = await iterator.next();
+    if (next.value.kind !== "model_request") continue;
+    record = next.value;
+    assert.equal((await iterator.next()).value.kind, "message", "the event it came with follows");
+  }
+  assert.deepEqual(record, {
     kind: "model_request", basis: "step", outputTokens: 12, generationMs: 1500, endedAtMs: t0 + 1500,
   });
-  const second = await iterator.next();
-  assert.equal(second.value?.kind, "message", "run is still going after the telemetry record");
   assert.equal(child.exitCode, null, "child not closed yet");
   child.stdout.emit("data", Buffer.from(codexFrame({
     type: "turn.completed", usage: { input_tokens: 10, output_tokens: 12 },
@@ -424,6 +432,38 @@ test("codex backend: failed turn reads once and does not wait for task_complete"
   assert.ok(elapsed < 1000, `failed turn did not wait for the 2s complete window (took ${elapsed}ms)`);
   assert.equal(events.find((e) => e.kind === "done")?.reason, "failed");
   assert.equal(events.some((e) => e.kind === "model_request"), false);
+});
+
+test("codex backend: a read that hangs holds up no event, no failure and only a bounded end", async () => {
+  const run = async (exitCode, lastFrame) => {
+    const child = makeFakeChild();
+    const backend = new CodexBackend({
+      spawnFn: () => child,
+      sessionUsage: { size: () => 0, createReader: () => ({ poll: () => new Promise(() => {}) }) },
+    });
+    const handle = await backend.spawn(codexAgent(tmpdir(), tmpdir()), { prompt: "x" });
+    const iterator = handle.events(new AbortController().signal)[Symbol.asyncIterator]();
+    child.stdout.emit("data", Buffer.from(codexFrame({ type: "item.completed", item: { id: "m1", type: "agent_message", text: "hi" } })));
+    const times = [];
+    let at = performance.now();
+    const kinds = [];
+    for (let next = await iterator.next(); !next.done; next = await iterator.next()) {
+      times.push(performance.now() - at);
+      kinds.push(next.value.kind);
+      if (next.value.kind === "message") {
+        if (lastFrame) child.stdout.emit("data", Buffer.from(codexFrame(lastFrame)));
+        child.emit("close", exitCode);
+      }
+      at = performance.now();
+    }
+    return { kinds, times };
+  };
+  const failed = await run(1, null);
+  assert.deepEqual(failed.kinds, ["message", "done"]);
+  assert.ok(failed.times[0] < 150 && failed.times[1] < 1000, `failure is prompt: ${failed.times}`);
+  const completed = await run(0, { type: "turn.completed", usage: { input_tokens: 3, output_tokens: 2 } });
+  assert.deepEqual(completed.kinds, ["message", "metrics", "done"]);
+  assert.ok(completed.times[2] < 4000, `the end is bounded: ${completed.times}`);
 });
 
 test("codex backend: missing session folder (or unreadable reader) leaves the event stream unchanged", async () => {

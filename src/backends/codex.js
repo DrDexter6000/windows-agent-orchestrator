@@ -28,68 +28,60 @@ export const CODEX_WRITE_SANDBOX_ARGS = Object.freeze([
 // 秒级完成；给到分钟级只为容忍冷启动。
 const SANDBOX_PROBE_TIMEOUT_MS = 120_000;
 
-// 会话文件速度遥测的节奏：事件经过时最多约每秒读一次新字节；completed 收口时
-// 有界等待本轮 task_complete 落盘（约 2 秒，与 dsh 同款 20×100ms）。
+// 会话文件速度遥测的节奏：最多约每秒读一次；收口时的等待是总时限（含读盘）——completed 等本轮
+// task_complete 落盘，failed / abort 只够读一次。
 const SESSION_READ_INTERVAL_MS = 1000;
 const SESSION_COMPLETE_POLL_MS = 100;
-const SESSION_COMPLETE_POLLS = 20;
+const SESSION_COMPLETE_WAIT_MS = 2000;
+const SESSION_FAILED_WAIT_MS = 200;
 
 /**
- * codex 会话文件的逐请求速度遥测：事件经过时节流读新字节，done 之前排空。
- * done(completed) 时等本轮 task_complete 落盘（有界）；failed / abort 只读一次、
- * 不等待。纯遥测：读失败一律当没有记录，绝不影响事件流。
+ * codex 会话文件的逐请求速度遥测。读盘不挡事件：事件经过时只发起读取，读到的记录随下一条
+ * 事件带出；done 之前在总时限内排空。读失败一律当没有记录，绝不影响事件流。
  */
-async function* withCodexSessionUsage(inner, { reader, now = () => Date.now(), signal = null }) {
-  if (!reader) {
-    yield* inner;
-    return;
-  }
+async function* withCodexSessionUsage(inner, { reader, now, signal }) {
   const tracker = createCodexRequestTracker();
-  const pending = [];
-  let lastReadAt = -Infinity;
+  const ready = [];
   let sawTaskComplete = false;
   let found = false;
-  const drain = async () => {
+  let reading = null;
+  let lastReadAt = -Infinity;
+  const read = () => (reading ??= (async () => {
     try {
       const batch = await reader.poll();
-      if (!batch || batch.found !== true) {
-        found = false;
-        return;
-      }
-      found = true;
-      const records = Array.isArray(batch.records) ? batch.records : [];
-      for (const record of records) {
-        if (record?.type === "complete") sawTaskComplete = true;
-      }
-      for (const request of extractCodexModelRequests(records, tracker)) {
-        const event = modelRequestEvent(request);
-        if (event !== null) pending.push(event);
-      }
+      found = batch.found;
+      sawTaskComplete ||= batch.records.some((record) => record.type === "complete");
+      for (const request of extractCodexModelRequests(batch.records, tracker)) ready.push(modelRequestEvent(request));
     } catch { /* 遥测：任何失败都当没有记录 */ }
+    reading = null;
+  })());
+  const settle = async (completed) => {
+    let expired = false;
+    let timer;
+    const deadline = new Promise((resolve) => {
+      timer = setTimeout(() => { expired = true; resolve(); }, completed ? SESSION_COMPLETE_WAIT_MS : SESSION_FAILED_WAIT_MS);
+    });
+    const drain = async () => {
+      await reading;
+      await read();
+      while (completed && found && !sawTaskComplete && !expired && !signal?.aborted) {
+        await new Promise((resolve) => setTimeout(resolve, SESSION_COMPLETE_POLL_MS));
+        await read();
+      }
+    };
+    await Promise.race([drain(), deadline]);
+    clearTimeout(timer);
   };
-  const isAborted = () => signal?.aborted === true;
   for await (const event of inner) {
     if (event?.kind === "done") {
-      await drain();
-      if (event.reason === "completed" && !isAborted()) {
-        for (let poll = 0; poll < SESSION_COMPLETE_POLLS && !sawTaskComplete && found && !isAborted(); poll += 1) {
-          await new Promise((resolve) => setTimeout(resolve, SESSION_COMPLETE_POLL_MS));
-          await drain();
-        }
-      }
-      while (pending.length > 0) yield pending.shift();
-      yield event;
-      continue;
+      await settle(event.reason === "completed" && !signal?.aborted);
+    } else if (now() - lastReadAt >= SESSION_READ_INTERVAL_MS) {
+      lastReadAt = now();
+      void read();
     }
-    const tick = now();
-    if (tick - lastReadAt >= SESSION_READ_INTERVAL_MS) {
-      lastReadAt = tick;
-      await drain();
-    }
-    while (pending.length > 0) yield pending.shift();
+    yield* ready.splice(0);
     yield event;
   }
-  while (pending.length > 0) yield pending.shift();
 }
 
 // TD-357（Owner 2026-11-20：生图是 Owner 规则 1 的例外——codex 车道只做会审，

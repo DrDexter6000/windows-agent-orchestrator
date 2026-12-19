@@ -25,7 +25,7 @@ import { join } from "node:path";
 const SESSIONS_DIR = "sessions";
 const READ_CHUNK_BYTES = 64 * 1024;
 const MAX_POLL_BYTES = 4 * 1024 * 1024;
-const MAX_HEAD_BYTES = 2048;
+const MAX_HEAD_BYTES = 512;
 const MAX_LINE_BYTES = 64 * 1024;
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -145,13 +145,13 @@ function classifyLineHead(head) {
 
 function pushLineBytes(line, chunk) {
   if (line.cut) return;
-  const room = MAX_LINE_BYTES - line.buf.length;
-  if (chunk.length > room) {
-    if (room > 0) line.buf = Buffer.concat([line.buf, chunk.subarray(0, room)]);
-    line.cut = true;
-    return;
-  }
-  line.buf = line.buf.length === 0 ? chunk : Buffer.concat([line.buf, chunk]);
+  line.buf = Buffer.concat([line.buf, chunk.subarray(0, MAX_LINE_BYTES + 1 - line.buf.length)]);
+  // 用量行之外只要行头：行头读够就丢掉其余字节，会话正文不留在内存里。
+  const usage = classifyLineHead(line.buf.subarray(0, MAX_HEAD_BYTES).toString("utf8"))?.kind === "usage";
+  const keep = usage ? MAX_LINE_BYTES : MAX_HEAD_BYTES;
+  if (line.buf.length <= keep) return;
+  line.buf = Buffer.from(line.buf.subarray(0, MAX_HEAD_BYTES));
+  line.cut = true;
 }
 
 function finishLine(line, records) {
