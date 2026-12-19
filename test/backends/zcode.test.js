@@ -3900,6 +3900,260 @@ test("zcode ⑥f: 反例④——echo+step-start 后步间静默 20 拍再 step-
   child.kill();
 });
 
+// ===== ⑭ 第 332 批：逐请求速度遥测（v4/telemetry/model-request-metrics → model_request）=====
+//
+// 上游事实（ZCode 4.2.1 真机 GLM 轮实测，src/backends/zcode.js 注释在案）：每个请求
+// 完成后 app-server 在独立方法上推一帧通知，紧跟该请求的 model_request_completed、
+// 先于 turn.terminal。产出 numbers-only 的 model_request 事件供 Owner 看板汇总速度；
+// 纯遥测——不算体征/进度/证据，不碰任何收口门；每个 requestId 恰一条，已完成的
+// 请求不因下一次尝试已开始而被剔除（不用 tracker 的 superseded 规则）。
+const metricsParams = (over = {}) => ({
+  version: 1,
+  kind: "model.request.metrics",
+  sessionId: SESSION_ID,
+  turnId: TURN_ID,
+  requestId: "req_speed_1",
+  querySource: "main_turn",
+  occurredAt: 1797675101239,
+  durationMs: 12803,
+  timeToFirstContentMs: 6642,
+  inputTokens: 37201,
+  outputTokens: 353,
+  cacheReadTokens: 0,
+  providerId: "bigmodel-api",
+  modelId: "GLM-5.3",
+  eventId: "ev_m1",
+  eventSeq: 7,
+  ...over,
+});
+const notifyMetrics = (peer, over = {}) => peer.notify("v4/telemetry/model-request-metrics", metricsParams(over));
+const modelRequestsOf = (events) => events.filter((e) => e.kind === "model_request");
+
+test("zcode ⑭: 速度遥测 decode 记录——turn.started 在 send 应答同块到达也采纳，数字逐字", async () => {
+  for (const [name, extra] of [
+    ["常规时序", {}],
+    ["通知与 send 应答同块到达（先于 session/send 返回）", { sendNotifySameChunk: turnStarted() }],
+  ]) {
+    const { handle, child, peer } = await runScenario({
+      peerOptions: {
+        ...extra,
+        messages: (n) => (n <= 2 ? [] : [userMsg("do the task"), assistantMsg("answer")]),
+      },
+    });
+    const events = await collect(handle, {
+      pollInterval: 2,
+      onPollTick: () => {
+        if (peer.polls() === 1) {
+          peer.notify(...turnStarted());
+          notifyMetrics(peer);
+        }
+      },
+    });
+    const records = modelRequestsOf(events);
+    assert.equal(records.length, 1, `${name}：恰一条`);
+    assert.deepEqual(
+      records[0],
+      {
+        kind: "model_request",
+        basis: "decode",
+        outputTokens: 353,
+        generationMs: 12803 - 6642,
+        firstTokenMs: 6642,
+        endedAtMs: 1797675101239,
+      },
+      `${name}：decode 口径 = 首字起算（durationMs - timeToFirstContentMs），endedAtMs = occurredAt`,
+    );
+    assert.equal(events.at(-1).reason, "completed", name);
+    child.kill();
+  }
+});
+
+test("zcode ⑭: 速度遥测 step 记录——没有首字字段时整步耗时", async () => {
+  const { handle, child, peer } = await runScenario({
+    peerOptions: { messages: (n) => (n <= 2 ? [] : [userMsg("do the task"), assistantMsg("answer")]) },
+  });
+  const events = await collect(handle, {
+    pollInterval: 2,
+    onPollTick: () => {
+      if (peer.polls() === 1) {
+        peer.notify(...turnStarted());
+        notifyMetrics(peer, { requestId: "req_step", timeToFirstContentMs: undefined });
+      }
+    },
+  });
+  assert.deepEqual(
+    modelRequestsOf(events),
+    [{ kind: "model_request", basis: "step", outputTokens: 353, generationMs: 12803, endedAtMs: 1797675101239 }],
+    "step 口径 = 整个 durationMs（含首字等待）",
+  );
+  child.kill();
+});
+
+test("zcode ⑭: 一轮两次请求 → 两条记录按到达序、都在 done 之前；同一 requestId 两次 = 重复只记首见", async () => {
+  const { handle, child, peer } = await runScenario({
+    peerOptions: { messages: (n) => (n <= 2 ? [] : [userMsg("do the task"), assistantMsg("answer")]) },
+  });
+  const events = await collect(handle, {
+    pollInterval: 2,
+    onPollTick: () => {
+      const tick = peer.polls();
+      if (tick === 1) {
+        peer.notify(...turnStarted());
+        notifyMetrics(peer, { requestId: "req_a", outputTokens: 100, occurredAt: 1000 });
+      }
+      if (tick === 2) {
+        notifyMetrics(peer, { requestId: "req_b", outputTokens: 200, occurredAt: 2000 });
+        // 重复 requestId：换一组数字也不发第二条。
+        notifyMetrics(peer, { requestId: "req_a", outputTokens: 999, occurredAt: 3000 });
+      }
+    },
+  });
+  assert.deepEqual(
+    modelRequestsOf(events).map((r) => [r.outputTokens, r.endedAtMs]),
+    [[100, 1000], [200, 2000]],
+    "到达序两条，重复的 req_a 不重发",
+  );
+  const doneAt = events.findIndex((e) => e.kind === "done");
+  assert.ok(events.slice(0, doneAt).some((e) => e.kind === "model_request"), "两条记录都在 done 之前");
+  assert.equal(events.at(-1).reason, "completed");
+  child.kill();
+});
+
+test("zcode ⑭: 记录在轮还在跑时就发出（一拍内落转录，不等完成）", async () => {
+  const { handle, child, peer } = await runScenario({
+    peerOptions: {
+      // 第 3..8 拍只有 step-start（无 step-finish → 不完成），第 9 拍才收口。
+      messages: (n) => {
+        if (n <= 2) return [];
+        if (n <= 8) return [userMsg("do the task"), stepStartMsg()];
+        return [userMsg("do the task"), stepStartMsg(), assistantMsg("answer")];
+      },
+    },
+  });
+  const events = await collect(handle, {
+    pollInterval: 2,
+    onPollTick: () => {
+      if (peer.polls() === 1) {
+        peer.notify(...turnStarted());
+        notifyMetrics(peer);
+      }
+    },
+  });
+  const recordAt = events.findIndex((e) => e.kind === "model_request");
+  const messageAt = events.findIndex((e) => e.kind === "message" && e.role === "assistant");
+  assert.ok(recordAt !== -1, "记录在场");
+  assert.ok(recordAt < messageAt, "记录先于回答落转录——轮还在跑时就已发出");
+  assert.ok(recordAt < events.findIndex((e) => e.kind === "done"));
+  assert.equal(events.at(-1).reason, "completed");
+  child.kill();
+});
+
+test("zcode ⑭: 不收的形状——无效数字/别的 querySource/别的会话零记录；轮未被采纳时连合法形状也零记录", async () => {
+  // 腿 1：turn 已采纳——首字字段在场但不合法（负数/非有限/不小于 durationMs/非数字）
+  // 整条不发，绝不回退成 step 口径；durationMs/outputTokens 缺席或不合法同弃；
+  // querySource 不是 main_turn、sessionId 不是本运行的也不发。
+  // 腿 2：从没有 turn.started（轮从未被采纳）——连逐字合法的形状也不发。
+  for (const [name, turn] of [
+    ["轮已采纳", turnStarted()],
+    ["轮从未采纳", null],
+  ]) {
+    const { handle, child, peer } = await runScenario({
+      peerOptions: { messages: (n) => (n <= 2 ? [] : [userMsg("do the task"), assistantMsg("answer")]) },
+    });
+    const events = await collect(handle, {
+      pollInterval: 2,
+      onPollTick: () => {
+        if (peer.polls() !== 1) return;
+        if (turn) peer.notify(...turn);
+        notifyMetrics(peer, { requestId: "r_title", querySource: "session_title" });
+        notifyMetrics(peer, { requestId: "r_sub", querySource: "subagent" });
+        notifyMetrics(peer, { requestId: "r_sess", sessionId: "sess_other" });
+        notifyMetrics(peer, { requestId: "r_neg", timeToFirstContentMs: -1 });
+        notifyMetrics(peer, { requestId: "r_nan", timeToFirstContentMs: Number.NaN });
+        notifyMetrics(peer, { requestId: "r_big", timeToFirstContentMs: 12803 });
+        notifyMetrics(peer, { requestId: "r_null", timeToFirstContentMs: null });
+        notifyMetrics(peer, { requestId: "r_nodur", durationMs: undefined });
+        notifyMetrics(peer, { requestId: "r_negdur", durationMs: -5 });
+        notifyMetrics(peer, { requestId: "r_inf", durationMs: Number.POSITIVE_INFINITY });
+        notifyMetrics(peer, { requestId: "r_nout", outputTokens: undefined });
+        notifyMetrics(peer, { requestId: "r_negout", outputTokens: -1 });
+        if (!turn) notifyMetrics(peer, { requestId: "r_valid" });
+      },
+    });
+    assert.deepEqual(modelRequestsOf(events), [], `${name}：一条不发`);
+    assert.equal(events.at(-1).reason, "completed", `${name}：遥测不影响收口`);
+    child.kill();
+  }
+});
+
+test("zcode ⑭: 只有遥测通知也照旧被停滞门在同一拍收口——遥测不是体征、不是进度", async () => {
+  const messages = (n) => (n <= 2 ? [] : [userMsg("do the task"), stepStartMsg()]);
+  let fakeNow = 0;
+  const quiet = await runScenario({ peerOptions: { messages } });
+  const quietEvents = await collect(quiet.handle, {
+    pollInterval: 2,
+    stallClock: () => fakeNow,
+    onPollTick: () => { fakeNow += 30_000; },
+  });
+  assert.equal(quietEvents.at(-1).reason, "failed");
+  assert.match(quietEvents.at(-1).error, /turn stalled/);
+  assert.equal(quiet.peer.polls(), 13, "基线：静默 300s 停滞门在 n=13 收口");
+
+  fakeNow = 0;
+  const withMetrics = await runScenario({ peerOptions: { messages } });
+  const metricsEvents = await collect(withMetrics.handle, {
+    pollInterval: 2,
+    stallClock: () => fakeNow,
+    onPollTick: () => {
+      fakeNow += 30_000;
+      const tick = withMetrics.peer.polls();
+      if (tick === 1) withMetrics.peer.notify(...turnStarted());
+      // 每拍一条新 requestId 的合法遥测——若遥测被当成进度/体征，门就被推走。
+      if (tick >= 2) notifyMetrics(withMetrics.peer, { requestId: `req_t${tick}`, occurredAt: 1797675101239 + tick });
+    },
+  });
+  const done = metricsEvents.at(-1);
+  assert.equal(done.reason, "failed");
+  assert.match(done.error, /turn stalled/);
+  assert.equal(withMetrics.peer.polls(), 13, "杀点与无遥测时逐拍一致");
+  assert.ok(modelRequestsOf(metricsEvents).length >= 5, "前提：记录确实在发——测的是它们续命不了");
+  withMetrics.child.kill();
+  quiet.child.kill();
+});
+
+test("zcode ⑭: 失败收口（传输关闭）也带上已到的记录——done 之前发出", async () => {
+  const { handle, child, peer } = await runScenario({
+    peerOptions: {
+      messages: (n) => {
+        if (n <= 2) return [];
+        if (n === 3) return [userMsg("do the task"), stepStartMsg()];
+        return null; // 第 4 拍起挂起这一拍：传输由下面的消费循环关闭
+      },
+    },
+  });
+  const events = [];
+  for await (const event of handle.events(new AbortController().signal, {
+    pollInterval: 2,
+    onPollTick: () => {
+      if (peer.polls() === 1) {
+        peer.notify(...turnStarted());
+        notifyMetrics(peer);
+      }
+      // 第 4 拍挂起的轮询在途：这一拍开头直接关闭传输（挂起拍没有事件，消费循环里
+      // 没有机会动手）。
+      if (peer.polls() >= 4) peer.closeTransport(0);
+    },
+  })) {
+    events.push(event);
+  }
+  const recordAt = events.findIndex((e) => e.kind === "model_request");
+  assert.ok(recordAt !== -1, "已到的记录不因失败收口而丢");
+  assert.equal(events.at(-1).kind, "done");
+  assert.equal(events.at(-1).reason, "failed", "传输关闭 = 失败收口");
+  assert.ok(recordAt < events.length - 1, "记录在 failed done 之前");
+  child.kill();
+});
+
 // ===== ⑦ 通信失败 = 进程死 =====
 
 test("zcode ⑦: 轮询中进程死 → done(failed, transport closed)", async () => {

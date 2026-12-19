@@ -384,9 +384,59 @@ function safeDisplayText(text, redactString = IDENTITY) {
 
 const IDENTITY = (text) => text;
 
-/** 取标题并加工（规则见 deriveOwnerTitleFacts）。 */
+/**
+ * 标题里成对的 `**` 与成对的单个反引号只是显示装饰（第 332 批）：剥掉记号、留下其中的
+ * 文字——任务书首行如 "Implement **Wave D-2** for …" 不再把星号带上看板。单个星、
+ * 配不成对的记号、两层星号的路径通配（glob）与文件名原样保留：`**` 开对要求其后不是
+ * 空白、闭对要求其前不是空白（内容非空）；反引号只认「独个反引号 …… 独个反引号」，中间
+ * 非空且不含反引号（三个及以上连排的围栏形长串一字不动）。纯字符串加工。
+ */
+function dropTitleMarkdown(text) {
+  if (!text.includes("**") && !text.includes("`")) return text;
+  const out = [];
+  let plainFrom = 0;
+  const isWs = (code) => code === 32 || (code >= 9 && code <= 13);
+  const n = text.length;
+  let i = 0;
+  while (i < n) {
+    const code = text.charCodeAt(i);
+    if (code === 96 /* ` */) {
+      if ((i === 0 || text.charCodeAt(i - 1) !== 96) && text.charCodeAt(i + 1) !== 96) {
+        const close = text.indexOf("`", i + 1);
+        if (close > i + 1 && (close + 1 >= n || text.charCodeAt(close + 1) !== 96)
+          && !text.slice(i + 1, close).includes("`")) {
+          out.push(text.slice(plainFrom, i), text.slice(i + 1, close));
+          i = close + 1;
+          plainFrom = i;
+          continue;
+        }
+      }
+    } else if (code === 42 /* * */ && text.charCodeAt(i + 1) === 42) {
+      if (i + 2 < n && !isWs(text.charCodeAt(i + 2))) {
+        let close = text.indexOf("**", i + 2);
+        while (close !== -1 && (close === i + 2 || isWs(text.charCodeAt(close - 1)))) {
+          close = text.indexOf("**", close + 1);
+        }
+        if (close !== -1) {
+          out.push(text.slice(plainFrom, i), text.slice(i + 2, close));
+          i = close + 2;
+          plainFrom = i;
+          continue;
+        }
+      }
+    }
+    i += 1;
+  }
+  out.push(text.slice(plainFrom));
+  return out.join("");
+}
+
+/** 取标题并加工（规则见 deriveOwnerTitleFacts）。成对 ** / 反引号在安全链**之后**剥掉
+ * （dropTitleMarkdown）：精确脱敏与路径折叠看到的仍是原文——记号里站着的秘密照旧被
+ * 替换，含记号的秘密值也不会被剥记号拆散。 */
 function finishTitle(text, titleBasis, redactString) {
-  return { title: safeDisplayText(text, redactString), titleBasis };
+  const title = safeDisplayText(text, redactString);
+  return { title: title === null ? null : dropTitleMarkdown(title), titleBasis };
 }
 
 /**
@@ -497,6 +547,9 @@ function briefFileStem(line) {
  *     只有日期）退回下一条；
  *   - 否则原样，titleBasis = "first_line"；
  *   - 都没有（含不是字符串）→ title = null、titleBasis = "none"，页面显示 run 号。
+ *   - 选出的文字经安全链加工（见 safeDisplayText）之后，成对的 ** 与成对的单个反引号再
+ *     剥掉、留下其中的文字（第 332 批，见 dropTitleMarkdown）：脱敏与路径折叠看到的仍是
+ *     原文；单个星、配不成对的记号与两层星号的路径通配原样。
  *
  * 为什么是"第一个非空行"而不是"全文第一个标题"：任务书正文里常有"Q1""背景"这类
  * 小节名，全文找标题会取到正文中段；第一个非空行才是任务的开头。会审席的 prompt

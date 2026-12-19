@@ -154,6 +154,7 @@ import {
   fileWrittenEvent,
   messageEvent,
   metricsEvent,
+  modelRequestEvent,
   runtimeActivityEvent,
   toolResultEvent,
   toolUseEvent,
@@ -788,6 +789,11 @@ function createUpstreamRequestTracker() {
     adoptClock(clock) {
       if (typeof clock === "function") now = clock;
     },
+    // 该 turnId 是否是当前已采纳的本轮（速度遥测的归属判据；send 帧写出前恒否——
+    // 采纳与换轮见 handleTurnStarted，后台通知开的新轮也在采纳之列）。
+    isAdoptedTurn(id) {
+      return typeof id === "string" && id.length > 0 && id === turnId;
+    },
     handleNotification(p) {
       if (sessionId === null || !p || typeof p !== "object") return;
       if (p.sessionId !== sessionId) return;
@@ -819,6 +825,78 @@ function createUpstreamRequestTracker() {
       return `; upstream: last main-turn request ${chain.status} (${parts.join(", ")})`;
     },
   };
+}
+
+// ===== 模型请求速度遥测（model_request 事件源，第 332 批）=====
+//
+// 上游事实（ZCode 4.2.1 真机 GLM 轮实测）：每个请求完成后 app-server 在**独立方法**
+// `v4/telemetry/model-request-metrics` 上推一帧通知（不在 v4/telemetry/event 上）：
+//   params { version, kind:"model.request.metrics", sessionId, turnId, requestId,
+//            querySource, occurredAt（完成时刻，epoch ms）, durationMs,
+//            timeToFirstContentMs?（首个思考/文本/工具输入字符起算）,
+//            inputTokens, outputTokens（= 同一步 step-finish 的 output）, ... }
+// 它紧跟该请求的 model_request_completed，先于 turn.terminal 与 step-finish 落进
+// session/messages；querySource：标题轮 session_title、子代理 subagent、压缩 compact。
+//
+// 用法只此一个：Owner 看板的速度汇总（model_request 事件，每个 requestId 恰一条）。
+// 纯遥测——不是体征/进度/证据：不碰 streamChunkCounts、请求链 tracker 的任何状态、
+// 停滞门与 metrics。已完成的请求就是事实，即使下一次尝试已开始（不用 tracker 的
+// superseded 规则剔除）。缓冲在 handleFrame 填充：运行中每拍开头排空（运行中卡片
+// 有数），终局 done 前由事件流包装器排空（一切收口路径共用一处）。
+const MODEL_REQUEST_METRICS_METHOD = "v4/telemetry/model-request-metrics";
+
+function createZcodeModelRequestMetrics(tracker) {
+  // 见过的 requestId（整个运行期去重：同一 requestId 两次 = 重复，只记首见）与
+  // 待发的记录（按到达序）。
+  const seenIds = new Set();
+  const pending = [];
+  const okNumber = (value) => typeof value === "number" && Number.isFinite(value) && value >= 0;
+  return {
+    // handleFrame 每帧调用；任何字段不合法整条不发（绝不回退猜测口径），绝不抛。
+    observe(sessionId, p) {
+      if (!p || typeof p !== "object") return;
+      if (p.sessionId !== sessionId) return;
+      if (p.querySource !== MAIN_TURN_QUERY_SOURCE) return;
+      if (!tracker.isAdoptedTurn(p.turnId)) return;
+      const requestId = p.requestId;
+      if (typeof requestId !== "string" || requestId.length === 0 || seenIds.has(requestId)) return;
+      if (!okNumber(p.durationMs) || !okNumber(p.outputTokens)) return;
+      const first = p.timeToFirstContentMs;
+      const request = first === undefined
+        ? modelRequestEvent({
+          basis: "step",
+          outputTokens: p.outputTokens,
+          generationMs: p.durationMs,
+          endedAtMs: p.occurredAt,
+        })
+        : (okNumber(first) && first < p.durationMs
+          ? modelRequestEvent({
+            basis: "decode",
+            outputTokens: p.outputTokens,
+            generationMs: p.durationMs - first,
+            firstTokenMs: first,
+            endedAtMs: p.occurredAt,
+          })
+          : null);
+      if (request === null) return;
+      seenIds.add(requestId);
+      pending.push(request);
+    },
+    // 待发的记录（到达序），取出即清。
+    drain() {
+      return pending.splice(0);
+    },
+  };
+}
+
+// 终局排空：done 事件前发出仍在缓冲的速度遥测（completed / failed / 停滞门 / 传输
+// 关闭每条收口路径都过这一个包装，不逐处改 done 发射点）。运行中的排空在
+// _streamEvents 每拍开头。
+async function* withDrainedModelRequests(inner, requestMetrics) {
+  for await (const event of inner) {
+    if (event?.kind === "done") yield* requestMetrics.drain();
+    yield event;
+  }
 }
 
 // ===== completed 轮 tool part 证据投影（2026-10-01 补齐，delta 认证证据链）=====
@@ -1150,8 +1228,9 @@ export class ZcodeBackend {
   // 没写 usageScope 的旧转录记的是 session/usage 的会话累计。
   legacyUsageScope = "session";
   inputIncludesCacheRead = false;
-  // 本批不接 zcode（GLM 车道暂停，无法实测）：step-finish.tokens 同时带 output 与
-  // reasoning，但仓库样张不足以判定 output 是否已含思考——按 "unknown"（不猜）。
+  // 逐请求速度遥测已接（第 332 批：model-request-metrics 通知 → model_request 事件，
+  // outputTokens 原样透传）；但该值是否已含思考仍无真实样张可判（它与
+  // step-finish.tokens.output 相等这一事实不回答此问）——保持 "unknown"（不猜）。
   outputIncludesReasoning = "unknown";
 
   // 命令退出码：live 闭集（text|step-finish）无退出码；bundle 核证的 tool part
@@ -1527,15 +1606,19 @@ export class ZcodeBackend {
     // 本轮主轮请求链（第四种生命体征的读数面）：handleFrame 写入（通知到达即
     // 记），_streamEvents 读取（续命窗 + 收口摘要）。
     const upstreamRequests = createUpstreamRequestTracker();
+    // 模型请求速度遥测（model_request 事件源）：handleFrame 填充，_streamEvents
+    // 每拍开头与终局包装器排空（合同见 createZcodeModelRequestMetrics 注释）。
+    const requestMetrics = createZcodeModelRequestMetrics(upstreamRequests);
     const handleFrame = (frame) => {
       if (frame && typeof frame === "object" && typeof frame.method === "string") {
         if (Object.prototype.hasOwnProperty.call(frame, "id")) {
           answerServerRequest(frame);
           return;
         }
-        // 通知（无 id）：认两类遥测——流分片（按会话计数，供停滞门取活性证词）
-        // 与本轮主轮请求状态（upstreamRequests——采纳条件与诚实边界见其工厂
-        // 注释）；startup/storageState 等其余通知一律忽略。
+        // 通知（无 id）：认三类遥测——流分片（按会话计数，供停滞门取活性证词）、
+        // 本轮主轮请求状态（upstreamRequests——采纳条件与诚实边界见其工厂
+        // 注释）与逐请求速度（requestMetrics）；startup/storageState 等其余通知
+        // 一律忽略。
         const p = frame.params;
         if (frame.method === STREAM_TELEMETRY_METHOD && p && typeof p === "object") {
           if (p.kind === STREAM_CHUNK_KIND
@@ -1543,6 +1626,8 @@ export class ZcodeBackend {
             streamChunkCounts.set(p.sessionId, (streamChunkCounts.get(p.sessionId) ?? 0) + 1);
           }
           upstreamRequests.handleNotification(p);
+        } else if (frame.method === MODEL_REQUEST_METRICS_METHOD && p && typeof p === "object") {
+          requestMetrics.observe(sessionId, p);
         }
         return;
       }
@@ -1815,8 +1900,9 @@ export class ZcodeBackend {
       // 事件流工厂：RunManager 传 signal（abort 静默退出——终态判定不依赖它，
       // 有界性由无进展兜底 + silentTimeout/零 part 思考预算家族保证）、pollInterval/
       // silentTimeout 控制轮询、correctable run 另传 onPollTick（zcode 不支持在途
-      // 纠偏，生产不传；透传保持 provider 中立签名）。
-      events: (signal, opts = {}) => this._streamEvents({
+      // 纠偏，生产不传；透传保持 provider 中立签名）。外层包装在终局 done 前排空
+      // 缓冲的速度遥测（withDrainedModelRequests）。
+      events: (signal, opts = {}) => withDrainedModelRequests(this._streamEvents({
         wire,
         child,
         sessionId,
@@ -1835,7 +1921,8 @@ export class ZcodeBackend {
         // TD-197① test seam: injectable monotonic clock for the stall budget.
         stallClock: opts.stallClock,
         markTerminal: () => { terminalEmitted = true; },
-      }),
+        requestMetrics,
+      }), requestMetrics),
       abort: () => {
         abortPromise ??= doAbort();
         return abortPromise;
@@ -1871,7 +1958,7 @@ export class ZcodeBackend {
   async *_streamEvents({
     wire, child, sessionId, cwd, baselineParts, baselineMessageIds, sentAt, sentContent,
     upstreamRequests, signal, jobName = null, jobSystemText = null, interval, silentTimeout,
-    onPollTick, markTerminal, stallClock,
+    onPollTick, markTerminal, stallClock, requestMetrics,
   }) {
     const pollInterval = Number.isFinite(interval) && interval > 0
       ? interval
@@ -2081,6 +2168,9 @@ export class ZcodeBackend {
         yield messageEvent("system", [{ type: "text", text: jobSystemText }]);
       }
       while (!signal?.aborted) {
+        // 本拍已到的速度遥测先落转录（运行中卡片有数）。纯遥测：不算进度/体征，
+        // 不碰任何收口门。
+        yield* requestMetrics.drain();
         const fatal = wire.fatal();
         if (fatal) {
           finish();

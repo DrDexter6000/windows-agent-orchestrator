@@ -1475,8 +1475,8 @@ test("标题：取第一个非空行（跳过代码围栏与分隔线）；这�
   );
   assert.deepEqual(
     facts("```js const x = `1`\nmore"),
-    { title: "```js const x = `1`", titleBasis: "first_line" },
-    "信息串里出现了反引号 → 不是围栏",
+    { title: "```js const x = 1", titleBasis: "first_line" },
+    "信息串里出现了反引号 → 不是围栏（第 332 批起：围栏形长串原样，行内成对单反引号剥掉记号留文字）",
   );
   // 信息串里没有反引号的仍是围栏：跳过。
   assert.deepEqual(facts("``` git status\nmore"), { title: "more", titleBasis: "first_line" }, "围栏后有空格再跟信息串");
@@ -1582,8 +1582,9 @@ test("标题（第 236a 批）：第一行一开头就是“去读某个任务�
   assert.deepEqual(OWNER_TITLE_BASES, ["heading", "first_line", "brief_file", "none"]);
   // 规格里的例子。
   assert.deepEqual(facts(String.raw`Read and follow D:\proj\.wao\briefs\2026-12-05-brief-E4-3-fb-weekly-cross.md`), brief("E4-3-fb-weekly-cross"));
-  // 原第一批规格例子 `请读 `docs/plan/b236-a.md` 并照做` → b236-a：第三轮起要求"看起来是一份任务书"，这句没有 brief / 任务书 / 日期，改为照旧。
-  assert.deepEqual(facts("请读 `docs/plan/b236-a.md` 并照做"), plain("请读 `docs/plan/b236-a.md` 并照做"));
+  // 原第一批规格例子 `请读 `docs/plan/b236-a.md` 并照做` → b236-a：第三轮起要求"看起来是一份任务书"，这句没有 brief / 任务书 / 日期，改为照旧
+  // （第 332 批起 first_line 上的成对反引号剥掉记号、留文字）。
+  assert.deepEqual(facts("请读 `docs/plan/b236-a.md` 并照做"), plain("请读 docs/plan/b236-a.md 并照做"));
   assert.deepEqual(facts("请读任务书 `docs/plan/b236-a.md` 并照做"), brief("b236-a"), "路径之前的文字里有「任务书」");
   // 第三个例子：只有一个裸文件名（不带目录）→ 照旧。（原先靠"去掉路径后剩下的字超过 40"挡掉；现在判据变了，裸文件名本身就不算路径。）
   const bareSentence = "读一下 README.md 里的安装一节，然后把第三步改成先检查 Node 版本再运行安装脚本，最后补一条常见问题";
@@ -1630,7 +1631,8 @@ test("标题（第 236a 批）：第一行一开头就是“去读某个任务�
   // 第 236a 批续修一：ATX 标题行不套这条规则（作者已经写了标题，照 heading 规则取）——标题里顺带提到文档的不能被认成"读任务书"。
   for (const [line, title] of [
     ["# 会审：SKILL.md 补一句会审收口规则", "会审：SKILL.md 补一句会审收口规则"],
-    ["# 第 63c 批：`docs/02-architecture.md` §7 瘦身——手写目录树换成指针与准确的边界规则", "第 63c 批：`docs/02-architecture.md` §7 瘦身——手写目录树换成指针与准确的边界规则"],
+    // 第 332 批：标题里的成对反引号剥掉记号、留文字。
+    ["# 第 63c 批：`docs/02-architecture.md` §7 瘦身——手写目录树换成指针与准确的边界规则", "第 63c 批：docs/02-architecture.md §7 瘦身——手写目录树换成指针与准确的边界规则"],
     ["# 续修：再加一条守卫（AGENTS.md 不变量 5）", "续修：再加一条守卫（AGENTS.md 不变量 5）"],
     ["# 会审：v0.8.0 发版前的 SSOT 核查（docs/milestone-discipline.md §9 第 0 步）", "会审：v0.8.0 发版前的 SSOT 核查（docs/milestone-discipline.md §9 第 0 步）"],
     ["## 读 docs/briefs/b236-a.md\n正文", "读 docs/briefs/b236-a.md"],
@@ -1638,12 +1640,13 @@ test("标题（第 236a 批）：第一行一开头就是“去读某个任务�
     assert.deepEqual(facts(line), { title, titleBasis: "heading" }, line);
   }
   // 第 236a 批续修二：路径必须带目录（至少一个反斜杠或斜杠）；光一个文件名不算"去读某个任务书文件"。
-  for (const line of [
-    "先读 SKILL.md 再动手",
-    "Read and follow SKILL.md",
-    "读 `README.md`",
+  // （第 332 批：反引号里的文件名照旧认不成路径，标题剥掉记号留文字。）
+  for (const [line, title] of [
+    ["先读 SKILL.md 再动手", "先读 SKILL.md 再动手"],
+    ["Read and follow SKILL.md", "Read and follow SKILL.md"],
+    ["读 `README.md`", "读 README.md"],
   ]) {
-    assert.deepEqual(facts(line), plain(line), line);
+    assert.deepEqual(facts(line), plain(title), line);
   }
   // 只看第一个带目录的路径：它前面的裸文件名不算，它后面再出现别的文件（裸的或带目录的）都不影响。
   // （原先"一行里有两处提到文件就认不出读哪个、照旧"，这条判据已删。）
@@ -1700,17 +1703,18 @@ test("标题（第 236a 批）：第一行一开头就是“去读某个任务�
     assert.deepEqual(facts(line), plain(line), line);
   }
   // 带协议的地址（xxx://）一律不算路径：带引号、反引号、不带引号都一样；就算 URL 里有 brief / 日期也不算。
-  for (const line of [
-    "Read \"https://example.invalid/a/guide.md\"",
-    "Read `https://example.invalid/a/guide.md`",
-    "Read https://example.invalid/a/guide.md",
-    "Read \"https://example.invalid/briefs/2026-12-07-x.md\"",
-    "Read the task brief at https://example.invalid/briefs/2026-12-07-x.md",
+  // （第 332 批：反引号包着的 URL 照旧不是路径，标题剥掉记号留文字。）
+  for (const [line, title] of [
+    ["Read \"https://example.invalid/a/guide.md\"", "Read \"https://example.invalid/a/guide.md\""],
+    ["Read `https://example.invalid/a/guide.md`", "Read https://example.invalid/a/guide.md"],
+    ["Read https://example.invalid/a/guide.md", "Read https://example.invalid/a/guide.md"],
+    ["Read \"https://example.invalid/briefs/2026-12-07-x.md\"", "Read \"https://example.invalid/briefs/2026-12-07-x.md\""],
+    ["Read the task brief at https://example.invalid/briefs/2026-12-07-x.md", "Read the task brief at https://example.invalid/briefs/2026-12-07-x.md"],
     // 第 240b 批：网址里的括号片段也不能被当成任务书路径（URL 范围到空白为止，括号、引号都算在网址里）。
-    "Read https://x.test/(brief/rotate.md)",
-    "Read \"https://x.test/(brief/rotate.md)\"",
+    ["Read https://x.test/(brief/rotate.md)", "Read https://x.test/(brief/rotate.md)"],
+    ["Read \"https://x.test/(brief/rotate.md)\"", "Read \"https://x.test/(brief/rotate.md)\""],
   ]) {
-    assert.deepEqual(facts(line), plain(line), line);
+    assert.deepEqual(facts(line), plain(title), line);
   }
   // 看起来是任务书的三种依据，带引号与不带引号走同一套判断。
   for (const [line, stem] of [
@@ -1882,6 +1886,44 @@ test("标题：先脱敏、再清控制字符、最后限 80 字——跨在截�
   assert.equal(deriveOwnerTitle("见 '/home/u/x.json' 再说"), "见 '…/x.json' 再说");
   // 以斜杠开头的多斜杠写法（//server/share）同样按 POSIX 绝对路径折。
   assert.equal(deriveOwnerTitle("见 //server/share/x.json 再说"), "见 …/x.json 再说");
+});
+
+test("标题（第 332 批）：成对的 ** 与成对的单反引号剥掉记号、留下文字——单个星、配不成对的记号、glob 原样；脱敏与路径折叠看到的仍是原文", () => {
+  const facts = deriveOwnerTitleFacts;
+  // 任务书首行里的成对星号：记号去掉、文字保留（first_line 与 heading 两个出处都剥）。
+  assert.deepEqual(facts("Implement **Wave D-2** for the demo"), { title: "Implement Wave D-2 for the demo", titleBasis: "first_line" });
+  assert.deepEqual(facts("# Ship **v2** now"), { title: "Ship v2 now", titleBasis: "heading" });
+  // 成对的单反引号：记号去掉，文件名等文字原样。
+  assert.equal(deriveOwnerTitle("Read `docs/plan.md` first"), "Read docs/plan.md first");
+  assert.equal(deriveOwnerTitle("修 `src/parser.js` 与 **测试**"), "修 src/parser.js 与 测试");
+  // 单个星、配不成对的记号、空白夹着的 **、四个星：一字不动。
+  for (const [line, title] of [
+    ["only *one* star stays", "only *one* star stays"],
+    ["**unpaired stays", "**unpaired stays"],
+    ["unpaired too **", "unpaired too **"],
+    ["a ** b ** c", "a ** b ** c"],
+    ["**** stays", "**** stays"],
+  ]) {
+    assert.equal(deriveOwnerTitle(line), title, line);
+  }
+  // 两层星号的路径通配（glob）原样：glob 的 ** 因后跟分隔符或空白配不成对；
+  // 它后面真正的成对记号照剥，glob 自身不动。
+  assert.equal(deriveOwnerTitle("fix src/**/*.js and **/*.md globs"), "fix src/**/*.js and **/*.md globs");
+  assert.equal(deriveOwnerTitle("run src/** then **next**"), "run src/** then next");
+  // 三个及以上连排的反引号（围栏形长串）不剥：行内代码的记号原样保留。
+  assert.equal(deriveOwnerTitle("```git status``` is the first step"), "```git status``` is the first step");
+  // 路径折叠看到的仍是原文：反引号里的绝对路径照旧折成 …/末段，随后才剥记号。
+  assert.equal(deriveOwnerTitle("Open `D:/proj/sub/report.md` now"), "Open …/report.md now");
+  // 精确脱敏看到的仍是原文：记号里站着的秘密整段替换，占位上不带星号或反引号。
+  const exact = (text) => text.replaceAll("hunter22-secret-value", "[REDACTED:TEST_KEY]");
+  assert.equal(deriveOwnerTitle("roll **hunter22-secret-value** out", exact), "roll [REDACTED:TEST_KEY] out");
+  assert.equal(deriveOwnerTitle("use `hunter22-secret-value` now", exact), "use [REDACTED:TEST_KEY] now");
+  // 含记号本身的秘密值：先脱敏（原文整段替换）、后剥记号——剥记号不把秘密拆散漏出；
+  // 顺序写反时这里会漏出 "abc-secret"，本断言即红。
+  const exactMarks = (text) => text.replaceAll("a`b`c-secret", "[REDACTED:TEST_KEY]");
+  assert.equal(deriveOwnerTitle("key is a`b`c-secret end", exactMarks), "key is [REDACTED:TEST_KEY] end");
+  // 形状秘密（redactSecretShapes）站在记号里：同样先脱敏后剥记号。
+  assert.equal(deriveOwnerTitle("roll **sk-placeholder0123456789** out"), "roll [REDACTED] out");
 });
 
 test("路径折叠（共用的 foldAbsolutePaths，第 141 批修正二）：参数值里的路径、加引号的完整路径、带空格或点号的目录都折成 …/末段", () => {

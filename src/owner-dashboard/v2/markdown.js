@@ -5,9 +5,10 @@
 // real nodes in the page and fake ones in a test.
 //
 // Known: # ## ### headings, paragraphs, - / * lists, 1. lists, > quotes, ``` code blocks, | tables
-// (with their rule line), **bold**, `inline code`, and [text](http(s)://…) links. Everything else is
-// shown as the words it is: markup characters are text, four hashes are text, a lone pipe line is
-// text, a link to anything but http(s) is text. Nothing inside backticks is formatted.
+// (with their rule line), **bold** (which may wrap `inline code`), `inline code`, and
+// [text](http(s)://…) links. Everything else is shown as the words it is: markup characters are
+// text, four hashes are text, a lone pipe line is text, a link to anything but http(s) is text.
+// Nothing inside backticks is formatted.
 //
 // Lines of one paragraph (or quote) keep their line breaks — the CSS draws them (pre-line): a worker's
 // plain lines are not run together.
@@ -37,6 +38,7 @@ const SCHEME = /https?:\/\//y;
 const STAR = 42;
 const OPEN = 91;
 const CLOSE = 93;
+const TICK = 96;
 
 /** Every index of `char` in `text`, ascending (one pass). */
 function positionsOf(text, test) {
@@ -105,9 +107,113 @@ function formatPlain(text, ctx, withLinks) {
   return out;
 }
 
-/** Inline nodes of one line: inline code is cut out first, so nothing inside backticks is formatted. */
-function inline(text, ctx) {
+/** Where the bold opened at `i` closes (the index of the closing "**"), or null: the first "**" after
+ * it, skipping the code spans that belong to the bold; a single star closes nothing and an empty bold
+ * is no bold (both as before). */
+function boldCloseSkippingCode(text, i) {
+  const n = text.length;
+  let k = i + 2;
+  while (k < n) {
+    const code = text.charCodeAt(k);
+    if (code === STAR) return k > i + 2 && text.charCodeAt(k + 1) === STAR ? k : null;
+    if (code === TICK) {
+      const end = text.indexOf("`", k + 1);
+      if (end === -1) {
+        k += 1;
+        continue;
+      }
+      k = end + 1;
+      continue;
+    }
+    k += 1;
+  }
+  return null;
+}
+
+/** The children of one bold: its code spans are code, the rest is the text it is (a link inside a
+ * bold stays text, as before). */
+function boldChildren(text, ctx) {
+  const out = [];
+  let plainFrom = 0;
+  let i = 0;
+  while (i < text.length && ctx.left > 0) {
+    if (text.charCodeAt(i) === TICK) {
+      const end = text.indexOf("`", i + 1);
+      if (end >= i + 2) {
+        if (i > plainFrom) out.push(text.slice(plainFrom, i));
+        out.push(ctx.make("code", null, text.slice(i + 1, end)));
+        i = end + 1;
+        plainFrom = i;
+        continue;
+      }
+    }
+    i += 1;
+  }
+  if (text.length > plainFrom) out.push(text.slice(plainFrom));
+  return out;
+}
+
+/** The plain pass: inline code is cut out first (nothing inside backticks is formatted), then bold
+ * and links in what is left around the code. */
+function plainWithCode(text, ctx) {
   return text.split(/(`[^`]+`)/).flatMap((part) => (/^`[^`]+`$/.test(part) ? [ctx.make("code", null, part.slice(1, -1))] : formatPlain(part, ctx, true)));
+}
+
+/** Inline nodes of one line: a bold may wrap inline code, so bold is looked for first — whichever of
+ * "**", a code span or a link-shaped "[" starts first wins, and the rest is handed to the plain pass
+ * whole (nothing inside backticks is formatted). One pass: each "[" walks a shared "]" pointer, and
+ * the ")" search for a far "]" is done once and remembered. */
+function inline(text, ctx) {
+  const out = [];
+  const n = text.length;
+  const closes = positionsOf(text, (code) => code === CLOSE);
+  let closeAt = 0;
+  let parenOf = -1;
+  let parenAt = -1;
+  let plainFrom = 0;
+  let i = 0;
+  const flush = (end) => {
+    if (end > plainFrom) out.push(...plainWithCode(text.slice(plainFrom, end), ctx));
+  };
+  while (i < n && ctx.left > 0) {
+    const code = text.charCodeAt(i);
+    if (code === STAR && text.charCodeAt(i + 1) === STAR) {
+      const close = boldCloseSkippingCode(text, i);
+      if (close !== null) {
+        flush(i);
+        out.push(ctx.make("b", null, boldChildren(text.slice(i + 2, close), ctx)));
+        i = close + 2;
+        plainFrom = i;
+        continue;
+      }
+    } else if (code === TICK) {
+      // A code span stays whole for the plain pass: jump past it, so a "**" inside it is never
+      // taken as bold.
+      const end = text.indexOf("`", i + 1);
+      if (end >= i + 2) {
+        i = end + 1;
+        continue;
+      }
+    } else if (code === OPEN) {
+      // A bracket that looks like a link is left whole for the plain pass too, so a bold in a label
+      // stays inside the link.
+      while (closeAt < closes.length && closes[closeAt] <= i) closeAt += 1;
+      const j = closes[closeAt];
+      if (j !== undefined && text.charCodeAt(j + 1) === 40) {
+        if (parenOf !== j) {
+          parenOf = j;
+          parenAt = text.indexOf(")", j + 1);
+        }
+        if (parenAt !== -1) {
+          i = parenAt + 1;
+          continue;
+        }
+      }
+    }
+    i += 1;
+  }
+  flush(n);
+  return out;
 }
 
 const cellsOf = (line) => line.trim().replace(/^\|/, "").replace(/\|$/, "").split("|").map((cell) => cell.trim());
