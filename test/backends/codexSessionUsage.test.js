@@ -379,6 +379,30 @@ test("codex backend: resume reads only appended bytes (pre-spawn size offset)", 
   assert.equal(events.filter((e) => e.kind === "model_request").length, 1, "old turn bytes are not re-read");
 });
 
+test("codex backend: a resumed thread whose old file was not found before the spawn gives no records", async (t) => {
+  const home = makeHome(t);
+  const workDir = makeHome(t);
+  const threadId = uuidV7For(CREATED_AT);
+  const child = makeFakeChild();
+  const backend = new CodexBackend({ spawnFn: () => child, sessionUsageClock: () => 0 });
+  const handle = await backend.spawn(codexAgent(workDir, home), {
+    prompt: "continue",
+    sessionReuse: { mode: "run_lineage", turn: "resume", opaqueUuid: "00000000-0000-4000-8000-000000000000", priorRunId: "run_prior" },
+    priorProviderSessionId: threadId,
+  });
+  // The file appears only now: which turns in it are this run's cannot be told.
+  writeSession(home, threadId, CREATED_AT, [
+    taskStarted(CREATED_AT - 50_000, 1), tokenUsage(CREATED_AT - 49_000, 2, 50, threadId), taskComplete(CREATED_AT - 48_000, 3),
+  ].join("\n") + "\n");
+  child.stdout.emit("data", Buffer.from(codexFrame({ type: "thread.started", thread_id: threadId })
+    + codexFrame({ type: "item.completed", item: { id: "m1", type: "agent_message", text: "resumed" } })));
+  child.emit("close", 0);
+  const kinds = [];
+  for await (const event of handle.events(new AbortController().signal)) kinds.push(event.kind);
+  assert.ok(kinds.includes("message") && kinds.includes("done"));
+  assert.equal(kinds.includes("model_request"), false);
+});
+
 test("codex backend: failed turn reads once and does not wait for task_complete", async (t) => {
   const home = makeHome(t);
   const workDir = makeHome(t);

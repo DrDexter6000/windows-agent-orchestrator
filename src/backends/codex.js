@@ -335,6 +335,8 @@ export class CodexBackend extends ProcessBackend {
       } catch { offset = 0; }
     }
     const handle = await super.spawn(agent, task);
+    // 续接却没找到旧会话文件：分不出哪些字节是本轮的，不读，免得把前几轮算进来。
+    if (resumedThreadId !== null && offset === 0) return handle;
     let reader = null;
     try {
       const getThreadId = () => resumedThreadId

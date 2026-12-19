@@ -138,8 +138,6 @@ class TurnDecodeTimer {
   }
 }
 
-
-
 function numberOrUndefined(value) {
   return typeof value === "number" && Number.isFinite(value) ? value : undefined;
 }
@@ -429,11 +427,10 @@ export class MinimaxCodeParser extends LineStreamParser {
       this._decodeTimer.reset(time);
       return [];
     }
+    this._decodeTimer.frame(time);
     if (obj.type === "item.started" || obj.type === "item.updated" || obj.type === "item.completed") {
-      this._decodeTimer.frame(time);
       return this._handleItem(obj);
     }
-    this._decodeTimer.frame(time);
     switch (obj.type) {
       case "exec.started":
         return [];
