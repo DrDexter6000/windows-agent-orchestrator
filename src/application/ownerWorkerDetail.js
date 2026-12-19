@@ -955,8 +955,6 @@ export async function projectWorkerDetail({
   const redactor = createSecretRedactor(env ?? process.env);
   const consults = Array.isArray(snapshot?.consults) ? snapshot.consults : [];
   const seatOf = consults.find((consult) => hasSeat(consult, run.runId)) ?? null;
-  // 第 335 批：会审席位表与 Workers 行同一份派生——续接席借首轮标题（ownerRunTitles）两边同解。
-  const seatByRun = consultBySeatRun(snapshot);
   // 一次响应只用一代事实：当前交付只在请求当刻的转录上算这一次，交付物、交付轴与"会审是不是在
   // 这份交付之后"都从它出（产物接口也用同一个 currentDelivery）。
   const delivery = currentDelivery(events, run.runId);
@@ -1042,7 +1040,7 @@ export async function projectWorkerDetail({
     if (run.terminal === true) elapsedMs = terminalMs === null ? null : Math.max(0, terminalMs - startedMs);
     else elapsedMs = Math.max(0, now - startedMs);
   }
-  const titles = ownerRunTitles(run, runsById, seatByRun);
+  const titles = ownerRunTitles(run, runsById, consultBySeatRun(snapshot));
   const brief = await briefBlock({ run, runsById, events, redactor, consults, readRunEvents });
   const speedScope = boundReportScope(events, run.runId) ?? (Array.isArray(events) ? events : []);
 

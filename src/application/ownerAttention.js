@@ -331,12 +331,8 @@ export function ownerLaneKey(run) {
 
 /**
  * 卡片标题：续修运行（lineageRootRunId 不是自己）用谱系根的标题作主标题、本轮标题作
- * 副标题；根不在快照里（或根没有标题）就只用本轮标题。第 335 批：续接的会审席（本场
- * 有 follows，consultBySeatRun 给的 round.number > 1）借首轮的标题作主标题、本轮自己的
- * 作副标题——首轮席位运行里第一个有标题的（同一车道者优先）；首轮不在快照里、或链断
- * 了/成环（rootSeatRunIds 为空）时没有可借的，只用本轮标题，与从前一致。谱系根的规则
- * 照旧优先。Workers 列表与单个 worker 详情（第 141 批）共用这一份，两边要给同一个答案
- * （seatByRun 都传 consultBySeatRun(snapshot) 的同一张表）。
+ * 副标题；根不在快照里（或根没有标题）就只用本轮标题。第 335 批：续接的会审席（--follows）同样用第一场的
+ * 标题作主标题，取不到就只用本轮标题。Workers 列表与单个 worker 详情（第 141 批）共用这一份。
  * @param {object} run — 快照里的运行行
  * @param {Map<string, object>} runsById — 快照里的运行（按 runId）
  * @param {Map<string, object>|null} [seatByRun] — consultBySeatRun 的结果（缺省不借首轮标题）
@@ -351,23 +347,10 @@ export function ownerRunTitles(run, runsById, seatByRun = null) {
   return { title: rootTitle ?? firstTitle ?? own, subtitle: rootTitle === null && firstTitle === null ? null : own };
 }
 
-/**
- * 首轮席位的标题（续接席借的）：首轮席位运行里第一个有标题的，同一车道者优先；没有 → null。
- * seat 是 consultBySeatRun 里本席自己的条目：只有续接轮（round.number > 1）才借，
- * rootSeatRunIds 是首轮全部席位的运行 id（链断了/成环时为空，即没有可借的）。
- */
+/** 续接席借的标题：第一场的席位里第一个有标题的，同一车道者优先；没有 → null。 */
 function firstRoundTitleOf(seat, runsById, laneKey) {
-  if (seat === null || seat === undefined || !Number.isInteger(seat.round?.number) || seat.round.number <= 1) return null;
-  const rootSeatRunIds = Array.isArray(seat.rootSeatRunIds) ? seat.rootSeatRunIds : [];
-  let fallback = null;
-  for (const runId of rootSeatRunIds) {
-    const seatRun = runsById.get(runId);
-    const title = text(seatRun?.title);
-    if (title === null) continue;
-    if (ownerLaneKey(seatRun) === laneKey) return title;
-    if (fallback === null) fallback = title;
-  }
-  return fallback;
+  const titled = (seat?.firstSeatRunIds ?? []).map((runId) => runsById.get(runId)).filter((run) => text(run?.title) !== null);
+  return text((titled.find((run) => ownerLaneKey(run) === laneKey) ?? titled[0])?.title);
 }
 
 /** 事件号：快照里记下的 seq（正整数）；读不到（旧转录、没有这项事实）就是 null，不编造。 */
@@ -1181,21 +1164,29 @@ export function deriveOwnerAttention(snapshot, { now } = {}) {
 
 // ===== Workers 默认范围与车道汇总 =====
 
+/** 沿 follows 往上走到第一场：steps 是第几场；链断在快照之外或成环时 first 为 null。 */
+function followsChain(consult, consultById) {
+  let steps = 1;
+  let first = consult;
+  const seen = new Set([consult]);
+  while (text(first.follows) !== null) {
+    steps += 1;
+    const parent = consultById.get(first.follows);
+    if (parent === undefined || seen.has(parent)) return { steps, first: null };
+    seen.add(parent);
+    first = parent;
+  }
+  return { steps, first };
+}
+
 /**
  * 席位运行 → 它所在会审组的摘要，外加本席自己已给出的结论 q1（闭集；没答复或结论不在闭集内为 null）。
  * 一个运行同时出现在多个组里时取 createdAt 最早的那个组（快照里的 consults 已按 createdAt 升序）。
  * 没有座位或没有 consultId 的组记录不成摘要。
- * 值是 { consult: 上面的摘要, reviewedRunId: 该组记录的被审运行（方案会审为 null）,
- * round: 本场会审的轮次, rootSeatRunIds: 首轮全部席位的运行 id }；Workers 行取 consult 与 round，
- * taskKey / reviewOf 取 reviewedRunId（ownerTaskFacts），续接席借标题取 rootSeatRunIds（ownerRunTitles）。
- *
- * round（第 335 批）：{ number, complete }——1 = 没有 follows；沿 follows 链往上数（continuationRound
- * 同一口径：声明了父边就至少还有上一轮），父记录不在快照里 / 成环 / 两边项目可读且不同（同项目优先，
- * 与 consultFollowsDescendants 按 consultId 键控一致）时停在原地，complete: false。链一次算好
- * （快照里有一千多场会审，不每席重走）；同一张表里所有席位拿到同一场的轮次。
- *
- * rootSeatRunIds：链走通时是首轮（没有 follows 的那场）全部席位的运行 id（续接席借首轮的标题用，
- * ownerRunTitles）；断链 / 成环时为空——没有可指的首轮，标题不借。
+ * 值是 { consult: 上面的摘要, reviewedRunId: 该组记录的被审运行（方案会审为 null）, round, firstSeatRunIds }；
+ * Workers 行取 consult 与 round，taskKey / reviewOf 取 reviewedRunId（ownerTaskFacts）。
+ * round（第 335 批）{ number, complete }：记录里写的轮次；旧记录没写就沿 follows 数（口径同 continuationRound）。
+ * firstSeatRunIds：续接的一场才有——follows 链第一场的席位运行；不是续接、链断了或成环就是空。
  *
  * finished（第 143b 批修正一）：整组是否结束，按**全部**席位的运行状态判定（每一席都到终态），
  * 与列表上可见的席位无关——按车道等筛选掉还在启动的那一席后，整组仍不能算结束。前端只筛可见卡片，
@@ -1203,60 +1194,8 @@ export function deriveOwnerAttention(snapshot, { now } = {}) {
  */
 export function consultBySeatRun(snapshot) {
   const consults = Array.isArray(snapshot?.consults) ? snapshot.consults : [];
+  const consultById = new Map(consults.map((consult) => [text(consult?.consultId), consult]));
   const out = new Map();
-  // consultId → 组记录（同一 consultId 出现多次取第一次；与 deriveOwnerAttention 的 consultById 同一口径）。
-  const consultById = new Map();
-  for (const consult of consults) {
-    const consultId = text(consult?.consultId);
-    if (consultId !== null && !consultById.has(consultId)) consultById.set(consultId, consult);
-  }
-  // 同项目优先：两边的项目都可读且不同时，这条父边不算（同"缺席"）。项目读不出时不猜，照旧连。
-  const sameProject = (a, b) => {
-    const left = text(a?.projectSlug);
-    const right = text(b?.projectSlug);
-    return left === null || right === null || left === right;
-  };
-  // consultId → { round, rootSeatRunIds }（每场一次）。
-  const factsById = new Map();
-  const factsOf = (consultId) => {
-    const cached = factsById.get(consultId);
-    if (cached !== undefined) return cached;
-    const consult = consultById.get(consultId);
-    if (consult === undefined) return null;
-    const path = [consult];
-    const seen = new Set([consultId]);
-    let cursor = consult;
-    let cyclic = false;
-    for (;;) {
-      const follows = text(cursor?.follows);
-      if (follows === null) break; // 没有父边：这里就是首轮
-      const parent = consultById.get(follows);
-      if (parent === undefined || seen.has(follows) || !sameProject(cursor, parent)) {
-        cyclic = seen.has(follows);
-        break;
-      }
-      seen.add(follows);
-      path.push(parent);
-      cursor = parent;
-    }
-    const complete = !cyclic && text(cursor?.follows) === null;
-    const root = complete ? cursor : null;
-    const rootSeatRunIds = root === null ? [] : (Array.isArray(root.seats) ? root.seats : [])
-      .map((seat) => (typeof seat?.runId === "string" ? seat.runId : null))
-      .filter((runId) => runId !== null);
-    // 完整链与断链：链上各点的轮次只差"离停点几步"，一次遍历逐点缓存。成环的链各点自己数
-    // （环上的轮次随起点变），只缓存起点。
-    for (let index = 0; index < path.length; index += 1) {
-      if (cyclic && index > 0) break;
-      const node = path[index];
-      if (factsById.has(text(node.consultId))) continue;
-      factsById.set(text(node.consultId), {
-        round: { number: (complete ? path.length : path.length + 1) - index, complete },
-        rootSeatRunIds,
-      });
-    }
-    return factsById.get(consultId);
-  };
   for (const consult of consults) {
     const seats = Array.isArray(consult?.seats) ? consult.seats : [];
     const consultId = text(consult?.consultId);
@@ -1270,15 +1209,17 @@ export function consultBySeatRun(snapshot) {
     // 交付审查会审记录里的被审运行；方案会审没有（null）。
     const reviewed = text(consult.reviewedRunId);
     const reviewedRunId = reviewed !== null && reviewed.length > 0 ? reviewed : null;
-    const fact = factsOf(consultId);
+    const { steps, first } = followsChain(consult, consultById);
+    const round = Number.isInteger(consult.round) ? { number: consult.round, complete: true } : { number: steps, complete: first !== null };
+    const firstSeatRunIds = first === null || first === consult ? [] : (first.seats ?? []).map((seat) => seat?.runId);
     for (const seat of seats) {
       // q1: this seat's own verdict (closed set), only for a seat that has answered; null otherwise.
       if (typeof seat?.runId === "string" && !out.has(seat.runId)) {
         out.set(seat.runId, {
           consult: { ...summary, q1: seat.replied === true && OWNER_CONSULT_Q1_VALUES.includes(seat.q1) ? seat.q1 : null },
           reviewedRunId,
-          round: fact.round,
-          rootSeatRunIds: fact.rootSeatRunIds,
+          round,
+          firstSeatRunIds,
         });
       }
     }

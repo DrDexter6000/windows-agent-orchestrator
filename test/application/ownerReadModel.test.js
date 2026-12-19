@@ -3653,11 +3653,11 @@ test("第 242a 批：席位最后一条消息就是服务端过载报错（API E
       ],
     }), "utf8");
 
-    // 第 335 批：跟进的一场——记录里的 follows 要一路到快照，轮次从它数出来。
+    // 第 335 批：跟进的一场——记录里的 follows 与 round 都要一路到快照。
     const followUpId = "consult_20261207110000000follow";
     seatRun("run_seat_follow_up", { answered: true });
     writeFileSync(join(consultsDir, `${followUpId}.json`), JSON.stringify({
-      consultId: followUpId, createdAt: iso(T0 + 7000), follows: consultId, budgetMs: 1000, questions: [],
+      consultId: followUpId, createdAt: iso(T0 + 7000), follows: consultId, round: 5, budgetMs: 1000, questions: [],
       seats: [{ agentId: "sol", runId: "run_seat_follow_up", runState: "completed" }],
     }), "utf8");
 
@@ -3680,7 +3680,7 @@ test("第 242a 批：席位最后一条消息就是服务端过载报错（API E
     assert.equal(snap.consults.find((c) => c.consultId === followUpId).follows, consultId);
     assert.equal("follows" in consult, false, "没有跟进关系的记录不带这个键");
     const followUp = selectOwnerWorkers(snap, attention, { now: NOW }).find((entry) => entry.run.runId === "run_seat_follow_up");
-    assert.deepEqual(followUp.reviewRound, { number: 2, complete: true });
+    assert.deepEqual(followUp.reviewRound, { number: 5, complete: true });
 
     // 诊断面：同一份转录照旧读出 overloaded（"答没答"与"为什么失败"是两件事）。
     const events = await readTranscript(join(s.bucket(PROJECT.slug), "run_seat_overloaded.jsonl"));

@@ -1358,6 +1358,7 @@ function projectConsult(value) {
     createdAt: value.createdAt,
     reviewedRunId: value.reviewedRunId,
     ...(value.follows === undefined ? {} : { follows: value.follows }),
+    ...(value.round === undefined ? {} : { round: value.round }),
     q1Declared: value.q1Declared,
     // 写入端追加在席位 prompt 末尾的结论字段声明（Owner 看板据此精确重建并剥离固定合同后缀；
     // 只用于字符串精确匹配，从不输出）。每次快照新建对象。
@@ -2173,9 +2174,11 @@ export function createOwnerReadModel({ runDir, nowFn = Date.now, batchSize = 200
       consultId,
       createdAt: iso(tsMs(record.createdAt)),
       reviewedRunId: isValidRunId(record.reviewedRunId) ? record.reviewedRunId : null,
-      // 第 242a 批：这一场跟进的是哪一场（--follows；没有就不带这个键）。
-      // 只给失败席位的"已重发"了结用，页面不展示。形状不合的串不当谱系边。
+      // 第 242a 批：这一场跟进的是哪一场（--follows；没有就不带这个键）。给失败席位的"已重发"了结与
+      // 续接审查的首轮标题用。形状不合的串不当谱系边。
       ...(typeof record.follows === "string" && isValidConsultId(record.follows) ? { follows: record.follows } : {}),
+      // 第 335 批：这是第几轮（consultRound.js 写进记录的；旧记录没有就不带这个键）。
+      ...(Number.isInteger(record.round) && record.round >= 1 ? { round: record.round } : {}),
       // 记录的 Q1 候选原样保留（compareFields 用它们取值）；是不是"结论题"由闭集判。
       q1Candidates: Array.isArray(declared?.Q1)
         ? declared.Q1.filter((value) => typeof value === "string")
@@ -2245,6 +2248,7 @@ export function createOwnerReadModel({ runDir, nowFn = Date.now, batchSize = 200
       reviewedRunId: spec.reviewedRunId,
       // 第 242a 批：跟进关系（只在记录里有 --follows 时出现；旧记录键缺省）。
       ...(typeof spec.follows === "string" ? { follows: spec.follows } : {}),
+      ...(spec.round === undefined ? {} : { round: spec.round }),
       q1Declared,
       declaredFields: spec.declaredFields,
       seats: rows,
