@@ -1357,6 +1357,7 @@ function projectConsult(value) {
     projectSlug: value.projectSlug,
     createdAt: value.createdAt,
     reviewedRunId: value.reviewedRunId,
+    ...(value.follows === undefined ? {} : { follows: value.follows }),
     q1Declared: value.q1Declared,
     // 写入端追加在席位 prompt 末尾的结论字段声明（Owner 看板据此精确重建并剥离固定合同后缀；
     // 只用于字符串精确匹配，从不输出）。每次快照新建对象。
