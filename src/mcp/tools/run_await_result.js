@@ -394,6 +394,8 @@ export function registerRunAwaitResult(ctx) {
           outcomeDeliveryFailureCode: payload.outcome?.delivery?.failureCode ?? null,
           // 批 119：终态而交付仍未收口（收口判定 SSOT）——下钻指向 run_delivery 等收口。
           deliverySettlementPending: payload.terminal === true && result.deliverySettlementPending === true,
+          // 第 331a 批续修：worker 提问的类别——下钻要先指向 run_collect。
+          outcomeDiagnosisCategory: payload.outcome?.diagnosis?.category ?? null,
         });
         // M12-12: self-describing notes — a pure function of the M12-11
         // observation outcome + termination source, plus (on a terminal run) the

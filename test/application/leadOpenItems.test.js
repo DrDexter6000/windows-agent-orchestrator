@@ -353,6 +353,62 @@ test("OI-A1: 等裁定 / 终态未收口 / 留待回收（已采纳+已拒收+�
   } finally { cleanupDir(root); }
 });
 
+test("第 331a 批续修 OI-A1d: worker 提问单独一行（读/答措辞）；answered（含 C 失败后 G priorRunId=Q）后不再列", async () => {
+  const root = mkdtempSync(join(tmpdir(), "wao-oi-q-"));
+  try {
+    makeGitRepo(root);
+    const qId = "run_oi_q";
+    const cId = "run_oi_c";
+    const gId = "run_oi_g";
+    const qEvents = [
+      startedWithDelivery(qId, root),
+      running(qId),
+      { type: "run.worker_question", runId: qId, agentId: "coder_low", kind: "lead_decision_required" },
+      { type: "run.state_change", runId: qId, agentId: "coder_low", from: "running", to: "failed", reason: "worker_question" },
+    ];
+    // C：续修事实指向 Q，但启动失败（没有 session.created/run.submitted/submitted|running）→ 不算答复。
+    const cEvents = [
+      {
+        type: "run.background_submitted", runId: cId, cwd: root, background: true, deliveryRequested: true,
+        continuation: true, parentRunId: qId, rootRunId: qId,
+      },
+      { type: "run.state_change", runId: cId, agentId: "coder_low", from: null, to: "pending", reason: "created" },
+      { type: "run.state_change", runId: cId, agentId: "coder_low", from: "pending", to: "failed", reason: "startup_failed" },
+    ];
+    // G：从 C 续出并真正启动——G.parentRunId=C，但 G.priorRunId=Q。
+    const gEvents = [
+      {
+        type: "run.background_submitted", runId: gId, cwd: root, background: true, deliveryRequested: true,
+        continuation: true, parentRunId: cId, rootRunId: qId,
+      },
+      { type: "run.session_reuse", runId: gId, agentId: "coder_low", mode: "run_lineage", turn: "resume", rootRunId: qId, priorRunId: qId },
+      { type: "session.created", runId: gId, agentId: "coder_low", backend: "kimi-web", backendSessionId: "s-g", serveUrl: null },
+      { type: "run.state_change", runId: gId, agentId: "coder_low", from: null, to: "pending", reason: "created" },
+      { type: "run.state_change", runId: gId, agentId: "coder_low", from: "pending", to: "running", reason: "spawned" },
+    ];
+
+    const onlyC = await runCollect(root, {
+      refs: [`wao/${qId}`, `wao/${cId}`], worktrees: [],
+      eventsByRun: { [qId]: qEvents, [cId]: cEvents },
+    });
+    assertLineShape(onlyC.lines);
+    const qLine = onlyC.lines.find((line) => line.includes("unanswered worker question"));
+    assert.ok(qLine, `只有 C（启动失败）时 Q 仍列为未答复提问：${JSON.stringify(onlyC.lines)}`);
+    assert.ok(qLine.includes("the worker asked; read it with run_collect, answer with run_continue"), qLine);
+    assert.ok(qLine.includes(qId), qLine);
+    assert.ok(!/diagnose|lineage-close/i.test(qLine), `提问行不提示诊断/关线：${qLine}`);
+
+    const withG = await runCollect(root, {
+      refs: [`wao/${qId}`, `wao/${cId}`, `wao/${gId}`], worktrees: [],
+      eventsByRun: { [qId]: qEvents, [cId]: cEvents, [gId]: gEvents },
+    });
+    assertLineShape(withG.lines);
+    assert.ok(!withG.lines.some((line) => /worker asked|unanswered worker question/i.test(line)),
+      `G 通过 priorRunId=Q 回答后不再列提问：${JSON.stringify(withG.lines)}`);
+    assert.ok(!withG.lines.some((line) => line.includes(qId)), `已答复提问不再点名 Q：${JSON.stringify(withG.lines)}`);
+  } finally { cleanupDir(root); }
+});
+
 test("OI-A1b: undeterminable 单独一行（判不出收口 ≠ 还没结果）；跨工作树提示按行条件化", async () => {
   const root = mkdtempSync(join(tmpdir(), "wao-oi-a1b-"));
   const wt = mkdtempSync(join(tmpdir(), "wao-oi-a1b-wt-"));

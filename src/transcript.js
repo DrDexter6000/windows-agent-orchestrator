@@ -249,33 +249,73 @@ export function projectWorkerQuestion(events, runId) {
 }
 
 /**
- * 第 331a 批：一个已启动的续修子运行判定（绑定读取）。
+ * 第 331a 批续修：一个已启动的续修子运行所指向的父/会话来源事实（绑定读取）。
  *   - 第一条事件是本 runId 绑定的 run.background_submitted、continuation:true、
- *     parentRunId 等于给定父 runId、rootRunId 非空；
+ *     parentRunId 非空且 rootRunId 非空；
  *   - 子运行确实启动过（绑定 session.created / run.submitted / submitted|running 转移）——
- *     没起来的子运行不算回答了问题。
+ *     没起来的子运行不算回答了问题；
+ *   - priorRunId：绑定本 runId 的最后一条 run.session_reuse.priorRunId（第 328 批起
+ *     每轮 resume 记它续的是哪一轮会话；生产形状里 C 启动失败后从 C 续出 G 时
+ *     G.parentRunId=C 但 G.priorRunId=Q）。
+ * 返回 null 表示不是已启动续修子运行；否则 `{ parentRunId, priorRunId }`。
+ * @param {object[]} events — 子运行转录快照
+ * @param {string} childRunId
+ * @returns {{parentRunId: string, priorRunId: string|null}|null}
+ */
+export function startedContinuationTargets(events, childRunId) {
+  if (!Array.isArray(events) || events.length === 0) return null;
+  const first = events[0];
+  if (!first
+    || first.type !== "run.background_submitted"
+    || first.runId !== childRunId
+    || first.continuation !== true
+    || typeof first.parentRunId !== "string"
+    || first.parentRunId.length === 0
+    || typeof first.rootRunId !== "string"
+    || first.rootRunId.length === 0) {
+    return null;
+  }
+  const started = events.some((e) => e && e.runId === childRunId && (
+    e.type === "session.created"
+    || e.type === "run.submitted"
+    || (e.type === "run.state_change" && (e.to === "submitted" || e.to === "running"))
+  ));
+  if (!started) return null;
+  let priorRunId = null;
+  for (const e of events) {
+    if (!e || e.runId !== childRunId || e.type !== "run.session_reuse") continue;
+    if (typeof e.priorRunId === "string" && e.priorRunId.length > 0) priorRunId = e.priorRunId;
+  }
+  return { parentRunId: first.parentRunId, priorRunId };
+}
+
+/**
+ * 第 331a 批：一个已启动的续修子运行判定（绑定读取）。
  * @param {object[]} events — 子运行转录快照
  * @param {string} childRunId
  * @param {string} parentRunId
  * @returns {boolean}
  */
 export function isStartedContinuationChild(events, childRunId, parentRunId) {
-  if (!Array.isArray(events) || events.length === 0) return false;
-  const first = events[0];
-  if (!first
-    || first.type !== "run.background_submitted"
-    || first.runId !== childRunId
-    || first.continuation !== true
-    || first.parentRunId !== parentRunId
-    || typeof first.rootRunId !== "string"
-    || first.rootRunId.length === 0) {
-    return false;
-  }
-  return events.some((e) => e && e.runId === childRunId && (
-    e.type === "session.created"
-    || e.type === "run.submitted"
-    || (e.type === "run.state_change" && (e.to === "submitted" || e.to === "running"))
-  ));
+  const targets = startedContinuationTargets(events, childRunId);
+  return targets !== null && targets.parentRunId === parentRunId;
+}
+
+/**
+ * 第 331a 批续修：已启动的续修子运行是否回答了 questionRunId 的提问——它把
+ * questionRunId 记为派发父运行，或记为绑定 run.session_reuse.priorRunId（它续的
+ * 那一轮会话）。两个控制面推导（openFailures 清单与 worktreeReclaim 缓存事实）
+ * 共用这一条谓词。
+ * @param {object[]} events — 子运行转录快照
+ * @param {string} childRunId
+ * @param {string} questionRunId
+ * @returns {boolean}
+ */
+export function isStartedContinuationAnswering(events, childRunId, questionRunId) {
+  if (typeof questionRunId !== "string" || questionRunId.length === 0) return false;
+  const targets = startedContinuationTargets(events, childRunId);
+  return targets !== null
+    && (targets.parentRunId === questionRunId || targets.priorRunId === questionRunId);
 }
 
 // TD-377 续修（读侧兼容）：曾进入写侧闭集、现已移出的历史 reason——**永不写入**。

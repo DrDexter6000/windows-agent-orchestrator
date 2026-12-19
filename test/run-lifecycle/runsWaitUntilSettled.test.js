@@ -4335,11 +4335,11 @@ test("U-27 (第 331a 批): worker_question 立即收口——CLI 终行/JSON nex
     assert.ok(next.startsWith("Next step: Settled: worker stopped to ask the Lead."), next);
     assert.ok(next.includes(`wao collect ${runId}`), "读问题");
     assert.ok(next.includes(`wao runs continue ${runId} --prompt-file <FILE>`), "续接答复");
-    assert.match(next, /must cover any changes the worker already left/);
-    assert.match(next, /inherit the parent contract or pass an explicit replacement/);
+    assert.match(next, /must cover existing changes/i);
+    assert.match(next, /inherit\/replace contract/);
     assert.match(next, /full candidate/i);
     assert.match(next, /not --since-parent/);
-    assert.ok(next.includes("--since-parent (the parent has no delivery commit, so it is refused)"));
+    assert.match(next, /If the continuation is refused, dispatch a new run whose prompt carries the answer; the asking run's tree is kept until its lineage is closed/);
     assert.ok(next.endsWith("Verification passed is not acceptance."));
     assert.ok(!next.includes("lineage-close"), "单一 nextStep：不推关线");
 

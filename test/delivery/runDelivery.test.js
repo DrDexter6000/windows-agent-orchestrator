@@ -3754,7 +3754,7 @@ test("331a-4: 并发停止赢得终态转移 → 不写 run.worker_question", as
   }
 });
 
-test("331a-5: 未答复问题保护终态自动回收；子运行未启动仍留树；已启动续修子运行后释放", async () => {
+test("331a-5: worker 提问终态 → 终态自动回收无条件留树（不读别的转录，未启动/已启动子运行都不改结果）", async () => {
   const { repo, baseCommit } = await makeRepo("wao-rd-331a-rel-");
   const runDir = await mkdtemp(join(tmpdir(), "wao-rd-331a-rel-"));
   try {
@@ -3805,9 +3805,13 @@ test("331a-5: 未答复问题保护终态自动回收；子运行未启动仍留
     run._stopQuietConfirmed = true;
     await run._releaseTerminalWorktree();
     events = await readTranscript(run.transcript.filePath);
-    const released = events.some((e) => e.type === "run.worktree_released");
-    const skipped = events.filter((e) => e.type === "run.worktree_release_skipped").at(-1);
-    assert.ok(released || !existsSync(wt), `已答复问题后释放树（released=${released}, skipped=${skipped?.reason}, exists=${existsSync(wt)}）`);
+    assert.ok(existsSync(wt), "终态自动回收遇到 worker 提问终态始终留树（不读子运行转录）");
+    assert.ok(!events.some((e) => e.type === "run.worktree_released"), "没有释放事件");
+    assert.equal(
+      events.filter((e) => e.type === "run.worktree_release_skipped").at(-1)?.reason,
+      "worker_question_unanswered",
+      "留树原因仍是 worker_question_unanswered",
+    );
   } finally {
     await cleanupDir(repo);
     await cleanupDir(runDir);

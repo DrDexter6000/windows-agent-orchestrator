@@ -892,7 +892,7 @@ async function deliveryOpenFailuresReminder({ hostDeps, runDir, runId }) {
     const cwd = findRunWorkspaceOwnership(events, runId)?.cwd ?? null;
     if (typeof cwd !== "string" || cwd.length === 0) return null;
     const result = await openFailures({ runDir, root: mainWorktreeRoot(cwd) });
-    return openFailuresReminderLine({ items: result?.items, complete: result?.complete });
+    return openFailuresReminderLine({ items: result?.items, complete: result?.complete, surface: "cli" });
   } catch {
     return null;
   } finally {

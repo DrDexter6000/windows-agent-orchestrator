@@ -46,6 +46,7 @@ export const SAFE_DIAGNOSIS_EVENT_TYPES = new Set([
   "scorecard.checked",
   "run.evidence_audit",
   "run.isolation_violation",
+  "run.worker_question",
   "run.event",
 ]);
 

@@ -30,7 +30,6 @@ import { DeliveryError, inspectDelivery, packageDelivery as defaultPackageDelive
 import { classifyDeliveryError } from "../deliveryErrorClass.js";
 import { verifyDelivery as defaultVerifyDelivery, createCallerGate } from "../deliveryVerification.js";
 import { declaredScopeExpansion, declaredWorkerQuestion, WORKER_DECLARED_SCOPE_EXPANSION } from "../application/roleContract.js";
-import { isWorkerQuestionUnanswered } from "./workerQuestion.js";
 import { PROVIDER_SESSION_BOUND_EVENT } from "../application/sessionReuse.js";
 import { WRITE_INTENT_CORRELATION_STATUS, DONE_MARKERS, modelRequestEvent } from "../runEvent.js";
 import { ISOLATION_VIOLATION_REASONS, ISOLATION_PHYSICAL_ERROR_CODES, ISOLATION_DESTINATIONS, isolationDisplayPath } from "../diagnosis.js";
@@ -1892,13 +1891,9 @@ export class Run {
         await this.transcript.append("run.worktree_release_skipped", { reason: "state_unproven" });
         return;
       }
-      // 第 331a 批：worker 提问未答复（无已启动续修子运行、谱系未关）→ 留树等答复。
-      if (isWorkerQuestionTerminal(events, this.runId)
-        && await isWorkerQuestionUnanswered({
-          runId: this.runId,
-          events,
-          runsRoot: this.runsRoot,
-        })) {
+      // 第 331a 批续修：worker 停手提问的终态一出现就留树——终态自动回收发生的这一刻
+      // 不可能已有答复，不读别的转录；后续由 reclaim/prune 按答复事实回收。
+      if (isWorkerQuestionTerminal(events, this.runId)) {
         await this.transcript.append("run.worktree_release_skipped", { reason: "worker_question_unanswered" });
         return;
       }

@@ -94,7 +94,13 @@ import {
   identityOfFirstEvent,
   productionProjectIo,
 } from "../projectIdentity.js";
-import { readTranscript, findStateEvidence, validateDeliveryFacts, TERMINAL_STATES } from "../transcript.js";
+import {
+  readTranscript,
+  findStateEvidence,
+  validateDeliveryFacts,
+  TERMINAL_STATES,
+  startedContinuationTargets,
+} from "../transcript.js";
 // 第 147 批：分支帽 SSOT 仍在 dispatchResourceAdvisory.js（不另写 60）。修正一：
 // 超帽按"全部 wao/run_* 分支名"判（与派发提示同一口径），并且单独一行。
 import { BRANCH_CAP } from "../dispatchResourceAdvisory.js";
@@ -302,6 +308,7 @@ async function collectRunBranchOpenItems({
   openFailureRunIds = null,
   // 测试缝：数得清"为延迟派生保留了几条转录"（生产不注入，零开销）。
   onBranchEventsRetainedFn,
+  surface = "mcp",
 }) {
   if (typeof authorizedWorkspaceRoot !== "string" || authorizedWorkspaceRoot.length === 0) return [];
   const resolvedRunDir = resolve(runDir);
@@ -358,7 +365,13 @@ async function collectRunBranchOpenItems({
   });
   // 跨工作树提示按行跟踪：该行列出的运行里至少有一个派发自与绑定根不同的
   // 工作树时，那行才加提示（审查/裁定工具按会话绑定核对归属）。
-  const crossTree = { awaiting: false, unsettled: false, undeterminable: false };
+  const crossTree = { awaiting: false, unsettled: false, undeterminable: false, question: false };
+  // 第 331a 批续修：worker 提问候选（读完所有分支后按答复/关线事实过滤——回答它的
+  // 续修子运行可能排在它后面才读到）。答复目标从每个已启动续修子运行的
+  // parentRunId 与 run.session_reuse.priorRunId 取。
+  const questionCandidates = [];
+  const answeredContinuationTargets = new Set();
+  const closedLineageRunIds = new Set();
   let reclaimBranches = 0;
   let missingTranscripts = 0;
   let continuable = 0;
@@ -464,6 +477,27 @@ async function collectRunBranchOpenItems({
     // 3c) 先收口判定，再裁定。
     const settlement = determineRunSettlement(events, runId);
     if (!settlement.facts.terminal) return; // 未终态 → 活跃运行一节管，不报
+    if (settlement.status === "settled" && settlement.reason === "worker_question") {
+      // 第 331a 批续修：worker 提问是独立一类（与交付/失败分开）；是否已答复看
+      // 全部分支转录里已启动续修子运行的目标，或谱系是否已关。
+      let terminalMs = null;
+      try {
+        terminalMs = boundTerminalEventMs(events, runId);
+      } catch {
+        terminalMs = null;
+      }
+      const declared = declaredLineageRoot(events, runId);
+      const rootId = declared?.conflict !== true && typeof declared?.rootRunId === "string"
+        ? declared.rootRunId : runId;
+      questionCandidates.push({
+        runId,
+        terminalMs,
+        rootId,
+        order: enumerationOrder.get(runId) ?? Number.MAX_SAFE_INTEGER,
+        fromAnotherWorktree,
+      });
+      return;
+    }
     if (settlement.status === "settled") {
       if (settlement.reason === "delivery_settled") {
         const decided = events.some(
@@ -549,6 +583,14 @@ async function collectRunBranchOpenItems({
       missingTranscripts += 1;
       return null;
     }
+    const targets = startedContinuationTargets(events, runId);
+    if (targets !== null) {
+      answeredContinuationTargets.add(targets.parentRunId);
+      if (typeof targets.priorRunId === "string") answeredContinuationTargets.add(targets.priorRunId);
+    }
+    if (events.some((e) => e && e.runId === runId && e.type === "run.lineage_closed")) {
+      closedLineageRunIds.add(runId);
+    }
     await classifyRead(runId, events);
     return null; // 归类完即丢：不留转录
   });
@@ -579,6 +621,23 @@ async function collectRunBranchOpenItems({
     }
   }
   retainedLineage.length = 0;
+
+  // 第 331a 批续修：提问是否已被已启动续修子运行回答（含 C 启动失败后从 C 续出
+  // G——G.parentRunId=C、G.priorRunId=Q 的 priorRunId 链路），或其谱系已关线。
+  // 已答复 / 已关线的不作为提问列出。
+  const workerQuestions = [];
+  for (const candidate of questionCandidates) {
+    const answered = answeredContinuationTargets.has(candidate.runId)
+      || closedLineageRunIds.has(candidate.runId)
+      || (candidate.rootId !== candidate.runId && closedLineageRunIds.has(candidate.rootId));
+    if (answered) {
+      if (openFailureRunIds !== null && !openFailureRunIds.has(candidate.runId)) reclaimBranches += 1;
+      continue;
+    }
+    workerQuestions.push(candidate);
+    if (candidate.fromAnotherWorktree) crossTree.question = true;
+  }
+  workerQuestions.sort(byEnumerationOrder(enumerationOrder));
 
   // 4) 运行树棵数（全仓 .wao-worktrees/<runId> 结尾的条目，#1；读不出 →
   //    null = 该数省略）。
@@ -653,6 +712,17 @@ async function collectRunBranchOpenItems({
       `${OPEN_ITEM_PREFIX}${undeterminable.length} run(s) with undeterminable settlement facts `
       + `(wao runs diagnose <runId>): ${ids.text}${ids.rest > 0 ? ` (+${ids.rest} more)` : ""}`
       + `${crossTree.undeterminable ? `; ${CROSS_TREE_HINT}` : ""}`,
+    ));
+  }
+  if (workerQuestions.length > 0) {
+    const ids = joinRunIdsBounded(workerQuestions.map((entry) => entry.runId), 300, OPEN_ITEM_RUNIDS_CAP);
+    const questionWording = surface === "cli"
+      ? "the worker asked; read it with wao collect, answer with wao runs continue"
+      : "the worker asked; read it with run_collect, answer with run_continue";
+    lines.push(boundedLine(
+      `${OPEN_ITEM_PREFIX}${workerQuestions.length} unanswered worker question(s) `
+      + `(${questionWording}): ${ids.text}${ids.rest > 0 ? ` (+${ids.rest} more)` : ""}`
+      + `${crossTree.question ? `; ${CROSS_TREE_HINT}` : ""}`,
     ));
   }
   if (reclaimBranches > 0 || (worktreeCount ?? 0) > 0) {
@@ -773,7 +843,7 @@ async function collectInboxOpenItem({
 export async function collectLeadOpenItems(input) {
   const lines = [];
   try {
-    for (const line of await collectRunBranchOpenItems(input ?? {})) lines.push(line);
+    for (const line of await collectRunBranchOpenItems({ ...(input ?? {}), surface: input?.surface ?? "mcp" })) lines.push(line);
   } catch {
     // 意外兜底：A 整段省略（子收集器已按来源结算，这里不该到）。
   }

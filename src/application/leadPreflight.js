@@ -906,12 +906,41 @@ export async function aggregateLeadPreflight({
         ? openFailuresFn
         : (args) => createProjectOpenFailures({ runDir }).list(args.root);
       openFailures = await fetchFailures({ runDir, root: workspaceBinding.root });
-      const line = openFailures === null ? null : openFailuresOpenItemLine({
-        items: openFailures.items,
-        complete: openFailures.complete,
-        now: failureNow,
-      });
-      if (line !== null && observations.length < 64) observations.push(line);
+      if (openFailures !== null) {
+        const items = Array.isArray(openFailures.items) ? openFailures.items : [];
+        // 第 331a 批续修：未答复的 worker 提问单独一行（即使同一棵树还有未裁决交付，
+        // 提问也照常显示，不被普通失败/待裁决那一行吞掉）。
+        const questionItems = items.filter((item) => item?.kind === "question" || item?.next === "question");
+        const otherItems = items.filter((item) => !(item?.kind === "question" || item?.next === "question"));
+        const lines = [];
+        if (questionItems.length > 0) {
+          const questionLine = openFailuresOpenItemLine({
+            items: questionItems,
+            complete: openFailures.complete,
+            now: failureNow,
+          });
+          if (questionLine !== null) lines.push(questionLine);
+        }
+        if (otherItems.length > 0) {
+          const line = openFailuresOpenItemLine({
+            items: otherItems,
+            complete: openFailures.complete,
+            now: failureNow,
+          });
+          if (line !== null) lines.push(line);
+        } else if (items.length === 0) {
+          const line = openFailuresOpenItemLine({
+            items: [],
+            complete: openFailures.complete,
+            now: failureNow,
+          });
+          if (line !== null) lines.push(line);
+        }
+        for (const line of lines) {
+          if (observations.length >= 64) break;
+          observations.push(line);
+        }
+      }
     }
   } catch {
     // 取数失败 → 省略该行；明说清单可能不全（不把"读不出"说成"没有未收尾的失败"）。

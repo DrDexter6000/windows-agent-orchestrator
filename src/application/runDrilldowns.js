@@ -173,6 +173,9 @@ const CATALOG = Object.freeze({
 // same deterministic safe list; selection never throws on fact values.
 
 function selectForRunStatus(f) {
+  if (f.category === "worker_question") {
+    return ["collectCompact", "activity"];
+  }
   if (f.state === "failed" || f.state === "aborted" || f.state === "timed_out") {
     return ["diagnose", "activity"];
   }
@@ -198,6 +201,10 @@ function selectForRunAwaitResult(f) {
   }
   if (f.terminal !== true) {
     return ["status", "activity"];
+  }
+  // 第 331a 批续修：worker 停手提问——要先读问题，run_collect 排最前。
+  if (f.outcomeDiagnosisCategory === "worker_question" || f.outcomeReadiness === "worker_question") {
+    return ["collectCompact", "activity"];
   }
   // M12-9 Package C: terminal + cleanly observed — use the bounded OUTCOME to
   // suggest the most relevant READ-ONLY drilldowns. These are read-path
@@ -240,6 +247,9 @@ function selectForRunAwaitResult(f) {
 }
 
 function selectForRunDiagnose(f) {
+  if (f.category === "worker_question") {
+    return ["collectCompact", "activity"];
+  }
   if (f.category === "delivery_packaging_failed") {
     return ["delivery", "activity"];
   }
@@ -264,6 +274,9 @@ function selectForRunCollect(f) {
 }
 
 function selectForRunDelivery(f) {
+  if (f.readiness === "worker_question" || (f.readiness == null && f.workerQuestionKind != null)) {
+    return ["collectCompact", "activity"];
+  }
   if (f.readiness === "reviewable") {
     return ["deliveryReview", "activity"];
   }

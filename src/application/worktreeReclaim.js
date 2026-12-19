@@ -113,7 +113,7 @@ import { createPrivateIndexCopy } from "../gitPrivateIndex.js";
 // 第 242a 批第 2 轮（TD-422）：收下时不再当场释放上游会话——释放挪到回收这里（真正
 // 被回收的运行才释放；能力门与事件合同仍在 upstreamSessionRelease.js）。
 import { releaseUpstreamSessionForRun, sessionIdFromEvents } from "./upstreamSessionRelease.js";
-import { extractCanonicalAgentId, findLastEventSeq, JsonlTranscript, readTranscript, TERMINAL_STATES, isWorkerQuestionTerminal, isStartedContinuationChild } from "../transcript.js";
+import { extractCanonicalAgentId, findLastEventSeq, JsonlTranscript, readTranscript, TERMINAL_STATES, isWorkerQuestionTerminal, startedContinuationTargets } from "../transcript.js";
 import { checkOwnerLiveness } from "./ownerLiveness.js";
 // sol 会审 1：交付收口判定与读取面（runWait / runDelivery / leadOpenItems）同一
 // 份实现，只导入不改——计划分类 7b 与执行门 stillActiveFromDisk 共用。
@@ -573,6 +573,7 @@ function isCachedFileFacts(facts) {
   if (typeof facts.lineageClosed !== "boolean") return false;
   if (typeof facts.workerQuestion !== "boolean") return false;
   if (!(facts.startedContinuationParent === null || typeof facts.startedContinuationParent === "string")) return false;
+  if (!(facts.startedContinuationPriorRunId === null || typeof facts.startedContinuationPriorRunId === "string")) return false;
   return typeof facts.empty === "boolean";
 }
 
@@ -580,8 +581,14 @@ function isCachedFileFacts(facts) {
 function answeredQuestionParentsFromFileFacts(fileFacts) {
   const out = new Set();
   for (const facts of fileFacts?.values?.() ?? []) {
-    if (facts?.ok === true && typeof facts.startedContinuationParent === "string") {
+    if (facts?.ok !== true) continue;
+    // 已启动续修子运行回答过的提问运行：直接父运行与它绑定 resume 的 priorRunId
+    // （C 启动失败后从 C 续出 G：G.parentRunId=C，G.priorRunId=Q）。
+    if (typeof facts.startedContinuationParent === "string") {
       out.add(facts.startedContinuationParent);
+    }
+    if (typeof facts.startedContinuationPriorRunId === "string") {
+      out.add(facts.startedContinuationPriorRunId);
     }
   }
   return out;
@@ -813,13 +820,7 @@ function deriveFileFacts(f, events) {
     }
   }
   const packaged = hasPackagedDelivery(events, runId);
-  const first = events[0];
-  let startedContinuationParent = null;
-  if (first && first.type === "run.background_submitted" && first.runId === runId
-    && first.continuation === true && typeof first.parentRunId === "string"
-    && isStartedContinuationChild(events, runId, first.parentRunId)) {
-    startedContinuationParent = first.parentRunId;
-  }
+  const continuationTargets = startedContinuationTargets(events, runId);
   return {
     ok: true,
     runId,
@@ -834,7 +835,8 @@ function deriveFileFacts(f, events) {
     lineageRoot,
     lineageClosed: lineageClosedIn(events, runId),
     workerQuestion: isWorkerQuestionTerminal(events, runId),
-    startedContinuationParent,
+    startedContinuationParent: continuationTargets?.parentRunId ?? null,
+    startedContinuationPriorRunId: continuationTargets?.priorRunId ?? null,
     empty: events.length === 0,
   };
 }
@@ -853,6 +855,7 @@ function cachedFileFacts(facts) {
     lineageClosed: facts.lineageClosed,
     workerQuestion: facts.workerQuestion,
     startedContinuationParent: facts.startedContinuationParent,
+    startedContinuationPriorRunId: facts.startedContinuationPriorRunId,
     empty: facts.empty,
   };
 }

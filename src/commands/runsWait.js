@@ -297,6 +297,7 @@ export async function runsWaitCommand(args, config, deps = {}) {
       terminal: result.terminal === true,
       vitalSignAgeMs: Number.isFinite(result.vitalSignAgeMs) ? result.vitalSignAgeMs : null,
       runId: result.runId,
+      workerQuestion: result.workerQuestion === true,
     });
     console.log(JSON.stringify({ ...result, semanticNotes, nextStep }, null, 2));
     return;
@@ -317,6 +318,7 @@ export async function runsWaitCommand(args, config, deps = {}) {
     terminal: result.terminal === true,
     vitalSignAgeMs: Number.isFinite(result.vitalSignAgeMs) ? result.vitalSignAgeMs : null,
     runId: result.runId,
+    workerQuestion: result.workerQuestion === true,
   })}`);
 }
 

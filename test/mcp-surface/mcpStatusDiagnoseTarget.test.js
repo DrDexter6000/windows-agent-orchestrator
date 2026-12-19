@@ -153,6 +153,37 @@ for (const tool of ["run_status", "run_diagnose"]) {
   });
 }
 
+test("第 331a 批续修：run_diagnose 的 worker_question 证据事件给名字 run.worker_question（不是 unknown）", async () => {
+  const owned = mkdtempSync(join(tmpdir(), "wao-a4-q-"));
+  const aux = mkdtempSync(join(tmpdir(), "wao-a4-q-aux-"));
+  try {
+    makeGitRepo(owned);
+    const runDir = join(aux, "runs");
+    mkdirSync(runDir, { recursive: true });
+    const qId = "run_a4_question_001";
+    writeFileSync(join(runDir, `${qId}.jsonl`), [
+      { type: "run.submitted", runId: qId, agentId: "w", ts: "2026-11-19T00:00:00.000Z" },
+      { type: "run.started", backend: "claude-code", ts: "2026-11-19T00:00:01.000Z", runId: qId, agentId: "w", cwd: owned },
+      { type: "run.state_change", to: "running", reason: "first_event", ts: "2026-11-19T00:00:02.000Z", runId: qId, agentId: "w" },
+      { type: "run.worker_question", kind: "lead_decision_required", ts: "2026-11-19T00:00:03.000Z", runId: qId, agentId: "w", seq: 3 },
+      { type: "run.state_change", from: "running", to: "failed", reason: "worker_question", ts: "2026-11-19T00:00:04.000Z", runId: qId, agentId: "w", seq: 4 },
+    ].map((e) => JSON.stringify(e) + "\n").join(""), "utf8");
+    const server = createWaoMcpServer({ registryPath: makeRegistry(aux), runDir });
+    const client = await buildClient(server);
+    try {
+      const res = await client.callTool({ name: "run_diagnose", arguments: { runId: qId } });
+      assert.equal(res.isError, undefined, (res.content ?? []).map((b) => b.text ?? "").join(" "));
+      assert.equal(res.structuredContent.category, "worker_question");
+      assert.ok(res.structuredContent.signalEventTypes.includes("run.worker_question"),
+        `证据事件给名字: ${JSON.stringify(res.structuredContent.signalEventTypes)}`);
+      assert.ok(!res.structuredContent.signalEventTypes.includes("unknown"), "不是 unknown");
+      assert.ok(res.structuredContent.availableDrilldowns.some((d) => d.tool === "run_collect"),
+        "run_diagnose 下钻指向 run_collect");
+      assert.equal(res.structuredContent.availableDrilldowns[0].tool, "run_collect", "run_collect 排第一");
+    } finally { await client.close(); await server.close(); }
+  } finally { cleanupDir(owned); cleanupDir(aux); }
+});
+
 // A3 补钉：同一服务实例上两个调用互不影响（不同目标的 preflight 连续调用 +
 // 无目标调用都保持各自语义——实例上没有任何共享目标状态）。
 test("A3-preflight-no-shared-state: per-call targets never leak across calls on one instance", async () => {

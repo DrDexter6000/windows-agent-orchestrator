@@ -25,7 +25,7 @@ import { closeRunLineage } from "../../src/application/lineageClose.js";
 import {
   git, makeRepo, mkdtemp, makeWorktree, makeLinkedWorktree, makeRunTreeIn, commitIn, seedTranscript,
   cleanRunEvents, decidedRunEvents, memberRunEvents, cleanupDir, fixedNow, OLD_TS,
-  lineageRootRunEvents, lineageChildRunEvents, packagedDeliveryEvents, verifiedDeliveryRef,
+  lineageRootRunEvents, lineageChildRunEvents, packagedDeliveryEvents, verifiedDeliveryRef, acceptedDecisionEvent,
 } from "../_worktreeReclaimHarness.mjs";
 
 const bases = [];
@@ -101,23 +101,62 @@ test("第 331a 批：未答复 worker 提问 → keep pending_lead/worker_questi
   assert.ok(existsSync(wt), "计划不删树");
   assert.ok(!plan1.items.some((i) => i.action === "remove_tree" && i.runId === runId));
 
-  // 已启动的续修子运行（首条续修事实指向父运行 + session.created）→ 回答已到，不再由提问阻塞。
-  s.seed("run_wq_plan_child", [
+  // 已启动的续修子运行（首条续修事实指向父运行 + session.created，共享同一谱系根
+  // = 提问运行）→ 回答已到，不再由提问阻塞；后代被采纳后线系可回收。
+  const childId = "run_wq_plan_child";
+  s.seed(childId, [
     {
       type: "run.background_submitted", background: true, cwd: s.repo, deliveryRequested: true,
-      continuation: true, parentRunId: runId, rootRunId: "run_other_root",
+      continuation: true, parentRunId: runId, rootRunId: runId,
     },
     { type: "run.started", backend: "test", cwd: s.repo },
     { type: "session.created", backend: "test", backendSessionId: "sess_child" },
     { type: "run.state_change", from: null, to: "pending", reason: "created" },
     { type: "run.state_change", from: "pending", to: "running", reason: "spawned" },
     { type: "run.state_change", from: "running", to: "completed", reason: "done" },
+    ...packagedDeliveryEvents(childId, { baseCommit: s.mainCommit }),
+    acceptedDecisionEvent(childId, { baseCommit: s.mainCommit }),
   ]);
   const { plan: plan2 } = await s.plan();
   const after = oneItem(plan2, runId);
   assert.notEqual(after.reason, "worker_question_unanswered", "已答复提问不再阻塞");
   assert.equal(after.category, "reclaim");
   assert.ok(plan2.items.some((i) => i.action === "remove_tree" && i.runId === runId), "树可回收");
+});
+
+test("第 331a 批续修：Q -> C 启动失败 -> G 启动（G.priorRunId=Q，共享谱系根）→ Q 在回收计划中放行；只有 C 时仍保护", async () => {
+  const s = await scenario();
+  const qId = "run_wq_prod_q";
+  const cId = "run_wq_prod_c";
+  const gId = "run_wq_prod_g";
+  const wt = s.wt(qId);
+  s.seed(qId, workerQuestionRunEvents({ repo: s.repo, wt, branch: `wao/${qId}` }));
+  // C：首条续修事实指向 Q，但没起来（无 session.created/run.submitted/submitted|running）→ 不算答复。
+  s.seed(cId, [
+    {
+      type: "run.background_submitted", background: true, cwd: s.repo, deliveryRequested: true,
+      continuation: true, parentRunId: qId, rootRunId: qId,
+    },
+    { type: "run.state_change", from: null, to: "pending", reason: "created" },
+    { type: "run.state_change", from: "pending", to: "failed", reason: "startup_failed" },
+  ]);
+  let { plan } = await s.plan();
+  assert.equal(oneItem(plan, qId).reason, "worker_question_unanswered", "只有 C（未启动）时 Q 仍被提问保护");
+  assert.ok(!plan.items.some((i) => i.action === "remove_tree" && i.runId === qId));
+
+  // G：从 C 续出并真正启动——G.parentRunId=C、G.priorRunId=Q（第 328 批绑定 session_reuse）。
+  const gBase = lineageChildRunEvents({
+    runId: gId, parentRunId: cId, rootRunId: qId, repo: s.repo,
+    baseCommit: s.mainCommit, decision: "accepted",
+  });
+  s.seed(gId, gBase.map((e) => (e.type === "run.session_reuse"
+    ? { ...e, turn: "resume", priorRunId: qId }
+    : e)));
+  ({ plan } = await s.plan());
+  const qItem = oneItem(plan, qId);
+  assert.notEqual(qItem.reason, "worker_question_unanswered", "G 通过 priorRunId=Q 回答后不再由提问阻塞");
+  assert.equal(qItem.category, "reclaim");
+  assert.ok(plan.items.some((i) => i.action === "remove_tree" && i.runId === qId), "Q 的树可回收");
 });
 
 test("第 331a 批：子运行未真正启动不算回答；谱系关线释放未答复提问", async () => {

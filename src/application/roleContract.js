@@ -365,14 +365,36 @@ export const WORKER_QUESTION_KINDS = Object.freeze([
   WORKER_DECLARED_SCOPE_EXPANSION,
 ]);
 
-/** 从最终 assistant 消息中提取文本（与 declaredScopeExpansion 同一形状）。 */
-function _lastAssistantText(messages) {
+/**
+ * 第 331a 批续修：一条消息若是带非空文本的 assistant 消息，返回其文本；否则 null。
+ * 与 run_collect 的投影共用同一条选文规则：parts 里非空 text 片段以 \n 连接，
+ * 空 assistant 消息返回 null（不遮住前一条有效文本）。
+ */
+export function assistantMessageText(item) {
+  if (!item || typeof item !== "object") return null;
+  const role = item.role ?? item.info?.role;
+  if (role !== "assistant") return null;
+  if (Array.isArray(item.parts)) {
+    const textParts = item.parts
+      .filter((p) => p && p.type === "text" && typeof p.text === "string" && p.text.length > 0)
+      .map((p) => p.text);
+    return textParts.length > 0 ? textParts.join("\n") : null;
+  }
+  return typeof item.content === "string" && item.content.length > 0 ? item.content : null;
+}
+
+/**
+ * 从一组当前运行的消息里选最后一条非空 assistant 文本：从后往前跳过空
+ * assistant 消息，遇到第一条有文本的 assistant 消息就返回它（不跳过非空
+ * assistant 去更早的轮次）。
+ */
+export function finalAssistantMessageText(messages) {
   if (!Array.isArray(messages)) return null;
-  const last = [...messages].reverse().find((m) => (m?.role ?? m?.info?.role) === "assistant");
-  if (!last) return null;
-  return Array.isArray(last.parts)
-    ? last.parts.filter((p) => p?.type === "text" && typeof p.text === "string").map((p) => p.text).join("\n")
-    : typeof last.content === "string" ? last.content : "";
+  for (let i = messages.length - 1; i >= 0; i -= 1) {
+    const text = assistantMessageText(messages[i]);
+    if (text !== null) return text;
+  }
+  return null;
 }
 
 /**
@@ -425,20 +447,22 @@ export function declaredScopeExpansion(messages) {
 
 /**
  * 第 331a 批：严格停手声明检测器（新转录用）。只看最终 assistant 消息的
- * **第一条非空行**，且该行必须是裸标记行（行首不得有引号、列表符号、围栏）：
+ * **第一条非空行**，且该行必须是第 0 列起头的前缀标记行（缩进行是 Markdown
+ * 代码块，引号、列表符号、围栏都不算）：
  *   - `SCOPE_EXPANSION_REQUIRED: <repo-relative-path> — <reason>`
  *   - `LEAD_DECISION_REQUIRED: <question>`（非空、非 `<…>` 占位）
- * 两个标记同时出现时 scope expansion 优先；都不算返回 null。
+ * 只看该行前缀决定类别（不在 LEAD 正文里再扫第二遍 scope 标记）。与 run_collect
+ * 一样跳过末尾的空 assistant 消息（共享 assistantMessageText / finalAssistantMessageText）。
  * 旧转录的宽松 `declaredScopeExpansion` 保留不动（empty_diff + workerDeclared
  * 读法不变）。
  * @returns {"lead_decision_required"|"scope_expansion_required"|null}
  */
 export function declaredWorkerQuestion(messages) {
-  const text = _lastAssistantText(messages);
+  const text = finalAssistantMessageText(messages);
   if (typeof text !== "string") return null;
   const firstLine = text.split(/\r?\n/).find((line) => line.trim().length > 0);
   if (firstLine === undefined) return null;
-  const line = firstLine.trim();
+  const line = firstLine;
   const scopePrefix = `${SCOPE_EXPANSION_MARKER}:`;
   if (line.startsWith(scopePrefix)) {
     const body = line.slice(scopePrefix.length).trim();
@@ -447,12 +471,6 @@ export function declaredWorkerQuestion(messages) {
   const leadPrefix = `${LEAD_DECISION_MARKER}:`;
   if (line.startsWith(leadPrefix)) {
     const raw = line.slice(leadPrefix.length).trim();
-    // 同一行同时出现 scope expansion 声明时 scope expansion 优先。
-    const scopeAt = raw.indexOf(scopePrefix);
-    if (scopeAt >= 0
-      && _parseScopeExpansionBody(raw.slice(scopeAt + scopePrefix.length).trim())) {
-      return WORKER_DECLARED_SCOPE_EXPANSION;
-    }
     const question = raw.replace(/^[`'"]+|[`'"]+$/g, "").trim();
     if (question.length === 0 || /^<[^>]*>$/.test(question)) return null;
     return "lead_decision_required";
@@ -547,7 +565,7 @@ export function composeDeliveryExecutionContract({ allowedPaths, backendSuppleme
     "- AUTHORIZED WORK SCOPE (single source of truth — the WAO control plane persists and delivers this exact list before you start; do not infer, widen, or observe scope from the filesystem):",
     `- AUTHORIZED_PATHS_JSON: ${encodeAuthorizedPathsJson(allowedPaths)}`,
     '- Each changed path must be EXACTLY one of the entries above, or a descendant on a "/" segment boundary: "src" authorizes "src/a.js" and "src/d/b.js", but NOT "src2/a.js" or "srcfoo". Matching is case-sensitive — case-shape is authoritative ("src" does not authorize "SRC/a.js").',
-    "- For an unauthorized path, do NOT edit: STOP and report `SCOPE_EXPANSION_REQUIRED: <repo-relative-path> — <reason>`. For any other real conflict needing the Lead: STOP and report `LEAD_DECISION_REQUIRED: <question>`. Keep changes unstaged.",
+    "- For an unauthorized path, do NOT edit: STOP and report `SCOPE_EXPANSION_REQUIRED: <repo-relative-path> — <reason>`. For any other real conflict: STOP and report `LEAD_DECISION_REQUIRED: <question>`. Keep changes unstaged.",
     `- A later turn of this conversation may restate this contract at the top of the user message, starting with "${RESUMED_INSTRUCTIONS_MARKER}". That restatement is issued by this same control plane and replaces this contract and any earlier restatement, AUTHORIZED_PATHS_JSON included.`,
   ].join("\n");
 }
@@ -576,7 +594,7 @@ export function composeDeliveryRoleContract({ roleContract, allowedPaths, backen
  * 事实偏差按仓库证据自行处理并申报；涉及产品/架构/接口/范围/验收的冲突停下提问。
  */
 export const DELIVERY_NOTES_TEXT =
-  "DELIVERY NOTES (WAO control plane): If a fact differs from the prompt (a path, symbol, current behaviour or test location) and you can follow the repository evidence inside the authorized paths without changing the agreed behaviour, interfaces or acceptance criteria, do so, finish, and list each such deviation in your final answer as \"prompt said -> you did -> why\". If the work would change product or architecture decisions, interfaces, scope or acceptance criteria, requirements contradict each other, authorization is missing, or the prompt says to ask in this situation: stop, leave changes unstaged, make `LEAD_DECISION_REQUIRED: <question>` the first line of your final answer, then state what you found, where it conflicts with the prompt, the options, and the one you recommend and why. The prompt may tighten or loosen how much you decide yourself on facts; it cannot hand you product, architecture, scope or acceptance decisions.";
+  "DELIVERY NOTES (WAO control plane): If a fact differs from the prompt (a path, symbol, current behaviour or test location) and you can follow the repository evidence inside the authorized paths without changing the agreed behaviour, interfaces or acceptance criteria, do so, finish, and list each such deviation in your final answer as \"prompt said -> you did -> why\". If the work needs a path outside the authorized list, use `SCOPE_EXPANSION_REQUIRED: <repo-relative-path> — <reason>`; if it would change product or architecture decisions, interfaces, scope or acceptance criteria, requirements contradict each other, or the prompt says to ask in this situation, use `LEAD_DECISION_REQUIRED: <question>`. In both cases stop, leave changes unstaged, make that marker the plain first line of your final answer (no list, quote or code formatting), then state what you found, where it conflicts with the prompt, the options, and the one you recommend and why. The prompt may tighten or loosen how much you decide yourself on facts; it cannot hand you product, architecture, scope or acceptance decisions.";
 
 /**
  * 第 157 批（TD-386）：把本轮生效的交付验证命令清单接在 worker 的任务正文末尾；

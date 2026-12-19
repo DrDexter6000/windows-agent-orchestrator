@@ -516,6 +516,8 @@ export function selectDeliveryDrilldowns(payload) {
     // shared selector recognizes a point-in-time isolation failure (no readiness
     // label) — null/absent everywhere else (readiness stays authoritative).
     isolationFailureCode: payload.isolationFailure?.code ?? null,
+    // 第 331a 批续修：point-in-time worker 提问——下钻要先指向 run_collect。
+    workerQuestionKind: payload.workerQuestion?.kind ?? null,
   });
 }
 // M12-12: one shared semantic-note projection for BOTH delivery payload paths
