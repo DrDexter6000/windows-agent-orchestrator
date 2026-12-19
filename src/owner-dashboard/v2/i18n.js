@@ -529,6 +529,7 @@ const EN = {
   "wk.fail.crash": "Backend crashed",
   "wk.fail.abortedManual": "Stopped by hand",
   "wk.fail.workdirEscape": "Isolation check failed",
+  "wk.fail.workerQuestion": "Stopped to ask the Lead",
   "wk.fail.causeUnknown": "Cause unknown",
   "wk.fail.unrecognized": "Something went wrong",
   "say.anomaly": "{kind} — waiting for the Lead",
@@ -1118,6 +1119,7 @@ const ZH = {
   "wk.fail.crash": "后端崩了",
   "wk.fail.abortedManual": "被手动中止了",
   "wk.fail.workdirEscape": "没通过工作树隔离检查",
+  "wk.fail.workerQuestion": "停下来问主控",
   "wk.fail.causeUnknown": "查不出失败原因",
   "wk.fail.unrecognized": "出错",
   "say.anomaly": "{kind}，等主控处理",
@@ -1250,6 +1252,7 @@ const FAILURE_CATEGORY_KEYS = Object.freeze({
   aborted_manual: "wk.fail.abortedManual",
   workdir_escape: "wk.fail.workdirEscape",
   delivery_packaging_failed: "wk.fail.deliveryPackagingFailed",
+  worker_question: "wk.fail.workerQuestion",
   unknown: "wk.fail.causeUnknown",
   // `none` is the closed-set word for "no failure": on a run that DID fail it is contradictory data, so it has no
   // reason to tell — failureWords answers null and the caller's own "failed" word stands.
