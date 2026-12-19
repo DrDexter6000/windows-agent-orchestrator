@@ -497,7 +497,7 @@ function pick(source, keys) {
 // status argument array. The whitelists that involve a status field are therefore
 // written as explicit object fields below (same shape as ownerReadModel.projectDelivery).
 const failureDto = (failure) => (failure === null || failure === undefined ? null : pick(failure, FAILURE_KEYS));
-/** Running rate map per basis (`{ decode, step, turn }`), or null for finished / unavailable runs. */
+/** Running rate map per basis (`{ decode, step }`), or null for finished / unavailable runs. */
 function tokensPerSecDto(run) {
   if (run.terminal === true || run.tokensPerSec === null || typeof run.tokensPerSec !== "object") return null;
   const out = {};

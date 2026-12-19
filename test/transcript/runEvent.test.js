@@ -121,31 +121,29 @@ test("RUN_EVENT_KINDS contains all 12 kinds", () => {
 });
 
 test("第 312 批: modelRequestEvent — closed basis, numbers only, optional firstTokenMs, invalid omitted", () => {
-  assert.deepEqual(MODEL_REQUEST_BASES, ["decode", "step", "turn"]);
+  assert.deepEqual(MODEL_REQUEST_BASES, ["decode", "step"]);
   assert.deepEqual(modelRequestEvent({ basis: "decode", outputTokens: 120, generationMs: 800, firstTokenMs: 250 }), {
     kind: "model_request", basis: "decode", outputTokens: 120, generationMs: 800, firstTokenMs: 250,
   });
-  assert.deepEqual(modelRequestEvent({ basis: "turn", outputTokens: 9, generationMs: 100, endedAtMs: 5000 }), {
-    kind: "model_request", basis: "turn", outputTokens: 9, generationMs: 100, endedAtMs: 5000,
+  assert.deepEqual(modelRequestEvent({ basis: "step", outputTokens: 9, generationMs: 100, endedAtMs: 5000 }), {
+    kind: "model_request", basis: "step", outputTokens: 9, generationMs: 100, endedAtMs: 5000,
   });
-  assert.deepEqual(modelRequestEvent({ basis: "turn", outputTokens: 9, generationMs: 100, endedAtMs: 5000, excludesToolTime: true }), {
-    kind: "model_request", basis: "turn", outputTokens: 9, generationMs: 100, endedAtMs: 5000, excludesToolTime: true,
-  });
-  assert.equal("excludesToolTime" in modelRequestEvent({ basis: "turn", outputTokens: 9, generationMs: 100, excludesToolTime: false }), false);
-  assert.equal("excludesToolTime" in modelRequestEvent({ basis: "turn", outputTokens: 9, generationMs: 100, excludesToolTime: "yes" }), false);
-  assert.equal("endedAtMs" in modelRequestEvent({ basis: "turn", outputTokens: 9, generationMs: 100, endedAtMs: -1 }), false);
+  assert.equal("endedAtMs" in modelRequestEvent({ basis: "step", outputTokens: 9, generationMs: 100, endedAtMs: -1 }), false);
   assert.equal(isOwnerOnlyTelemetryEvent({ kind: "model_request" }), true);
   assert.equal(isOwnerOnlyTelemetryEvent({ type: "run.event", kind: "model_request" }), true);
+  assert.equal(isOwnerOnlyTelemetryEvent({ type: "run.event", kind: "model_request", basis: "turn" }), true,
+    "旧转录里的 turn 事件仍算 Owner-only 遥测");
   assert.equal(isOwnerOnlyTelemetryEvent({ type: "run.event", kind: "message" }), false);
   assert.equal(isOwnerOnlyTelemetryEvent(null), false);
   assert.deepEqual(modelRequestEvent({ basis: "step", outputTokens: 0, generationMs: 0 }), {
     kind: "model_request", basis: "step", outputTokens: 0, generationMs: 0,
   });
   assert.throws(() => modelRequestEvent({ basis: "raw", outputTokens: 1, generationMs: 1 }), /basis/);
-  assert.equal(modelRequestEvent({ basis: "turn", outputTokens: undefined, generationMs: 10 }), null);
-  assert.equal(modelRequestEvent({ basis: "turn", outputTokens: -1, generationMs: 10 }), null);
-  assert.equal(modelRequestEvent({ basis: "turn", outputTokens: 10, generationMs: Number.NaN }), null);
-  const noFirst = modelRequestEvent({ basis: "turn", outputTokens: 10, generationMs: 10, firstTokenMs: -5 });
+  assert.throws(() => modelRequestEvent({ basis: "turn", outputTokens: 1, generationMs: 1 }), /basis/);
+  assert.equal(modelRequestEvent({ basis: "step", outputTokens: undefined, generationMs: 10 }), null);
+  assert.equal(modelRequestEvent({ basis: "step", outputTokens: -1, generationMs: 10 }), null);
+  assert.equal(modelRequestEvent({ basis: "step", outputTokens: 10, generationMs: Number.NaN }), null);
+  const noFirst = modelRequestEvent({ basis: "step", outputTokens: 10, generationMs: 10, firstTokenMs: -5 });
   assert.equal("firstTokenMs" in noFirst, false, "bad optional firstTokenMs dropped");
   const full = modelRequestEvent({ basis: "decode", outputTokens: 1, generationMs: 2, firstTokenMs: 3 });
   assert.deepEqual(Object.keys(full).sort(), ["basis", "firstTokenMs", "generationMs", "kind", "outputTokens"].sort());

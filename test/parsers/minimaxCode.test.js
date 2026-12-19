@@ -113,9 +113,11 @@ test("minimax-code 事件流（probe1）：消息 / 写入意图 + file_written 
   const metrics = events.filter((ev) => ev.kind === "metrics");
   assert.equal(metrics.length, 1);
   assert.deepEqual(metrics[0].tokens, { input: 18535, output: 716, cacheRead: 25384 });
-  // 第 312/325 批：整轮一条 turn；扣除 run_code 执行区间 [64036, 64875] (839ms；4/5 参数流式生成不扣) → 13142 - 839 = 12303ms；带 excludesToolTime:true。
+  // 整轮一条 decode：至少一个 item 打开且无工具执行的时间累计——打开区间共 3610 + 3619 = 7229ms，
+  // 其中 run_code 执行 [64036,64875] 839ms（覆盖 write/bash 子调用；status 4/5 不执行；回退帧按已见最大值计）
+  // → 7229 − 839 = 6390ms。
   assert.deepEqual(events.filter((ev) => ev.kind === "model_request"), [
-    { kind: "model_request", basis: "turn", outputTokens: 716, generationMs: 12303, endedAtMs: 1796842270938, excludesToolTime: true },
+    { kind: "model_request", basis: "decode", outputTokens: 716, generationMs: 6390, endedAtMs: 1796842270938 },
   ]);
 
   // 生命体征：reasoning 增量采样落 streaming（有界、无载荷）；completed reasoning 落带正文 thinking。
@@ -460,119 +462,154 @@ test("第 311 批修订: minimax 缺 id 的只读工具多帧（started/updated/
   assert.equal(uses[1].input.path, "a.txt");
 });
 
-test("整轮 TPS 扣除工具时间：单个工具扣除，status 4/5 与 reasoning 不扣，缺 durationMs 回退轮起止差", () => {
+test("decode 时间线：整轮 − 工具执行 − 等待（无打开 item），手算期望 5086ms", () => {
   const parser = new MinimaxCodeParser({ redactor: createSecretRedactor({}) });
   const events = parser.feed(
-    frame({ type: "turn.started", timestampMs: 1000 })
-    + frame({ type: "item.started", timestampMs: 1100, item: { id: "r1", type: "reasoning", contentDelta: "think" } })
-    + frame({ type: "item.completed", timestampMs: 1800, item: { id: "r1", type: "reasoning", content: "think" } })
-    + frame({ type: "item.started", timestampMs: 2000, item: { id: "tc1", type: "tool_call", toolCall: { id: "tc1", name: "bash", status: 4 } } })
-    + frame({ type: "item.updated", timestampMs: 2500, item: { id: "tc1", type: "tool_call", toolCall: { id: "tc1", name: "bash", status: 5 } } })
-    + frame({ type: "item.updated", timestampMs: 3000, item: { id: "tc1", type: "tool_call", toolCall: { id: "tc1", name: "bash", status: 1, input: { command: "echo hi" } } } })
-    + frame({ type: "item.completed", timestampMs: 3700, item: { id: "tc1", type: "tool_call", toolCall: { id: "tc1", name: "bash", status: 2, input: { command: "echo hi" }, output: { content: [{ type: "text", text: "hi" }] } } } })
-    + frame({ type: "turn.completed", timestampMs: 5000, usage: { inputTokens: 10, outputTokens: 60 } }),
+    frame({ type: "turn.started", timestampMs: 0 })
+    + frame({ type: "item.started", timestampMs: 4931, item: { id: "r1", type: "reasoning", contentDelta: "think" } })
+    + frame({ type: "item.updated", timestampMs: 5239, item: { id: "r1", type: "reasoning", contentDelta: "more" } })
+    + frame({ type: "item.started", timestampMs: 5239, item: { id: "m1", type: "agent_message", contentDelta: "say" } })
+    + frame({ type: "item.updated", timestampMs: 5239, item: { id: "m1", type: "agent_message", contentDelta: "more" } })
+    + frame({ type: "item.started", timestampMs: 5239, item: { id: "tc1", type: "tool_call", toolCall: { id: "tc1", name: "bash", status: 4 } } })
+    + frame({ type: "item.updated", timestampMs: 5300, item: { id: "tc1", type: "tool_call", toolCall: { id: "tc1", name: "bash", status: 5 } } })
+    + frame({ type: "item.updated", timestampMs: 7837, item: { id: "tc1", type: "tool_call", toolCall: { id: "tc1", name: "bash", status: 1, input: { command: "echo hi" } } } })
+    + frame({ type: "item.updated", timestampMs: 8154, item: { id: "tc1", type: "tool_call", toolCall: { id: "tc1", name: "bash", status: 2, input: { command: "echo hi" }, output: { content: [{ type: "text", text: "hi" }] } } } })
+    + frame({ type: "item.completed", timestampMs: 8163, item: { id: "r1", type: "reasoning", content: "think" } })
+    + frame({ type: "item.completed", timestampMs: 8163, item: { id: "m1", type: "agent_message", content: "say" } })
+    + frame({ type: "item.completed", timestampMs: 8163, item: { id: "tc1", type: "tool_call", toolCall: { id: "tc1", name: "bash", status: 2, input: { command: "echo hi" }, output: { content: [{ type: "text", text: "hi" }] } } } })
+    + frame({ type: "item.started", timestampMs: 11250, item: { id: "r2", type: "reasoning", contentDelta: "next" } })
+    + frame({ type: "item.completed", timestampMs: 13421, item: { id: "r2", type: "reasoning", content: "next" } })
+    + frame({ type: "turn.completed", timestampMs: 13613, usage: { inputTokens: 10, outputTokens: 321 } }),
   );
   const req = events.find((e) => e.kind === "model_request");
   assert.ok(req);
-  assert.equal(req.basis, "turn");
-  assert.equal(req.outputTokens, 60);
-  assert.equal(req.generationMs, 3300, "轮 4000ms - 工具执行 [3000,3700]=700ms = 3300ms（status 4/5 与 reasoning 不扣）");
-  assert.equal(req.excludesToolTime, true);
+  assert.deepEqual(req, {
+    kind: "model_request", basis: "decode", outputTokens: 321, generationMs: 5086, endedAtMs: 13613,
+  });
+  // 手算：整轮 13613 − 工具 [7837,8154]=317 − 等待 (4931 + (11250−8163)=3087 + (13613−13421)=192 = 8210) = 5086。
+  assert.equal("firstTokenMs" in req, false, "decode 整轮口径不带 firstTokenMs");
 });
 
-test("整轮 TPS 扣除工具时间：两个重叠工具取并集只扣一次", () => {
+test("decode 时间线：并行工具的执行区间取并集只扣一次，所有 item 收完前不算等待", () => {
   const parser = new MinimaxCodeParser({ redactor: createSecretRedactor({}) });
   const events = parser.feed(
-    frame({ type: "turn.started", timestampMs: 1000 })
-    + frame({ type: "item.started", timestampMs: 1200, item: { id: "t1", type: "tool_call", toolCall: { id: "t1", name: "bash", status: 1, input: { command: "a" } } } })
-    + frame({ type: "item.started", timestampMs: 1600, item: { id: "t2", type: "tool_call", toolCall: { id: "t2", name: "read", status: 1, input: { path: "b.txt" } } } })
-    + frame({ type: "item.completed", timestampMs: 2200, item: { id: "t1", type: "tool_call", toolCall: { id: "t1", name: "bash", status: 2, input: { command: "a" }, output: { content: [{ type: "text", text: "ok" }] } } } })
-    + frame({ type: "item.completed", timestampMs: 2800, item: { id: "t2", type: "tool_call", toolCall: { id: "t2", name: "read", status: 2, input: { path: "b.txt" }, output: { content: [{ type: "text", text: "ok" }] } } } })
-    + frame({ type: "turn.completed", timestampMs: 4000, durationMs: 3000, usage: { inputTokens: 10, outputTokens: 90 } }),
+    frame({ type: "turn.started", timestampMs: 0 })
+    + frame({ type: "item.started", timestampMs: 100, item: { id: "t1", type: "tool_call", toolCall: { id: "t1", name: "bash", status: 4 } } })
+    + frame({ type: "item.updated", timestampMs: 200, item: { id: "t1", type: "tool_call", toolCall: { id: "t1", name: "bash", status: 1, input: { command: "a" } } } })
+    + frame({ type: "item.started", timestampMs: 300, item: { id: "t2", type: "tool_call", toolCall: { id: "t2", name: "read", status: 4 } } })
+    + frame({ type: "item.updated", timestampMs: 400, item: { id: "t2", type: "tool_call", toolCall: { id: "t2", name: "read", status: 1, input: { path: "b" } } } })
+    + frame({ type: "item.updated", timestampMs: 500, item: { id: "t1", type: "tool_call", toolCall: { id: "t1", name: "bash", status: 2, input: { command: "a" }, output: { content: [{ type: "text", text: "ok" }] } } } })
+    + frame({ type: "item.updated", timestampMs: 700, item: { id: "t2", type: "tool_call", toolCall: { id: "t2", name: "read", status: 2, input: { path: "b" }, output: { content: [{ type: "text", text: "ok" }] } } } })
+    + frame({ type: "item.completed", timestampMs: 800, item: { id: "t1", type: "tool_call", toolCall: { id: "t1", name: "bash", status: 2, input: { command: "a" }, output: { content: [{ type: "text", text: "ok" }] } } } })
+    + frame({ type: "item.completed", timestampMs: 800, item: { id: "t2", type: "tool_call", toolCall: { id: "t2", name: "read", status: 2, input: { path: "b" }, output: { content: [{ type: "text", text: "ok" }] } } } })
+    + frame({ type: "turn.completed", timestampMs: 1000, usage: { inputTokens: 10, outputTokens: 40 } }),
   );
   const req = events.find((e) => e.kind === "model_request");
   assert.ok(req);
-  assert.equal(req.generationMs, 1400, "durationMs 3000 - 并集 [1200,2800]=1600 = 1400ms");
-  assert.equal(req.excludesToolTime, true);
+  assert.equal(req.generationMs, 200, "整轮 1000 − 等待 100+200 − 工具并集 [200,700]=500 = 200");
+  assert.equal(req.basis, "decode");
 });
 
-test("整轮 TPS 扣除工具时间：未收到结束的工具区间截到轮结束", () => {
+test("decode 时间线：没有工具的步骤只扣等待", () => {
   const parser = new MinimaxCodeParser({ redactor: createSecretRedactor({}) });
   const events = parser.feed(
-    frame({ type: "turn.started", timestampMs: 1000 })
-    + frame({ type: "item.started", timestampMs: 1500, item: { id: "t1", type: "tool_call", toolCall: { id: "t1", name: "bash", status: 1, input: { command: "hang" } } } })
-    + frame({ type: "turn.completed", timestampMs: 3000, durationMs: 2000, usage: { inputTokens: 10, outputTokens: 30 } }),
+    frame({ type: "turn.started", timestampMs: 0 })
+    + frame({ type: "item.started", timestampMs: 100, item: { id: "r1", type: "reasoning", contentDelta: "a" } })
+    + frame({ type: "item.updated", timestampMs: 150, item: { id: "r1", type: "reasoning", contentDelta: "b" } })
+    + frame({ type: "item.started", timestampMs: 200, item: { id: "m1", type: "agent_message", contentDelta: "c" } })
+    + frame({ type: "item.completed", timestampMs: 400, item: { id: "r1", type: "reasoning", content: "ab" } })
+    + frame({ type: "item.completed", timestampMs: 600, item: { id: "m1", type: "agent_message", content: "cd" } })
+    + frame({ type: "turn.completed", timestampMs: 700, usage: { inputTokens: 10, outputTokens: 50 } }),
   );
   const req = events.find((e) => e.kind === "model_request");
   assert.ok(req);
-  assert.equal(req.generationMs, 500, "durationMs 2000 - 截断区间 [1500,3000]=1500 = 500ms");
-  assert.equal(req.excludesToolTime, true);
+  assert.equal(req.generationMs, 500, "open [100,600]=500；等待 100+100=200；整轮 700−200=500");
+  assert.equal(req.outputTokens, 50);
 });
 
-test("整轮 TPS 扣除工具时间：扣完 <= 0 不发样本，无 timestampMs 时使用注入 clock", () => {
-  let now = 1000;
-  const p = new MinimaxCodeParser({ redactor: createSecretRedactor({}), clock: () => now });
-  p.feed(frame({ type: "turn.started" }));
-  p.feed(frame({ type: "item.started", item: { id: "t1", type: "tool_call", toolCall: { id: "t1", name: "bash", status: 1, input: { command: "x" } } } }));
-  now = 2000;
-  const evZero = p.feed(frame({ type: "turn.completed", durationMs: 1000, usage: { inputTokens: 5, outputTokens: 40 } }));
-  assert.equal(evZero.find((e) => e.kind === "model_request"), undefined, "扣完 = 0ms 不发样本");
+test("decode 时间线：帧没有 timestampMs 时用注入时钟；时钟不动导致非正不发", () => {
+  const times = [1000, 1200, 1300, 1600, 1900, 2200];
+  const parser = new MinimaxCodeParser({ redactor: createSecretRedactor({}), clock: () => times.shift() });
+  const events = parser.feed(
+    frame({ type: "turn.started" })
+    + frame({ type: "item.started", item: { id: "r1", type: "reasoning", contentDelta: "a" } })
+    + frame({ type: "item.started", item: { id: "m1", type: "agent_message", contentDelta: "b" } })
+    + frame({ type: "item.completed", item: { id: "r1", type: "reasoning", content: "a" } })
+    + frame({ type: "item.completed", item: { id: "m1", type: "agent_message", content: "b" } })
+    + frame({ type: "turn.completed", usage: { inputTokens: 1, outputTokens: 30 } }),
+  );
+  const req = events.find((e) => e.kind === "model_request");
+  assert.ok(req);
+  assert.equal(req.generationMs, 700, "clock 1000..2200：open [1200,1900]=700，等待 200+300=500，2200−1000−500=700");
 
-  // 扣完为负（tools 超过 durationMs）也不发样本
-  now = 1000;
-  const pNeg = new MinimaxCodeParser({ redactor: createSecretRedactor({}), clock: () => now });
-  pNeg.feed(frame({ type: "turn.started" }));
-  pNeg.feed(frame({ type: "item.started", item: { id: "t1", type: "tool_call", toolCall: { id: "t1", name: "bash", status: 1, input: { command: "x" } } } }));
-  now = 3000;
-  const evNeg = pNeg.feed(frame({ type: "turn.completed", durationMs: 500, usage: { inputTokens: 5, outputTokens: 40 } }));
-  assert.equal(evNeg.find((e) => e.kind === "model_request"), undefined, "扣完为负不发样本");
-
-  // 正常走注入 clock 且剩余 > 0
-  now = 1000;
-  const pOk = new MinimaxCodeParser({ redactor: createSecretRedactor({}), clock: () => now });
-  pOk.feed(frame({ type: "turn.started" }));
-  now = 1200;
-  pOk.feed(frame({ type: "item.started", item: { id: "t1", type: "tool_call", toolCall: { id: "t1", name: "read", status: 1, input: { path: "a" } } } }));
-  now = 1600;
-  pOk.feed(frame({ type: "item.completed", item: { id: "t1", type: "tool_call", toolCall: { id: "t1", name: "read", status: 2, input: { path: "a" }, output: { content: [{ type: "text", text: "ok" }] } } } }));
-  now = 2000;
-  const evOk = pOk.feed(frame({ type: "turn.completed", usage: { inputTokens: 5, outputTokens: 25 } }));
-  const reqOk = evOk.find((e) => e.kind === "model_request");
-  assert.ok(reqOk);
-  assert.equal(reqOk.generationMs, 600);
-  assert.equal(reqOk.excludesToolTime, true);
+  const frozen = new MinimaxCodeParser({ redactor: createSecretRedactor({}), clock: () => 5000 });
+  const frozenEvents = frozen.feed(
+    frame({ type: "turn.started" })
+    + frame({ type: "item.started", item: { id: "r1", type: "reasoning", contentDelta: "a" } })
+    + frame({ type: "item.completed", item: { id: "r1", type: "reasoning", content: "a" } })
+    + frame({ type: "turn.completed", usage: { inputTokens: 1, outputTokens: 30 } }),
+  );
+  assert.equal(frozenEvents.find((e) => e.kind === "model_request"), undefined, "非正时长不发");
 });
 
-test("整轮 TPS 扣除工具时间：白名单只认 status=1/缺失，工具越过轮边界不静默截断", () => {
-  // status 6（非 1/非缺失/非终态）不进入工具执行区间
-  const parserAllow = new MinimaxCodeParser({ redactor: createSecretRedactor({}) });
-  const evAllow = parserAllow.feed(
+test("decode 时间线：帧时间回退按已见最新时刻计，不判不可信", () => {
+  // 过程中有回退帧（1100、1250、1280 都早于已见 1300）——按已见最新时刻算，
+  // 打开区间 [1200,1600] 内扣掉回退造成的零长度段后仍是 400ms。
+  const parser = new MinimaxCodeParser({ redactor: createSecretRedactor({}) });
+  const events = parser.feed(
     frame({ type: "turn.started", timestampMs: 1000 })
-    + frame({ type: "item.started", timestampMs: 1200, item: { id: "t1", type: "tool_call", toolCall: { id: "t1", name: "bash", status: 6 } } })
-    + frame({ type: "item.updated", timestampMs: 2000, item: { id: "t1", type: "tool_call", toolCall: { id: "t1", name: "bash", status: 1, input: { command: "echo ok" } } } })
-    + frame({ type: "item.completed", timestampMs: 2500, item: { id: "t1", type: "tool_call", toolCall: { id: "t1", name: "bash", status: 2, input: { command: "echo ok" }, output: { content: [{ type: "text", text: "ok" }] } } } })
-    + frame({ type: "turn.completed", timestampMs: 4000, durationMs: 3000, usage: { inputTokens: 10, outputTokens: 50 } }),
+    + frame({ type: "item.started", timestampMs: 1200, item: { id: "r1", type: "reasoning", contentDelta: "a" } })
+    + frame({ type: "item.updated", timestampMs: 1100, item: { id: "r1", type: "reasoning", contentDelta: "b" } })
+    + frame({ type: "item.updated", timestampMs: 1300, item: { id: "r1", type: "reasoning", contentDelta: "c" } })
+    + frame({ type: "item.completed", timestampMs: 1250, item: { id: "r1", type: "reasoning", content: "abc" } })
+    + frame({ type: "item.started", timestampMs: 1280, item: { id: "r2", type: "reasoning", contentDelta: "d" } })
+    + frame({ type: "item.completed", timestampMs: 1600, item: { id: "r2", type: "reasoning", content: "d" } })
+    + frame({ type: "turn.completed", timestampMs: 1700, usage: { inputTokens: 1, outputTokens: 40 } }),
   );
-  const reqAllow = evAllow.find((e) => e.kind === "model_request");
-  assert.equal(reqAllow.generationMs, 2500, "status=6 未进工具计时，仅扣 status=1→2 的 500ms");
+  const req = events.find((e) => e.kind === "model_request");
+  assert.ok(req, "回退帧不算损坏");
+  assert.equal(req.generationMs, 400, "打开且无工具的时间：[1200,1300]+[1300,1600]=400");
 
-  // 工具起点早于轮起点 → 判不可信，不发样本
-  const parserEarly = new MinimaxCodeParser({ redactor: createSecretRedactor({}) });
-  const evEarly = parserEarly.feed(
+  // item 收完晚于 turn.completed 的时间戳：turn.completed 的回退按已见 3200 计，生成 2100ms。
+  const late = new MinimaxCodeParser({ redactor: createSecretRedactor({}) });
+  const evLate = late.feed(
     frame({ type: "turn.started", timestampMs: 1000 })
-    + frame({ type: "item.started", timestampMs: 900, item: { id: "t1", type: "tool_call", toolCall: { id: "t1", name: "bash", status: 1, input: { command: "a" } } } })
-    + frame({ type: "item.completed", timestampMs: 1500, item: { id: "t1", type: "tool_call", toolCall: { id: "t1", name: "bash", status: 2, input: { command: "a" }, output: { content: [{ type: "text", text: "ok" }] } } } })
-    + frame({ type: "turn.completed", timestampMs: 4000, durationMs: 3000, usage: { inputTokens: 10, outputTokens: 50 } }),
+    + frame({ type: "item.started", timestampMs: 1100, item: { id: "r1", type: "reasoning", contentDelta: "a" } })
+    + frame({ type: "item.completed", timestampMs: 3200, item: { id: "r1", type: "reasoning", content: "a" } })
+    + frame({ type: "turn.completed", timestampMs: 3000, usage: { inputTokens: 1, outputTokens: 50 } }),
   );
-  assert.equal(evEarly.find((e) => e.kind === "model_request"), undefined, "工具起点早于轮起点判不可信");
+  assert.equal(evLate.find((e) => e.kind === "model_request")?.generationMs, 2100);
+});
 
-  // 已闭合工具终点晚于轮终点 → 判不可信，不发样本
-  const parserLate = new MinimaxCodeParser({ redactor: createSecretRedactor({}) });
-  const evLate = parserLate.feed(
+test("decode 时间线：不用 durationMs；结果非正不发", () => {
+  for (const durationMs of [undefined, 0, 500, 999999]) {
+    const parser = new MinimaxCodeParser({ redactor: createSecretRedactor({}) });
+    const events = parser.feed(
+      frame({ type: "turn.started", timestampMs: 1000 })
+      + frame({ type: "item.started", timestampMs: 1100, item: { id: "r1", type: "reasoning", contentDelta: "a" } })
+      + frame({ type: "item.completed", timestampMs: 1600, item: { id: "r1", type: "reasoning", content: "a" } })
+      + frame({ type: "turn.completed", timestampMs: 3000, ...(durationMs === undefined ? {} : { durationMs }), usage: { inputTokens: 1, outputTokens: 60 } }),
+    );
+    const req = events.find((e) => e.kind === "model_request");
+    assert.ok(req);
+    assert.equal(req.generationMs, 500, "只看帧时间 [1100,1600]；durationMs 不参与");
+  }
+
+  // 打开区间为 0（无 item）→ 不发
+  const empty = new MinimaxCodeParser({ redactor: createSecretRedactor({}) });
+  const evEmpty = empty.feed(
     frame({ type: "turn.started", timestampMs: 1000 })
-    + frame({ type: "item.started", timestampMs: 1500, item: { id: "t1", type: "tool_call", toolCall: { id: "t1", name: "bash", status: 1, input: { command: "a" } } } })
-    + frame({ type: "item.completed", timestampMs: 4200, item: { id: "t1", type: "tool_call", toolCall: { id: "t1", name: "bash", status: 2, input: { command: "a" }, output: { content: [{ type: "text", text: "ok" }] } } } })
-    + frame({ type: "turn.completed", timestampMs: 4000, durationMs: 3000, usage: { inputTokens: 10, outputTokens: 50 } }),
+    + frame({ type: "turn.completed", timestampMs: 3000, usage: { inputTokens: 1, outputTokens: 60 } }),
   );
-  assert.equal(evLate.find((e) => e.kind === "model_request"), undefined, "工具终点晚于轮终点判不可信");
+  assert.equal(evEmpty.find((e) => e.kind === "model_request"), undefined, "没有打开 item → 0 → 不发");
+
+  // 工具执行占满打开区间 → 生成 0 → 不发
+  const tool = new MinimaxCodeParser({ redactor: createSecretRedactor({}) });
+  const evTool = tool.feed(
+    frame({ type: "turn.started", timestampMs: 1000 })
+    + frame({ type: "item.started", timestampMs: 1100, item: { id: "t1", type: "tool_call", toolCall: { id: "t1", name: "bash", status: 1, input: { command: "a" } } } })
+    + frame({ type: "item.completed", timestampMs: 1500, item: { id: "t1", type: "tool_call", toolCall: { id: "t1", name: "bash", status: 2, input: { command: "a" }, output: { content: [] } } } })
+    + frame({ type: "turn.completed", timestampMs: 2000, usage: { inputTokens: 1, outputTokens: 60 } }),
+  );
+  assert.equal(evTool.find((e) => e.kind === "model_request"), undefined, "工具执行占满打开区间 → 0 → 不发");
 });

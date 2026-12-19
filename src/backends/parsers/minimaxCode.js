@@ -1,4 +1,4 @@
-import { LineStreamParser, TurnToolTimer } from "./lineStream.js";
+import { LineStreamParser } from "./lineStream.js";
 import { boundThinkingText } from "../../secretRedaction.js";
 import {
   messageEvent,
@@ -95,6 +95,49 @@ function isNonBlankString(value) {
   return typeof value === "string" && value.trim().length > 0;
 }
 
+const finiteMs = (value) => (typeof value === "number" && Number.isFinite(value) ? value : null);
+
+/** 单轮生成时长：至少一个 item 打开且没有工具在执行的帧间时间；帧时间回退按已见最大值计。 */
+class TurnDecodeTimer {
+  constructor() {
+    this.reset(null);
+  }
+
+  reset(startedAt = null) {
+    this._lastMs = finiteMs(startedAt);
+    this._items = new Set();
+    this._tools = new Set();
+    this._generationMs = 0;
+  }
+
+  frame(time) {
+    const at = finiteMs(time);
+    if (at === null) return;
+    if (this._lastMs === null) {
+      this._lastMs = at;
+      return;
+    }
+    const now = Math.max(at, this._lastMs);
+    if (this._items.size > 0 && this._tools.size === 0) this._generationMs += now - this._lastMs;
+    this._lastMs = now;
+  }
+
+  setItem(key, open) {
+    if (open) this._items.add(key);
+    else this._items.delete(key);
+  }
+
+  setTool(key, executing) {
+    if (executing) this._tools.add(key);
+    else this._tools.delete(key);
+  }
+
+  finish(time) {
+    this.frame(time);
+    return Number.isFinite(this._generationMs) && this._generationMs > 0 ? this._generationMs : null;
+  }
+}
+
 function numberOrUndefined(value) {
   return typeof value === "number" && Number.isFinite(value) ? value : undefined;
 }
@@ -152,9 +195,8 @@ export class MinimaxCodeParser extends LineStreamParser {
     this._redactor = opts?.redactor ?? null;
     // 第 312 批修订：模型请求完成时刻（优先帧上的 timestampMs，否则本地到达时刻）。
     this._clock = typeof opts?.clock === "function" ? opts.clock : () => Date.now();
-    // 第 325 批：单轮区间计时（开始/工具执行/结束），扣除工具并集时长。
-    this._turnStartedAt = null;
-    this._toolTimer = new TurnToolTimer();
+    // 单轮生成计时：工具执行区间与等待区间（无打开 item）都从整轮里扣除。
+    this._decodeTimer = new TurnDecodeTimer();
     // 未收口的写入意图：toolCallId → path（终态据此发 file_written / 失败收口）。
     this._pendingWrites = new Map();
     // 已发布过写入意图的子调用（含缺 id 的 "unknown" 桶）：重复帧不重发意图。
@@ -308,6 +350,9 @@ export class MinimaxCodeParser extends LineStreamParser {
     const item = obj.item;
     if (!item || typeof item !== "object") return [];
     const phase = obj.type;
+    const itemKey = typeof item.id === "string" && item.id.length > 0 ? item.id : "";
+    if (phase === "item.started") this._decodeTimer.setItem(itemKey, true);
+    else if (phase === "item.completed") this._decodeTimer.setItem(itemKey, false);
     if (item.type === "reasoning") {
       // completed 的 content 是这段推理的全文——带正文的 thinking 事件（有界）。
       if (phase === "item.completed" && isNonBlankString(item.content)) {
@@ -330,19 +375,13 @@ export class MinimaxCodeParser extends LineStreamParser {
       const toolCallId = rawId ?? UNKNOWN_TOOL_CALL_ID;
       const stableId = rawId !== null;
       const status = toolCall.status;
-      // 第 325 批：只有 status === 1 或缺失时才进入工具执行区间（status 4/5 等非执行帧不扣）；
-      // 终态（item.completed 或 status 2/3）闭合区间。
+      // 只有 status === 1 或缺失时算执行中（status 4/5 等非执行帧不算）；
+      // 终态（item.completed 或 status 2/3）结束执行。
       const terminal = isTerminalToolFrame(phase, status);
       const executing = !terminal && (status === 1 || status === undefined || status === null);
-      if (terminal) {
-        this._toolTimer.endTool(stableId ? toolCallId : null, () => this._eventTime(obj), stableId ? null : "tool_call");
-      } else if (executing) {
-        if (stableId) {
-          this._toolTimer.startTool(toolCallId, () => this._eventTime(obj));
-        } else if (!this._toolTimer.hasOpen(null, "tool_call")) {
-          this._toolTimer.startTool(null, () => this._eventTime(obj), "tool_call");
-        }
-      }
+      const toolKey = stableId ? toolCallId : "";
+      if (terminal) this._decodeTimer.setTool(toolKey, false);
+      else if (executing) this._decodeTimer.setTool(toolKey, true);
       const input = toolCall.input && typeof toolCall.input === "object" ? toolCall.input : {};
       if (WRITE_TOOLS.has(toolCall.name)) {
         return this._handleWriteToolCall({
@@ -383,34 +422,25 @@ export class MinimaxCodeParser extends LineStreamParser {
     if (this.providerSessionId === null && isNonBlankString(obj.sessionId)) {
       this.providerSessionId = obj.sessionId;
     }
+    const time = this._eventTime(obj);
+    if (obj.type === "turn.started") {
+      this._decodeTimer.reset(time);
+      return [];
+    }
+    this._decodeTimer.frame(time);
+    if (obj.type === "item.started" || obj.type === "item.updated" || obj.type === "item.completed") {
+      return this._handleItem(obj);
+    }
     switch (obj.type) {
       case "exec.started":
         return [];
       case "session.started":
         return [runtimeActivityEvent("initialized")];
-      case "turn.started": {
-        const startedAt = this._eventTime(obj);
-        this._turnStartedAt = startedAt;
-        this._toolTimer.reset(startedAt);
-        return [];
-      }
-      case "item.started":
-      case "item.updated":
-      case "item.completed":
-        return this._handleItem(obj);
       case "turn.completed": {
         const events = [];
-        const endedAtMs = this._eventTime(obj);
-        const rawDuration = obj.durationMs;
-        const hasDuration = rawDuration !== undefined && rawDuration !== null;
-        const rawTurnMs = hasDuration
-          ? (typeof rawDuration === "number" && Number.isFinite(rawDuration) && rawDuration >= 0 ? rawDuration : null)
-          : undefined;
-        const generationMs = rawTurnMs === null
-          ? null
-          : this._toolTimer.finishTurn(endedAtMs, rawTurnMs);
-        this._turnStartedAt = null;
-        this._toolTimer.reset(null);
+        const endedAtMs = time;
+        const generationMs = this._decodeTimer.finish(time);
+        this._decodeTimer.reset(null);
         const usage = obj.usage && typeof obj.usage === "object" ? obj.usage : null;
         if (usage !== null) {
           const metrics = metricsEvent({
@@ -422,15 +452,14 @@ export class MinimaxCodeParser extends LineStreamParser {
             cacheWrite: numberOrUndefined(usage.cacheWriteTokens),
           });
           if (Object.keys(metrics.tokens).length > 0) events.push(metrics);
-          // 第 312 批：整轮一条 turn；outputIncludesReasoning="unknown" → 只用 output。
-          // 第 325 批：扣除工具执行区间并集时长，减后 ≤0 或不可信时不发，带 excludesToolTime:true。
+          // 整轮一条 decode：outputIncludesReasoning="unknown" → 只用 output；时间只算
+          // 生成（扣工具执行与无打开 item 的等待）；≤0 或不可信时不发。
           if (generationMs !== null) {
             const request = modelRequestEvent({
-              basis: "turn",
+              basis: "decode",
               outputTokens: usage.outputTokens,
               generationMs,
               endedAtMs,
-              excludesToolTime: true,
             });
             if (request !== null) events.push(request);
           }
@@ -439,8 +468,7 @@ export class MinimaxCodeParser extends LineStreamParser {
         return events;
       }
       case "turn.failed": {
-        this._turnStartedAt = null;
-        this._toolTimer.reset(null);
+        this._decodeTimer.reset(null);
         const message = isNonBlankString(obj.error?.message)
           ? obj.error.message.replace(/\r\n/g, "\n").trim()
           : null;

@@ -30,6 +30,7 @@
       "application/upstreamSessionRelease.test.js",
       "backends/containmentChain.test.js",
       "backends/codexSandbox.test.js",
+      "backends/codexSessionUsage.test.js",
       "backends/deepSeekAcp.test.js",
       "backends/deepSeekAcpModelWiring.test.js",
       "backends/integration.test.js",

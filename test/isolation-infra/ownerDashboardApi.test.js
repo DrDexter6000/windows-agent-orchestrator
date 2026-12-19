@@ -2305,14 +2305,14 @@ test("第 313 批: /api/workers 行只对在跑运行透出近 5 分钟 tokensPe
         state: "running", terminal: false, liveness: "progress", stage: "active",
         deliveryRequested: false, title: "Live",
         startedAt: ago(HOUR), terminalAt: null, lastEffectAt: ago(MINUTE), quietSince: null,
-        tokensPerSec: { decode: 318, step: 45, turn: null, extraLeak: 999, pathLeak: "C:\\secret" },
+        tokensPerSec: { decode: 318, step: 45, turn: 7, extraLeak: 999, pathLeak: "C:\\secret" },
       }),
       runRow({
         runId: "run_done_tps",
         state: "completed", terminal: true, liveness: "terminal", stage: "terminal",
         deliveryRequested: false, title: "Done",
         startedAt: ago(2 * HOUR), terminalAt: ago(1000), lastEffectAt: ago(1000), quietSince: null,
-        tokensPerSec: { decode: 500, step: null, turn: null },
+        tokensPerSec: { decode: 500, step: null },
       }),
     ],
   });
@@ -2322,7 +2322,7 @@ test("第 313 批: /api/workers 行只对在跑运行透出近 5 分钟 tokensPe
   const body = jsonOf(await drive(s.handler, { url: "/api/workers", headers: auth(s) }));
   const live = body.workers.find((w) => w.runId === "run_live_tps");
   const done = body.workers.find((w) => w.runId === "run_done_tps");
-  assert.deepEqual(live.tokensPerSec, { decode: 318, step: 45, turn: null });
+  assert.deepEqual(live.tokensPerSec, { decode: 318, step: 45 });
   assert.equal(done.tokensPerSec, null, "终态运行不透出近 5 分钟 tokensPerSec");
   assert.ok(!JSON.stringify(body).includes("extraLeak") && !JSON.stringify(body).includes("pathLeak"));
 });

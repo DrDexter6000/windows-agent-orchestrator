@@ -439,25 +439,6 @@ export function selfUsages(factsList) {
 }
 
 /**
- * 第 312 批：续接轮（codex 等会话累计口径后端）从紧邻前轮取 model_request 的 output
- * 基线。复用 runUsageFacts 的同一组判断：前轮必须可绑定、与本轮同一 provider 会话
- * （native id 相同且非占位）、口径是会话累计（scopeState === "session"），且读得到
- * 非负的累计 output；任一不满足或值倒退由调用方决定不发（返回 null，不拿原始累计值顶）。
- */
-export function priorSessionCumulativeOutputTokens({ priorEvents, priorRunId, providerSessionId } = {}) {
-  if (!Array.isArray(priorEvents)
-    || typeof priorRunId !== "string" || priorRunId.length === 0
-    || typeof providerSessionId !== "string" || providerSessionId.length === 0) {
-    return null;
-  }
-  const facts = runUsageFacts(priorEvents, priorRunId);
-  if (facts.providerSessionId === null || facts.providerSessionId !== providerSessionId) return null;
-  if (facts.scopeState !== "session") return null;
-  const output = facts.tokens?.output;
-  return typeof output === "number" && Number.isFinite(output) && output >= 0 ? output : null;
-}
-
-/**
  * 给一组运行算自身用量（单运行 / --lineage / --summary 共用的唯一入口）。
  * 返回值按输入 runs 顺序，带 runId/agentId。
  *

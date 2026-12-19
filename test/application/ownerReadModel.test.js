@@ -3780,16 +3780,17 @@ test("第 312 批：读模型每运行行从 model_request 按 basis 分组累�
     s.write(s.bucket(ALPHA.slug), "run_live_requests", live.events);
     await model.refresh();
     const snapLiveAtNow = model.snapshot({ now: NOW });
-    assert.deepEqual(runOf(snapLiveAtNow, "run_live_requests").tokensPerSec, { decode: 318, step: 20, turn: null });
+    assert.deepEqual(runOf(snapLiveAtNow, "run_live_requests").tokensPerSec, { decode: 318, step: 20 },
+      "旧转录的 turn 事件忽略，不产出 turn 桶");
     // 不重新写文件，仅推进 snapshot 的 now 超过 5 分钟：近 5 分钟窗口自然滑出，全程 modelRequests 仍在。
     const snapLater = model.snapshot({ now: NOW + 400_000 });
-    assert.deepEqual(runOf(snapLater, "run_live_requests").tokensPerSec, { decode: null, step: null, turn: null });
+    assert.deepEqual(runOf(snapLater, "run_live_requests").tokensPerSec, { decode: null, step: null });
     assert.equal(runOf(snapLater, "run_live_requests").modelRequests.decode.outputTokens, 318);
 
     // 第 313 批复核：只对未结束（terminal !== true）运行保留 recentModelSamples；已结束运行置空，全程仍走 modelRequests。
     const liveFacts = modelRequestFactsForRun(live.events, false);
     assert.equal(Array.isArray(liveFacts.recentModelSamples), true);
-    assert.equal(liveFacts.recentModelSamples.length, 3, "未结束运行保留逐条请求样本");
+    assert.equal(liveFacts.recentModelSamples.length, 2, "未结束运行保留逐条请求样本（旧 turn 事件不进样本）");
     assert.equal(liveFacts.modelRequests.decode.outputTokens, 318);
     const doneFacts = modelRequestFactsForRun(b.events, true);
     assert.equal(doneFacts.recentModelSamples, null, "已结束运行将 recentModelSamples 置空，不在缓存常驻样本");
@@ -3810,12 +3811,12 @@ test("第 312 批：读模型每运行行从 model_request 按 basis 分组累�
   }
 });
 
-test("第 325 批：读模型仅统计带 excludesToolTime=true 的 turn 样本，且仅在声明与 cacheRead 完备时认定 cacheKnown", async () => {
+test("第 325 批：读模型忽略旧转录 turn 样本（带不带 excludesToolTime 都不计），且仅在声明与 cacheRead 完备时认定 cacheKnown", async () => {
   const s = makeStore();
   try {
     s.writeProject(ALPHA);
 
-    // 1) 在跑与已结束运行：不带 excludesToolTime 的旧 turn 被排除（modelRequests / tokensPerSec / recentModelSamples）
+    // 1) 在跑与已结束运行：旧 turn 事件（带不带 excludesToolTime）一律忽略（modelRequests / tokensPerSec / recentModelSamples）
     const mix = builder("run_turn_filter");
     head(mix, {});
     working(mix, { at: T0 + 3000 });
@@ -3863,12 +3864,11 @@ test("第 325 批：读模型仅统计带 excludesToolTime=true 的 turn 样本�
     const turnRow = runOf(snap, "run_turn_filter");
     assert.deepEqual(turnRow.modelRequests, {
       decode: { outputTokens: 80, generationMs: 500, requests: 1, ttftP50Ms: 100 },
-      turn: { outputTokens: 120, generationMs: 1000, requests: 1, excludesToolTime: true },
-    });
-    assert.deepEqual(turnRow.tokensPerSec, { decode: 160, step: null, turn: 120 });
+    }, "旧 turn 事件不进 modelRequests");
+    assert.deepEqual(turnRow.tokensPerSec, { decode: 160, step: null });
 
     const facts = modelRequestFactsForRun(mix.events, false);
-    assert.equal(facts.recentModelSamples.length, 2, "旧 turn 样本也不进 recentModelSamples");
+    assert.equal(facts.recentModelSamples.length, 1, "旧 turn 样本也不进 recentModelSamples");
 
     assert.deepEqual(runOf(snap, "run_cache_known_zero").usage, { fresh: 150, cached: 0 }, "reported 0 keeps cacheKnown implied");
     assert.deepEqual(runOf(snap, "run_cache_missing_field").usage, { fresh: 150, cached: 0, cacheKnown: false });

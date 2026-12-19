@@ -6,7 +6,6 @@ import {
   aggregateSummary,
   inputIncludesCacheReadForBackend,
   outputIncludesReasoningForBackend,
-  priorSessionCumulativeOutputTokens,
   runUsageFacts,
   selfUsages,
   usageScopeForBackend,
@@ -541,31 +540,6 @@ test("第 312 批: 后端类 outputIncludesReasoning 声明与旧转录读侧解
   assert.equal(wechatFacts.outputIncludesReasoning, "unknown");
   const [wechatSelf] = selfUsages([wechatFacts]);
   assert.equal(wechatSelf.outputIncludesReasoning, "unknown");
-});
-
-test("第 312 批修订: priorSessionCumulativeOutputTokens 复用同会话/会话累计口径判断；不满足就不给基线", () => {
-  const ts = "2026-06-15T10:00:00.000Z";
-  const base = [
-    { type: "run.started", runId: "run_p", backend: "codex", ts },
-    { type: "run.provider_session_bound", runId: "run_p", providerSessionId: "thread_native", backend: "codex", backendSessionId: "proc_1", ts },
-    { type: "run.metrics", runId: "run_p", tokens: { input: 10, output: 500 }, usageScope: "session", ts },
-  ];
-  assert.equal(priorSessionCumulativeOutputTokens({
-    priorEvents: base, priorRunId: "run_p", providerSessionId: "thread_native",
-  }), 500);
-  assert.equal(priorSessionCumulativeOutputTokens({
-    priorEvents: base, priorRunId: "run_p", providerSessionId: "thread_other",
-  }), null, "不同 provider 会话不给基线");
-  const notCumulative = [
-    base[0], base[1],
-    { type: "run.metrics", runId: "run_p", tokens: { input: 10, output: 500 }, usageScope: "run", ts },
-  ];
-  assert.equal(priorSessionCumulativeOutputTokens({
-    priorEvents: notCumulative, priorRunId: "run_p", providerSessionId: "thread_native",
-  }), null, "非会话累计口径不给基线");
-  assert.equal(priorSessionCumulativeOutputTokens({
-    priorEvents: base.slice(0, 2), priorRunId: "run_p", providerSessionId: "thread_native",
-  }), null, "没有用量记录不给基线");
 });
 
 test("第 312 批修订: CLI 运行时长/最近事件统计排除只给 Owner 汇总的 model_request", () => {

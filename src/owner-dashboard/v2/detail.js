@@ -511,7 +511,7 @@ export function buildSidebar({ feed, open, nowMs, attention = null, rows = null 
   const note = base.note === "unlisted" && text(open.project) !== null && ownProject !== null && ownProject !== open.project ? "projectHidden" : base.note;
   const title = text(identity.title) ?? open.runId;
   // 第 312/313 批：在跑运行取近 5 分钟 tokensPerSec，已结束运行只取整轮全程 overallTokensPerSec（不再显示近 5 分钟）。
-  // 口径顺序 decode → step → turn，保留 basis 与 window 供详情 tooltip / aria-label 说明。
+  // 口径顺序 decode → step，保留 basis 与 window 供详情 tooltip / aria-label 说明。
   const pickedTps = pickTps(health.terminal ? body.overallTokensPerSec : body.tokensPerSec);
   const tokensPerSec = pickedTps.rate;
   const tokensPerSecBasis = pickedTps.basis;
