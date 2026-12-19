@@ -374,19 +374,27 @@ export function foldAbsolutePaths(text, render = foldedPath) {
  * redactString 是环境里秘密值的精确脱敏（createSecretRedactor 的 redactString）：它在形状
  * 脱敏之前作用在完整文本上（顺序见 secretRedaction.js），所以跨在标题上限处的秘密也先被
  * 替换、再截断。缺省不做精确脱敏（纯函数的直接调用方）；读模型一律传入。
+ * finish 在路径折好之后、限长之前再加工一次（标题用它剥 Markdown 记号）。
  */
-function safeDisplayText(text, redactString = IDENTITY) {
+function safeDisplayText(text, redactString = IDENTITY, finish = IDENTITY) {
   if (typeof text !== "string") return null;
   const folded = redactSecretShapes(redactString(text)).replace(WHITESPACE_RUN_RE, (run) => (/[\r\n\t]/.test(run) ? " " : run));
-  const safe = truncateHead(sanitizeControls(foldAbsolutePaths(folded)).trim(), OWNER_TITLE_MAX_CHARS);
+  const safe = truncateHead(sanitizeControls(finish(foldAbsolutePaths(folded))).trim(), OWNER_TITLE_MAX_CHARS);
   return safe.length > 0 ? safe : null;
 }
 
 const IDENTITY = (text) => text;
 
-/** 取标题并加工（规则见 deriveOwnerTitleFacts）。 */
+// 标题里成对的 `**` 与成对的单个反引号只是显示装饰（第 332 批）：剥掉记号、留下文字。`**` 贴着
+// 斜杠（src/**/*.js、docs/**）、外侧贴着字母数字（2**3）或内侧贴着空白的不算加粗，原样保留。
+const TITLE_BOLD_RE = /(?<![\w/*`])\*\*(?![\s/])([^*]+)(?<![\s/])\*\*(?![\w/*`])/g;
+const TITLE_CODE_RE = /(?<!`)`([^`]+)`(?!`)/g;
+// 剥完再做一次形状脱敏：被记号从中间切开的秘密，拼回来才认得出。
+const dropTitleMarkdown = (text) => redactSecretShapes(text.replace(TITLE_BOLD_RE, "$1").replace(TITLE_CODE_RE, "$1"));
+
+/** 取标题并加工（规则见 deriveOwnerTitleFacts）；记号在脱敏与路径折叠之后、限长之前剥。 */
 function finishTitle(text, titleBasis, redactString) {
-  return { title: safeDisplayText(text, redactString), titleBasis };
+  return { title: safeDisplayText(text, redactString, dropTitleMarkdown), titleBasis };
 }
 
 /**
@@ -497,6 +505,9 @@ function briefFileStem(line) {
  *     只有日期）退回下一条；
  *   - 否则原样，titleBasis = "first_line"；
  *   - 都没有（含不是字符串）→ title = null、titleBasis = "none"，页面显示 run 号。
+ *   - 选出的文字经安全链加工（见 safeDisplayText），限长之前剥掉成对的 ** 与成对的单个
+ *     反引号、留下其中的文字（第 332 批，见 dropTitleMarkdown）：脱敏与路径折叠看到的仍是
+ *     原文；单个星、配不成对的记号与两层星号的路径通配原样。
  *
  * 为什么是"第一个非空行"而不是"全文第一个标题"：任务书正文里常有"Q1""背景"这类
  * 小节名，全文找标题会取到正文中段；第一个非空行才是任务的开头。会审席的 prompt

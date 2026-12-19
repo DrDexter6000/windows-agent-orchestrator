@@ -4052,6 +4052,50 @@ test("N7 Markdown: what is inside backticks is never formatted; a javascript: li
   assert.match(cssRule(".md p"), /white-space:\s*pre-line/);
 });
 
+test("N7b Markdown: a bold may wrap inline code — the bold is drawn with the code inside it; everything else renders as before", () => {
+  // The brief's shape: `**`tools/x.py::f`** — text` used to show raw stars, because the code span was
+  // cut out before bold was looked for.
+  const wrapped = mdOf("**`tools/x.py::f`** — text");
+  const bold = byTag(wrapped, "b");
+  assert.equal(bold.length, 1, "one bold");
+  assert.deepEqual(byTag(bold[0], "code").map((n) => n.textContent), ["tools/x.py::f"], "the code span is inside the bold");
+  assert.equal(wrapped.textContent, "tools/x.py::f — text", "no star is left and the words are kept");
+  // Text and code mixed inside one bold, in order, strings only through text nodes.
+  const mixed = mdOf("**run `npm test` then `lint`**");
+  assert.deepEqual(
+    byTag(mixed, "b")[0].children.map((child) => (child.nodeType === 3 ? child.textContent : `<code>${child.textContent}</code>`)),
+    ["run ", "<code>npm test</code>", " then ", "<code>lint</code>"],
+  );
+  // Two bolds in one line, the first wrapping code (the old order cut the first bold open).
+  const two = mdOf("**one `1`** and **two**");
+  assert.deepEqual(byTag(two, "b").map((n) => n.textContent), ["one 1", "two"]);
+  // Where a code span starts first, its stars are its text and the later bold still works (as before).
+  const codeFirst = mdOf("`**x**` and **y**");
+  assert.deepEqual(byTag(codeFirst, "code").map((n) => n.textContent), ["**x**"]);
+  assert.deepEqual(byTag(codeFirst, "b").map((n) => n.textContent), ["y"]);
+  // An unclosed bold stays as typed.
+  const unclosed = mdOf("**a `b` c");
+  assert.equal(byTag(unclosed, "b").length, 0, "no bold without its closing **");
+  // A bold in a link's label stays inside the link: the link is found first, as before.
+  const link = mdOf("[**bold label**](https://example.com/x)");
+  assert.equal(byTag(link, "a")[0].getAttribute("href"), "https://example.com/x");
+  assert.deepEqual(byTag(link, "a")[0].children.map((child) => child.tag).filter((tag) => tag === "b"), ["b"]);
+  assert.equal(byTag(link, "b")[0].textContent, "bold label");
+  // Code in a label is drawn inside the link; a "]" or an address end inside a code span closes nothing.
+  const coded = mdOf("[`a]b`](https://example.com/y) and [x `](https://example.com/z)` y");
+  assert.deepEqual(byTag(coded, "a").map((n) => n.getAttribute("href")), ["https://example.com/y"]);
+  assert.deepEqual(byTag(coded, "code").map((n) => n.textContent), ["a]b", "](https://example.com/z)"]);
+  // Hostile lines of a few hundred KB: quick, never thrown on, within the node budget, and no word is lost.
+  for (const [name, part, times] of [["bold with code", "**`x`** ", 30000], ["code spans", "`a` ", 100000], ["links cut short", "[a](", 100000], ["stars and ticks", "**`", 100000]]) {
+    const source = part.repeat(times);
+    const started = performance.now();
+    const root = mdOf(source);
+    assert.ok(performance.now() - started < 500, `${name}: fast`);
+    assert.ok(["b", "code", "a"].reduce((sum, tag) => sum + byTag(root, tag).length, 0) <= markdown.MAX_NODES, `${name}: bounded`);
+    assert.ok(root.textContent.endsWith(source.slice(-30)), `${name}: past the budget the rest is the text it was`);
+  }
+});
+
 test("N8 Markdown scrolls inside its own boxes: tables and code blocks never widen the page", () => {
   assert.match(cssRule(".md-scroll"), /overflow-x:\s*auto/);
   assert.match(cssRule(".md-scroll"), /max-width:\s*100%/);
