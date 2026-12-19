@@ -1614,6 +1614,49 @@ test("projectWorkerDetail（第 236a 批）：identity.taskKey 与 Workers 行�
   }
 });
 
+test("projectWorkerDetail（第 334 批）：续接会审席的标题借首轮的（同车道优先），本轮标题作副标题；首轮不在快照里用自己的——与 Workers 行同一份派生", async () => {
+  const alpha = { slug: "alpha", name: "Alpha" };
+  const runRow = (runId, over = {}) => ({
+    runId, availability: "ok", state: "completed", terminal: true, liveness: "terminal", stage: "terminal", laneId: "sol", agentId: "sol",
+    roleId: "auditor", deliveryRequested: false, title: `T ${runId}`, taskType: "untyped", startedAt: iso(T0), terminalAt: iso(T0 + 1000), stageSince: iso(T0),
+    lastEffectAt: null, lastVitalAt: null, lastProcessActiveAt: null, parentRunId: null, retryOf: null, lineageRootRunId: runId, lineageRootConflict: false,
+    supersededByRunId: null, supersessionUndeterminable: false, project: alpha, failure: null, capacity: null, delivery: null, ...over,
+  });
+  const seatOf = (runId, agentId) => ({ agentId, runId, runState: "completed", q1: null, replied: false });
+  const runs = [
+    runRow("run_d_r1_sol", { title: "首轮的标题" }),
+    runRow("run_d_r1_astra", { laneId: "astra", agentId: "astra", title: "astra 车道的标题" }),
+    runRow("run_d_r2", { title: "本轮的标题", laneId: "astra", agentId: "astra" }),
+    runRow("run_d_r2_cut", { title: "断链的本轮" }),
+    runRow("run_d_r2_plain", { title: null }),
+  ];
+  const snapshot = {
+    generatedAt: iso(NOW),
+    projects: [alpha],
+    runs,
+    consults: [
+      { consultId: "consult_d_r1", projectSlug: "alpha", createdAt: iso(T0), reviewedRunId: null, q1Declared: false, seats: [seatOf("run_d_r1_sol", "sol"), seatOf("run_d_r1_astra", "astra")] },
+      { consultId: "consult_d_r2", projectSlug: "alpha", createdAt: iso(T0 + 60_000), reviewedRunId: null, q1Declared: false, follows: "consult_d_r1", seats: [seatOf("run_d_r2", "astra"), seatOf("run_d_r2_plain", "sol")] },
+      { consultId: "consult_d_cut", projectSlug: "alpha", createdAt: iso(T0 + 60_000), reviewedRunId: null, q1Declared: false, follows: "consult_d_missing", seats: [seatOf("run_d_r2_cut", "sol")] },
+    ],
+  };
+  const runsById = new Map(runs.map((r) => [r.runId, r]));
+  // 同车道优先：astra 席借自己车道的那一席（不是排在前面的 sol 席），本轮标题作副标题。
+  const astra = await projectWorkerDetail({ run: runsById.get("run_d_r2"), snapshot, runsById, events: [], now: NOW });
+  assert.equal(astra.identity.title, "astra 车道的标题");
+  assert.equal(astra.identity.subtitle, "本轮的标题");
+  // 首轮不在快照里（断链）：没有可借的，用自己的。
+  const cut = await projectWorkerDetail({ run: runsById.get("run_d_r2_cut"), snapshot, runsById, events: [], now: NOW });
+  assert.deepEqual([cut.identity.title, cut.identity.subtitle], ["断链的本轮", null]);
+  // 首轮席位照旧用自己的标题。
+  const firstRound = await projectWorkerDetail({ run: runsById.get("run_d_r1_sol"), snapshot, runsById, events: [], now: NOW });
+  assert.deepEqual([firstRound.identity.title, firstRound.identity.subtitle], ["首轮的标题", null]);
+  // 与 Workers 行同一份派生（selectOwnerWorkers 的行给同一个答案）。
+  const rows = selectOwnerWorkers(snapshot, deriveOwnerAttention(snapshot, { now: NOW }), { now: NOW });
+  const rowOf = Object.fromEntries(rows.map((row) => [row.run.runId, [row.title, row.subtitle]]));
+  assert.deepEqual(rowOf.run_d_r2, [astra.identity.title, astra.identity.subtitle]);
+});
+
 // ===== 8. 隔离违规的新字段 =====
 
 test("隔离违规·物理越界：失败诊断带 reason、destination、reportedPath、resolvedPath、physicalLanding、escapedAt", async () => {

@@ -358,6 +358,10 @@ function reviewOfSeats(seats, whole) {
     seatDecideCount: all.filter((card) => card.decideAttached).length,
     anomalyKind: all.map((card) => card.anomalyKind).find((kind) => kind !== null) ?? null,
     reviewOf: cards.map((card) => card.reviewOf).find((id) => id !== null) ?? null,
+    // Batch 334: this session's own round (the seats' row round — the server gives a seat its review's
+    // round). One session, one round: the first seat that carries the mark. A review-only task shows it
+    // as the task's round tag ("Round 2"); a task with work rounds never counts it.
+    round: cards.map((card) => card.round).find((value) => value !== null) ?? null,
     startedMs: latest(cards.map((card) => card.startedMs)),
   };
   review.face = groupStatusOf(review);
@@ -552,10 +556,12 @@ function entriesOf(cards, seatsOf, roundsOf, isShown = () => true) {
     if (work.length === 0) {
       // No visible work round: the newest visible review speaks for the task. Its creation is still the
       // task's own (first work round, or earliest seat of a review-only task), computed before filtering.
+      // Batch 334: a review-only task's round is the shown review's own round ("Round 2"); a task with
+      // work rounds keeps counting work rounds only — a reviewer's round never changes its number.
       entries.push(groupEntry(taskKey, reviews[0], {
         key: taskKey,
         createdMs: workAll.length > 0 ? createdMsOf(workAll) : createdMsOf(reviewsAll.flatMap((review) => review.cards)),
-        rounds: workAll.length > 0 ? Math.max(workAll.length, roundsOf(taskKey)) : 1,
+        rounds: workAll.length > 0 ? Math.max(workAll.length, roundsOf(taskKey)) : (reviews[0].round?.number ?? 1),
         runIds,
         // The task is finished only when NO part of it is still going (batch 240f: all members, not the shown one).
         finished: !goingAll,
@@ -583,7 +589,9 @@ function groupEntry(taskKey, review, over = {}) {
     seatsTotal: review.seatsTotal,
     cards,
     runIds: cards.map((card) => card.runId),
-    rounds: 1,
+    // Batch 334: a review-only task's round is its shown review's round (1 when the session is the
+    // first one) — the roundTag draws "Round 2" from it.
+    rounds: review.round?.number ?? 1,
     review: null,
     finished: review.finished,
     workDone: review.finished,

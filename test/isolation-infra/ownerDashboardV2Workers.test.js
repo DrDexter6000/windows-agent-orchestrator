@@ -618,6 +618,53 @@ test("W6 reviews and rounds (real rows): the reviewers of a review hang on the t
   assert.ok(bodies.attention.decide.some((item) => item.kind === "consult_split"), "the split review is a real Needs-you item behind these rows");
 });
 
+test("W6b (334) a follow-up review row carries the review's own round tag; a work task reviewed three times keeps counting work rounds only", async () => {
+  const seat = (runId, over = {}) => snapRun(runId, { taskType: "delivery_review", startedAt: ago(2 * HOUR), terminalAt: ago(HOUR), ...over });
+  // A review-only task (the reviewed run is out of the list): its newest session is round 2, and the row says so.
+  const reviewOnly = await chain(snapshotOf({
+    runs: [
+      seat("run_r1_sol", { laneId: "sol", agentId: "sol" }),
+      seat("run_r1_kimi", { laneId: "kimi", agentId: "kimi" }),
+      seat("run_r2_sol", { laneId: "sol", agentId: "sol", startedAt: ago(30 * MIN), terminalAt: ago(20 * MIN) }),
+    ],
+    consults: [
+      snapConsult({ consultId: "consult_r1", reviewedRunId: "run_gone", createdAt: ago(2 * HOUR), q1Declared: false, seats: [snapSeat("run_r1_sol", "PASS"), snapSeat("run_r1_kimi", "PASS")] }),
+      snapConsult({ consultId: "consult_r2", reviewedRunId: "run_gone", createdAt: ago(30 * MIN), q1Declared: false, follows: "consult_r1", seats: [snapSeat("run_r2_sol", "PASS")] }),
+    ],
+  }));
+  const vm = workers.buildWorkers(reviewOnly, { refMs: GEN_MS, view: workers.emptyView() });
+  const entry = vm.finished.entries.find((e) => e.kind === "group");
+  assert.ok(entry, "fixture: the review is a task of its own (no work round in the list)");
+  assert.equal(entry.rounds, 2, "the task's round is the shown review's own round");
+  const { root } = pageOf(vm, "en");
+  const row = find(root, (n) => n.getAttribute("data-fk") === `row:${entry.cards[0].runId}`)[0];
+  assert.equal(byClass(row, "round-tag")[0]?.textContent, "Round 2", "the existing roundTag draws it");
+  assert.equal(entry.cards[0].title, "title of run_r1_sol", "the seat borrows the first round's title (server-side titles travel with the row)");
+
+  // A work task reviewed three times: the reviewers' rounds never change the task's own number.
+  const workRounds = await chain(snapshotOf({
+    runs: [
+      snapRun("run_work", { title: "Work", deliveryRequested: true, delivery: snapDelivery({ settledAt: ago(30 * MIN) }) }),
+      seat("run_rev1", { startedAt: ago(4 * HOUR), terminalAt: ago(3 * HOUR) }),
+      seat("run_rev2", { startedAt: ago(3 * HOUR), terminalAt: ago(2 * HOUR) }),
+      seat("run_rev3", { startedAt: ago(2 * HOUR), terminalAt: ago(HOUR) }),
+    ],
+    consults: [
+      snapConsult({ consultId: "consult_w1", reviewedRunId: "run_work", createdAt: ago(4 * HOUR), q1Declared: false, seats: [snapSeat("run_rev1", "PASS")] }),
+      snapConsult({ consultId: "consult_w2", reviewedRunId: "run_work", createdAt: ago(3 * HOUR), q1Declared: false, follows: "consult_w1", seats: [snapSeat("run_rev2", "PASS")] }),
+      snapConsult({ consultId: "consult_w3", reviewedRunId: "run_work", createdAt: ago(2 * HOUR), q1Declared: false, follows: "consult_w2", seats: [snapSeat("run_rev3", "PASS")] }),
+    ],
+  }));
+  const workVm = workers.buildWorkers(workRounds, { refMs: GEN_MS, view: workers.emptyView() });
+  const workEntry = workVm.finished.entries.find((e) => e.kind === "card" && e.card.runId === "run_work");
+  assert.ok(workEntry, "fixture: the work round and its three reviews are one task");
+  assert.equal(workEntry.rounds, 1, "a reviewer's round never changes a work task's number");
+  assert.deepEqual(cardOf(workVm, "run_rev3").round, { number: 3, complete: true }, "the third review's seat carries its own round");
+  const workPage = pageOf(workVm, "en").root;
+  const workRow = find(workPage, (n) => n.getAttribute("data-fk") === "row:run_work")[0];
+  assert.equal(byClass(workRow, "round-tag").length, 0, "no round tag on the work task");
+});
+
 // =====================================================================
 // 240b) one task, one row and one creation time — never split or moved by a filter
 // =====================================================================
