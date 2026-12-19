@@ -922,6 +922,16 @@ function boundRefSeq(run) {
   return null;
 }
 
+/** 第 331b 批：快照行上的 worker 提问事实按白名单投影到详情 DTO（没有就是 null）。 */
+function workerQuestionBlock(question) {
+  if (question === null || question === undefined || typeof question !== "object") return null;
+  return {
+    kind: text(question.kind),
+    answeredByRunId: text(question.answeredByRunId),
+    answeredAt: text(question.answeredAt),
+  };
+}
+
 /**
  * 单个 worker 的详情 DTO。
  *
@@ -939,16 +949,6 @@ function boundRefSeq(run) {
  *   唯一入口（服务端注入读模型的 readRunEvents）；缺省时只给当前运行的提示，谱系标 complete:false
  * @returns {Promise<object>}
  */
-/** 第 331b 批：快照行上的 worker 提问事实按白名单投影到详情 DTO（没有就是 null）。 */
-function workerQuestionBlock(question) {
-  if (question === null || question === undefined || typeof question !== "object") return null;
-  return {
-    kind: text(question.kind),
-    answeredByRunId: text(question.answeredByRunId),
-    answeredAt: text(question.answeredAt),
-  };
-}
-
 export async function projectWorkerDetail({
   run, snapshot, runsById, events, now, env, repoRoot = null, proveDelivery = null, readRunEvents = null,
 }) {

@@ -637,7 +637,7 @@ const READ_MODEL_ROUTES = new Map([
       // 第 270 批：每个项目的未收尾件数（同一份清单按项目数；全景"N 件未收尾"的数是服务端给的）。
       const unresolvedByProject = new Map();
       for (const item of pub.openFailures) {
-        if (item.projectSlug === null) continue;
+        if (item.projectSlug === null || item.kind === "question") continue; // 331b：提问不是失败
         unresolvedByProject.set(item.projectSlug, (unresolvedByProject.get(item.projectSlug) ?? 0) + 1);
       }
       return {

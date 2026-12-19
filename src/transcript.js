@@ -289,23 +289,6 @@ export function startedContinuationTargets(events, childRunId) {
   return { parentRunId: first.parentRunId, priorRunId };
 }
 
-/**
- * 第 331a 批续修：已启动的续修子运行是否回答了 questionRunId 的提问——它把
- * questionRunId 记为派发父运行，或记为绑定 run.session_reuse.priorRunId（它续的
- * 那一轮会话）。两个控制面推导（openFailures 清单与 worktreeReclaim 缓存事实）
- * 共用这一条谓词。
- * @param {object[]} events — 子运行转录快照
- * @param {string} childRunId
- * @param {string} questionRunId
- * @returns {boolean}
- */
-export function isStartedContinuationAnswering(events, childRunId, questionRunId) {
-  if (typeof questionRunId !== "string" || questionRunId.length === 0) return false;
-  const targets = startedContinuationTargets(events, childRunId);
-  return targets !== null
-    && (targets.parentRunId === questionRunId || targets.priorRunId === questionRunId);
-}
-
 // TD-377 续修（读侧兼容）：曾进入写侧闭集、现已移出的历史 reason——**永不写入**。
 // 读侧白名单 = STATE_CHANGE_REASONS ∪ 本集合（旧转录照读、不投影成 null）：
 //   - replay_respawned：第 162b 批由 resume_claimed 取代；

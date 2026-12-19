@@ -527,6 +527,15 @@ export function aggregateRunMetrics(events, runId = null) {
   return result;
 }
 
+/** 第 331b 批：终态是 worker 提问的运行。 */
+function isWorkerQuestionRun(events, runId) {
+  if (!Array.isArray(events)) return false;
+  const id = typeof runId === "string" && runId.length > 0
+    ? runId
+    : events.find((e) => e && typeof e.runId === "string" && e.runId.length > 0)?.runId;
+  return typeof id === "string" && isWorkerQuestionTerminal(events, id);
+}
+
 /**
  * 跨 run 聚合（M4-4）。
  *
@@ -551,14 +560,6 @@ export function aggregateRunMetrics(events, runId = null) {
  * @returns {{totalRuns, byState, workerQuestions, successRate, totalTokens, avgDurationMs,
  *   unknownSelfUsageCount}}
  */
-function isWorkerQuestionRun(events, runId) {
-  if (!Array.isArray(events)) return false;
-  const id = typeof runId === "string" && runId.length > 0
-    ? runId
-    : events.find((e) => e && typeof e.runId === "string" && e.runId.length > 0)?.runId;
-  return typeof id === "string" && isWorkerQuestionTerminal(events, id);
-}
-
 export function aggregateSummary(runs, runIds = null) {
   if (runs.length === 0) {
     return {

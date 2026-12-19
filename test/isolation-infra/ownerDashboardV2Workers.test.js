@@ -1075,6 +1075,12 @@ test("D6 header and health (real bodies): title, type, lane, project, elapsed; l
     events: deliveredEvents("run_dn", { decision: "accepted" }),
   }));
   assert.deepEqual([done.status.mark, done.health.terminal, done.status.tone, done.defaultTab], ["wk.out.completed", true, "ok", "deliverable"], "ended opens on Deliverable");
+  // 331b: a run that stopped to ask delivered nothing: it opens on Activity, where its question is the last message.
+  const asked = panelOf(await bodyOf({
+    run: snapRun("run_ask", { state: "failed", failure: { category: "worker_question", code: null }, workerQuestion: { kind: "lead_decision_required", answeredByRunId: null, answeredAt: null } }),
+    events: (() => { const b = builder("run_ask"); head(b); return b.events; })(),
+  }));
+  assert.deepEqual([asked.health.terminal, asked.defaultTab], [true, "activity"]);
   assert.equal(done.elapsedMs, 5000, "an ended run's duration is start to end, not up to now");
   // The title of a continuation is the lineage root's, with this round's first line as the subtitle.
   const root = finishedRow("run_root2", { title: "Search index" });

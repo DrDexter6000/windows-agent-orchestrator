@@ -756,7 +756,7 @@ const TRACK_TERMINAL = new Set(["completed", "failed", "aborted", "timed_out"]);
 const TRACK_VERIFY_WORDS = new Set(["passed", "failed", "unavailable", "pending"]);
 
 /** The track of one run, from facts already on the wire. `delivery` carries the normalized facts. */
-export function inferTrack({ state, ran, delivery = null }) {
+export function inferTrack({ state, ran, delivery = null, asked = false }) {
   const d = delivery ?? {};
   const terminal = TRACK_TERMINAL.has(state);
   const running = !terminal && (state === "running" || d.stageActive === true);
@@ -787,7 +787,7 @@ export function inferTrack({ state, ran, delivery = null }) {
   if (d.problem != null && d.problem !== false) deliver = "bad";
   else if (hasCommit) deliver = "done";
   else if (verifyStatus !== null || decided || waiting) deliver = "unknown";
-  else if (terminal && d.hasDelivery === true) deliver = "current";
+  else if (terminal && d.hasDelivery === true && !asked) deliver = "current";
   else deliver = "future";
   marks.deliver = deliver;
   // 干活: now while running; a failed / timed-out run died somewhere below; stopped on purpose ends it.
@@ -799,7 +799,9 @@ export function inferTrack({ state, ran, delivery = null }) {
   else work = null;
   // The death cell of a failed / timed-out run: the leftmost negative fact, else while working.
   let death = null;
-  if (state === "failed" || state === "timed_out") {
+  // 331b: it stopped to ask the Lead — it ended at work on purpose; nothing was delivered or verified.
+  if (asked) work = "ended";
+  else if (state === "failed" || state === "timed_out") {
     if (marks.verify === "bad") death = "verify";
     else if (deliver === "bad" || hasCommit) {
       death = "deliver";
@@ -828,7 +830,7 @@ export function inferTrack({ state, ran, delivery = null }) {
   }
   const cells = TRACK_STAGES.map((id) => ({ id, mark: marks[id] }));
   const current = cells.find((cell) => cell.mark === "current")?.id ?? null;
-  const dead = state === "failed" || state === "timed_out" ? "failed" : state === "aborted" ? "stopped" : null;
+  const dead = asked ? "stopped" : state === "failed" || state === "timed_out" ? "failed" : state === "aborted" ? "stopped" : null;
   return { cells, current, dead };
 }
 
@@ -844,6 +846,7 @@ export function trackFromRow(row, decideAttached = false) {
   const facts = deliveryFactsOfRow(delivery);
   return inferTrack({
     state: typeof row?.state === "string" ? row.state : "",
+    asked: isWorkerQuestionRow(row),
     ran: row?.state === "completed" || msOf(row?.lastEffectAt) !== null,
     delivery: {
       hasDelivery: delivery !== null,
@@ -876,6 +879,7 @@ export function trackFromBody(body, decideAttached = false) {
   const facts = deliveryFactsOfAxis(body?.delivery);
   return inferTrack({
     state: typeof run.state === "string" ? run.state : "",
+    asked: isWorkerQuestionRow(run),
     ran: run.state === "completed" || msOf(body?.health?.lastEffectAt) !== null,
     delivery: {
       stageActive: run.stage === "active",
@@ -1023,6 +1027,8 @@ export function runStatusOf({
   const question = workerQuestion !== null && typeof workerQuestion === "object" ? workerQuestion : null;
   const questionAnswered = question !== null && text(question.answeredByRunId) !== null;
   const questionAsked = question !== null && !questionAnswered && decideAttached === true;
+  // Nobody answered and nothing waits any more (its line was closed): it stopped to ask, it did not fail.
+  const questionClosed = question !== null && !questionAnswered && !questionAsked;
   const outcome = `wk.out.${phase}`;
   // 238: the delivery commit is already on the default branch and nobody recorded the decision — the
   // neutral "Landed · not recorded" instead of "delivered, not taken". "not taken" still needs its branch.
@@ -1046,6 +1052,7 @@ export function runStatusOf({
   let mark;
   if (questionAsked) [tone, mark] = ["warn", "wk.question.asked"];
   else if (questionAnswered) [tone, mark] = ["ok", "wk.question.answered"];
+  else if (questionClosed) [tone, mark] = ["idle", "wk.fail.workerQuestion"];
   else if (decideAttached) [tone, mark] = ["warn", "wk.decision.awaiting"];
   else if (expired) [tone, mark] = ["bad", "wk.status.expired"];
   else if (anomalyKind !== null) [tone, mark] = ["warn", `kind.${anomalyKind}`];
@@ -1066,10 +1073,10 @@ export function runStatusOf({
   else [tone, mark] = ["run", "wk.status.running"];
   // A failed run is the failure colour, whatever else is said about it: only a decide item (the Lead has to
   // rule) makes it the attention colour. The one place this is decided.
-  if (phase === "failed" && !decideAttached && !questionAnswered) tone = "bad";
+  if (phase === "failed" && !decideAttached && question === null) tone = "bad";
   let voice = [mark];
   let ago = false;
-  if (questionAnswered) {
+  if (questionAnswered || questionClosed) {
     voice = [mark];
     ago = true;
   } else if (ended && decideAttached) {

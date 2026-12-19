@@ -1149,6 +1149,8 @@ function panoTask(entry, primary, refMs) {
     mode,
     station,
     failedAt,
+    // 331b: an open question — the track is walked up to the work only; nothing was delivered or verified.
+    askedAt: primary !== null && primary.kind === "worker_question" && mode === "wait" ? 2 : 0,
     when,
     rounds: entry.rounds,
     reviewers,

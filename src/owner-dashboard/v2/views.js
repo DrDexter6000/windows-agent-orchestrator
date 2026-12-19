@@ -1229,15 +1229,16 @@ function panoWhen(task, lang) {
 /** One task: the words on one line, its track under them with the square standing at its station. */
 function panoTaskNode(task, lang, ui, actions) {
   const stops = [];
-  const to = task.failedAt > 0 ? task.failedAt : task.station;
+  const to = task.failedAt > 0 ? task.failedAt : task.askedAt > 0 ? task.askedAt : task.station;
   for (let i = 1; i <= 5; i += 1) {
-    const state = i < to ? " done" : task.failedAt > 0 && i === task.failedAt ? " fail" : i === task.station ? " cur" : "";
+    const state = i < to || i === task.askedAt ? " done" : task.failedAt > 0 && i === task.failedAt ? " fail" : i === task.station ? " cur" : "";
     stops.push(h("i", { class: `pz-stop${state}`, "data-i": String(i), "aria-hidden": "true" }));
   }
   const tags = [
     task.rounds > 1 ? t(lang, "wk.round", { n: task.rounds }) : null,
     task.reviewers === null ? null : tn(lang, "pz.reviewers", task.reviewers.total),
     task.reviewers !== null && task.reviewers.split ? t(lang, "stt.split") : null,
+    task.askedAt > 0 ? t(lang, "wk.question.asked") : null,
   ].filter((tag) => tag !== null);
   const station = t(lang, `st.${STATION_IDS[task.station - 1]}`);
   const selected = ui.run !== null && ui.run !== undefined && task.runIds.includes(ui.run);

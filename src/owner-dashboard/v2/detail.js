@@ -545,7 +545,8 @@ export function buildSidebar({ feed, open, nowMs, attention = null, rows = null 
     problem: deliveryProblemOf(body.delivery, body.deliverable),
     consult: consultFacts(body.consult),
     // Still running opens on Activity, ended on Deliverable (until the Owner picks a tab).
-    defaultTab: health.terminal ? "deliverable" : "activity",
+    // 331b: a run that stopped to ask delivered nothing — its question is the last message, so it opens there.
+    defaultTab: health.terminal && (run.workerQuestion ?? null) === null ? "deliverable" : "activity",
     deliverable: deliverableOf(body, decision),
     brief: briefOf(body.brief),
     // A failed refresh: the data on screen is the last good one.

@@ -1027,6 +1027,10 @@ test("X3b (331b) worker 提问：看板与接口把它当提问（未答复橙�
   assert.equal(overview.since.failed, 1, "只有真失败进 failed；提问不算");
   assert.equal(overview.since.finished, 1);
 
+  // 没人答复就关了线：中性的"停下来问主控"，不是红色的失败。
+  const closed = model.runStatusOf({ state: "failed", stage: "ended", liveness: "terminal", workerQuestion: questionFact() });
+  assert.deepEqual([closed.tone, closed.mark, closed.voice], ["idle", "wk.fail.workerQuestion", ["wk.fail.workerQuestion"]]);
+
   // 平台图的复制清单不列提问。
   const pano = workers.buildPano(
     { overview: bodies.overview, workers: bodies.workers, attention: bodies.attention },
@@ -1035,6 +1039,12 @@ test("X3b (331b) worker 提问：看板与接口把它当提问（未答复橙�
   const rest = pano.rests.find((entry) => entry.key === "shop-api");
   assert.ok(rest, JSON.stringify(pano.rests));
   assert.deepEqual(rest.failures.map((entry) => entry.runIds), [["run_wq_fail"]]);
+  assert.equal(rest.unresolved, 1, "未收尾件数也不算提问");
+  // 站台图：提问停在主控处理，走过的只有派活与干活；详情与列表的进度同一口径。
+  const asked = pano.projects.flatMap((project) => project.tasks).find((task) => task.runId === "run_wq_open");
+  assert.deepEqual([asked.mode, asked.station, asked.askedAt, asked.failedAt], ["wait", 5, 2, 0]);
+  assert.deepEqual(model.trackFromRow(row("run_wq_open"), true).cells.map((cell) => cell.mark), ["done", "ended", "unknown", "unknown", "current"]);
+  assert.deepEqual(model.trackFromRow(row("run_wq_answered"), false).cells.map((cell) => cell.mark), ["done", "ended", "unknown", "unknown", "unknown"]);
 
   // Now 页：未答复的提问是等待项（橙色），已答复的不在等待项里。
   const vm = workers.nowPage({
