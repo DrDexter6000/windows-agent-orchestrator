@@ -990,14 +990,14 @@ button.row:hover { background: var(--accent-soft); }
 ul.seats { display: block; margin: 4px 0; padding: 0; list-style: none; }
 .seat-row { display: flex; align-items: baseline; gap: 6px; }
 .seat-mark { flex: none; width: 12px; }
-.seat-mark .chev { border-color: var(--accent); }
+.seat-mark .chev { width: 6px; height: 6px; vertical-align: 1.25px; border-color: var(--accent); } /* as tall as the name's capitals, on their middle line */
 .seat-row .seat-btn { padding: 0; }
-.seat-row > .seat-cells { min-height: 40px; align-content: center; } /* as tall as a row that is a button */
+.seat-row > .seat-cells, .seat-btn { min-height: 41px; } /* an odd height: the line of text then sits on whole pixels */
+.seat-row > .seat-cells { align-content: center; }
 
 .seat-btn {
   display: block;
   width: 100%;
-  min-height: 40px;
   padding: 6px 0;
   background: none;
   border: 0;
