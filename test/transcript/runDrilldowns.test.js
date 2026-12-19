@@ -310,6 +310,10 @@ test("U-06: representative context-sensitive selections (facts-driven, no infere
   expect("run_await_result", { state: "completed", terminal: true, observationOutcome: "observed", readFailureReason: null, liveness: "terminal", resultStatus: "unavailable", outcomeReadiness: "waiting_for_verification", outcomeVerificationStatus: null }, ["run_status", "run_activity"]);
   // failure category → activity/collect facts.
   expect("run_diagnose", { state: "failed", terminal: true, category: "provider_auth" }, ["run_activity", "run_collect"]);
+  // 第 331a 批续修：worker_question → 先读问题（run_collect 第一）。
+  expect("run_diagnose", { state: "failed", terminal: true, category: "worker_question" }, ["run_collect", "run_activity"]);
+  expect("run_await_result", { state: "failed", terminal: true, observationOutcome: "observed", readFailureReason: null, liveness: "terminal", resultStatus: "unavailable", outcomeReadiness: "worker_question", outcomeDiagnosisCategory: "worker_question" }, ["run_collect", "run_activity"]);
+  expect("run_delivery", { deliveryAvailable: false, deliveryRequested: true, terminalState: "failed", verificationStatus: null, acceptanceStatus: null, readiness: "worker_question", deliveryFailureCode: null, workerQuestionKind: "lead_decision_required" }, ["run_collect", "run_activity"]);
   // delivery packaging failure → delivery facts + activity.
   expect("run_diagnose", { state: "failed", terminal: true, category: "delivery_packaging_failed" }, ["run_delivery", "run_activity"]);
   // delivery reviewable → delivery review + activity.

@@ -11,7 +11,7 @@
 import { existsSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { homedir } from "node:os";
-import { TERMINAL_STATES, STATE_CHANGE_REASON, readTranscript, findState, projectCorrections, isGenerationTaskType } from "../transcript.js";
+import { TERMINAL_STATES, STATE_CHANGE_REASON, readTranscript, findState, projectCorrections, isGenerationTaskType, isWorkerQuestionTerminal } from "../transcript.js";
 import {
   removeWorktree, removeWorktreeNoForce, removeReadOnlyClone,
   recycleRunBranch, probeReadOnlyClone, terminalWorktreeVerdict,
@@ -26,10 +26,10 @@ import { raiseAlert } from "../alerts.js";
 import { writeFrictionLog, frictionLogDirFromRunDir } from "../frictionLog.js";
 import { assessRunEvidence } from "../runEvidenceAssessment.js";
 import { createSecretRedactor } from "../secretRedaction.js";
-import { DeliveryError, packageDelivery as defaultPackageDelivery } from "../delivery.js";
+import { DeliveryError, inspectDelivery, packageDelivery as defaultPackageDelivery } from "../delivery.js";
 import { classifyDeliveryError } from "../deliveryErrorClass.js";
 import { verifyDelivery as defaultVerifyDelivery, createCallerGate } from "../deliveryVerification.js";
-import { declaredScopeExpansion, WORKER_DECLARED_SCOPE_EXPANSION } from "../application/roleContract.js";
+import { declaredScopeExpansion, declaredWorkerQuestion, WORKER_DECLARED_SCOPE_EXPANSION } from "../application/roleContract.js";
 import { PROVIDER_SESSION_BOUND_EVENT } from "../application/sessionReuse.js";
 import { WRITE_INTENT_CORRELATION_STATUS, DONE_MARKERS, modelRequestEvent } from "../runEvent.js";
 import { ISOLATION_VIOLATION_REASONS, ISOLATION_PHYSICAL_ERROR_CODES, ISOLATION_DESTINATIONS, isolationDisplayPath } from "../diagnosis.js";
@@ -999,6 +999,42 @@ export class Run {
     }
 
     if (doneReason === "completed") {
+      // 第 331a 批：worker 按交付合同停手，最终回复首行是裸标记行（交付运行）。
+      // 在 scorecard 与 `_finalizeDelivery` 之前判定：只读检查候选（不打包/不验证/
+      // 不 stage/不 reset），树保持原样；同批原子的终态转移写 run.worker_question。
+      // 候选越界 / HEAD 漂移 / 读不出 → 按既有打包失败形状诚实记录，不冒充提问。
+      if (this.deliveryContext && !this._deliveryPackaged) {
+        const questionKind = declaredWorkerQuestion(messages);
+        if (questionKind !== null) {
+          this._deliveryPackaged = true;
+          const preTerminal = await this._externalTerminalState();
+          if (preTerminal) {
+            this.state = preTerminal;
+            await this._runCleanup();
+            return _loserResult(preTerminal, { messages, evidence, metrics });
+          }
+          let candidate = { success: true };
+          try {
+            inspectDelivery(this.deliveryContext);
+          } catch (err) {
+            if (!(err instanceof DeliveryError && err.deliveryCode === "empty_diff")) {
+              candidate = { success: false, error: this._deliveryErrorFields(err) };
+            }
+          }
+          if (!candidate.success) {
+            return await this._finalizeDeliveryFailure(candidate, messages, evidence, metrics, doneMarker);
+          }
+          const qResult = await this._transition(this.state, "failed", STATE_CHANGE_REASON.worker_question, {
+            factEvents: [{
+              type: "run.worker_question",
+              payload: { kind: questionKind },
+            }],
+          });
+          await this._runCleanup();
+          if (!qResult.accepted) return _loserResult(qResult.state, { messages, evidence, metrics });
+          return _loserResult("failed", { messages, evidence, metrics });
+        }
+      }
       // scorecard 门控（M6-6，opt-in）：有 rules 才检查。
       // agent 自报完成只是必要条件，scorecard 验过证据才是充分条件。
       // 不通过 → 转 failed（gate 默认）；P4 决策C：rules.mode==="warn" 时仅记 scorecard.warn
@@ -1100,71 +1136,7 @@ export class Run {
         } else {
           // Packaging failed — delivery_failed as attemptEvent (always written),
           // run.error as factEvent (only on accepted).
-          const errCode = deliveryResult.error.code;
-          const errMsg = deliveryResult.error.message;
-          // TD-150 批A（T1）：doneMarker 存在时事件携带 completionMarker
-          // （absent 非 null，仓库惯例），且 delivery_failed 的 message 升级为
-          // 区分性文案——打包失败且 worker 未产生模型工作。PACKAGING_FAILURE_CODES
-          // 与诊断码闭集零变更；result.deliveryError 仍透传 sanitized 原文。
-          // 空 diff 且 worker 的最终回复按合同上报了越界停手：这是"明确拒绝并说明了
-          // 原因"，不是"什么都没做"——事件携带闭集标记 workerDeclared（absent 非
-          // null；不带路径/理由自由文本），诊断面据此区分。失败码闭集零变更。
-          const workerDeclared = errCode === "empty_diff" && declaredScopeExpansion(messages)
-            ? WORKER_DECLARED_SCOPE_EXPANSION
-            : null;
-          // 打包环境类别（闭集投影，absent 非 null）：只来自错误对象的结构化
-          // 属性，不回显消息原文；deliveryCode 与各闭集零变更。
-          const errorClass = deliveryResult.error.errorClass ?? null;
-          const failedMessage = doneMarker
-            ? `${errMsg} — packaging failed and the worker produced no model work`
-            : workerDeclared
-              ? `${errMsg} — the worker stopped on purpose and reported SCOPE_EXPANSION_REQUIRED (its final message states the path and reason)`
-              : errMsg;
-          const tResult = await this._transition(this.state, "failed", STATE_CHANGE_REASON.delivery_failed, {
-            attemptEvents: [
-              {
-                type: "run.delivery_failed",
-                payload: {
-                  deliveryCode: errCode,
-                  message: failedMessage,
-                  ...(doneMarker ? { completionMarker: doneMarker } : {}),
-                  ...(workerDeclared ? { workerDeclared } : {}),
-                  ...(errorClass ? { errorClass } : {}),
-                  // 第 135 批续修 4：打包中途发生过索引重置时，失败事件也带这份
-                  // 有界事实（仓库相对路径；absent 非 null）。
-                  ...(deliveryResult.error.stagedResetPaths
-                    ? { stagedResetPaths: deliveryResult.error.stagedResetPaths,
-                        ...(deliveryResult.error.stagedResetTruncated ? { stagedResetTruncated: true } : {}) }
-                    : {}),
-                },
-              },
-            ],
-            factEvents: [{
-              type: "run.error",
-              payload: {
-                phase: "delivery",
-                deliveryCode: errCode,
-                ...(doneMarker ? { completionMarker: doneMarker } : {}),
-                ...(workerDeclared ? { workerDeclared } : {}),
-                ...(errorClass ? { errorClass } : {}),
-              },
-            }],
-          });
-          await this._runCleanup();
-          if (!tResult.accepted) {
-            // Race lost — delivery_failed was written as attemptEvent (atomic with rejection).
-            return _loserResult(tResult.state, {
-              messages, evidence, metrics,
-              deliveryError: { code: errCode, message: errMsg },
-            });
-          }
-          // TD-150 批A（T3）：交付类 + completed_empty + 打包失败 → no_effect 告警。
-          this._raiseNoEffectAlert(doneMarker,
-            `delivery packaging failed (${errCode}) and worker produced no model work`);
-          return _loserResult("failed", {
-            messages, evidence, metrics,
-            deliveryError: { code: errCode, message: errMsg },
-          });
+          return await this._finalizeDeliveryFailure(deliveryResult, messages, evidence, metrics, doneMarker);
         }
       }
 
@@ -1335,32 +1307,111 @@ export class Run {
       const ref = await this._packageDeliveryFn(this.deliveryContext);
       return { success: true, ref };
     } catch (err) {
-      // Preserve DeliveryError.deliveryCode when present; map unknown to delivery_error.
-      const code = err?.deliveryCode ?? "delivery_error";
-      // Sanitize message — no stack traces or stderr leakage
-      const message = _sanitizeDeliveryMessage(err?.message ?? "unknown delivery error");
-      // 结构化属性 → 闭集环境类别（index.lock/文件锁/权限/磁盘/spawn/超时/退出码；
-      // 只读结构化属性，不读消息原文）。分不出时 errorClass 键缺席（absent 非 null）。
-      const errorClass = classifyDeliveryError(err, {
-        worktreePath: this.deliveryContext?.worktreePath,
-      })?.errorClass ?? null;
-      // 第 135 批续修 4（决定 0130 修订条）：重置发生在打包中途时，失败路径也
-      // 要把这份有界事实带进 run.delivery_failed——随 delivery.js 以不可枚举
-      // 属性挂在错误对象上（绝不经 JSON 序列化外漏），此处显式读出。
-      const stagedResetPaths = Array.isArray(err?.stagedResetPaths)
-        ? err.stagedResetPaths
-        : null;
-      const stagedResetTruncated = stagedResetPaths && err.stagedResetTruncated === true;
-      return {
-        success: false,
-        error: {
-          code,
-          message,
-          ...(errorClass ? { errorClass } : {}),
-          ...(stagedResetPaths ? { stagedResetPaths, ...(stagedResetTruncated ? { stagedResetTruncated: true } : {}) } : {}),
-        },
-      };
+      return { success: false, error: this._deliveryErrorFields(err) };
     }
+  }
+
+  /**
+   * 打包（或只读候选检查）错误 → run.delivery_failed 的 error 字段（既有形状）。
+   * @private
+   */
+  _deliveryErrorFields(err) {
+    // Preserve DeliveryError.deliveryCode when present; map unknown to delivery_error.
+    const code = err?.deliveryCode ?? "delivery_error";
+    // Sanitize message — no stack traces or stderr leakage
+    const message = _sanitizeDeliveryMessage(err?.message ?? "unknown delivery error");
+    // 结构化属性 → 闭集环境类别（index.lock/文件锁/权限/磁盘/spawn/超时/退出码；
+    // 只读结构化属性，不读消息原文）。分不出时 errorClass 键缺席（absent 非 null）。
+    const errorClass = classifyDeliveryError(err, {
+      worktreePath: this.deliveryContext?.worktreePath,
+    })?.errorClass ?? null;
+    // 第 135 批续修 4（决定 0130 修订条）：重置发生在打包中途时，失败路径也
+    // 要把这份有界事实带进 run.delivery_failed——随 delivery.js 以不可枚举
+    // 属性挂在错误对象上（绝不经 JSON 序列化外漏），此处显式读出。
+    const stagedResetPaths = Array.isArray(err?.stagedResetPaths)
+      ? err.stagedResetPaths
+      : null;
+    const stagedResetTruncated = stagedResetPaths && err.stagedResetTruncated === true;
+    return {
+      code,
+      message,
+      ...(errorClass ? { errorClass } : {}),
+      ...(stagedResetPaths ? { stagedResetPaths, ...(stagedResetTruncated ? { stagedResetTruncated: true } : {}) } : {}),
+    };
+  }
+
+  /**
+   * 交付失败终态（既有形状）：run.delivery_failed 作为 attemptEvent 恒写，
+   * run.error 作为 factEvent 仅在转移 accepted 时写。打包失败与 worker 提问的
+   * 只读候选检查失败（越界/漂移/读不出）共用这一处。
+   * @private
+   */
+  async _finalizeDeliveryFailure(deliveryResult, messages, evidence, metrics, doneMarker) {
+    const errCode = deliveryResult.error.code;
+    const errMsg = deliveryResult.error.message;
+    // TD-150 批A（T1）：doneMarker 存在时事件携带 completionMarker
+    // （absent 非 null，仓库惯例），且 delivery_failed 的 message 升级为
+    // 区分性文案——打包失败且 worker 未产生模型工作。PACKAGING_FAILURE_CODES
+    // 与诊断码闭集零变更；result.deliveryError 仍透传 sanitized 原文。
+    // 空 diff 且 worker 的最终回复按合同上报了越界停手：这是"明确拒绝并说明了
+    // 原因"，不是"什么都没做"——事件携带闭集标记 workerDeclared（absent 非
+    // null；不带路径/理由自由文本），诊断面据此区分。失败码闭集零变更。
+    const workerDeclared = errCode === "empty_diff" && declaredScopeExpansion(messages)
+      ? WORKER_DECLARED_SCOPE_EXPANSION
+      : null;
+    // 打包环境类别（闭集投影，absent 非 null）：只来自错误对象的结构化
+    // 属性，不回显消息原文；deliveryCode 与各闭集零变更。
+    const errorClass = deliveryResult.error.errorClass ?? null;
+    const failedMessage = doneMarker
+      ? `${errMsg} — packaging failed and the worker produced no model work`
+      : workerDeclared
+        ? `${errMsg} — the worker stopped on purpose and reported SCOPE_EXPANSION_REQUIRED (its final message states the path and reason)`
+        : errMsg;
+    const tResult = await this._transition(this.state, "failed", STATE_CHANGE_REASON.delivery_failed, {
+      attemptEvents: [
+        {
+          type: "run.delivery_failed",
+          payload: {
+            deliveryCode: errCode,
+            message: failedMessage,
+            ...(doneMarker ? { completionMarker: doneMarker } : {}),
+            ...(workerDeclared ? { workerDeclared } : {}),
+            ...(errorClass ? { errorClass } : {}),
+            // 第 135 批续修 4：打包中途发生过索引重置时，失败事件也带这份
+            // 有界事实（仓库相对路径；absent 非 null）。
+            ...(deliveryResult.error.stagedResetPaths
+              ? { stagedResetPaths: deliveryResult.error.stagedResetPaths,
+                  ...(deliveryResult.error.stagedResetTruncated ? { stagedResetTruncated: true } : {}) }
+              : {}),
+          },
+        },
+      ],
+      factEvents: [{
+        type: "run.error",
+        payload: {
+          phase: "delivery",
+          deliveryCode: errCode,
+          ...(doneMarker ? { completionMarker: doneMarker } : {}),
+          ...(workerDeclared ? { workerDeclared } : {}),
+          ...(errorClass ? { errorClass } : {}),
+        },
+      }],
+    });
+    await this._runCleanup();
+    if (!tResult.accepted) {
+      // Race lost — delivery_failed was written as attemptEvent (atomic with rejection).
+      return _loserResult(tResult.state, {
+        messages, evidence, metrics,
+        deliveryError: { code: errCode, message: errMsg },
+      });
+    }
+    // TD-150 批A（T3）：交付类 + completed_empty + 打包失败 → no_effect 告警。
+    this._raiseNoEffectAlert(doneMarker,
+      `delivery packaging failed (${errCode}) and worker produced no model work`);
+    return _loserResult("failed", {
+      messages, evidence, metrics,
+      deliveryError: { code: errCode, message: errMsg },
+    });
   }
 
   /**
@@ -1809,7 +1860,7 @@ export class Run {
    * 本方法对适用对象恰好记一条事件（事件族与 W1a/W1b 共用）：
    *   released / already_gone / skipped{reason: stop_unconfirmed|state_unproven|
    *   unproven_path|content_present|inventory_unreadable|not_tip|nested_tree_present|
-   *   tree_in_use|occupancy_unprovable} / failed{reason: still_present}。
+   *   tree_in_use|occupancy_unprovable|worker_question_unanswered} / failed{reason: still_present}。
    *
    * 删除用 isolation.removeWorktreeNoForce（无 force、无 rmSync 兜底；失败或删
    * 后目录仍在 → still_present 保留）。分支一律保留——本臂绝不调用分支回收。
@@ -1838,6 +1889,12 @@ export class Run {
       const state = findState(events.filter(bound));
       if (!TERMINAL_STATES.includes(state)) {
         await this.transcript.append("run.worktree_release_skipped", { reason: "state_unproven" });
+        return;
+      }
+      // 第 331a 批续修：worker 停手提问的终态一出现就留树——终态自动回收发生的这一刻
+      // 不可能已有答复，不读别的转录；后续由 reclaim/prune 按答复事实回收。
+      if (isWorkerQuestionTerminal(events, this.runId)) {
+        await this.transcript.append("run.worktree_release_skipped", { reason: "worker_question_unanswered" });
         return;
       }
       // W1a 同款停止确认门：停止未确认 → 留树（迟到收取窗口）。

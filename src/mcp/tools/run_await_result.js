@@ -394,6 +394,8 @@ export function registerRunAwaitResult(ctx) {
           outcomeDeliveryFailureCode: payload.outcome?.delivery?.failureCode ?? null,
           // 批 119：终态而交付仍未收口（收口判定 SSOT）——下钻指向 run_delivery 等收口。
           deliverySettlementPending: payload.terminal === true && result.deliverySettlementPending === true,
+          // 第 331a 批续修：worker 提问的类别——下钻要先指向 run_collect。
+          outcomeDiagnosisCategory: payload.outcome?.diagnosis?.category ?? null,
         });
         // M12-12: self-describing notes — a pure function of the M12-11
         // observation outcome + termination source, plus (on a terminal run) the
@@ -408,6 +410,9 @@ export function registerRunAwaitResult(ctx) {
         // 继续等时把 attentionId 加进下一轮的 acknowledgedAttentionIds）。
         if (payload.attention) {
           payload.nextStep = buildNextStep({ surface: "mcp", situation: "attention" });
+        } else if (payload.terminal === true && payload.outcome?.diagnosis?.category === "worker_question") {
+          // 第 331a 批：worker 停手提问的终态——给一句读问题并续接答复的下一步。
+          payload.nextStep = buildNextStep({ surface: "mcp", situation: "worker_question" });
         }
         payload.semanticNotes = selectSemanticNotes("run_await_result", {
           observationOutcome: payload.observationOutcome,

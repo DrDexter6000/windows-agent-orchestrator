@@ -24,6 +24,8 @@ import { join, dirname } from "node:path";
 import { readTranscript, findState, findLatest, JsonlTranscript } from "../../src/transcript.js";
 import { prepareContinuationWorktree } from "../../src/delivery.js";
 import { continueRun as continueRunService, continuableLineageFact } from "../../src/application/runContinue.js";
+import { getRunDelivery, getRunDeliveryReadiness } from "../../src/application/runDelivery.js";
+import { determineRunSettlement } from "../../src/application/runSettlement.js";
 import { registryFromDoc } from "../../src/registry.js";
 import { loadLanesConfig } from "../../src/dispatchResolution.js";
 import { createLineageSupersession } from "../../src/application/lineageSupersession.js";
@@ -127,6 +129,8 @@ async function seedParent({
   cleanupDone = true,
   stopFact = true,
   stopVerified = true,
+  terminalReason = "done",
+  workerQuestionKind = null,
 }) {
   mkdirSync(runDir, { recursive: true });
   const t = new JsonlTranscript(join(runDir, `${runId}.jsonl`), { runId, agentId });
@@ -182,7 +186,10 @@ async function seedParent({
     });
   }
   if (terminalState) {
-    await t.transitionState("pending", terminalState, "done");
+    await t.transitionState("pending", terminalState, terminalReason);
+    if (workerQuestionKind) {
+      await t.append("run.worker_question", { kind: workerQuestionKind });
+    }
     if (stopFact) {
       await t.append(stopVerified ? "run.stop_verified" : "run.stop_unverified", {
         outcome: stopVerified ? "verified" : "alive",
@@ -730,6 +737,111 @@ test("TD-341-A（runContinue）: stderr 打开失败 → stdio[2] 退回 \"ignor
     assert.equal(result.accepted, true, "打开失败不阻止续接派发");
     assert.equal(calls.length, 1);
     assert.equal(calls[0].opts.stdio[2], "ignore", "退回 ignore");
+  } finally { rmSync(dir, { recursive: true, force: true }); rmSync(repo, { recursive: true, force: true }); }
+});
+
+test("第 331a 批：worker_question 父运行 → 续修事实行说等待答复（不说失败）；继承合同覆盖已留改动；显式替换必须覆盖累计范围", async () => {
+  const repo = makeRepo();
+  const dir = mkdtempSync(join(tmpdir(), "wao-331a-rc-wq-"));
+  const parentRunId = "run_parent_wq";
+  const wt = join(repo, ".wao-worktrees", parentRunId);
+  try {
+    git(`worktree add -b wao/${parentRunId} "${wt}"`, repo);
+    const base = git("rev-parse HEAD", repo);
+    mkdirSync(join(wt, "src"), { recursive: true });
+    writeFileSync(join(wt, "keep.txt"), "worker-left-change\n", "utf8");
+    writeFileSync(join(wt, "src", "new.js"), "newWorkerFile();\n", "utf8");
+    const registryPath = makeRegistry(dir, { coder_hq: { backend: "claude-code", cwd: repo } });
+    await seedParent({
+      runDir: dir, runId: parentRunId, agentId: "coder_hq", cwd: repo,
+      worktreePath: wt, worktreeBranch: `wao/${parentRunId}`, baseCommit: base,
+      allowedPaths: ["src", "keep.txt"], deliveryCommit: null,
+      terminalState: "failed", terminalReason: "worker_question", workerQuestionKind: "lead_decision_required",
+    });
+    // 提问父运行还没打包：point-in-time / waitMs=0 / 收口都立即给出 worker_question。
+    const point = await getRunDelivery({ runId: parentRunId, runDir: dir, authorizedWorkspaceRoot: repo });
+    assert.equal(point.deliveryAvailable, false);
+    assert.equal(point.deliveryFailure, null);
+    assert.deepEqual(point.workerQuestion, { kind: "lead_decision_required" });
+    assert.equal(point.candidateInventory ?? null, null, "提问不暴露恢复候选");
+    const readiness = await getRunDeliveryReadiness({
+      runId: parentRunId, runDir: dir, waitMs: 1000, authorizedWorkspaceRoot: repo,
+    });
+    assert.equal(readiness.readiness, "worker_question");
+    assert.equal(readiness.waitReturnedEarly, true);
+    assert.deepEqual(readiness.workerQuestion, { kind: "lead_decision_required" });
+    const parentEvents = await readTranscript(resolveTranscriptPath(dir, parentRunId));
+    assert.equal(determineRunSettlement(parentEvents, parentRunId).reason, "worker_question");
+
+    // 显式替换合同缺 keep.txt（worker 已改的路径）→ 累计范围门拒绝（既有 continuation_scope_incomplete）
+    const refusedSpawn = makeFakeSpawn();
+    const refused = await continueRun({
+      parentRunId, prompt: "Lead answer",
+      delivery: { mode: "git_commit_v1", allowedPaths: ["src"], verificationCommands: ["node --test"] },
+      runDir: dir, registryPath, authorizedWorkspaceRoot: repo, leadSession: "s",
+      spawnFn: refusedSpawn.fakeSpawn, skipCredentialCheck: true,
+      backendFor: () => ({ supportsSessionReuse: true }),
+    });
+    assert.equal(refused.accepted, false);
+    assert.equal(refused.rejectionReason, "continuation_scope_incomplete");
+    assert.equal(refusedSpawn.calls.length, 0, "拒绝发生在任何变更前");
+
+    // 省略 delivery → 继承父合同（覆盖 src + keep.txt），正文说"等待 Lead 决定…带来答复"
+    const { fakeSpawn, calls } = makeFakeSpawn();
+    const accepted = await continueRun({
+      parentRunId, prompt: "Lead answer: use option A",
+      runDir: dir, registryPath, authorizedWorkspaceRoot: repo, leadSession: "s",
+      spawnFn: fakeSpawn, skipCredentialCheck: true,
+      backendFor: () => ({ supportsSessionReuse: true }),
+    });
+    assert.equal(accepted.accepted, true, JSON.stringify(accepted));
+    assert.equal(calls.length, 1);
+    const childId = accepted.runId;
+    assert.match(calls[0].stdinText, /上一轮停下等待 Lead 决定，本轮带来 Lead 的答复；本轮沿用上一轮保留的工作树。/);
+    assert.ok(!calls[0].stdinText.includes("上一轮以失败结束"), "不得说上一轮失败");
+    assert.ok(calls[0].stdinText.endsWith("\n\nLead answer: use option A"));
+    const djson = JSON.parse(argVal(calls, "--delivery-json"));
+    assert.deepEqual(djson.allowedPaths, ["keep.txt", "src"], "继承合同覆盖 worker 已留改动");
+    const childEvents = await readTranscript(resolveTranscriptPath(dir, childId));
+    assert.equal(childEvents[0].type, "run.background_submitted");
+    assert.equal(childEvents[0].continuation, true);
+    assert.equal(childEvents[0].parentRunId, parentRunId);
+    assert.ok(existsSync(join(wt, "src", "new.js")), "worker 留下的改动保留");
+    assert.equal(readFileSync(join(wt, "keep.txt"), "utf8"), "worker-left-change\n");
+  } finally { rmSync(dir, { recursive: true, force: true }); rmSync(repo, { recursive: true, force: true }); }
+});
+
+test("第 331a 批：显式替换合同覆盖 worker 已留改动 → 续修受理", async () => {
+  const repo = makeRepo();
+  const dir = mkdtempSync(join(tmpdir(), "wao-331a-rc-wq2-"));
+  const parentRunId = "run_parent_wq2";
+  const wt = join(repo, ".wao-worktrees", parentRunId);
+  try {
+    git(`worktree add -b wao/${parentRunId} "${wt}"`, repo);
+    const base = git("rev-parse HEAD", repo);
+    mkdirSync(join(wt, "src"), { recursive: true });
+    writeFileSync(join(wt, "keep.txt"), "worker-left\n", "utf8");
+    writeFileSync(join(wt, "src", "new.js"), "workerNew();\n", "utf8");
+    const registryPath = makeRegistry(dir, { coder_hq: { backend: "claude-code", cwd: repo } });
+    await seedParent({
+      runDir: dir, runId: parentRunId, agentId: "coder_hq", cwd: repo,
+      worktreePath: wt, worktreeBranch: `wao/${parentRunId}`, baseCommit: base,
+      allowedPaths: ["src", "keep.txt"], deliveryCommit: null,
+      terminalState: "failed", terminalReason: "worker_question", workerQuestionKind: "scope_expansion_required",
+    });
+    const { fakeSpawn, calls } = makeFakeSpawn();
+    const accepted = await continueRun({
+      parentRunId, prompt: "Lead grants explicit replacement",
+      delivery: { mode: "git_commit_v1", allowedPaths: ["src", "keep.txt"], verificationCommands: ["node --test"] },
+      runDir: dir, registryPath, authorizedWorkspaceRoot: repo, leadSession: "s",
+      spawnFn: fakeSpawn, skipCredentialCheck: true,
+      backendFor: () => ({ supportsSessionReuse: true }),
+    });
+    assert.equal(accepted.accepted, true, JSON.stringify(accepted));
+    assert.equal(calls.length, 1);
+    assert.match(calls[0].stdinText, /上一轮停下等待 Lead 决定，本轮带来 Lead 的答复/);
+    assert.ok(!calls[0].stdinText.includes("以失败结束"));
+    assert.deepEqual(JSON.parse(argVal(calls, "--delivery-json")).allowedPaths, ["keep.txt", "src"]);
   } finally { rmSync(dir, { recursive: true, force: true }); rmSync(repo, { recursive: true, force: true }); }
 });
 

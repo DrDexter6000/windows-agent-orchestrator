@@ -1367,6 +1367,46 @@ test("第 270 批：清单落一行（总件数 / 最老几天 / 可处理那件
   }
 });
 
+test("第 331a 批续修：未答复提问在 preflight 观察里单独成行、读/答措辞；同树未裁决交付时两行都在", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "wao-m118-worker-question-line-"));
+  const ws = join(dir, "ws");
+  const runDir = join(ws, "runs");
+  const now = Date.now();
+  const base = {
+    workspaceBinding: { bound: true, source: "call_target", root: ws, gitHead: "a".repeat(40), dirty: false },
+    registryPath: "/r.json", runDir,
+    getRegistryInventoryFn: async () => [],
+    listRunsFn: async () => ({ runs: [], matchedCount: 0 }),
+    workerContextFn: () => null,
+  };
+  try {
+    mkdirSync(ws, { recursive: true });
+    const questionItem = {
+      projectSlug: "shop", taskKey: "run_q", runIds: ["run_q"], latestRunId: "run_q",
+      sinceMs: now - 2 * 86_400_000, kind: "question", next: "question",
+    };
+    const decideItem = {
+      projectSlug: "shop", taskKey: "run_q", runIds: ["run_d"], latestRunId: "run_d",
+      sinceMs: now - 86_400_000, next: "decide",
+    };
+    const withBoth = await aggregateLeadPreflight({
+      ...base,
+      openFailuresFn: async () => ({ projectSlug: "shop", items: [questionItem, decideItem], complete: true }),
+    });
+    const lines = withBoth.observations.filter((o) => o.startsWith("open item: "));
+    const qLine = lines.find((line) => line.includes("unanswered worker question"));
+    assert.ok(qLine !== undefined, JSON.stringify(lines));
+    assert.ok(qLine.includes("the worker asked; read it with run_collect, answer with run_continue"), qLine);
+    assert.ok(qLine.includes("run_q"), qLine);
+    assert.ok(!/diagnose|redispatch|lineage-close/i.test(qLine), `题行不提示诊断/重发/关线：${qLine}`);
+    assert.ok(lines.some((line) => line.includes("not decided yet")), `同树未裁决交付行仍在：${JSON.stringify(lines)}`);
+    assert.ok(lines.some((line) => line.includes("run_d")), "交付 decide 行点名 run_d");
+    assert.equal(withBoth.complete, true);
+  } finally {
+    cleanupDir(dir);
+  }
+});
+
 // ===== 242a 第 3 轮（opus 必改 2）：会审失败段不得把整份 preflight 拖垮 =====
 
 const manyFields = () => Object.fromEntries([...Array(9)].map((_, i) => [`Q${i + 1}`, ["PASS", "PASS_WITH_NOTES", "FIX_FIRST"]]));

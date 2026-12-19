@@ -28,7 +28,10 @@ import {
   TERMINAL_STATES,
   RUN_STATES,
   DELIVERY_DECISION_POLICY_CODES,
-  DeliveryDecisionPolicyError, transcriptPathFor } from "../transcript.js";
+  DeliveryDecisionPolicyError, transcriptPathFor,
+  isWorkerQuestionTerminal,
+  projectWorkerQuestion,
+} from "../transcript.js";
 import { resolveTranscriptPath } from "../projectBuckets.js";
 import { isValidRunId, isCanonicalCommitId } from "../delivery.js";
 import { PACKAGING_FAILURE_CODES, safeProjectPackagingCode } from "../deliveryFailureCodes.js";
@@ -85,6 +88,8 @@ export const DELIVERY_READINESS_STATES = Object.freeze([
   // safe run-bound run.isolation_violation { code: "workdir_escape" } and no
   // higher-priority delivery fact. A SEPARATE settlement from packaging_failed:
   // no candidateInventory / repackage / salvage / retry / stop / decision.
+  "worker_question", // 第 331a 批：worker 按合同停手等待 Lead 决定；树原样保留，
+  // 无交付/打包/验证事实；workerQuestion 携带闭集 { kind }。
   "not_requested", // no delivery intent declared, no delivery events
   "ambiguous", // conflicting or terminal-incomplete durable chain — fail closed
 ]);
@@ -209,6 +214,7 @@ export function projectDeliveryReadiness(events, runId) {
     && event.runId === runId);
   if (failed.length > 1) return "ambiguous";
   if (failed.length === 1) return "packaging_failed";
+  if (isWorkerQuestionTerminal(events, runId)) return "worker_question";
 
   // No committed delivery and no packaging failure. Distinguish "delivery was
   // requested but not yet packaged" from "delivery was never requested" using
@@ -388,6 +394,18 @@ export function gatherDeliveryView(events, runId, terminalState) {
       deliveryAvailable: false,
       deliveryRequested: true,
       deliveryFailure: { code },
+    };
+  }
+
+  // 第 331a 批：worker 停手提问（无交付提交、无打包失败、无验证事件）。
+  if (isWorkerQuestionTerminal(events, runId)) {
+    return {
+      runId,
+      terminalState,
+      deliveryAvailable: false,
+      deliveryRequested: true,
+      deliveryFailure: null,
+      workerQuestion: projectWorkerQuestion(events, runId),
     };
   }
 
@@ -794,6 +812,7 @@ export async function getRunDelivery({
     && !view.isolationFailure
     && view.deliveryRequested === true
     && view.terminalState === "failed"
+    && !isWorkerQuestionTerminal(events, runId)
   ) {
     // Terminal failed: backend_failed (backend crashed after a verified stop)
     // or process_missing — the run may have been settled terminal by
@@ -919,6 +938,8 @@ function _buildReadinessResult(runId, events, terminalState, readiness, waitRetu
     // SEPARATE from deliveryFailure (a packaging failure); never a candidate
     // inventory / repackage / salvage / retry / stop / decision surface.
     isolationFailure: view.isolationFailure ?? null,
+    // 第 331a 批：worker 停手提问的闭集 kind（有界 { kind } 或 null）。
+    workerQuestion: view.workerQuestion ?? null,
     verification: view.verification ?? null,
     // M12-6 Package 3B2a: forward the additive original/effective/reverify
     // projection from the shared view gatherer — same truth as the
@@ -941,6 +962,7 @@ function _buildReadinessResult(runId, events, terminalState, readiness, waitRetu
     && !result.isolationFailure
     && result.deliveryRequested === true
     && result.terminalState === "failed"
+    && !isWorkerQuestionTerminal(events, runId)
   ) {
     // Same two durable kinds as the point-in-time query's terminal-failed
     // branch: backend_failed, or process_missing settled terminal by

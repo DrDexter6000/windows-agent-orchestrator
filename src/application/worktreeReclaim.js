@@ -113,7 +113,7 @@ import { createPrivateIndexCopy } from "../gitPrivateIndex.js";
 // 第 242a 批第 2 轮（TD-422）：收下时不再当场释放上游会话——释放挪到回收这里（真正
 // 被回收的运行才释放；能力门与事件合同仍在 upstreamSessionRelease.js）。
 import { releaseUpstreamSessionForRun, sessionIdFromEvents } from "./upstreamSessionRelease.js";
-import { extractCanonicalAgentId, findLastEventSeq, JsonlTranscript, readTranscript, TERMINAL_STATES } from "../transcript.js";
+import { extractCanonicalAgentId, findLastEventSeq, JsonlTranscript, readTranscript, TERMINAL_STATES, isWorkerQuestionTerminal, startedContinuationTargets } from "../transcript.js";
 import { checkOwnerLiveness } from "./ownerLiveness.js";
 // sol 会审 1：交付收口判定与读取面（runWait / runDelivery / leadOpenItems）同一
 // 份实现，只导入不改——计划分类 7b 与执行门 stillActiveFromDisk 共用。
@@ -147,6 +147,7 @@ export const RECLAIM_KEEP_REASONS = Object.freeze([
   "source_worktree", "outside_worktrees_dir", "symlink_or_junction", "foreign_worktree", "private_clone",
   "non_terminal", "recent_event", "fresh_owner_heartbeat", "delivery_unsettled",
   "lineage_member_active", "slot_claim_fresh", "lineage_not_closed",
+  "worker_question_unanswered",
   "delivery_packaged_undecided", "undecided_dirty_tree",
   "referenced_short_sha", "transcript_missing_unmerged", "reference_scan_failed",
   "head_drift", "has_kept_descendant",
@@ -176,7 +177,7 @@ export const DIRTY_BACKUP_MAX_BYTES = 256 * 1024 * 1024;
 export const GIT_READ_CONCURRENCY = 6;
 
 /** 转录事实缓存的格式版本：改精简事实的字段语义必须 +1（版本不符整份重建）。 */
-const RECLAIM_FACTS_CACHE_VERSION = 1;
+const RECLAIM_FACTS_CACHE_VERSION = 2;
 
 /** 转录事实缓存文件名（运行目录下）。只是加速：删掉它计划结果不变。 */
 export const RECLAIM_FACTS_CACHE_FILE = ".reclaim-facts-cache.json";
@@ -570,7 +571,27 @@ function isCachedFileFacts(facts) {
   if (!(facts.worktreeForm === null || typeof facts.worktreeForm === "string")) return false;
   if (!(facts.lineageRoot === null || typeof facts.lineageRoot === "string")) return false;
   if (typeof facts.lineageClosed !== "boolean") return false;
+  if (typeof facts.workerQuestion !== "boolean") return false;
+  if (!(facts.startedContinuationParent === null || typeof facts.startedContinuationParent === "string")) return false;
+  if (!(facts.startedContinuationPriorRunId === null || typeof facts.startedContinuationPriorRunId === "string")) return false;
   return typeof facts.empty === "boolean";
+}
+
+/** 已由启动过的续修子运行回答的父 runId 集合（来自 per-file 事实索引）。 */
+function answeredQuestionParentsFromFileFacts(fileFacts) {
+  const out = new Set();
+  for (const facts of fileFacts?.values?.() ?? []) {
+    if (facts?.ok !== true) continue;
+    // 已启动续修子运行回答过的提问运行：直接父运行与它绑定 resume 的 priorRunId
+    // （C 启动失败后从 C 续出 G：G.parentRunId=C，G.priorRunId=Q）。
+    if (typeof facts.startedContinuationParent === "string") {
+      out.add(facts.startedContinuationParent);
+    }
+    if (typeof facts.startedContinuationPriorRunId === "string") {
+      out.add(facts.startedContinuationPriorRunId);
+    }
+  }
+  return out;
 }
 
 /**
@@ -799,6 +820,7 @@ function deriveFileFacts(f, events) {
     }
   }
   const packaged = hasPackagedDelivery(events, runId);
+  const continuationTargets = startedContinuationTargets(events, runId);
   return {
     ok: true,
     runId,
@@ -812,6 +834,9 @@ function deriveFileFacts(f, events) {
     worktreeForm: typeof started?.worktreeForm === "string" ? started.worktreeForm : null,
     lineageRoot,
     lineageClosed: lineageClosedIn(events, runId),
+    workerQuestion: isWorkerQuestionTerminal(events, runId),
+    startedContinuationParent: continuationTargets?.parentRunId ?? null,
+    startedContinuationPriorRunId: continuationTargets?.priorRunId ?? null,
     empty: events.length === 0,
   };
 }
@@ -828,6 +853,9 @@ function cachedFileFacts(facts) {
     worktreeForm: facts.worktreeForm,
     lineageRoot: facts.lineageRoot,
     lineageClosed: facts.lineageClosed,
+    workerQuestion: facts.workerQuestion,
+    startedContinuationParent: facts.startedContinuationParent,
+    startedContinuationPriorRunId: facts.startedContinuationPriorRunId,
     empty: facts.empty,
   };
 }
@@ -1204,6 +1232,7 @@ export async function planWorktreeReclaim({
   const refScan = referencedShortShas(repo.mainWorktreePath, referenceScanIo, refRootList);
 
   const transcripts = await buildTranscriptFacts(runDirAbs, { factsCache: true });
+  const answeredQuestionParents = answeredQuestionParentsFromFileFacts(transcripts.fileFacts);
   // 第 120 批续修（审查 B3）：派生"被取代"的读器复用转录事实索引——成员候选
   // 直接取索引的 byRoot（零额外 I/O，不做全库字节预筛），转录内容也走同一份
   // 共享 memo（缓存命中的文件只在需要完整事件时现读）。
@@ -1247,6 +1276,13 @@ export async function planWorktreeReclaim({
     const rootInfo = runInfo(root);
     return rootInfo.facts ? rootInfo.lineageClosed === true : false;
   }
+  /** 第 331a 批：未答复的 worker 提问（无已启动续修子运行、谱系未关闭）→ 留树。 */
+  function workerQuestionUnanswered(runId) {
+    const info = runInfo(runId);
+    return info.workerQuestion === true
+      && !lineageClosedOf(runId)
+      && !answeredQuestionParents.has(runId);
+  }
   /**
    * 第 120 批续修（G1/K1/K2）：树的成员放行门。树的每个成员（属主、共享成员、
    * 只靠路径声明的成员）只要转录可读且有打包事实，都必须满足"合法裁决 / 谱系
@@ -1268,6 +1304,9 @@ export async function planWorktreeReclaim({
         continue;
       }
       if (!info.facts) continue;
+      if (workerQuestionUnanswered(memberId)) {
+        return { ok: false, blockedBy: memberId, reason: "worker_question_unanswered" };
+      }
       if (info.packaged !== true) continue;
       if (info.decision !== null) continue;
       if (lineageClosedOf(memberId)) continue;
@@ -1301,6 +1340,7 @@ export async function planWorktreeReclaim({
       worktreeForm: null,
       lineageRoot: null,
       lineageClosed: false,
+      workerQuestion: false,
       empty: false,
       declared: null,
       declaredReal: null,
@@ -1328,6 +1368,7 @@ export async function planWorktreeReclaim({
         info.worktreeForm = facts.worktreeForm;
         info.lineageRoot = facts.lineageRoot;
         info.lineageClosed = facts.lineageClosed === true;
+        info.workerQuestion = facts.workerQuestion === true;
         info.empty = facts.empty === true;
       }
     }
@@ -1745,6 +1786,11 @@ export async function planWorktreeReclaim({
     // lineageClose 的实现）。线系成员同时入列——共享树成员的保留性要在树
     // 去重时可见。
     if (info.facts) {
+      // 第 331a 批：worker 停手提问未答复（无已启动续修子运行、谱系未关闭）→ 留树。
+      if (workerQuestionUnanswered(runId)) {
+        keep("pending_lead", "worker_question_unanswered");
+        return;
+      }
       const { root, enumerated } = await lineageOf(runId);
       if (enumerated.refuse) { keep("undeterminable", "lineage_refused", enumerated.refuse); return; }
       for (const m of enumerated.members) {
@@ -1941,7 +1987,7 @@ export async function planWorktreeReclaim({
     if (!gate.ok) {
       const keepReason = {
         category: "pending_lead",
-        reason: "delivery_packaged_undecided",
+        reason: gate.reason ?? "delivery_packaged_undecided",
         detail: `tree member ${gate.blockedBy}`,
       };
       for (const [otherRunId, otherFacts] of facts) {
@@ -2269,6 +2315,33 @@ async function stillActiveFromDisk(runId, filesByRun, factsView, runDirAbs, now)
   }
   const state = lastBoundState(events, runId);
   if (state && !TERMINAL_STATES.includes(state)) return { active: true, detail: "non_terminal" };
+  // 第 331a 批：worker 停手提问未答复（无已启动续修子运行、谱系未关闭）→
+  // 删前复核跳过并记 worker_question_unanswered_now（先于近期活动门，理由不被
+  // recent_event 掩盖）。
+  if (isWorkerQuestionTerminal(events, runId)) {
+    const answered = factsView?.answeredQuestionParents?.has?.(runId) === true;
+    let rootClosed = false;
+    const root = lineageRootFromEvents(events, runId) ?? runId;
+    if (root === runId) {
+      rootClosed = reads.some((ev) => ev.some(
+        (e) => e && e.runId === runId && e.type === "run.lineage_closed",
+      ));
+    } else {
+      const rootFiles = filesByRun.get(root) ?? [];
+      for (const rf of rootFiles) {
+        try {
+          const revs = await readTranscript(rf.path);
+          if (revs.some((e) => e && e.runId === root && e.type === "run.lineage_closed")) {
+            rootClosed = true;
+            break;
+          }
+        } catch { /* 根读不出：不能证明已关线 */ }
+      }
+    }
+    if (!answered && !rootClosed) {
+      return { active: true, skipReason: "worker_question_unanswered_now" };
+    }
+  }
   // 孪生副本各自取最后一条计入近期活动的绑定事件时刻，再取各副本的最大值
   // ——拼接后取"最后一条"会让排在数组后面的较旧归档副本盖住平铺副本里刚发
   // 生的事件，15 分钟保护失效。终态判断照旧（终态不同仍按无法判定，上方已
@@ -2458,6 +2531,7 @@ async function reverifyMemberGate(runIds, ctx) {
   } catch {
     return { skip: "undeterminable_now", detail: `refresh_failed_now:${runIds[0]}` };
   }
+  const answeredQuestionParents = answeredQuestionParentsFromFileFacts(ctx.transcripts.fileFacts);
   for (const runId of runIds) {
     let state;
     try {
@@ -2476,6 +2550,15 @@ async function reverifyMemberGate(runIds, ctx) {
     }    // P2：转录此刻可读而运行尚未终态 → 跳过。计划的"无转录可删"结论建立在这条
     // 运行已经没有活跃转录；批准后才出现的转录可能还在跑，不能按旧逻辑放行。
     // 判定与计划第 3 类（running / non_terminal）共用同一个谓词。
+
+    const entry = ctx.transcripts.byRun.get(runId);
+    const fileFact = entry && !entry.twin
+      ? ctx.transcripts.fileFacts.get(entry.files[0].path)
+      : null;
+    if (fileFact?.ok === true && fileFact.workerQuestion === true
+      && state.lineageClosed !== true && !answeredQuestionParents.has(runId)) {
+      return { skip: "worker_question_unanswered_now", detail: runId };
+    }
 
     if (state.packaged !== true) continue; // 无打包事实：旧逻辑
     if (state.legalDecision) continue;
@@ -2526,7 +2609,11 @@ async function refreshedGateView(ctx) {
   }
   return {
     filesByRun,
-    factsView: { byRoot: refreshed.byRoot, poison: ctx.transcripts.poison },
+    factsView: {
+      byRoot: refreshed.byRoot,
+      poison: ctx.transcripts.poison,
+      answeredQuestionParents: answeredQuestionParentsFromFileFacts(ctx.transcripts.fileFacts),
+    },
     byDeclaredReal: refreshed.byDeclaredReal,
   };
 }
@@ -2651,7 +2738,10 @@ async function reverifyTreeBeforeRemoval(item, ctx) {
   ]);
   for (const memberRunId of memberIds) {
     const a = await stillActiveFromDisk(memberRunId, filesByRun, factsView, ctx.runDirAbs, ctx.now);
-    if (a.active) return { skip: "running_now", detail: `${memberRunId}:${a.detail}` };
+    if (a.active) {
+      if (a.skipReason) return { skip: a.skipReason, detail: memberRunId };
+      return { skip: "running_now", detail: `${memberRunId}:${a.detail}` };
+    }
     if (a.undetermined) return { skip: "undeterminable_now", detail: `${memberRunId}:${a.detail}` };
   }
   // 第 120 批续修（C1/G2）：计划记了"靠派生放行"的成员走严格重证；其余成员
@@ -3374,7 +3464,9 @@ export async function applyWorktreeReclaim({
         }
         const a = await stillActiveFromDisk(item.runId, view.filesByRun, view.factsView, ctx.runDirAbs, ctx.now);
         if (a.active) {
-          results.push({ runId: item.runId, action: "delete_branch", outcome: "skipped", reason: "running_now", detail: `${item.runId}:${a.detail}`, branch: item.branch });
+          const skip = a.skipReason ?? "running_now";
+          const detail = a.skipReason ? item.runId : `${item.runId}:${a.detail}`;
+          results.push({ runId: item.runId, action: "delete_branch", outcome: "skipped", reason: skip, detail, branch: item.branch });
           continue;
         }
         if (a.undetermined

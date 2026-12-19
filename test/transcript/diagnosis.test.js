@@ -3700,3 +3700,45 @@ test("b299: 没有失败终态时这句不触发（不把 completed 的运行判
   ];
   assert.equal(diagnoseFailure(events, runId).category, "none");
 });
+
+test("第 331a 批: worker_question 终态 → 具名诊断类别（control_plane 来源），不落 unknown/backend", async () => {
+  const { projectObservation } = await import("../../src/application/runObservationProjection.js");
+  const runId = "run_331a_diag";
+  const events = [
+    { type: "run.started", runId, agentId: "coder_hq", ts: "2026-12-19T00:00:00.000Z", seq: 1 },
+    { type: "run.state_change", runId, from: "running", to: "failed", reason: "worker_question", ts: "2026-12-19T00:00:02.000Z", seq: 2 },
+    { type: "run.worker_question", runId, kind: "lead_decision_required", ts: "2026-12-19T00:00:02.000Z", seq: 3 },
+  ];
+  assert.ok(DIAGNOSIS_CATEGORIES.includes("worker_question"));
+  const d = diagnoseFailure(events, runId);
+  assert.equal(d.category, "worker_question");
+  assert.equal(d.code, null);
+  assert.equal(d.evidence.length, 1);
+  assert.equal(d.evidence[0].eventType, "run.worker_question");
+  assert.match(d.evidence[0].fact, /asked the Lead for a decision/);
+  assert.match(d.evidence[0].fact, /kind=lead_decision_required/);
+  assert.ok(!d.evidence[0].fact.includes("Which "), "不带问题原文");
+  // scope expansion kind
+  const dScope = diagnoseFailure([
+    { type: "run.started", runId, agentId: "coder_hq" },
+    { type: "run.state_change", runId, to: "failed", reason: "worker_question" },
+    { type: "run.worker_question", runId, kind: "scope_expansion_required" },
+  ], runId);
+  assert.equal(dScope.category, "worker_question");
+  assert.match(dScope.evidence[0].fact, /kind=scope_expansion_required/);
+  // 未绑定调用方不消费
+  assert.notEqual(diagnoseFailure(events).category, "worker_question");
+  // 外 run 信封 + 非 worker_question 终态不误判
+  const foreign = events.map((e) => ({ ...e, runId: "run_other" }));
+  assert.notEqual(diagnoseFailure(foreign, runId).category, "worker_question");
+  const completed = [
+    events[0],
+    { type: "run.state_change", runId, from: "running", to: "completed", reason: "done" },
+    { type: "run.worker_question", runId, kind: "lead_decision_required" },
+  ];
+  assert.notEqual(diagnoseFailure(completed, runId).category, "worker_question", "非提问终态不认残留事实");
+  // 观察投影：termination.source 是 control_plane（不是 unknown / backend）
+  const obs = projectObservation({ events, runId, currentState: "failed", terminal: true, waitedMs: 0, windowMs: 0 });
+  assert.equal(obs.termination?.source, "control_plane");
+  assert.equal(obs.observation.outcome, "terminal");
+});

@@ -27,6 +27,7 @@ import { join } from "node:path";
 
 import {
   DELIVERY_VERIFICATION_HEADER,
+  DELIVERY_NOTES_TEXT,
   composeTaskPromptWithDeliveryVerification,
 } from "../../src/application/roleContract.js";
 import { prepareDeliveryRequest } from "../../src/delivery.js";
@@ -187,6 +188,9 @@ test("B157-01: 开始——任务正文末尾带验证块，setup 行在 command
     // 第 329 批：头部带测试范围句（只跑任务需要的测试；门禁归 Lead）——带验证命令的
     // 交付任务正文恰一次；无验证命令的正文不带。
     assert.equal(prompt.split(TEST_SCOPE_SENTENCE).length - 1, 1, "测试范围句在任务正文恰一次");
+    // 第 331a 批：每个交付运行都带交付说明块，恰一次（验证块之后、正文末尾）。
+    assert.equal(prompt.split(DELIVERY_NOTES_TEXT).length - 1, 1, "交付说明块恰一次");
+    assert.ok(prompt.endsWith(DELIVERY_NOTES_TEXT), "交付说明块在正文末尾");
     // 预检与真实 spawn 看到同一份正文。
     assert.equal(preflights.length, 1);
     assert.equal(preflights[0].prompt, prompt, "预检入参与 spawn 入参逐字节相同");
@@ -341,19 +345,23 @@ test("B157-04: executionProfileId 解析出来的命令也在块里（经 MCP ru
   }
 });
 
-// ===== 5. 四种不加块的情形：正文逐字节不变 =====
+// ===== 5. 第 331a 批：每个交付运行都带交付说明块（唯一常量）；非交付运行正文不变 =====
 
-test("B157-05a: 没有验证命令的交付（空命令清单）——正文逐字节不变", () => {
+test("B157-05a: 没有验证命令的交付（空命令清单）——带交付说明块；空对象/未传不加块", () => {
   const verification = prepareDeliveryRequest({
     mode: "git_commit_v1", allowedPaths: ["src"], verificationUnavailableReason: "no runnable check",
   }).verification;
-  // 空命令清单（即便带 setup）不加块：setup 只在有断言命令时才跑。
+  // 空命令清单（即便带 setup）不加块：setup 只在有断言命令时才跑，且不是完整交付验证声明。
   assert.equal(composeTaskPromptWithDeliveryVerification(RAW_PROMPT, { commands: [], setupCommands: SETUP }), RAW_PROMPT);
-  assert.equal(composeTaskPromptWithDeliveryVerification(RAW_PROMPT, verification), RAW_PROMPT);
+  assert.equal(
+    composeTaskPromptWithDeliveryVerification(RAW_PROMPT, verification),
+    `${RAW_PROMPT}\n\n${DELIVERY_NOTES_TEXT}`,
+    "声明了 verificationUnavailableReason 的交付也带交付说明块",
+  );
   assert.equal(composeTaskPromptWithDeliveryVerification(RAW_PROMPT, undefined), RAW_PROMPT);
 });
 
-test("B157-05b: verificationUnavailableReason 的交付——正文逐字节不变", async () => {
+test("B157-05b: verificationUnavailableReason 的交付——正文带交付说明块恰一次", async () => {
   const dir = mkdtempSync(join(tmpdir(), "wao-b157-05b-"));
   try {
     makeGitRepo(dir);
@@ -365,7 +373,8 @@ test("B157-05b: verificationUnavailableReason 的交付——正文逐字节不�
       prompt: RAW_PROMPT, runDir, registry: registryPath, isolate: true,
       delivery: { mode: "git_commit_v1", allowedPaths: ["src"], verificationUnavailableReason: "环境无 runner" },
     });
-    assert.equal(spawns[0].prompt, RAW_PROMPT, "正文与改动前逐字节相同");
+    assert.equal(spawns[0].prompt, `${RAW_PROMPT}\n\n${DELIVERY_NOTES_TEXT}`, "正文末尾带交付说明块");
+    assert.equal(spawns[0].prompt.split(DELIVERY_NOTES_TEXT).length - 1, 1, "说明块恰一次");
   } finally {
     cleanupDir(dir);
   }
@@ -440,6 +449,47 @@ test("B157-06: 转录的 prompt.sent 只记 Lead 的原始正文，块不落盘"
 
 // ===== 7. resume 重放：按持久化的交付事实重新组装 =====
 
+test("B157-07b: resume 重放（verificationUnavailableReason）——重新组装交付说明块恰一次", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "wao-b157-07b-"));
+  try {
+    makeGitRepo(dir);
+    const runId = "run_b157_07b";
+    const wtPath = join(dir, ".wao-worktrees", runId);
+    git(`worktree add "${wtPath}" -b wao/${runId}`, dir);
+    const baseCommit = git("rev-parse HEAD", wtPath);
+    const registryPath = makeRegistry(dir, { coder_low: { backend: "claude-code", cwd: dir } });
+    const runDir = join(dir, "runs");
+    mkdirSync(runDir, { recursive: true });
+    const t = new JsonlTranscript(join(runDir, `${runId}.jsonl`), { runId, agentId: "coder_low" });
+    await t.append("run.started", {
+      backend: "claude-code",
+      cwd: dir,
+      worktreePath: wtPath,
+      worktreeBranch: `wao/${runId}`,
+      delivery: {
+        mode: "git_commit_v1",
+        baseCommit,
+        allowedPaths: ["src"],
+        verificationUnavailableReason: "环境无 runner",
+      },
+      scorecardConfigured: false,
+    });
+    await t.append("session.created", { backend: "claude-code", backendSessionId: "s1", serveUrl: null });
+    await t.append("prompt.sent", { prompt: RAW_PROMPT });
+    await t.append("run.state_change", { from: "pending", to: "submitted", reason: "spawned" });
+
+    const { backend, spawns } = recordingBackend();
+    const manager = await makeManager({ registryPath, runDir, backend });
+    const run = await manager.resume(runId, { runDir, registry: registryPath });
+    assert.ok(run, "resume 返回 Run");
+    assert.equal(spawns.length, 1);
+    assert.equal(spawns[0].prompt, `${RAW_PROMPT}\n\n${DELIVERY_NOTES_TEXT}`, "resume 重放同样带说明块");
+    assert.equal(spawns[0].prompt.split(DELIVERY_NOTES_TEXT).length - 1, 1, "说明块恰一次");
+  } finally {
+    cleanupDir(dir);
+  }
+});
+
 test("B157-07: resume 重放——按 run.started 的交付事实重新组装（prompt.sent 不增加）", async () => {
   const dir = mkdtempSync(join(tmpdir(), "wao-b157-07-"));
   try {
@@ -483,6 +533,7 @@ test("B157-07: resume 重放——按 run.started 的交付事实重新组装（
     assert.deepEqual(jsonLine(block, "VERIFICATION_SETUP_COMMANDS_JSON"), SETUP);
     assert.deepEqual(jsonLine(block, "VERIFICATION_COMMANDS_JSON"), COMMANDS);
     assert.ok(block.includes("- VERIFICATION_TIMEOUT_MS: 600000 "), "持久化的超时也带上");
+    assert.equal(prompt.split(DELIVERY_NOTES_TEXT).length - 1, 1, "resume 重放交付说明块恰一次");
     assert.equal(preflights.length, 1);
     assert.equal(preflights[0].prompt, prompt, "resume 预检与 spawn 看到同一份正文");
 
@@ -687,6 +738,7 @@ test("B157-10: 提示词放命令行的后端——派发服务的预算预判�
     assert.equal(preflights.length, 1);
     assert.equal(preflights[0].prompt, predicted, "预算预判 = 真实预检，逐字节相同");
     assert.equal(spawns[0].prompt, predicted, "预算预判 = 真实 spawn，逐字节相同");
+    assert.equal(predicted.split(DELIVERY_NOTES_TEXT).length - 1, 1, "预算预判也看到同一份交付说明块恰一次");
   } finally {
     cleanupDir(dir);
     cleanupDir(repo);

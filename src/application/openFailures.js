@@ -20,6 +20,7 @@
 // 架构契约：只读；不 import src/commands/*、src/mcp/*、MCP SDK 或 zod。
 
 import { SAFE_BUCKET_SLUG_RE, loadBucketIndex } from "../projectBuckets.js";
+import { isStartedContinuationAnswering } from "../transcript.js";
 import { identifyProjectFromCwd, productionProjectIo } from "../projectIdentity.js";
 import {
   OWNER_ATTENTION_DECIDE_AFTER_MS,
@@ -60,6 +61,67 @@ function unresolvedFailures(attention) {
   return out;
 }
 
+/** 提问事项判定（openFailuresOf 输出的提问行带 kind:"question" / next:"question"）。 */
+export function isWorkerQuestionOpenItem(item) {
+  return item?.kind === "question" || item?.next === "question";
+}
+
+/**
+ * 第 331a 批续修：从同一份快照的转录读取"未答复 / 已答复 / 谱系已关"的 worker 提问事实。
+ * 已启动续修子运行把提问运行记为直接 parentRunId 或绑定 run.session_reuse.priorRunId
+ * 即算答复；子运行转录只读一次（由调用方复用于清单与 prune，不重复读）。
+ *
+ * @param {object} snapshot — ownerReadModel 快照
+ * @param {Function|null} readRunEvents — (runId) => Promise<events[]|null>
+ * @returns {Promise<{questionRunIds: Set<string>, unansweredQuestionRunIds: Set<string>,
+ *   answeredQuestionRunIds: Set<string>, closedQuestionRunIds: Set<string>}>}
+ */
+export async function deriveQuestionFacts(snapshot, readRunEvents) {
+  const runs = Array.isArray(snapshot?.runs) ? snapshot.runs : [];
+  const questionRuns = runs.filter((run) => run?.failure?.category === "worker_question"
+    && typeof run.runId === "string" && run.runId.length > 0);
+  const questionRunIds = new Set(questionRuns.map((run) => run.runId));
+  const lineageRoots = new Set(questionRuns.map((run) =>
+    (typeof run.lineageRootRunId === "string" && run.lineageRootRunId.length > 0
+      ? run.lineageRootRunId : run.runId)));
+  const answeredQuestionRunIds = new Set();
+  const closedQuestionRunIds = new Set();
+  for (const run of questionRuns) {
+    if (run.lineageClosedAt !== null && run.lineageClosedAt !== undefined) {
+      closedQuestionRunIds.add(run.runId);
+    }
+  }
+  if (typeof readRunEvents === "function") {
+    // 只读可能回答这些提问的子运行：直接父边指向提问运行，或共享同一谱系根
+    // （生产形状 Q -> C 启动失败 -> G 启动：G.parentRunId=C、G.priorRunId=Q、root=Q）。
+    const candidates = runs.filter((run) => typeof run?.parentRunId === "string"
+      && run.parentRunId.length > 0
+      && (questionRunIds.has(run.parentRunId)
+        || (typeof run.lineageRootRunId === "string" && lineageRoots.has(run.lineageRootRunId))));
+    for (const child of candidates) {
+      let events = null;
+      try {
+        events = await readRunEvents(child.runId);
+      } catch {
+        events = null;
+      }
+      if (!Array.isArray(events)) continue;
+      for (const question of questionRuns) {
+        if (isStartedContinuationAnswering(events, child.runId, question.runId)) {
+          answeredQuestionRunIds.add(question.runId);
+        }
+      }
+    }
+  }
+  const unansweredQuestionRunIds = new Set();
+  for (const question of questionRuns) {
+    if (!answeredQuestionRunIds.has(question.runId) && !closedQuestionRunIds.has(question.runId)) {
+      unansweredQuestionRunIds.add(question.runId);
+    }
+  }
+  return { questionRunIds, unansweredQuestionRunIds, answeredQuestionRunIds, closedQuestionRunIds };
+}
+
 /** 时刻从早到晚，读不出的排最后；同一时刻用 tie。 */
 function byTime(a, b, tie) {
   if (a.sinceMs !== b.sinceMs) return a.sinceMs === null ? 1 : b.sinceMs === null ? -1 : a.sinceMs - b.sinceMs;
@@ -93,7 +155,7 @@ function nextOf(members) {
  *   null：年龄未知）；next 见 nextOf。
  *   清单按 sinceMs 从早到晚（年龄未知的排最后），同一时刻按 taskKey。
  */
-export function openFailuresOf(snapshot, attention) {
+export function openFailuresOf(snapshot, attention, questionFacts = null) {
   const runs = Array.isArray(snapshot?.runs) ? snapshot.runs : [];
   const taskKeyByRun = ownerTaskKeyByRun(snapshot);
   const runsByTask = new Map();
@@ -103,7 +165,31 @@ export function openFailuresOf(snapshot, attention) {
     runsByTask.get(taskKey).push(run);
   }
   const byTask = new Map();
-  for (const failure of unresolvedFailures(attention)) {
+  const questionsByTask = new Map();
+  const failures = unresolvedFailures(attention);
+  // 提问单独成类（不从普通失败组里被 decide/wait 吞掉），只由答复或关线了结：有提问事实时
+  // 直接取未答复的，不经 attention——普通失败的"后续成功"规则会把没人答复的提问也算了结
+  // （`wao retry` 重跑原提示成功，没有答复提问）。没有提问事实时退回 attention 未了结的那些。
+  const questionRuns = new Map(runs
+    .filter((run) => run?.failure?.category === "worker_question")
+    .map((run) => [run.runId, run]));
+  const unanswered = questionFacts?.unansweredQuestionRunIds;
+  const questions = unanswered instanceof Set
+    ? [...questionRuns.values()].filter((run) => unanswered.has(run.runId))
+      .map((run) => ({ runId: run.runId, sinceMs: msOf(run.terminalAt), projectSlug: text(run.project?.slug) }))
+    : failures.filter((failure) => questionRuns.has(failure.runId));
+  for (const question of questions) {
+    const taskKey = taskKeyByRun.get(question.runId) ?? `run:${question.runId}`;
+    let group = questionsByTask.get(taskKey);
+    if (group === undefined) {
+      group = { projectSlug: null, taskKey, entries: [] };
+      questionsByTask.set(taskKey, group);
+    }
+    if (group.projectSlug === null) group.projectSlug = question.projectSlug;
+    group.entries.push(question);
+  }
+  for (const failure of failures) {
+    if (questionRuns.has(failure.runId)) continue;
     const taskKey = taskKeyByRun.get(failure.runId) ?? `run:${failure.runId}`;
     let group = byTask.get(taskKey);
     if (group === undefined) {
@@ -114,6 +200,19 @@ export function openFailuresOf(snapshot, attention) {
     group.entries.push(failure);
   }
   const out = [];
+  for (const group of questionsByTask.values()) {
+    const entries = group.entries.slice().sort(byFailureTime);
+    const timed = entries.filter((entry) => entry.sinceMs !== null);
+    out.push({
+      projectSlug: group.projectSlug,
+      taskKey: group.taskKey,
+      runIds: entries.map((entry) => entry.runId),
+      latestRunId: (timed.length > 0 ? timed[timed.length - 1] : entries[entries.length - 1]).runId,
+      sinceMs: timed.length === 0 ? null : timed[0].sinceMs,
+      kind: "question",
+      next: "question",
+    });
+  }
   for (const group of byTask.values()) {
     const entries = group.entries.slice().sort(byFailureTime);
     const timed = entries.filter((entry) => entry.sinceMs !== null);
@@ -136,56 +235,76 @@ export function openFailureAgeDays(now, sinceMs) {
 }
 
 /** 件数与最老几天——preflight 那一行与裁决回执的提醒共用这一种写法（清单已按年龄排序）。 */
-function countAndAge(list, now) {
+function countAndAge(list, now, label = "unresolved failed task(s)") {
   const days = openFailureAgeDays(now, list[0].sinceMs);
-  return `${list.length} unresolved failed task(s); ${days === null ? "oldest age unknown" : `oldest ${days} day(s) old`}`;
+  return `${list.length} ${label}; ${days === null ? "oldest age unknown" : `oldest ${days} day(s) old`}`;
 }
 
-/** next 的说明：handle 给诊断与关线两条路，wait / decide 给对应说法（都不提示关线）。 */
-function nextWords(next, runId) {
+/** next 的说明：handle 给诊断与关线两条路，wait / decide 给对应说法；提问给读问题与答复。 */
+function nextWords(next, runId, surface = "mcp") {
   if (next === "wait") return "next: a run of this task is still going; nothing to close yet";
   if (next === "decide") return "next: a delivery of this task is not decided yet — check it with run_delivery and decide it first; nothing to close yet";
+  if (next === "question") {
+    return `next: ${questionWords(surface)} (${runId})`;
+  }
   return `next: diagnose with \`wao runs diagnose ${runId}\`, then dispatch again or continue the fix; `
     + `if you will not pursue this line, close it: \`wao runs lineage-close --run-id ${runId} `
     + "--reason-file <reason file>` (dry run first, then --apply)";
 }
 
+/** worker 提问那一行/提醒的固定措辞（MCP 用工具名；CLI 面用 CLI 命令）。 */
+function questionWords(surface = "mcp") {
+  return surface === "cli"
+    ? "the worker asked; read it with wao collect, answer with wao runs continue"
+    : "the worker asked; read it with run_collect, answer with run_continue";
+}
+
 /**
  * 未收尾清单在 lead_preflight 里的一行（`open item: ` 开头、≤512 字符）：总件数、最老几天、
  * 最老一件**可处理**的 latestRunId 与该用的命令。没有可处理的（全部在等运行 / 等裁决）时
- * 只写对应说法，不给关线命令。清单读不全（`complete === false`）时写明可能不全——**空清单也
+ * 只写对应说法，不给关线命令。提问事项单独一种：只说 worker 问了，读问题用 collect、答复用
+ * continue，不提示诊断/重发/关线。清单读不全（`complete === false`）时写明可能不全——**空清单也
  * 出这一行**：读不出不等于没有。
  *
- * @param {{items: object[], complete?: boolean, now?: number}} input
+ * @param {{items: object[], complete?: boolean, now?: number, surface?: "mcp"|"cli"}} input
  * @returns {string|null} 清单为空且读全了 → null
  */
-export function openFailuresOpenItemLine({ items, complete = true, now = Date.now() } = {}) {
+export function openFailuresOpenItemLine({ items, complete = true, now = Date.now(), surface = "mcp" } = {}) {
   const list = Array.isArray(items) ? items : [];
   if (list.length === 0) {
     return complete === false
       ? "open item: unresolved failures could not be fully read — some transcripts could not be read, so the list may be incomplete"
       : null;
   }
+  const allQuestions = list.every(isWorkerQuestionOpenItem);
+  const question = list.find(isWorkerQuestionOpenItem) ?? null;
   const handleable = list.find((item) => item?.next === "handle") ?? null;
-  const subject = handleable ?? list[0];
-  const line = `open item: ${countAndAge(list, now)}; ${nextWords(subject.next, subject.latestRunId)}`
+  const subject = question ?? handleable ?? list[0];
+  const label = allQuestions ? "unanswered worker question(s)" : "unresolved failed task(s)";
+  const next = isWorkerQuestionOpenItem(subject) ? "question" : subject.next;
+  const line = `open item: ${countAndAge(list, now, label)}; ${nextWords(next, subject.latestRunId, surface)}`
     + (complete === false ? "; this list may be incomplete (some transcripts could not be read)" : "");
   return line.length <= OPEN_FAILURE_LINE_MAX_CHARS ? line : `${line.slice(0, OPEN_FAILURE_LINE_MAX_CHARS - 1)}…`;
 }
 
 /**
- * 裁决回执里的未收尾提醒：一行短句——件数、最老几天、下一件可处理的诊断命令；没有可处理件时只到
- * 年龄为止；清单读不全照 preflight 的写法补半句。清单为空 → null。
+ * 裁决回执里的未收尾提醒：一行短句——件数、最老几天、下一件可处理的诊断命令；提问则给读问题
+ * 与答复的出口；没有可处理件时只到年龄为止；清单读不全照 preflight 的写法补半句。清单为空 → null。
  *
- * @param {{items: object[], complete?: boolean, now?: number}} input
+ * @param {{items: object[], complete?: boolean, now?: number, surface?: "mcp"|"cli"}} input
  * @returns {string|null}
  */
-export function openFailuresReminderLine({ items, complete = true, now = Date.now() } = {}) {
+export function openFailuresReminderLine({ items, complete = true, now = Date.now(), surface = "mcp" } = {}) {
   const list = Array.isArray(items) ? items : [];
   if (list.length === 0) return null;
+  const question = list.find(isWorkerQuestionOpenItem) ?? null;
   const handleable = list.find((item) => item?.next === "handle") ?? null;
-  const line = `open item: ${countAndAge(list, now)}`
-    + (handleable === null ? "" : `; next: \`wao runs diagnose ${handleable.latestRunId}\``)
+  const allQuestions = list.every(isWorkerQuestionOpenItem);
+  const label = allQuestions ? "unanswered worker question(s)" : "unresolved failed task(s)";
+  const line = `open item: ${countAndAge(list, now, label)}`
+    + (question !== null
+      ? `; next: ${questionWords(surface)} (${question.latestRunId})`
+      : handleable === null ? "" : `; next: \`wao runs diagnose ${handleable.latestRunId}\``)
     + (complete === false ? "; this list may be incomplete (some transcripts could not be read)" : "");
   return line.length <= OPEN_FAILURE_LINE_MAX_CHARS ? line : `${line.slice(0, OPEN_FAILURE_LINE_MAX_CHARS - 1)}…`;
 }
@@ -304,10 +423,18 @@ export async function pruneBlockedRunIdsForRunDir({ runDir, nowFn = Date.now, cr
     const snapshot = model.snapshot({ now });
     const attention = deriveOwnerAttention(snapshot, { now });
     const taskKeyByRun = ownerTaskKeyByRun(snapshot);
-    const openTaskKeys = new Set(openFailuresOf(snapshot, attention).map((item) => item.taskKey));
+    // 第 331a 批续修：同一份提问事实同时供清单与 prune 用——子运行转录只读这一次。
+    // 未答复提问作为清单里的独立一件，其 taskKey 下全部运行被留下；已答复或谱系
+    // 已关闭的提问不出现在清单里，因此不再挡住 prune。
+    const questionFacts = await deriveQuestionFacts(
+      snapshot,
+      typeof model.readRunEvents === "function" ? (runId) => model.readRunEvents(runId) : null,
+    );
+    const openTaskKeys = new Set(openFailuresOf(snapshot, attention, questionFacts).map((item) => item.taskKey));
     const blocked = new Set();
     for (const run of snapshot.runs) {
-      if (run.availability !== "ok" || openTaskKeys.has(taskKeyByRun.get(run.runId))) blocked.add(run.runId);
+      if (run.availability !== "ok") { blocked.add(run.runId); continue; }
+      if (openTaskKeys.has(taskKeyByRun.get(run.runId))) blocked.add(run.runId);
     }
     return blocked;
   } finally {
@@ -395,7 +522,14 @@ export function createProjectOpenFailures({
     return serialized(slug, async (state) => {
       const { now, snapshot, complete } = await readProject(state);
       const attention = deriveOwnerAttention(snapshot, { now });
-      const items = openFailuresOf(snapshot, attention).filter((item) => item.projectSlug === null || item.projectSlug === slug);
+      const questionFacts = await deriveQuestionFacts(
+        snapshot,
+        typeof state.model.readRunEvents === "function"
+          ? (runId) => state.model.readRunEvents(runId)
+          : null,
+      );
+      const items = openFailuresOf(snapshot, attention, questionFacts)
+        .filter((item) => item.projectSlug === null || item.projectSlug === slug);
       return {
         projectSlug: slug,
         items,

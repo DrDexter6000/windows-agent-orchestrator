@@ -137,7 +137,7 @@ test("M9-6B-02: run_delivery returns safe fields incl. bounded changedPaths, no 
     // carries a safe run-bound workdir_escape isolation violation — null here).
     // 0098: adoption added（主分支 WAO-Adopted-From 三态；注入的假服务不带该
     // 字段时投影为 unchecked/unbound 缺省——本例即缺省形态）。
-    const allowed = new Set(["runId", "deliveryAvailable", "deliveryRequested", "terminalState", "baseCommit", "deliveryCommit", "changedFileCount", "changedPaths", "changedPathsTruncated", "verificationStatus", "verificationFailureCode", "verificationFailureSummary", "originalVerificationStatus", "effectiveVerificationStatus", "reverify", "acceptanceStatus", "decisionType", "deliveryFailure", "candidateInventory", "candidateKind", "availableDrilldowns", "semanticNotes", "isolationFailure", "adoption"]);
+    const allowed = new Set(["runId", "deliveryAvailable", "deliveryRequested", "terminalState", "baseCommit", "deliveryCommit", "changedFileCount", "changedPaths", "changedPathsTruncated", "verificationStatus", "verificationFailureCode", "verificationFailureSummary", "originalVerificationStatus", "effectiveVerificationStatus", "reverify", "acceptanceStatus", "decisionType", "deliveryFailure", "workerQuestion", "candidateInventory", "candidateKind", "availableDrilldowns", "semanticNotes", "isolationFailure", "adoption"]);
     for (const k of Object.keys(parsed)) assert.ok(allowed.has(k), `unexpected key: ${k}`);
     assert.equal(parsed.deliveryAvailable, true, "success variant has deliveryAvailable:true");
     assert.equal(parsed.deliveryRequested, true, "success variant confirms delivery intent");
@@ -1967,6 +1967,88 @@ test("第 310 批：run_delivery 成功回执末尾附一次提醒；content[0] 
     } finally { await failingClient.close(); await failingServer.close(); }
   } finally {
     rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("第 331a 批：run_delivery point-in-time workerQuestion / nextStep / 语义注记", async () => {
+  const server = createWaoMcpServer({
+    registryPath: "/r.json", runDir: "/runs",
+    getRunDeliveryFn: async () => ({
+      runId: "run_x",
+      terminalState: "failed",
+      deliveryAvailable: false,
+      deliveryRequested: true,
+      deliveryFailure: null,
+      workerQuestion: { kind: "lead_decision_required" },
+    }),
+  });
+  const client = await buildInMemoryClient(server);
+  try {
+    const res = await client.callTool({ name: "run_delivery", arguments: { runId: "run_x" } });
+    assert.equal(res.isError, undefined, res.content?.[0]?.text ?? "");
+    const parsed = res.structuredContent;
+    assert.deepEqual(parsed.workerQuestion, { kind: "lead_decision_required" });
+    assert.equal(parsed.deliveryRequested, true);
+    assert.equal(parsed.deliveryFailure, null);
+    assert.match(parsed.nextStep, /run_collect/);
+    assert.match(parsed.nextStep, /run_continue/);
+    assert.match(parsed.nextStep, /not --since-parent/);
+    assert.ok(parsed.semanticNotes.some((n) => n.id === "delivery.worker_question"));
+    assert.ok(!JSON.stringify(parsed).includes("question text"), "不带问题原文");
+    const keysWithoutNext = Object.keys(parsed).filter((k) => k !== "nextStep");
+    assert.deepEqual(new Set(keysWithoutNext), new Set(RUN_DELIVERY_OUTPUT_KEYS));
+  } finally { await client.close(); await server.close(); }
+});
+
+test("第 331a 批：run_delivery waitMs 命中 worker_question 立即返回 readiness / workerQuestion / nextStep", async () => {
+  let calls = 0;
+  const server = createWaoMcpServer({
+    registryPath: "/r.json", runDir: "/runs", workspaceRoot: TARGET,
+    getRunDeliveryReadinessFn: async () => {
+      calls += 1;
+      return {
+        runId: "run_x", terminalState: "failed", readiness: "worker_question", waitReturnedEarly: true,
+        deliveryAvailable: false, deliveryRequested: true, deliveryRef: null,
+        deliveryFailure: null, workerQuestion: { kind: "scope_expansion_required" },
+        verification: null, acceptance: null,
+      };
+    },
+  });
+  const client = await buildInMemoryClient(server);
+  try {
+    const res = await client.callTool({ name: "run_delivery", arguments: { runId: "run_x", waitMs: 2000 } });
+    assert.equal(res.isError, undefined, res.content?.[0]?.text ?? "");
+    const parsed = res.structuredContent;
+    assert.equal(calls, 1, "一次 readiness 调用即返回（收口）");
+    assert.equal(parsed.readiness, "worker_question");
+    assert.equal(parsed.waitReturnedEarly, true);
+    assert.deepEqual(parsed.workerQuestion, { kind: "scope_expansion_required" });
+    assert.match(parsed.nextStep, /run_collect/);
+    assert.match(parsed.nextStep, /run_continue/);
+    assert.ok(parsed.semanticNotes.some((n) => n.id === "delivery.worker_question"));
+  } finally { await client.close(); await server.close(); }
+});
+
+test("第 331a 批：workerQuestion 非法 kind/形状 → 固定错误，不泄露原始值", async () => {
+  for (const bad of [
+    { kind: "something_else" },
+    { kind: "lead_decision_required", question: "secret question text" },
+    "lead_decision_required",
+  ]) {
+    const server = createWaoMcpServer({
+      registryPath: "/r.json", runDir: "/runs",
+      getRunDeliveryFn: async () => ({
+        runId: "run_x", terminalState: "failed", deliveryAvailable: false, deliveryRequested: true,
+        deliveryFailure: null, workerQuestion: bad,
+      }),
+    });
+    const client = await buildInMemoryClient(server);
+    try {
+      const res = await client.callTool({ name: "run_delivery", arguments: { runId: "run_x" } });
+      assert.equal(res.isError, true, `bad=${JSON.stringify(bad)}`);
+      assert.equal(res.content[0].text, "run_delivery failed");
+      assert.ok(!JSON.stringify(res).includes("secret question"), "不泄露原始载荷");
+    } finally { await client.close(); await server.close(); }
   }
 });
 

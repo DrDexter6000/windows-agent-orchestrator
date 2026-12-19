@@ -205,6 +205,28 @@ test("SETTLE-06: 隔离失败（workdir_escape）→ settled（isolation_failed�
   assert.equal(r.reason, "isolation_failed");
 });
 
+test("SETTLE-06b: worker 停手提问 → settled（worker_question），带闭集 kind", () => {
+  const runId = "run_wq";
+  const r = determineRunSettlement(events(
+    startedWithDelivery(runId),
+    { type: "run.worker_question", runId, agentId: "coder_low", kind: "lead_decision_required" },
+    { type: "run.state_change", runId, agentId: "coder_low", from: "running", to: "failed", reason: "worker_question" },
+  ), runId);
+  assert.equal(r.status, "settled");
+  assert.equal(r.reason, "worker_question");
+  assert.equal(r.facts.state, "failed");
+  assert.equal(r.facts.terminal, true);
+  assert.deepEqual(r.facts.workerQuestion, { kind: "lead_decision_required" });
+  // scope_expansion_required 同样收口，不落 ambiguous/undeterminable
+  const r2 = determineRunSettlement(events(
+    startedWithDelivery(runId),
+    { type: "run.worker_question", runId, kind: "scope_expansion_required" },
+    { type: "run.state_change", runId, from: "running", to: "failed", reason: "worker_question" },
+  ), runId);
+  assert.equal(r2.reason, "worker_question");
+  assert.deepEqual(r2.facts.workerQuestion, { kind: "scope_expansion_required" });
+});
+
 test("SETTLE-07: 事实校验 malformed（两条 delivery_created）→ undeterminable（delivery_facts_malformed）", () => {
   const runId = "run_s07";
   const ref = makeRef(runId);

@@ -140,6 +140,7 @@ export const FAILED_REASON_TO_SOURCE = {
   [STATE_CHANGE_REASON.scorecard_failed]: "control_plane",
   [STATE_CHANGE_REASON.workdir_escape]: "control_plane",
   [STATE_CHANGE_REASON.delivery_failed]: "control_plane",
+  [STATE_CHANGE_REASON.worker_question]: "control_plane",
 };
 
 // Keep only events bound to the requested run (cross-run defense). The
@@ -221,6 +222,7 @@ function deriveFailedSource(events, runId, diagnose) {
     case "scorecard_fail":
     case "workdir_escape":
     case "delivery_packaging_failed":
+    case "worker_question":
     case "config_conflict":
       return "control_plane";
     case "aborted_manual":

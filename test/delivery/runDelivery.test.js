@@ -1,5 +1,5 @@
 import { mkdtemp, rm, writeFile, mkdir } from "node:fs/promises";
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { execSync } from "node:child_process";
@@ -3540,6 +3540,283 @@ test("M12-6 P1-A-2: frozen base is pinned into worktree creation (survives a pos
 });
 
 // ===== M12-6 Package 3A: cleanup/quiet-before-verification causal order + setup threading =====
+
+// ===== 第 331a 批：worker 停手提问（只读检查 + 树原样 + 保护） =====
+
+function gitOut(args, cwd) {
+  return execSync(`git ${args}`, { cwd, encoding: "utf8", stdio: ["pipe", "pipe", "pipe"] });
+}
+
+function treeStateSnapshot(wt) {
+  const indexRel = gitOut("rev-parse --git-path index", wt).trim();
+  const indexPath = indexRel.match(/^[A-Za-z]:[\\/]|^\//) ? indexRel : join(wt, indexRel);
+  return {
+    head: gitOut("rev-parse HEAD", wt).trim(),
+    branch: gitOut("symbolic-ref --short HEAD", wt).trim(),
+    status: gitOut("status --porcelain=v1 --untracked-files=all", wt),
+    cachedDiff: gitOut("diff --cached --binary", wt),
+    worktreeDiff: gitOut("diff --binary", wt),
+    index: existsSync(indexPath) ? readFileSync(indexPath).toString("base64") : null,
+    srcA: existsSync(join(wt, "src", "a.js")) ? readFileSync(join(wt, "src", "a.js"), "utf8") : null,
+    outside: existsSync(join(wt, "outside.txt")) ? readFileSync(join(wt, "outside.txt"), "utf8") : null,
+  };
+}
+
+test("331a-1: 两个标记 × 空树 / 未暂存改动 / 已暂存改动——不打包不验证、树逐字节不变、记一条 run.worker_question", async () => {
+  const markers = [
+    ["LEAD_DECISION_REQUIRED: Which API shape should I use?", "lead_decision_required"],
+    ["SCOPE_EXPANSION_REQUIRED: docs/x.md — needs a doc edit", "scope_expansion_required"],
+  ];
+  const variants = [
+    ["empty", async () => {}],
+    ["unstaged", async (wt) => { const { writeFile: wf } = await import("node:fs/promises"); await wf(join(wt, "src", "a.js"), "unstaged-change\n"); }],
+    ["staged", async (wt) => {
+      const { writeFile: wf } = await import("node:fs/promises");
+      await wf(join(wt, "src", "a.js"), "staged-change\n");
+      execSync("git add src/a.js", { cwd: wt, stdio: "ignore" });
+    }],
+  ];
+  for (const [marker, kind] of markers) {
+    for (const [variant, setup] of variants) {
+      const { repo, baseCommit } = await makeRepo(`wao-rd-331a-${variant}-`);
+      const runDir = await mkdtemp(join(tmpdir(), `wao-rd-331a-${variant}-`));
+      try {
+        let packageCount = 0;
+        let verifyCount = 0;
+        const mgr = makeManagerWithPackager(
+          runDir, repo, createMockFetch({ replies: [marker] }),
+          (input) => { packageCount++; return packageDelivery(input); },
+          { verifyDeliveryFn: async (ref) => { verifyCount++; return dummyVerifier(ref); } },
+        );
+        const run = await mgr.start("test", {
+          prompt: "hi", isolate: true, runId: `run_331a_${variant}_${kind.slice(0, 5)}`,
+          delivery: { mode: "git_commit_v1", allowedPaths: ["src"], verificationCommands: ["npm test"] },
+        });
+        await setup(run.deliveryContext.worktreePath);
+        const before = treeStateSnapshot(run.deliveryContext.worktreePath);
+        const result = await run.waitForCompletion({});
+        assert.equal(result.failed, true, `${variant}/${kind}: failed`);
+        assert.equal(result.completed, false);
+        assert.equal(packageCount, 0, `${variant}/${kind}: 不打包`);
+        assert.equal(verifyCount, 0, `${variant}/${kind}: 不验证`);
+        const events = await readTranscript(run.transcript.filePath);
+        const questionEvents = events.filter((e) => e.type === "run.worker_question");
+        assert.equal(questionEvents.length, 1, `${variant}/${kind}: 恰一条 run.worker_question`);
+        assert.deepEqual(questionEvents[0].kind, kind);
+        assert.equal(questionEvents[0].runId, run.runId, "runId 绑定");
+        assert.ok(!JSON.stringify(questionEvents[0]).includes("Which API shape"), "问题原文不进事件");
+        assert.ok(!JSON.stringify(questionEvents[0]).includes("docs/x.md"), "路径理由不进事件");
+        const stateChanges = events.filter((e) => e.type === "run.state_change" && e.to === "failed");
+        assert.equal(stateChanges.at(-1).reason, "worker_question");
+        assert.ok(!events.some((e) => ["run.completed", "run.delivery_created", "run.delivery_failed"].includes(e.type)
+          || e.type.startsWith("run.delivery_verification_")), `${variant}/${kind}: 不写完成/交付/验证事件`);
+        const after = treeStateSnapshot(run.deliveryContext.worktreePath);
+        assert.deepEqual(after, before, `${variant}/${kind}: HEAD/index/working tree/untracked 逐字节不变`);
+      } finally {
+        await cleanupDir(repo);
+        await cleanupDir(runDir);
+      }
+    }
+  }
+});
+
+test("331a-2: 非首行裸标记 / 引号 / 列表 / 围栏 / 占位 / 混合文本不算声明——走既有 empty_diff 失败", async () => {
+  const nonDeclarations = [
+    "`LEAD_DECISION_REQUIRED: quoted question`",
+    "- LEAD_DECISION_REQUIRED: listed question",
+    "```\nLEAD_DECISION_REQUIRED: fenced question\n```",
+    "LEAD_DECISION_REQUIRED: <question>",
+    "Here is my report: LEAD_DECISION_REQUIRED: mixed question",
+    "SCOPE_EXPANSION_REQUIRED: <repo-relative-path> — <reason>",
+  ];
+  for (let i = 0; i < nonDeclarations.length; i += 1) {
+    const { repo, baseCommit } = await makeRepo(`wao-rd-331a-nd-${i}-`);
+    const runDir = await mkdtemp(join(tmpdir(), `wao-rd-331a-nd-${i}-`));
+    try {
+      let packageCount = 0;
+      const mgr = makeManagerWithPackager(
+        runDir, repo, createMockFetch({ replies: [nonDeclarations[i]] }),
+        (input) => { packageCount++; return packageDelivery(input); },
+      );
+      const run = await mgr.start("test", {
+        prompt: "hi", isolate: true, runId: `run_331a_nd_${i}`,
+        delivery: deliveryOpts(repo, baseCommit),
+      });
+      const result = await run.waitForCompletion({});
+      assert.equal(result.failed, true);
+      assert.equal(result.deliveryError.code, "empty_diff", `case ${i}: 不是声明，走既有打包路径`);
+      assert.equal(packageCount, 1, `case ${i}: packager called once`);
+      const events = await readTranscript(run.transcript.filePath);
+      assert.ok(!events.some((e) => e.type === "run.worker_question"), `case ${i}: 无 worker_question`);
+      assert.ok(events.some((e) => e.type === "run.delivery_failed"), `case ${i}: 既有失败形状`);
+    } finally {
+      await cleanupDir(repo);
+      await cleanupDir(runDir);
+    }
+  }
+});
+
+test("331a-3: 提问后已越界写入 / HEAD 漂移——按既有失败形状记录，不冒充提问", async () => {
+  // (a) 越界写入
+  {
+    const { repo, baseCommit } = await makeRepo("wao-rd-331a-oos-");
+    const runDir = await mkdtemp(join(tmpdir(), "wao-rd-331a-oos-"));
+    try {
+      let packageCount = 0;
+      const mgr = makeManagerWithPackager(
+        runDir, repo, createMockFetch({ replies: ["LEAD_DECISION_REQUIRED: Should I write outside?"] }),
+        (input) => { packageCount++; return packageDelivery(input); },
+      );
+      const run = await mgr.start("test", {
+        prompt: "hi", isolate: true, runId: "run_331a_oos",
+        delivery: { mode: "git_commit_v1", allowedPaths: ["src"], verificationCommands: ["npm test"] },
+      });
+      const { writeFile: wf } = await import("node:fs/promises");
+      await wf(join(run.deliveryContext.worktreePath, "outside.txt"), "out-of-scope\n");
+      const before = treeStateSnapshot(run.deliveryContext.worktreePath);
+      const result = await run.waitForCompletion({});
+      assert.equal(result.failed, true);
+      assert.equal(result.deliveryError.code, "disallowed_path");
+      assert.equal(packageCount, 0, "不打包");
+      const events = await readTranscript(run.transcript.filePath);
+      assert.ok(!events.some((e) => e.type === "run.worker_question"), "越界写入不得藏在提问后面");
+      const failed = events.find((e) => e.type === "run.delivery_failed");
+      assert.equal(failed.deliveryCode, "disallowed_path");
+      assert.deepEqual(treeStateSnapshot(run.deliveryContext.worktreePath), before, "树原样保留");
+    } finally {
+      await cleanupDir(repo);
+      await cleanupDir(runDir);
+    }
+  }
+  // (b) HEAD 漂移（worker 自己提交）
+  {
+    const { repo, baseCommit } = await makeRepo("wao-rd-331a-drift-");
+    const runDir = await mkdtemp(join(tmpdir(), "wao-rd-331a-drift-"));
+    try {
+      const mgr = makeManagerWithPackager(
+        runDir, repo, createMockFetch({ replies: ["SCOPE_EXPANSION_REQUIRED: src/a.js — need it"] }),
+        (input) => packageDelivery(input),
+      );
+      const run = await mgr.start("test", {
+        prompt: "hi", isolate: true, runId: "run_331a_drift",
+        delivery: { mode: "git_commit_v1", allowedPaths: ["src"], verificationCommands: ["npm test"] },
+      });
+      const wt = run.deliveryContext.worktreePath;
+      const { writeFile: wf } = await import("node:fs/promises");
+      await wf(join(wt, "src", "a.js"), "committed-by-worker\n");
+      execSync("git add src/a.js", { cwd: wt, stdio: "ignore" });
+      execSync('git -c user.email=w@w -c user.name=W commit -qm worker-commit', { cwd: wt, stdio: "ignore" });
+      const before = treeStateSnapshot(wt);
+      const result = await run.waitForCompletion({});
+      assert.equal(result.failed, true);
+      assert.equal(result.deliveryError.code, "base_commit_mismatch");
+      const events = await readTranscript(run.transcript.filePath);
+      assert.ok(!events.some((e) => e.type === "run.worker_question"));
+      const failed = events.find((e) => e.type === "run.delivery_failed");
+      assert.equal(failed.deliveryCode, "base_commit_mismatch");
+      assert.deepEqual(treeStateSnapshot(wt), before, "树原样保留");
+    } finally {
+      await cleanupDir(repo);
+      await cleanupDir(runDir);
+    }
+  }
+});
+
+test("331a-4: 并发停止赢得终态转移 → 不写 run.worker_question", async () => {
+  const { repo, baseCommit } = await makeRepo("wao-rd-331a-stop-");
+  const runDir = await mkdtemp(join(tmpdir(), "wao-rd-331a-stop-"));
+  try {
+    const mgr = makeManagerWithPackager(
+      runDir, repo, createMockFetch({ replies: ["LEAD_DECISION_REQUIRED: stop race"] }),
+      (input) => packageDelivery(input),
+    );
+    const run = await mgr.start("test", {
+      prompt: "hi", isolate: true, runId: "run_331a_stop",
+      delivery: deliveryOpts(repo, baseCommit),
+    });
+    const origTransition = run._transition.bind(run);
+    run._transition = async (from, to, reason, opts) => {
+      if (reason === "worker_question") {
+        await origTransition(from, "aborted", "stop_requested");
+      }
+      return origTransition(from, to, reason, opts);
+    };
+    const result = await run.waitForCompletion({});
+    assert.equal(result.aborted, true);
+    assert.equal(result.failed, false, "返回赢家终态 aborted");
+    const events = await readTranscript(run.transcript.filePath);
+    assert.ok(!events.some((e) => e.type === "run.worker_question"), "输掉转移不落 question fact");
+    const terminal = events.filter((e) => e.type === "run.state_change" && ["failed", "aborted"].includes(e.to)).at(-1);
+    assert.equal(terminal.to, "aborted");
+  } finally {
+    await cleanupDir(repo);
+    await cleanupDir(runDir);
+  }
+});
+
+test("331a-5: worker 提问终态 → 终态自动回收无条件留树（不读别的转录，未启动/已启动子运行都不改结果）", async () => {
+  const { repo, baseCommit } = await makeRepo("wao-rd-331a-rel-");
+  const runDir = await mkdtemp(join(tmpdir(), "wao-rd-331a-rel-"));
+  try {
+    const mgr = makeManagerWithPackager(
+      runDir, repo, createMockFetch({ replies: ["LEAD_DECISION_REQUIRED: wait for Lead"] }),
+      (input) => packageDelivery(input),
+    );
+    const runId = "run_331a_rel";
+    const run = await mgr.start("test", {
+      prompt: "hi", isolate: true, runId,
+      delivery: deliveryOpts(repo, baseCommit),
+    });
+    const wt = run.deliveryContext.worktreePath;
+    await run.waitForCompletion({});
+    assert.ok(existsSync(wt), "未答复问题：终态自动回收留树");
+    let events = await readTranscript(run.transcript.filePath);
+    assert.equal(
+      events.find((e) => e.type === "run.worktree_release_skipped")?.reason,
+      "worker_question_unanswered",
+      "留树原因是 worker_question_unanswered",
+    );
+    // 子运行没启动（只有首条续修事实 + pending，无 session.created）→ 仍未答复
+    const pendingChild = new JsonlTranscript(join(runDir, "run_331a_child_pending.jsonl"), {
+      runId: "run_331a_child_pending", agentId: "test",
+    });
+    await pendingChild.append("run.background_submitted", {
+      background: true, cwd: repo, continuation: true, parentRunId: runId, rootRunId: runId, deliveryRequested: true,
+    });
+    await pendingChild.transitionState(null, "pending", "background_spawned");
+    run._terminalWorktreeHandled = false;
+    run._stopQuietConfirmed = true;
+    await run._releaseTerminalWorktree();
+    assert.ok(existsSync(wt), "未启动子运行不算答复，继续留树");
+    rmSync(join(runDir, "run_331a_child_pending.jsonl"), { force: true });
+    // 已启动的续修子运行（首条续修事实 + session.created + 终态）→ 不再挡自动回收
+    const childId = "run_331a_child_started";
+    const startedChild = new JsonlTranscript(join(runDir, `${childId}.jsonl`), { runId: childId, agentId: "test" });
+    await startedChild.append("run.background_submitted", {
+      background: true, cwd: repo, continuation: true, parentRunId: runId, rootRunId: runId, deliveryRequested: true,
+    });
+    await startedChild.transitionState(null, "pending", "background_spawned");
+    await startedChild.append("run.started", {
+      cwd: repo, worktreePath: wt, worktreeBranch: `wao/${runId}`, worktreeStrategy: "persistent",
+    });
+    await startedChild.append("session.created", { backend: "kimi-web", backendSessionId: "s2", serveUrl: null });
+    await startedChild.transitionState("pending", "completed", "done");
+    run._terminalWorktreeHandled = false;
+    run._stopQuietConfirmed = true;
+    await run._releaseTerminalWorktree();
+    events = await readTranscript(run.transcript.filePath);
+    assert.ok(existsSync(wt), "终态自动回收遇到 worker 提问终态始终留树（不读子运行转录）");
+    assert.ok(!events.some((e) => e.type === "run.worktree_released"), "没有释放事件");
+    assert.equal(
+      events.filter((e) => e.type === "run.worktree_release_skipped").at(-1)?.reason,
+      "worker_question_unanswered",
+      "留树原因仍是 worker_question_unanswered",
+    );
+  } finally {
+    await cleanupDir(repo);
+    await cleanupDir(runDir);
+  }
+});
 
 test("M126-CAUSAL: verification starts only after worker cleanup/quiet check completes", async () => {
   const { repo, baseCommit } = await makeRepo("wao-m126-causal-");

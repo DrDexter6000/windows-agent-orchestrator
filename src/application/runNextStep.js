@@ -64,6 +64,7 @@ export const NEXT_STEP_SITUATIONS = Object.freeze([
   "wait_vital_unobservable",
   "wait_terminal",
   "delivery_unsettled",
+  "worker_question",
   "dispatch_accepted",
   "settled_line",
   "verifier_gone",
@@ -419,12 +420,19 @@ function renderOnce(surface, situation, runId, extras, maxLen) {
       text = `Vital-sign age is not observable on this snapshot. Re-read with wao status ${runId} before deciding anything.`;
       break;
     case "wait_terminal":
-      text = `Terminal state reached. Wait to settlement with wao runs wait ${runId} --until-settled, or inspect the delivery with wao runs delivery ${runId}.`;
+      text = extras.workerQuestion === true
+        ? `Terminal state reached: the worker stopped to ask the Lead. Read the question with wao collect ${runId}; answer with wao runs continue ${runId} --prompt-file <FILE>. If the continuation is refused, dispatch a new run whose prompt carries the answer; the asking run's tree is kept until its lineage is closed.`
+        : `Terminal state reached. Wait to settlement with wao runs wait ${runId} --until-settled, or inspect the delivery with wao runs delivery ${runId}.`;
       break;
     case "delivery_unsettled":
       text = surface === "mcp"
         ? "Delivery is not settled yet: the run, its packaging, verification or a reverify chain still has no result. Call run_delivery again with waitMs to keep waiting. Verification passed is not acceptance."
         : `Delivery is not settled yet: the run, its packaging, verification or a reverify chain still has no result. Wait with wao runs wait ${runId} --until-settled. Verification passed is not acceptance.`;
+      break;
+    case "worker_question":
+      text = surface === "mcp"
+        ? "The worker stopped to ask the Lead. Read with run_collect; answer with run_continue (the child's delivery must cover any changes the worker already left: inherit the parent contract or pass an explicit replacement). Review the child's full candidate, not --since-parent (the parent has no delivery commit, so --since-parent is refused). If the continuation is refused, dispatch a new run whose prompt carries the answer; the asking run's tree is kept until its lineage is closed."
+        : `Worker stopped to ask the Lead. Read with wao collect ${runId}; answer with wao runs continue ${runId} --prompt-file <FILE> (delivery must cover any changes the worker already left: inherit or replace parent contract). Review full candidate, not --since-parent (no parent delivery commit). If the continuation is refused, dispatch a new run whose prompt carries the answer; the asking run's tree is kept until its lineage is closed.`;
       break;
     case "dispatch_accepted":
       // 第 136 批：MCP 面在 MCP 写法后补一句 CLI 写法（带受理的 runId）。
@@ -472,6 +480,9 @@ function renderOnce(surface, situation, runId, extras, maxLen) {
           // 派生谱系根，隔离失败按约定退回本运行自己的 id（lineage-close 接受成员 id，
           // 自己沿声明根解析）。
           text = `Settled: isolation failed (workdir_escape). Diagnose with wao runs diagnose ${runId}. ${closeLineageClause(extras.lineageRootRunId, runId)} Verification passed is not acceptance.`;
+          break;
+        case "worker_question":
+          text = `Settled: worker stopped to ask the Lead. Read: wao collect ${runId}; answer: wao runs continue ${runId} --prompt-file <FILE> (delivery must cover existing changes: inherit/replace contract). Review full candidate, not --since-parent (no parent commit). If the continuation is refused, dispatch a new run whose prompt carries the answer; the asking run's tree is kept until its lineage is closed. Verification passed is not acceptance.`;
           break;
         case "no_delivery_requested":
           // b246 续修（opus 审查）：没请求交付但终态是 failed 的运行，preflight 已把它列进
@@ -737,6 +748,7 @@ export function buildNextStep({
   acceptanceStatus = null,
   terminalState = null,
   completedEmpty = false,
+  workerQuestion = false,
   supersededByRunId = null,
   seatRunIds = null,
   consultId = null,
@@ -831,6 +843,7 @@ export function buildNextStep({
     acceptanceStatus,
     terminalState,
     completedEmpty: completedEmpty === true,
+    workerQuestion: workerQuestion === true,
     supersededByRunId,
     seatRunIds: Array.isArray(seatRunIds) ? seatRunIds : [],
     consultId,
@@ -861,9 +874,9 @@ export function buildNextStep({
  * @param {string} [input.runId]
  * @returns {string}
  */
-export function runWaitNextStep({ surface, terminal, vitalSignAgeMs, runId }) {
+export function runWaitNextStep({ surface, terminal, vitalSignAgeMs, runId, workerQuestion = false }) {
   if (terminal) {
-    return buildNextStep({ surface, situation: "wait_terminal", runId });
+    return buildNextStep({ surface, situation: "wait_terminal", runId, workerQuestion: workerQuestion === true });
   }
   if (vitalSignAgeMs === null || !Number.isFinite(vitalSignAgeMs)) {
     return buildNextStep({ surface, situation: "wait_vital_unobservable", runId });

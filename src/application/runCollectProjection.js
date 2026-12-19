@@ -37,6 +37,7 @@ import { safeProjectAgentId } from "../canonicalAgentId.js";
 // application layer requires ONE class, and extracting a neutral shim module
 // would add a file with zero behavioral gain. Import-only, no re-export.
 import { CursorRejectedError } from "./runActivityProjection.js";
+import { assistantMessageText, finalAssistantMessageText } from "./roleContract.js";
 
 // ===== Page bounds (must match the legacy projectCollectResult constants) =====
 
@@ -250,26 +251,22 @@ function extractAssistantTexts(rawResult, redactor) {
 
   for (const item of items) {
     const kind = item?.kind;
-    const isServeMessage = !kind && item?.info && Array.isArray(item.parts);
-    if (kind === "message" || isServeMessage) evidenceCounts.message += 1;
+    const messageItem = isCollectMessageItem(item);
+    if (messageItem) evidenceCounts.message += 1;
     else if (kind === "command") evidenceCounts.command += 1;
     else if (kind === "tool_use") evidenceCounts.toolUse += 1;
     else if (kind === "tool_result") evidenceCounts.toolResult += 1;
     else if (kind === "file_written") evidenceCounts.fileWritten += 1;
     else evidenceCounts.other += 1;
 
-    if (kind !== "message" && !isServeMessage) continue;
-    const role = item.role ?? item.info?.role;
-    if (role !== "assistant") continue;
-
-    const parts = Array.isArray(item.parts) ? item.parts : [];
-    const textParts = parts
-      .filter((p) => p && p.type === "text" && typeof p.text === "string" && p.text.length > 0)
-      .map((p) => p.text);
-    if (textParts.length === 0) continue;
+    if (!messageItem) continue;
+    // Same assistant-text selection rule as declaredWorkerQuestion (roleContract):
+    // empty assistant messages are skipped so they cannot hide a prior text.
+    const joined = assistantMessageText(item);
+    if (joined === null) continue;
 
     // Redact the FULL message before any pagination. Sanitize controls after.
-    const redacted = sanitizeControls(redactor.redactString(textParts.join("\n")));
+    const redacted = sanitizeControls(redactor.redactString(joined));
     redactedTexts.push(redacted);
   }
 
@@ -278,13 +275,15 @@ function extractAssistantTexts(rawResult, redactor) {
 
 // ===== Final assistant text (single snapshot) =====
 //
-// "最后一条 assistant 文本"的语义只在 lastAssistantText 定义一次：compact 分支与
-// CLI `collect --final --out`（第 130 批必改④：单快照取全文，不再逐页翻读——游标
-// 只能寻址到一百万字符，而单快照读整份转录本就在内存里）共用它，脱敏与控制字符
-// 清理天然与 compact/分页投影逐字节相同（同一 extractAssistantTexts）。
+// "最后一条 assistant 文本"的语义只在 roleContract.finalAssistantMessageText 定义一次
+// （declaredWorkerQuestion 与 collect 共用它，空 assistant 消息不会遮住前一条有效文本）。
+// compact 分支与 CLI `collect --final --out`（第 130 批必改④）共用同一个选择结果；
+// 脱敏与控制字符清理仍走同一 redactor/sanitizeControls。
 
-function lastAssistantText(redactedTexts) {
-  return redactedTexts.length > 0 ? redactedTexts[redactedTexts.length - 1] : "";
+function isCollectMessageItem(item) {
+  const kind = item?.kind;
+  const isServeMessage = !kind && item?.info && Array.isArray(item.parts);
+  return kind === "message" || isServeMessage;
 }
 
 /**
@@ -300,8 +299,9 @@ export function finalAssistantTextFromSnapshot(rawResult, { env } = {}) {
     throw new Error("invalid collect result: data must be an array");
   }
   const redactor = createSecretRedactor(env ?? process.env);
-  const { redactedTexts } = extractAssistantTexts(rawResult, redactor);
-  return lastAssistantText(redactedTexts);
+  const messageItems = rawResult.data.filter(isCollectMessageItem);
+  const rawFinal = finalAssistantMessageText(messageItems);
+  return rawFinal === null ? "" : sanitizeControls(redactor.redactString(rawFinal));
 }
 
 // ===== Pagination =====
@@ -576,8 +576,9 @@ export function projectCollectResult(rawResult, { runId, cursor, mode, env } = {
       compactStatus = "empty";
       messages = [];
     } else {
-      // "最后一条"语义的唯一出处：lastAssistantText（compact 与 CLI --final --out 共用）。
-      const lastText = lastAssistantText(redactedTexts);
+      // 与 declaredWorkerQuestion 共用同一条最终文本选择规则（空 assistant 消息跳过）。
+      const rawFinal = finalAssistantMessageText(frozenItems.filter(isCollectMessageItem));
+      const lastText = rawFinal === null ? "" : sanitizeControls(redactor.redactString(rawFinal));
       if (lastText.length <= COLLECT_MAX_TEXT_CHARS) {
         compactStatus = "available";
         messages = [{ role: "assistant", text: lastText, truncated: false }];

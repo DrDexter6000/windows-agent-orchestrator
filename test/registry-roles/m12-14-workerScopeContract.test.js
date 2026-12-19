@@ -181,9 +181,10 @@ test("M12-14-C1: fixed scope text locks exact-or-descendant, segment boundary, c
   assert.match(contract, /src2/i, "fixed text names the src-vs-src2 boundary example");
   // case-shape authoritative
   assert.match(contract, /case/i);
-  // the report-and-wait protocol, verbatim shape
+  // the report-and-stop protocol, verbatim shapes
   assert.match(contract, /SCOPE_EXPANSION_REQUIRED: <repo-relative-path> — <reason>/);
-  assert.match(contract, /await/i);
+  assert.match(contract, /LEAD_DECISION_REQUIRED: <question>/);
+  assert.match(contract, /Keep changes unstaged/);
 });
 
 // ===== D. start / resume receive the byte-identical contract (same SSOT) ====

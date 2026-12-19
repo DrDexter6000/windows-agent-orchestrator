@@ -25,7 +25,7 @@ import { closeRunLineage } from "../../src/application/lineageClose.js";
 import {
   git, makeRepo, mkdtemp, makeWorktree, makeLinkedWorktree, makeRunTreeIn, commitIn, seedTranscript,
   cleanRunEvents, decidedRunEvents, memberRunEvents, cleanupDir, fixedNow, OLD_TS,
-  lineageRootRunEvents, lineageChildRunEvents, packagedDeliveryEvents, verifiedDeliveryRef,
+  lineageRootRunEvents, lineageChildRunEvents, packagedDeliveryEvents, verifiedDeliveryRef, acceptedDecisionEvent,
 } from "../_worktreeReclaimHarness.mjs";
 
 const bases = [];
@@ -68,6 +68,122 @@ function oneItem(plan, runId) {
   assert.ok(items.length > 0, `plan 应含 ${runId} 的条目`);
   return items[0];
 }
+
+function workerQuestionRunEvents({ repo, wt, branch, kind = "lead_decision_required", rootRunId = null, parentRunId = null }) {
+  const started = { type: "run.started", backend: "test", cwd: repo, worktreePath: wt, worktreeBranch: branch };
+  const head = parentRunId
+    ? [{
+        type: "run.background_submitted", background: true, cwd: repo,
+        deliveryRequested: true, continuation: true, parentRunId, rootRunId: rootRunId ?? parentRunId,
+      }]
+    : [];
+  return [
+    ...head,
+    started,
+    { type: "run.state_change", from: null, to: "pending", reason: "created" },
+    { type: "run.state_change", from: "pending", to: "running", reason: "spawned" },
+    { type: "run.state_change", from: "running", to: "failed", reason: "worker_question" },
+    { type: "run.worker_question", kind },
+    { type: "session.created", backend: "test", backendSessionId: `sess_${branch ?? "x"}` },
+  ];
+}
+
+test("第 331a 批：未答复 worker 提问 → keep pending_lead/worker_question_unanswered；已启动续修子运行回答后不再挡", async () => {
+  const s = await scenario();
+  const runId = "run_wq_plan";
+  const wt = s.wt(runId);
+  s.seed(runId, workerQuestionRunEvents({ repo: s.repo, wt, branch: `wao/${runId}` }));
+  const { plan: plan1 } = await s.plan();
+  const keep = oneItem(plan1, runId);
+  assert.equal(keep.action, "keep");
+  assert.equal(keep.category, "pending_lead");
+  assert.equal(keep.reason, "worker_question_unanswered");
+  assert.ok(existsSync(wt), "计划不删树");
+  assert.ok(!plan1.items.some((i) => i.action === "remove_tree" && i.runId === runId));
+
+  // 已启动的续修子运行（首条续修事实指向父运行 + session.created，共享同一谱系根
+  // = 提问运行）→ 回答已到，不再由提问阻塞；后代被采纳后线系可回收。
+  const childId = "run_wq_plan_child";
+  s.seed(childId, [
+    {
+      type: "run.background_submitted", background: true, cwd: s.repo, deliveryRequested: true,
+      continuation: true, parentRunId: runId, rootRunId: runId,
+    },
+    { type: "run.started", backend: "test", cwd: s.repo },
+    { type: "session.created", backend: "test", backendSessionId: "sess_child" },
+    { type: "run.state_change", from: null, to: "pending", reason: "created" },
+    { type: "run.state_change", from: "pending", to: "running", reason: "spawned" },
+    { type: "run.state_change", from: "running", to: "completed", reason: "done" },
+    ...packagedDeliveryEvents(childId, { baseCommit: s.mainCommit }),
+    acceptedDecisionEvent(childId, { baseCommit: s.mainCommit }),
+  ]);
+  const { plan: plan2 } = await s.plan();
+  const after = oneItem(plan2, runId);
+  assert.notEqual(after.reason, "worker_question_unanswered", "已答复提问不再阻塞");
+  assert.equal(after.category, "reclaim");
+  assert.ok(plan2.items.some((i) => i.action === "remove_tree" && i.runId === runId), "树可回收");
+});
+
+test("第 331a 批续修：Q -> C 启动失败 -> G 启动（G.priorRunId=Q，共享谱系根）→ Q 在回收计划中放行；只有 C 时仍保护", async () => {
+  const s = await scenario();
+  const qId = "run_wq_prod_q";
+  const cId = "run_wq_prod_c";
+  const gId = "run_wq_prod_g";
+  const wt = s.wt(qId);
+  s.seed(qId, workerQuestionRunEvents({ repo: s.repo, wt, branch: `wao/${qId}` }));
+  // C：首条续修事实指向 Q，但没起来（无 session.created/run.submitted/submitted|running）→ 不算答复。
+  s.seed(cId, [
+    {
+      type: "run.background_submitted", background: true, cwd: s.repo, deliveryRequested: true,
+      continuation: true, parentRunId: qId, rootRunId: qId,
+    },
+    { type: "run.state_change", from: null, to: "pending", reason: "created" },
+    { type: "run.state_change", from: "pending", to: "failed", reason: "startup_failed" },
+  ]);
+  let { plan } = await s.plan();
+  assert.equal(oneItem(plan, qId).reason, "worker_question_unanswered", "只有 C（未启动）时 Q 仍被提问保护");
+  assert.ok(!plan.items.some((i) => i.action === "remove_tree" && i.runId === qId));
+
+  // G：从 C 续出并真正启动——G.parentRunId=C、G.priorRunId=Q（第 328 批绑定 session_reuse）。
+  const gBase = lineageChildRunEvents({
+    runId: gId, parentRunId: cId, rootRunId: qId, repo: s.repo,
+    baseCommit: s.mainCommit, decision: "accepted",
+  });
+  s.seed(gId, gBase.map((e) => (e.type === "run.session_reuse"
+    ? { ...e, turn: "resume", priorRunId: qId }
+    : e)));
+  ({ plan } = await s.plan());
+  const qItem = oneItem(plan, qId);
+  assert.notEqual(qItem.reason, "worker_question_unanswered", "G 通过 priorRunId=Q 回答后不再由提问阻塞");
+  assert.equal(qItem.category, "reclaim");
+  assert.ok(plan.items.some((i) => i.action === "remove_tree" && i.runId === qId), "Q 的树可回收");
+});
+
+test("第 331a 批：子运行未真正启动不算回答；谱系关线释放未答复提问", async () => {
+  const s = await scenario();
+  const runId = "run_wq_plan2";
+  const wt = s.wt(runId);
+  s.seed(runId, workerQuestionRunEvents({ repo: s.repo, wt, branch: `wao/${runId}`, kind: "scope_expansion_required" }));
+  // 只有首条续修事实 + pending（无 session.created/run.submitted）→ 不算已启动
+  s.seed("run_wq_plan2_child", [
+    {
+      type: "run.background_submitted", background: true, cwd: s.repo, deliveryRequested: true,
+      continuation: true, parentRunId: runId, rootRunId: "run_other_root",
+    },
+    { type: "run.state_change", from: null, to: "pending", reason: "background_spawned" },
+  ]);
+  let { plan } = await s.plan();
+  assert.equal(oneItem(plan, runId).reason, "worker_question_unanswered", "没启动的子运行不算回答");
+  // lineage-close 释放
+  await closeRunLineage({
+    runId,
+    runDir: s.runDir,
+    reasonText: "Lead no longer needs this line",
+    apply: true,
+  });
+  ({ plan } = await s.plan());
+  assert.notEqual(oneItem(plan, runId).reason, "worker_question_unanswered", "关线后不再由提问阻塞");
+});
 
 test("TD-138-R225-4：范围根直证——两个关联工作树各自的嵌套运行树都拿到自己父树的范围证明，主根树不带该字段（allowedWorktreeRoots 成员与形状）", async () => {
   const s = await scenario();
@@ -2985,7 +3101,7 @@ test("TD-404 第二步：转录事实缓存只加速——命中/追加失效/�
   assert.deepEqual(created, reference, "建缓存那一遍的计划与无缓存一致");
   assert.ok(existsSync(cachePath), "计划在运行目录下写出缓存文件");
   const cacheDoc = JSON.parse(readFileSync(cachePath, "utf8"));
-  assert.equal(cacheDoc.version, 1, "缓存带格式版本号");
+  assert.equal(cacheDoc.version, 2, "缓存带格式版本号");
   assert.equal(Object.keys(cacheDoc.files).length, 21, "每份转录一条精简事实（1 个候选 + 20 个无关）");
   assert.deepEqual(readdirSync(s.runDir).filter((n) => n.includes(".tmp")), [], "临时文件已被 rename 收掉");
 
@@ -3012,14 +3128,14 @@ test("TD-404 第二步：转录事实缓存只加速——命中/追加失效/�
   // 3) 损坏：读不出 → 当没有，整份重建。
   writeFileSync(cachePath, "{ this is not json\n", "utf8");
   assert.deepEqual(await planNow(), reference, "缓存损坏：当没有缓存，整份重建后计划相同");
-  assert.equal(JSON.parse(readFileSync(cachePath, "utf8")).version, 1, "损坏后重建为合法缓存");
+  assert.equal(JSON.parse(readFileSync(cachePath, "utf8")).version, 2, "损坏后重建为合法缓存");
   // 形状不像样（版本对、字段坏）同样整份丢弃。
-  writeFileSync(cachePath, JSON.stringify({ version: 1, files: { "C:/nope.jsonl": { size: 1, mtimeMs: 1, facts: { roots: "no" } } } }), "utf8");
+  writeFileSync(cachePath, JSON.stringify({ version: 2, files: { "C:/nope.jsonl": { size: 1, mtimeMs: 1, facts: { roots: "no" } } } }), "utf8");
   assert.deepEqual(await planNow(), reference, "内容不像样：整份丢弃重建后计划相同");
   // 4) 版本不符：整份重建。
   writeFileSync(cachePath, JSON.stringify({ version: 999, files: {} }), "utf8");
   assert.deepEqual(await planNow(), reference, "缓存版本不符：整份重建后计划相同");
-  assert.equal(JSON.parse(readFileSync(cachePath, "utf8")).version, 1, "版本不符后重建为当前版本");
+  assert.equal(JSON.parse(readFileSync(cachePath, "utf8")).version, 2, "版本不符后重建为当前版本");
 
   // 5) 文件追加（size/mtime 变）→ 该文件失效、现读重算；与删掉缓存的对照逐字节相同。
   appendFileSync(transcriptPath, `${JSON.stringify({

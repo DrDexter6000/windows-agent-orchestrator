@@ -83,6 +83,7 @@ const FROZEN_MEMBERS = [
   "backend_stream_ended",
   "backend_unknown_reason",
   "process_missing",
+  "worker_question",
 ];
 
 test("stateChangeReasons: STATE_CHANGE_REASONS 为冻结闭集且成员/顺序逐字钉死", () => {

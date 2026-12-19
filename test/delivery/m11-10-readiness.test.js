@@ -141,10 +141,10 @@ async function buildClient(server) {
 // Group 1: projectDeliveryReadiness closed set (pure projection)
 // =====================================================================
 
-test("M11-10-READY-01: closed set is exactly the 7 values (M12-13 added isolation_failed)", () => {
+test("M11-10-READY-01: closed set is exactly the 8 values (M12-13 added isolation_failed; 331a added worker_question)", () => {
   assert.deepEqual(
     [...DELIVERY_READINESS_STATES].sort(),
-    ["ambiguous", "isolation_failed", "not_requested", "packaging_failed", "reviewable", "waiting_for_packaging", "waiting_for_verification"].sort(),
+    ["ambiguous", "isolation_failed", "not_requested", "packaging_failed", "reviewable", "waiting_for_packaging", "waiting_for_verification", "worker_question"].sort(),
   );
 });
 

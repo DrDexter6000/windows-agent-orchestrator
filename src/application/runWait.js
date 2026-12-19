@@ -19,7 +19,7 @@
 import { join, resolve } from "node:path";
 import { readFileSync, existsSync } from "node:fs";
 
-import { readTranscript, findState, TERMINAL_STATES, findLastEventSeq, extractCanonicalAgentId } from "../transcript.js";
+import { readTranscript, findState, TERMINAL_STATES, findLastEventSeq, extractCanonicalAgentId, isWorkerQuestionTerminal } from "../transcript.js";
 import { resolveTranscriptPath } from "../projectBuckets.js";
 import { isValidRunId } from "../delivery.js";
 // R20-C（TD-128）：liveness 进度计数的绑定作用域复用 metrics.js 的
@@ -366,6 +366,9 @@ export async function runWait(input) {
       vitalSignAgeMs: snapshotVitalAgeMs(events, runId, _now()),
       observation,
       termination,
+      // 第 331a 批续修：worker 停手提问的终态——CLI 普通 runs wait 的下一步据此
+      // 改说读问题/答复，不再说"等收口"。
+      ...(isWorkerQuestionTerminal(events, runId) ? { workerQuestion: true } : {}),
     };
   }
 
@@ -453,6 +456,7 @@ export async function runWait(input) {
         vitalSignAgeMs: snapshotVitalAgeMs(currentEvents, runId, _now()),
         observation,
         termination,
+        ...(isWorkerQuestionTerminal(currentEvents, runId) ? { workerQuestion: true } : {}),
       };
     }
 

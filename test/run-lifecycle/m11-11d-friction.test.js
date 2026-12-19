@@ -104,6 +104,7 @@ test("M11-11D-RED-2: MCP run_delivery preserves ordinary non-delivery as success
       acceptanceStatus: null,
       decisionType: null,
       deliveryFailure: null,
+      workerQuestion: null,
       // M12-1S1/M12-4A: candidate fields are null outside an eligible failure.
       candidateInventory: null,
       candidateKind: null,

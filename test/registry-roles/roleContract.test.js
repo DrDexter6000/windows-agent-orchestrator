@@ -391,6 +391,82 @@ test("declaredScopeExpansion: 合同指令携带同一标记；只认最终 assi
   assert.equal(declaredScopeExpansion(undefined), false);
 });
 
+// ── 第 331a 批：严格首行裸标记检测器（旧宽松检测保留）──────────────────────
+
+test("declaredWorkerQuestion: 只认最终 assistant 回复第一条非空行的裸标记；scope expansion 优先", async () => {
+  const {
+    declaredWorkerQuestion,
+    declaredScopeExpansion,
+    composeDeliveryExecutionContract,
+    LEAD_DECISION_MARKER,
+    SCOPE_EXPANSION_MARKER,
+    WORKER_QUESTION_KINDS,
+  } = await import("../../src/application/roleContract.js");
+  const contract = composeDeliveryExecutionContract({ allowedPaths: ["src"] });
+  assert.ok(contract.includes(`${LEAD_DECISION_MARKER}: <question>`), "合同携带 LEAD 标记");
+  assert.ok(contract.includes(`${SCOPE_EXPANSION_MARKER}: <repo-relative-path>`), "合同携带 SCOPE 标记");
+  assert.deepEqual([...WORKER_QUESTION_KINDS], ["lead_decision_required", "scope_expansion_required"]);
+  const asst = (t) => [{ info: { role: "assistant" }, parts: [{ type: "text", text: t }] }];
+  // 两种标记的合法首行
+  assert.equal(declaredWorkerQuestion(asst("LEAD_DECISION_REQUIRED: should I change the API?")), "lead_decision_required");
+  assert.equal(declaredWorkerQuestion(asst("\n\nLEAD_DECISION_REQUIRED: `should I?`")), "lead_decision_required", "前导空行跳过");
+  assert.equal(declaredWorkerQuestion(asst("SCOPE_EXPANSION_REQUIRED: docs/x.md — need to edit docs")), "scope_expansion_required");
+  assert.equal(declaredWorkerQuestion(asst("SCOPE_EXPANSION_REQUIRED: `docs/x.md` — need it")), "scope_expansion_required", "路径自带反引号仍算");
+  // 非首行 / 修饰 / 占位 / 畸形都不算
+  assert.equal(declaredWorkerQuestion(asst("Done.\nLEAD_DECISION_REQUIRED: q")), null, "非首行不算");
+  assert.equal(declaredWorkerQuestion(asst("Report: LEAD_DECISION_REQUIRED: q")), null, "句中不算");
+  assert.equal(declaredWorkerQuestion(asst("`LEAD_DECISION_REQUIRED: q`")), null, "引号包裹不算");
+  assert.equal(declaredWorkerQuestion(asst("- LEAD_DECISION_REQUIRED: q")), null, "列表项不算");
+  assert.equal(declaredWorkerQuestion(asst("> LEAD_DECISION_REQUIRED: q")), null, "引用块不算");
+  assert.equal(declaredWorkerQuestion(asst("```\nLEAD_DECISION_REQUIRED: q\n```")), null, "代码围栏不算");
+  assert.equal(declaredWorkerQuestion(asst("~~~\nSCOPE_EXPANSION_REQUIRED: a — b\n~~~")), null, "~~~ 围栏不算");
+  assert.equal(declaredWorkerQuestion(asst("  LEAD_DECISION_REQUIRED: q")), null, "前导空白（Markdown 代码块）不算");
+  assert.equal(declaredWorkerQuestion(asst("\tSCOPE_EXPANSION_REQUIRED: docs/x.md — need it")), null, "tab 缩进不算");
+  assert.equal(declaredWorkerQuestion(asst("LEAD_DECISION_REQUIRED: <question>")), null, "占位符不算");
+  assert.equal(declaredWorkerQuestion(asst("LEAD_DECISION_REQUIRED:")), null, "空问题不算");
+  assert.equal(declaredWorkerQuestion(asst("LEAD_DECISION_REQUIRED: <question>  `")), null, "反引号占位符不算");
+  assert.equal(declaredWorkerQuestion(asst("SCOPE_EXPANSION_REQUIRED: <repo-relative-path> — <reason>")), null, "scope 模板占位不算");
+  assert.equal(declaredWorkerQuestion(asst("SCOPE_EXPANSION_REQUIRED: docs/x.md —")), null, "scope 缺理由不算");
+  assert.equal(declaredWorkerQuestion(asst("SCOPE_EXPANSION_REQUIRED: docs/x.md")), null, "scope 缺分隔不算");
+  // 早先轮次不算
+  assert.equal(declaredWorkerQuestion([
+    { info: { role: "assistant" }, parts: [{ type: "text", text: "LEAD_DECISION_REQUIRED: q" }] },
+    { info: { role: "assistant" }, parts: [{ type: "text", text: "Finished." }] },
+  ]), null, "只看最后一条 assistant 消息");
+  assert.equal(declaredWorkerQuestion([{ role: "user", parts: [{ type: "text", text: "LEAD_DECISION_REQUIRED: q" }] }]), null);
+  // 第 331a 批续修：只按首行前缀判类别，不在 LEAD 正文里再扫第二遍 scope 标记
+  assert.equal(
+    declaredWorkerQuestion(asst("LEAD_DECISION_REQUIRED: q SCOPE_EXPANSION_REQUIRED: src/a.js — need it")),
+    "lead_decision_required",
+  );
+  assert.equal(declaredWorkerQuestion([]), null);
+  assert.equal(declaredWorkerQuestion(undefined), null);
+  // 旧宽松检测保留：反引号包裹/列表项/非首行仍按旧读法识别（旧转录 empty_diff + workerDeclared）
+  assert.equal(declaredScopeExpansion(asst("`SCOPE_EXPANSION_REQUIRED: Temp — reason`")), true);
+  assert.equal(declaredScopeExpansion(asst("Summary:\n- SCOPE_EXPANSION_REQUIRED: docs/x.md — reason")), true);
+});
+
+test("第 331a 批续修：空结尾 assistant 消息不遮住有效提问（与 collect 取同一条最终文本）", async () => {
+  const { declaredWorkerQuestion, finalAssistantMessageText } =
+    await import("../../src/application/roleContract.js");
+  const { finalAssistantTextFromSnapshot } = await import("../../src/application/runCollectProjection.js");
+  const marker = "LEAD_DECISION_REQUIRED: should I change the API?";
+  const messages = [
+    { info: { role: "assistant" }, parts: [{ type: "text", text: marker }] },
+    { info: { role: "assistant" }, parts: [] },
+  ];
+  assert.equal(declaredWorkerQuestion(messages), "lead_decision_required");
+  assert.equal(finalAssistantMessageText(messages), marker);
+  const snapshot = {
+    data: [
+      { kind: "message", info: { role: "assistant" }, parts: [{ type: "text", text: marker }] },
+      { kind: "message", info: { role: "assistant" }, parts: [] },
+    ],
+  };
+  assert.equal(finalAssistantTextFromSnapshot(snapshot, { env: {} }), marker, "collect 仍显示该提问");
+  assert.equal(declaredWorkerQuestion([{ info: { role: "assistant" }, parts: [] }]), null, "全是空消息 → 无提问");
+});
+
 // ── 控制面执行合同：共用条款 + 只读执行合同 + 交付合同补齐 ───────────────────
 // 会审定稿条款：两条共用条款模块内只定义一次，只读合同与交付合同引用同一份；
 // 条款文字不得改写（改动须走会审定稿）。
@@ -669,17 +745,25 @@ test("交付合同补齐：新写入边界行与 git 行扩展在场，共用条
     "- AUTHORIZED WORK SCOPE (single source of truth — the WAO control plane persists and delivers this exact list before you start; do not infer, widen, or observe scope from the filesystem):",
     `- AUTHORIZED_PATHS_JSON: ${JSON.stringify(["src", "test"])}`,
     '- Each changed path must be EXACTLY one of the entries above, or a descendant on a "/" segment boundary: "src" authorizes "src/a.js" and "src/d/b.js", but NOT "src2/a.js" or "srcfoo". Matching is case-sensitive — case-shape is authoritative ("src" does not authorize "SRC/a.js").',
-    "- If your task requires a path NOT covered by the list above, do NOT edit it: STOP, leave your changes as unstaged working-tree changes, report `SCOPE_EXPANSION_REQUIRED: <repo-relative-path> — <reason>`, and await instructions.",
+    "- For an unauthorized path, do NOT edit: STOP and report `SCOPE_EXPANSION_REQUIRED: <repo-relative-path> — <reason>`. For any other real conflict: STOP and report `LEAD_DECISION_REQUIRED: <question>`. Keep changes unstaged.",
   ];
   for (const expected of scopeBlock) {
     assert.ok(scopedLines.includes(expected), `allowedPaths 段字节不变：${expected.slice(0, 50)}…`);
   }
+  assert.ok(scopeBlock[3].length <= 228, `scope 停手行不长于被替换的基线行（228 字符），实际 ${scopeBlock[3].length}`);
   // 共用条款（末尾）在 allowedPaths 段之前
   const finishClause = composeReadOnlyExecutionContract().split("\n").find((l) => l.startsWith(SHARED_CLAUSE_FINISH_PREFIX));
   assert.ok(scoped.indexOf(finishClause) < scoped.indexOf("- AUTHORIZED WORK SCOPE"),
     "共用条款在 allowedPaths 段之前");
   // 无 allowedPaths 时 base 也带共用条款（既有调用方字节形状只增不换）
   assert.ok(base.endsWith(finishClause), "base 合同以共用条款收尾");
+});
+
+test("第 331a 批续修：DELIVERY_NOTES_TEXT 第二句覆盖 scope 与 lead 两种停手标记且首行格式要求明确", async () => {
+  const { DELIVERY_NOTES_TEXT } = await import("../../src/application/roleContract.js");
+  assert.ok(DELIVERY_NOTES_TEXT.includes(
+    "If the work needs a path outside the authorized list, use `SCOPE_EXPANSION_REQUIRED: <repo-relative-path> — <reason>`; if it would change product or architecture decisions, interfaces, scope or acceptance criteria, requirements contradict each other, or the prompt says to ask in this situation, use `LEAD_DECISION_REQUIRED: <question>`. In both cases stop, leave changes unstaged, make that marker the plain first line of your final answer (no list, quote or code formatting), then state what you found, where it conflicts with the prompt, the options, and the one you recommend and why.",
+  ));
 });
 
 // ── TD-357：后端声明的交付合同补充条款（codex 生图缓存）────────────────────

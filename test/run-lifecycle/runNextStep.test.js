@@ -115,6 +115,48 @@ test("NEXT-03: 收口终行四支（CLI）——一律带 verification passed is
   assert.throws(() => line("verification_pending"), /settled settlementReason/);
 });
 
+test("NEXT-03b (第 331a 批): worker_question——读问题 / 续接答复 / 覆盖已改路径 / 不走 --since-parent", () => {
+  const mcp = buildNextStep({ surface: "mcp", situation: "worker_question" });
+  assert.match(mcp, /run_collect/);
+  assert.match(mcp, /run_continue/);
+  assert.match(mcp, /must cover any changes the worker already left/i);
+  assert.match(mcp, /inherit the parent contract or pass an explicit replacement/i);
+  assert.match(mcp, /full candidate/i);
+  assert.match(mcp, /not --since-parent/i);
+  assert.match(mcp, /--since-parent is refused/i);
+  assert.ok(mcp.length <= NEXT_STEP_MAX_LEN);
+
+  const cli = buildNextStep({ surface: "cli", situation: "settled_line", runId: RUN_ID, settlementReason: "worker_question" });
+  assert.match(cli, /Settled: worker stopped to ask the Lead/);
+  assert.match(cli, /wao collect run_\S+/);
+  assert.match(cli, /wao runs continue run_\S+ --prompt-file <FILE>/);
+  assert.match(cli, /must cover existing changes/i);
+  assert.match(cli, /inherit\/replace contract/i);
+  assert.match(cli, /full candidate/i);
+  assert.match(cli, /not --since-parent/i);
+  assert.match(cli, /Verification passed is not acceptance/);
+  assert.ok(cli.length <= NEXT_STEP_MAX_LEN);
+  // 单一 nextStep：不建议 accept/reject 或直接关线。
+  assert.ok(!/run_delivery_decide|\b(accept|reject)\b|lineage-close/i.test(mcp + "\n" + cli));
+  // 第 331a 批续修（第 7 项）：两面都带"续接被拒 → 另起派发携带答复；树留到谱系关闭"。
+  for (const text of [mcp, cli, buildNextStep({ surface: "cli", situation: "worker_question", runId: RUN_ID })]) {
+    assert.match(text, /If the continuation is refused, dispatch a new run whose prompt carries the answer; the asking run's tree is kept until its lineage is closed/);
+    assert.ok(text.length <= NEXT_STEP_MAX_LEN, `worker_question 文案在 480 内：${text.length}`);
+  }
+});
+
+test("NEXT-03c (第 331a 批续修): 普通 runs wait 遇 worker 提问终态——不说等收口，给读问题/答复（带续接被拒兜底）", () => {
+  const plain = runWaitNextStep({ surface: "cli", terminal: true, vitalSignAgeMs: null, runId: RUN_ID, workerQuestion: true });
+  assert.ok(!/wait to settlement/i.test(plain), `不得说等收口: ${plain}`);
+  assert.match(plain, /worker stopped to ask the Lead/);
+  assert.match(plain, new RegExp(`wao collect ${RUN_ID}`));
+  assert.match(plain, new RegExp(`wao runs continue ${RUN_ID} --prompt-file <FILE>`));
+  assert.match(plain, /If the continuation is refused, dispatch a new run whose prompt carries the answer; the asking run's tree is kept until its lineage is closed/);
+  assert.ok(plain.length <= NEXT_STEP_MAX_LEN);
+  // 非提问终态照旧说等收口（GOLDEN 不变）。
+  assert.equal(runWaitNextStep({ surface: "cli", terminal: true, vitalSignAgeMs: null, runId: RUN_ID }), GOLDEN.wait_terminal);
+});
+
 test("NEXT-04: 输入校验——未知 surface/situation 抛错；CLI 面缺 runId 抛错", () => {
   assert.throws(() => buildNextStep({ surface: "web", situation: "wait_terminal" }), /surface/);
   assert.throws(() => buildNextStep({ surface: "mcp", situation: "nope" }), /situation/);

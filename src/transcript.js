@@ -16,6 +16,7 @@ import {
   VERIFICATION_TIMEOUT_MS_MAX,
   VERIFICATION_TIMEOUT_MS_DEFAULT,
 } from "./delivery.js";
+import { WORKER_QUESTION_KINDS } from "./application/roleContract.js";
 
 const APPEND_LOCK_TIMEOUT_MS = 5000;
 // TD-398：命名管道独占锁的用途前缀（锁名 = 用途 + 转录目录真实路径 + 转录文件名 的
@@ -202,6 +203,7 @@ export const STATE_CHANGE_REASONS = Object.freeze([
   "backend_stream_ended", // Run.waitForCompletion：事件流无 done 结束
   "backend_unknown_reason", // Run.waitForCompletion：未知非空 done reason fail-closed
   "process_missing", // runDeliveryRepackage：Lead 授权孤儿进程结算（见 PROCESS_MISSING_RECOVERY_REASON）
+  "worker_question", // Run.waitForCompletion：worker 按合同停手并等待 Lead 决定（同批写 run.worker_question）
 ]);
 
 // 写入侧成员引用视图：生产者/消费者一律经 `STATE_CHANGE_REASON.<member>` 引用
@@ -211,6 +213,98 @@ export const STATE_CHANGE_REASONS = Object.freeze([
 export const STATE_CHANGE_REASON = Object.freeze(
   Object.fromEntries(STATE_CHANGE_REASONS.map((reason) => [reason, reason])),
 );
+
+/**
+ * 第 331a 批：worker 停手等待 Lead 决定的终态判定（绑定本 runId 的最后一条终态转移
+ * 是 failed reason worker_question）。读侧只认信封绑定事件。
+ * @param {object[]} events
+ * @param {string} runId
+ * @returns {boolean}
+ */
+export function isWorkerQuestionTerminal(events, runId) {
+  if (!Array.isArray(events)) return false;
+  let terminal = null;
+  for (const e of events) {
+    if (!e || e.runId !== runId || e.type !== "run.state_change") continue;
+    if (TERMINAL_STATES.includes(e.to)) terminal = e;
+  }
+  return terminal !== null
+    && terminal.to === "failed"
+    && terminal.reason === STATE_CHANGE_REASON.worker_question;
+}
+
+/**
+ * 第 331a 批：投影 worker 提问的闭集 kind（唯一一条绑定本 runId 的 run.worker_question
+ * 事件且 kind 为闭集成员；否则 null）。仅当终态是 worker_question 时返回对象。
+ * @param {object[]} events
+ * @param {string} runId
+ * @returns {{kind: string}|null}
+ */
+export function projectWorkerQuestion(events, runId) {
+  if (!isWorkerQuestionTerminal(events, runId)) return null;
+  const facts = events.filter((e) => e && e.runId === runId && e.type === "run.worker_question");
+  if (facts.length !== 1) return null;
+  const kind = facts[0].kind;
+  return typeof kind === "string" && WORKER_QUESTION_KINDS.includes(kind) ? { kind } : null;
+}
+
+/**
+ * 第 331a 批续修：一个已启动的续修子运行所指向的父/会话来源事实（绑定读取）。
+ *   - 第一条事件是本 runId 绑定的 run.background_submitted、continuation:true、
+ *     parentRunId 非空且 rootRunId 非空；
+ *   - 子运行确实启动过（绑定 session.created / run.submitted / submitted|running 转移）——
+ *     没起来的子运行不算回答了问题；
+ *   - priorRunId：绑定本 runId 的最后一条 run.session_reuse.priorRunId（第 328 批起
+ *     每轮 resume 记它续的是哪一轮会话；生产形状里 C 启动失败后从 C 续出 G 时
+ *     G.parentRunId=C 但 G.priorRunId=Q）。
+ * 返回 null 表示不是已启动续修子运行；否则 `{ parentRunId, priorRunId }`。
+ * @param {object[]} events — 子运行转录快照
+ * @param {string} childRunId
+ * @returns {{parentRunId: string, priorRunId: string|null}|null}
+ */
+export function startedContinuationTargets(events, childRunId) {
+  if (!Array.isArray(events) || events.length === 0) return null;
+  const first = events[0];
+  if (!first
+    || first.type !== "run.background_submitted"
+    || first.runId !== childRunId
+    || first.continuation !== true
+    || typeof first.parentRunId !== "string"
+    || first.parentRunId.length === 0
+    || typeof first.rootRunId !== "string"
+    || first.rootRunId.length === 0) {
+    return null;
+  }
+  const started = events.some((e) => e && e.runId === childRunId && (
+    e.type === "session.created"
+    || e.type === "run.submitted"
+    || (e.type === "run.state_change" && (e.to === "submitted" || e.to === "running"))
+  ));
+  if (!started) return null;
+  let priorRunId = null;
+  for (const e of events) {
+    if (!e || e.runId !== childRunId || e.type !== "run.session_reuse") continue;
+    if (typeof e.priorRunId === "string" && e.priorRunId.length > 0) priorRunId = e.priorRunId;
+  }
+  return { parentRunId: first.parentRunId, priorRunId };
+}
+
+/**
+ * 第 331a 批续修：已启动的续修子运行是否回答了 questionRunId 的提问——它把
+ * questionRunId 记为派发父运行，或记为绑定 run.session_reuse.priorRunId（它续的
+ * 那一轮会话）。两个控制面推导（openFailures 清单与 worktreeReclaim 缓存事实）
+ * 共用这一条谓词。
+ * @param {object[]} events — 子运行转录快照
+ * @param {string} childRunId
+ * @param {string} questionRunId
+ * @returns {boolean}
+ */
+export function isStartedContinuationAnswering(events, childRunId, questionRunId) {
+  if (typeof questionRunId !== "string" || questionRunId.length === 0) return false;
+  const targets = startedContinuationTargets(events, childRunId);
+  return targets !== null
+    && (targets.parentRunId === questionRunId || targets.priorRunId === questionRunId);
+}
 
 // TD-377 续修（读侧兼容）：曾进入写侧闭集、现已移出的历史 reason——**永不写入**。
 // 读侧白名单 = STATE_CHANGE_REASONS ∪ 本集合（旧转录照读、不投影成 null）：
@@ -594,6 +688,10 @@ export function classifyRecoveryCandidate(events, runId) {
   if (terminalTransitions.length !== 1) return null;
   const terminalTransition = terminalTransitions[0];
   if (terminalTransition.to !== "failed") return null;
+
+  // 第 331a 批：worker 停手等待 Lead 决定不是模型无关恢复候选（必须由 Lead 答复后
+  // 续接；不进入恢复允许集合）。
+  if (terminalTransition.reason === STATE_CHANGE_REASON.worker_question) return null;
 
   // process_missing: a Lead-confirmed orphan settlement. The closed-set terminal
   // reason + exactly one safe confirmation fact (written atomically with the
