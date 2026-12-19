@@ -824,6 +824,8 @@ function _printReadinessText(result) {
     console.log(`Acceptance: ${result.acceptance?.status ?? "(none)"}`);
   } else if (result.deliveryFailure) {
     console.log(`Packaging failed: ${result.deliveryFailure.code}`);
+  } else if (result.workerQuestion) {
+    console.log(`Worker question: ${result.workerQuestion.kind} — read it with wao collect ${result.runId}; answer with wao runs continue ${result.runId} --prompt-file <FILE>`);
   } else if (result.deliveryRequested) {
     console.log("Delivery: (requested, not packaged yet)");
   } else {
@@ -977,6 +979,8 @@ export async function runsDeliveryCommand(args, config, hostDeps) {
         console.log(`Acceptance: ${view.acceptance.status}`);
       } else if (view.deliveryFailure) {
         console.log(`Packaging failed: ${view.deliveryFailure.code}`);
+      } else if (view.workerQuestion) {
+        console.log(`Worker question: ${view.workerQuestion.kind} — read it with wao collect ${view.runId}; answer with wao runs continue ${view.runId} --prompt-file <FILE>`);
       } else if (view.deliveryRequested) {
         console.log("Delivery: (requested, not packaged yet)");
       } else {

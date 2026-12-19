@@ -64,6 +64,7 @@ export const NEXT_STEP_SITUATIONS = Object.freeze([
   "wait_vital_unobservable",
   "wait_terminal",
   "delivery_unsettled",
+  "worker_question",
   "dispatch_accepted",
   "settled_line",
   "verifier_gone",
@@ -426,6 +427,11 @@ function renderOnce(surface, situation, runId, extras, maxLen) {
         ? "Delivery is not settled yet: the run, its packaging, verification or a reverify chain still has no result. Call run_delivery again with waitMs to keep waiting. Verification passed is not acceptance."
         : `Delivery is not settled yet: the run, its packaging, verification or a reverify chain still has no result. Wait with wao runs wait ${runId} --until-settled. Verification passed is not acceptance.`;
       break;
+    case "worker_question":
+      text = surface === "mcp"
+        ? "The worker stopped to ask the Lead. Read the question with run_collect, then answer with run_continue (the child's delivery must cover any changes the worker already left: inherit the parent contract or pass an explicit replacement). After the answer, review the child's full candidate, not --since-parent (the parent has no delivery commit, so --since-parent is refused)."
+        : `The worker stopped to ask the Lead. Read the question with wao collect ${runId}, then answer with wao runs continue ${runId} --prompt-file <FILE> (the child's delivery must cover any changes the worker already left: inherit the parent contract or pass an explicit replacement). After the answer, review the child's full candidate, not --since-parent (the parent has no delivery commit, so --since-parent is refused).`;
+      break;
     case "dispatch_accepted":
       // 第 136 批：MCP 面在 MCP 写法后补一句 CLI 写法（带受理的 runId）。
       // CLI 面也接调用方的后缀（续修受理时写明继承合同的那半句，决定 0130）。
@@ -472,6 +478,9 @@ function renderOnce(surface, situation, runId, extras, maxLen) {
           // 派生谱系根，隔离失败按约定退回本运行自己的 id（lineage-close 接受成员 id，
           // 自己沿声明根解析）。
           text = `Settled: isolation failed (workdir_escape). Diagnose with wao runs diagnose ${runId}. ${closeLineageClause(extras.lineageRootRunId, runId)} Verification passed is not acceptance.`;
+          break;
+        case "worker_question":
+          text = `Settled: worker stopped to ask the Lead. Read the question with wao collect ${runId}; answer with wao runs continue ${runId} --prompt-file <FILE> (its delivery must cover any changes the worker already left: inherit the parent contract or pass an explicit replacement). Then review the child's full candidate, not --since-parent (the parent has no delivery commit, so it is refused). Verification passed is not acceptance.`;
           break;
         case "no_delivery_requested":
           // b246 续修（opus 审查）：没请求交付但终态是 failed 的运行，preflight 已把它列进

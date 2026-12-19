@@ -236,6 +236,14 @@ const CATALOG = Object.freeze({
       "It does not recommend re-packaging, salvage, retry, stop, or a decision.",
     ],
   }),
+  "delivery.worker_question": Object.freeze({
+    id: "delivery.worker_question",
+    meaning: "The worker stopped and asked the Lead a question; the tree was left as it was and no delivery was packaged or verified.",
+    doesNotMean: [
+      "It is NOT a packaging failure and does not expose a candidate inventory or diff.",
+      "It does not recommend accepting, rejecting, or closing the lineage.",
+    ],
+  }),
   "delivery.waiting": Object.freeze({
     id: "delivery.waiting",
     meaning: "The delivery is waiting for packaging or verification to settle. Verification may be waiting behind the same-machine gate; see the holder via runs gate CLI or lead_preflight.",
@@ -336,6 +344,11 @@ const CATALOG = Object.freeze({
     meaning: "The failure category is a delivery packaging failure.",
     doesNotMean: ["It is a factual category, not a prescription or a fix."],
   }),
+  "diagnosis.worker_question": Object.freeze({
+    id: "diagnosis.worker_question",
+    meaning: "The worker stopped and asked the Lead a question; the run awaits a Lead decision answered by continuation.",
+    doesNotMean: ["It is a factual category, not a prescription or a fix."],
+  }),
   "diagnosis.unknown": Object.freeze({
     id: "diagnosis.unknown",
     meaning: "The failure category is unknown (no closed-set category applied).",
@@ -398,9 +411,11 @@ function deliveryKey(f) {
   if (r === "reviewable") return "delivery.reviewable";
   if (r === "packaging_failed") return "delivery.packaging_failed";
   if (r === "isolation_failed") return "delivery.isolation_failed";
+  if (r === "worker_question") return "delivery.worker_question";
   if (r === "not_requested") return "delivery.not_requested";
   if (r === "ambiguous") return "delivery.ambiguous";
   if (r === "waiting_for_packaging" || r === "waiting_for_verification") return "delivery.waiting";
+  if (r == null && f.workerQuestionKind != null) return "delivery.worker_question";
   // M12-13: no explicit readiness label (point-in-time path) but the payload
   // already carries the safe-projected isolation-escape code → project the SAME
   // note as readiness:"isolation_failed". Gated on readiness being ABSENT (r ==

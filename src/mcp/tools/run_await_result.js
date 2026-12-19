@@ -408,6 +408,9 @@ export function registerRunAwaitResult(ctx) {
         // 继续等时把 attentionId 加进下一轮的 acknowledgedAttentionIds）。
         if (payload.attention) {
           payload.nextStep = buildNextStep({ surface: "mcp", situation: "attention" });
+        } else if (payload.terminal === true && payload.outcome?.diagnosis?.category === "worker_question") {
+          // 第 331a 批：worker 停手提问的终态——给一句读问题并续接答复的下一步。
+          payload.nextStep = buildNextStep({ surface: "mcp", situation: "worker_question" });
         }
         payload.semanticNotes = selectSemanticNotes("run_await_result", {
           observationOutcome: payload.observationOutcome,

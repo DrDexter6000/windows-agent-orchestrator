@@ -610,7 +610,12 @@ const RED_23_WIRE = 75492;
 // 审查收口：CONTINUE_REJECTION_REASONS 增 inputs_unavailable（出参 enum 在 wire 内），同批压缩
 // run_dispatch 关于 image/inputs 的描述：89781→89791（实测；scripts/measure-mcp-surface.mjs
 // 同口径 fullWire=89825；Owner 硬顶 94532 内）。
-const FROZEN_17_WIRE_CEILING = 89791;
+// 第 331a 批（additive）：run_delivery 出参增 nullable workerQuestion（{kind} 闭集）、
+// readiness/output enums 增 worker_question（run_await_result / run_diagnose /
+// run_delivery 的 outputSchema 均在 stripped/stripped-wire 载荷内）；描述零改动：
+// wire 89791→90088（实测；scripts/measure-mcp-surface.mjs fullWire=90122，差 34B 为
+// JSON-RPC 封套；Owner 硬顶 94532 内）；desc 11324 / hostVisible 23090 上限内不变。
+const FROZEN_17_WIRE_CEILING = 90088;
 // 第 87 批（TD-343，Owner 2026-11-08 批准重冻）：lead_preflight 描述补 open item
 // 行：93212→93324（实测；Owner 硬顶 94532 内）。inputSchema/outputSchema 零改动。
 // （scripts/measure-mcp-surface.mjs 的 fullWire=93358 与本测量的口径差是
@@ -1004,8 +1009,11 @@ test("M12-10-H: deterministic 17-tool wire at or below the frozen ceiling", asyn
 // 第 311 批：run_activity 的 thinking 条目出参 schema 增可选 text/truncated——
 // outputSchema 在 stripped 载荷内，SHA 如实翻新（描述与 inputSchema 零改动）。
 // 第 323 批：inputs/outputs/outputCount 三个可选字段与 CONTINUE_REJECTION_REASONS.inputs_unavailable 进 stripped 载荷，SHA 如实翻新。
+// 第 331a 批：run_delivery 出参 workerQuestion 与 readiness/diagnosis enums 增
+// worker_question 成员（outputSchema 在 stripped 载荷内），SHA 如实翻新：
+// 8e98084f...→d0fdb45f60b8df59cb105786c15dd255d5ef2fcd142928e5754d4dda2549d6c7。
 const DESC_STRIPPED_CONTRACT_SHA =
-  "8e98084f743e1bc1c88e9220026083d26b3cd631bccab53df39a683c3a1d7dcd";
+  "d0fdb45f60b8df59cb105786c15dd255d5ef2fcd142928e5754d4dda2549d6c7";
 // 第 222 批（本批任务书授权重冻；additive）：lead_preflight 的 lanes 出参加固定
 // 说明 quotaPoolNote（字符串，上界=laneProfile QUOTA_POOL_NOTE 常量长度）——
 // outputSchema 在 stripped 载荷内，SHA 如实翻新；描述与 inputSchema 零改动

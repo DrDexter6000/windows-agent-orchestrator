@@ -331,7 +331,7 @@ Output:
 | runId | string | yes |  |
 | state | string | yes |  |
 | terminal | boolean | yes |  |
-| category | string | yes | enum: provider_auth \| provider_capacity \| config_conflict \| timeout \| budget \| scorecard_fail \| permission_denied \| evidence_passed_backend_failed \| provider_disconnect \| no_effect \| crash \| aborted_manual \| workdir_escape \| delivery_packaging_failed \| unknown \| none |
+| category | string | yes | enum: provider_auth \| provider_capacity \| config_conflict \| timeout \| budget \| scorecard_fail \| permission_denied \| evidence_passed_backend_failed \| provider_disconnect \| no_effect \| crash \| aborted_manual \| workdir_escape \| delivery_packaging_failed \| worker_question \| unknown \| none |
 | code | string\|null | yes | enum: subscription_access_disabled \| organization_policy_denied \| api_key_missing \| unauthorized \| invalid_credential \| rate_limited \| quota_exhausted \| overloaded \| completed_empty \| lanes_merge_spec_missing \| lanes_changed_since_dispatch \| lanes_merge_unavailable \| read_only_worktree_required |
 | signalEventTypes | array<string> | yes |  |
 | signalCount | integer | yes |  |
@@ -376,9 +376,10 @@ Output:
 | acceptanceStatus | string\|null | yes | enum: pending \| accepted \| rejected |
 | decisionType | string\|null | yes | enum: run.delivery_accepted \| run.delivery_rejected |
 | deliveryFailure | object\|null | yes |  |
+| workerQuestion | object\|null | yes |  |
 | candidateInventory | object\|null | yes |  |
 | candidateKind | string\|null | yes | enum: disallowed_scope \| backend_failed \| process_missing |
-| readiness | string | no | enum: waiting_for_packaging \| waiting_for_verification \| reviewable \| packaging_failed \| isolation_failed \| not_requested \| ambiguous |
+| readiness | string | no | enum: waiting_for_packaging \| waiting_for_verification \| reviewable \| packaging_failed \| isolation_failed \| worker_question \| not_requested \| ambiguous |
 | waitReturnedEarly | boolean | no |  |
 | availableDrilldowns | array<object> | yes |  |
 | semanticNotes | array<object> | yes |  |

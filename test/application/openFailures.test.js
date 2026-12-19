@@ -663,6 +663,64 @@ test("R-270b-2: 未收尾失败所在的整件事都进集合；读不出 / 孪�
   assert.ok(!blocked.has("run_ok"), "无关的正常运行不进集合");
 });
 
+test("第 331a 批 prune：未答复 worker 提问留；已启动续修子运行回答 / 谱系已关后放行", async () => {
+  const qOpen = failedRun("run_q_open", {
+    failure: { category: "worker_question", code: null },
+    startedAt: ago(5 * HOUR), terminalAt: ago(4 * HOUR),
+  });
+  const qAnswered = failedRun("run_q_answered", {
+    failure: { category: "worker_question", code: null },
+    startedAt: ago(5 * HOUR), terminalAt: ago(4 * HOUR),
+  });
+  const qClosed = failedRun("run_q_closed", {
+    failure: { category: "worker_question", code: null },
+    lineageClosedAt: ago(HOUR),
+    startedAt: ago(5 * HOUR), terminalAt: ago(4 * HOUR),
+  });
+  const qPendingChild = failedRun("run_q_pending", {
+    failure: { category: "worker_question", code: null },
+    startedAt: ago(5 * HOUR), terminalAt: ago(4 * HOUR),
+  });
+  const answeredChild = runRow("run_q_answered_child", {
+    parentRunId: "run_q_answered", lineageRootRunId: "run_q_answered",
+    state: "completed", startedAt: ago(3 * HOUR), terminalAt: ago(2 * HOUR), failure: null,
+  });
+  const pendingChild = runRow("run_q_pending_child", {
+    parentRunId: "run_q_pending", lineageRootRunId: "run_q_pending",
+    state: "failed", startedAt: ago(3 * HOUR), terminalAt: ago(2 * HOUR), failure: { category: "crash", code: null },
+  });
+  const snapshot = snapshotOf([qOpen, qAnswered, qClosed, qPendingChild, answeredChild, pendingChild]);
+  const eventsByRun = new Map([
+    ["run_q_answered_child", [
+      {
+        type: "run.background_submitted", runId: "run_q_answered_child",
+        continuation: true, parentRunId: "run_q_answered", rootRunId: "run_q_answered",
+      },
+      { type: "session.created", runId: "run_q_answered_child" },
+    ]],
+    ["run_q_pending_child", [
+      {
+        type: "run.background_submitted", runId: "run_q_pending_child",
+        continuation: true, parentRunId: "run_q_pending", rootRunId: "run_q_pending",
+      },
+      { type: "run.state_change", runId: "run_q_pending_child", from: null, to: "pending", reason: "background_spawned" },
+    ]],
+  ]);
+  const model = {
+    ...fakeReadModel(snapshot),
+    async readRunEvents(runId) { return eventsByRun.get(runId) ?? []; },
+  };
+  const blocked = await pruneBlockedRunIdsForRunDir({
+    runDir: "/runs",
+    nowFn: () => NOW,
+    createReadModelFn: () => model,
+  });
+  assert.ok(blocked.has("run_q_open"), "未答复提问保留");
+  assert.ok(blocked.has("run_q_pending"), "未启动的子运行不算回答，保留");
+  assert.ok(!blocked.has("run_q_answered"), "已启动续修子运行回答后放行");
+  assert.ok(!blocked.has("run_q_closed"), "谱系已关的提问放行");
+});
+
 test("R-270b-3: 读模型取不出来时拒绝（原错误上抛）", async () => {
   await assert.rejects(
     () => pruneBlockedRunIdsForRunDir({

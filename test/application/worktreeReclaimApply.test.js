@@ -1855,6 +1855,44 @@ test("apply：索引建好后成员新增 running 事件 → 删前现读发现�
   assert.equal(outcomeOf(result, "delete_branch", "run_fev").reason, "tree_not_removed");
 });
 
+test("第 331a 批 apply：批准后才写入 worker 提问终态/事实 → 删前复核跳过整树（worker_question_unanswered_now）", async () => {
+  const s = await scenario();
+  const runId = "run_wq_apply";
+  const wt = s.wt(runId);
+  const transcriptPath = s.accepted(runId, wt);
+  const outPath = join(s.base, "plan.json");
+  const { plan, planSha256 } = await planWorktreeReclaim({
+    repoCwd: s.repo, runDir: s.runDir, outPath, now: fixedNow,
+  });
+  assert.ok(plan.items.some((i) => i.action === "remove_tree" && i.runId === runId), "夹具前提：计划可回收");
+  let baseSeq = JSON.parse(readFileSync(transcriptPath, "utf8").trim().split("\n").at(-1)).seq;
+  const result = await applyWorktreeReclaim({
+    planPath: outPath,
+    expectSha256: planSha256,
+    runDir: s.runDir,
+    now: fixedNow,
+    afterTranscriptIndex: async () => {
+      const ts = new Date(fixedNow()).toISOString();
+      appendFileSync(transcriptPath, [
+        JSON.stringify({
+          ts, seq: baseSeq + 1, runId, agentId: "coder_hq",
+          type: "run.state_change", from: "completed", to: "failed", reason: "worker_question",
+        }),
+        JSON.stringify({
+          ts, seq: baseSeq + 2, runId, agentId: "coder_hq",
+          type: "run.worker_question", kind: "lead_decision_required",
+        }),
+      ].join("\n") + "\n");
+    },
+  });
+  const tree = outcomeOf(result, "remove_tree", runId);
+  assert.equal(tree.outcome, "skipped", JSON.stringify(tree));
+  assert.equal(tree.reason, "worker_question_unanswered_now");
+  assert.equal(tree.detail, runId);
+  assert.ok(existsSync(wt), "未答复提问保护整棵树");
+  assert.equal(outcomeOf(result, "delete_branch", runId).reason, "tree_not_removed");
+});
+
 test("apply：摘树后只清本次摘掉树的管理条目——其他条目（含进行中 add 的裸条目）原样保留", async () => {
   const s = await scenario();
   const wt = s.wt("run_ke");

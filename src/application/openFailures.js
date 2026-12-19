@@ -20,6 +20,7 @@
 // 架构契约：只读；不 import src/commands/*、src/mcp/*、MCP SDK 或 zod。
 
 import { SAFE_BUCKET_SLUG_RE, loadBucketIndex } from "../projectBuckets.js";
+import { isStartedContinuationChild } from "../transcript.js";
 import { identifyProjectFromCwd, productionProjectIo } from "../projectIdentity.js";
 import {
   OWNER_ATTENTION_DECIDE_AFTER_MS,
@@ -304,10 +305,52 @@ export async function pruneBlockedRunIdsForRunDir({ runDir, nowFn = Date.now, cr
     const snapshot = model.snapshot({ now });
     const attention = deriveOwnerAttention(snapshot, { now });
     const taskKeyByRun = ownerTaskKeyByRun(snapshot);
-    const openTaskKeys = new Set(openFailuresOf(snapshot, attention).map((item) => item.taskKey));
+    // 第 331a 批：worker 提问未答复（无已启动续修子运行、谱系未关闭）→ 保留；
+    // 已答复或谱系已关的提问不再挡住 prune（其失败事项不参与 openTaskKeys）。
+    const questionRunIds = new Set();
+    const answeredQuestionRunIds = new Set();
+    for (const run of snapshot.runs) {
+      if (run?.failure?.category !== "worker_question") continue;
+      questionRunIds.add(run.runId);
+      if (run.lineageClosedAt !== null && run.lineageClosedAt !== undefined) {
+        answeredQuestionRunIds.add(run.runId);
+        continue;
+      }
+      const children = snapshot.runs.filter(
+        (other) => other.runId !== run.runId && other.parentRunId === run.runId,
+      );
+      let answered = false;
+      if (typeof model.readRunEvents === "function") {
+        for (const child of children) {
+          let childEvents = null;
+          try {
+            childEvents = await model.readRunEvents(child.runId);
+          } catch {
+            childEvents = null;
+          }
+          if (Array.isArray(childEvents)
+            && isStartedContinuationChild(childEvents, child.runId, run.runId)) {
+            answered = true;
+            break;
+          }
+        }
+      }
+      if (answered) answeredQuestionRunIds.add(run.runId);
+    }
+    const openTaskKeys = new Set();
+    for (const item of openFailuresOf(snapshot, attention)) {
+      const ids = Array.isArray(item.runIds) ? item.runIds : [];
+      if (ids.length > 0 && ids.every((id) => answeredQuestionRunIds.has(id))) continue;
+      openTaskKeys.add(item.taskKey);
+    }
     const blocked = new Set();
     for (const run of snapshot.runs) {
-      if (run.availability !== "ok" || openTaskKeys.has(taskKeyByRun.get(run.runId))) blocked.add(run.runId);
+      if (run.availability !== "ok") { blocked.add(run.runId); continue; }
+      if (questionRunIds.has(run.runId) && !answeredQuestionRunIds.has(run.runId)) {
+        blocked.add(run.runId);
+        continue;
+      }
+      if (openTaskKeys.has(taskKeyByRun.get(run.runId))) blocked.add(run.runId);
     }
     return blocked;
   } finally {

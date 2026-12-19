@@ -64,6 +64,6 @@ export const RUN_DELIVERY_OUTPUT_KEYS = Object.freeze([
   "changedFileCount", "changedPaths", "changedPathsTruncated",
   "verificationStatus", "originalVerificationStatus", "effectiveVerificationStatus", "reverify",
   "verificationFailureCode", "verificationFailureSummary",
-  "acceptanceStatus", "decisionType", "deliveryFailure", "candidateInventory", "candidateKind",
+  "acceptanceStatus", "decisionType", "deliveryFailure", "workerQuestion", "candidateInventory", "candidateKind",
   "availableDrilldowns", "semanticNotes", "isolationFailure", "adoption",
 ]);

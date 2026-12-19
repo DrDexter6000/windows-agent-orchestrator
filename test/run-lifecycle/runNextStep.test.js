@@ -115,6 +115,31 @@ test("NEXT-03: 收口终行四支（CLI）——一律带 verification passed is
   assert.throws(() => line("verification_pending"), /settled settlementReason/);
 });
 
+test("NEXT-03b (第 331a 批): worker_question——读问题 / 续接答复 / 覆盖已改路径 / 不走 --since-parent", () => {
+  const mcp = buildNextStep({ surface: "mcp", situation: "worker_question" });
+  assert.match(mcp, /run_collect/);
+  assert.match(mcp, /run_continue/);
+  assert.match(mcp, /must cover any changes the worker already left/i);
+  assert.match(mcp, /inherit the parent contract or pass an explicit replacement/i);
+  assert.match(mcp, /full candidate/i);
+  assert.match(mcp, /not --since-parent/i);
+  assert.match(mcp, /--since-parent is refused/i);
+  assert.ok(mcp.length <= NEXT_STEP_MAX_LEN);
+
+  const cli = buildNextStep({ surface: "cli", situation: "settled_line", runId: RUN_ID, settlementReason: "worker_question" });
+  assert.match(cli, /Settled: worker stopped to ask the Lead/);
+  assert.match(cli, /wao collect run_\S+/);
+  assert.match(cli, /wao runs continue run_\S+ --prompt-file <FILE>/);
+  assert.match(cli, /must cover any changes the worker already left/i);
+  assert.match(cli, /inherit the parent contract or pass an explicit replacement/i);
+  assert.match(cli, /full candidate/i);
+  assert.match(cli, /not --since-parent/i);
+  assert.match(cli, /Verification passed is not acceptance/);
+  assert.ok(cli.length <= NEXT_STEP_MAX_LEN);
+  // 单一 nextStep：不建议 accept/reject 或直接关线。
+  assert.ok(!/run_delivery_decide|\b(accept|reject)\b|lineage-close/i.test(mcp + "\n" + cli));
+});
+
 test("NEXT-04: 输入校验——未知 surface/situation 抛错；CLI 面缺 runId 抛错", () => {
   assert.throws(() => buildNextStep({ surface: "web", situation: "wait_terminal" }), /surface/);
   assert.throws(() => buildNextStep({ surface: "mcp", situation: "nope" }), /situation/);

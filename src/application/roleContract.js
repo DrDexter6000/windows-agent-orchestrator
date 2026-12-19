@@ -353,8 +353,42 @@ export function composeRoleContractWithIdentity({ roleContract, agentId, identit
  */
 export const SCOPE_EXPANSION_MARKER = "SCOPE_EXPANSION_REQUIRED";
 
+/** Lead 决策请示标记（worker 最终回复首行的裸标记行）。 */
+export const LEAD_DECISION_MARKER = "LEAD_DECISION_REQUIRED";
+
 /** worker 上报停手时控制面记入失败事件的闭集标记值。 */
 export const WORKER_DECLARED_SCOPE_EXPANSION = "scope_expansion_required";
+
+/** `run.worker_question.kind` 的冻结闭集（scope expansion 优先）。 */
+export const WORKER_QUESTION_KINDS = Object.freeze([
+  "lead_decision_required",
+  WORKER_DECLARED_SCOPE_EXPANSION,
+]);
+
+/** 从最终 assistant 消息中提取文本（与 declaredScopeExpansion 同一形状）。 */
+function _lastAssistantText(messages) {
+  if (!Array.isArray(messages)) return null;
+  const last = [...messages].reverse().find((m) => (m?.role ?? m?.info?.role) === "assistant");
+  if (!last) return null;
+  return Array.isArray(last.parts)
+    ? last.parts.filter((p) => p?.type === "text" && typeof p.text === "string").map((p) => p.text).join("\n")
+    : typeof last.content === "string" ? last.content : "";
+}
+
+/**
+ * 解析 `SCOPE_EXPANSION_REQUIRED: <repo-relative-path> — <reason>` 的正文部分。
+ * 路径与理由都要非空、非 `<…>` 模板占位；引号/反引号包裹去掉再判。
+ */
+function _parseScopeExpansionBody(body) {
+  const sep = body.match(/\s[—–-]+\s/);
+  if (!sep) return false;
+  const unquote = (v) => v.trim().replace(/^[`'"]+|[`'"]+$/g, "").trim();
+  const path = unquote(body.slice(0, sep.index));
+  const reason = unquote(body.slice(sep.index + sep[0].length));
+  if (path.length === 0 || reason.length === 0) return false;
+  if (/^<[^>]*>$/.test(path) || /^<[^>]*>$/.test(reason)) return false;
+  return true;
+}
 
 /**
  * worker 的**最终**回复是否按合同上报了越界停手。合同形状是
@@ -384,17 +418,46 @@ export function declaredScopeExpansion(messages) {
   const lineRe = new RegExp(`(?:^|\\n)[\\s>*\\-\`]*${SCOPE_EXPANSION_MARKER}:[ \\t]*([^\\n]*)`, "g");
   for (const match of outsideFences.matchAll(lineRe)) {
     const body = match[1].replace(/[`\s]+$/, "");
-    const sep = body.match(/\s[—–-]+\s/);
-    if (!sep) continue;
-    // 去掉路径/理由两侧的反引号与引号再判占位符（`<repo-relative-path>` 也是模板原文）。
-    const unquote = (v) => v.trim().replace(/^[`'"]+|[`'"]+$/g, "").trim();
-    const path = unquote(body.slice(0, sep.index));
-    const reason = unquote(body.slice(sep.index + sep[0].length));
-    if (path.length === 0 || reason.length === 0) continue;
-    if (/^<[^>]*>$/.test(path) || /^<[^>]*>$/.test(reason)) continue;
-    return true;
+    if (_parseScopeExpansionBody(body)) return true;
   }
   return false;
+}
+
+/**
+ * 第 331a 批：严格停手声明检测器（新转录用）。只看最终 assistant 消息的
+ * **第一条非空行**，且该行必须是裸标记行（行首不得有引号、列表符号、围栏）：
+ *   - `SCOPE_EXPANSION_REQUIRED: <repo-relative-path> — <reason>`
+ *   - `LEAD_DECISION_REQUIRED: <question>`（非空、非 `<…>` 占位）
+ * 两个标记同时出现时 scope expansion 优先；都不算返回 null。
+ * 旧转录的宽松 `declaredScopeExpansion` 保留不动（empty_diff + workerDeclared
+ * 读法不变）。
+ * @returns {"lead_decision_required"|"scope_expansion_required"|null}
+ */
+export function declaredWorkerQuestion(messages) {
+  const text = _lastAssistantText(messages);
+  if (typeof text !== "string") return null;
+  const firstLine = text.split(/\r?\n/).find((line) => line.trim().length > 0);
+  if (firstLine === undefined) return null;
+  const line = firstLine.trim();
+  const scopePrefix = `${SCOPE_EXPANSION_MARKER}:`;
+  if (line.startsWith(scopePrefix)) {
+    const body = line.slice(scopePrefix.length).trim();
+    return _parseScopeExpansionBody(body) ? WORKER_DECLARED_SCOPE_EXPANSION : null;
+  }
+  const leadPrefix = `${LEAD_DECISION_MARKER}:`;
+  if (line.startsWith(leadPrefix)) {
+    const raw = line.slice(leadPrefix.length).trim();
+    // 同一行同时出现 scope expansion 声明时 scope expansion 优先。
+    const scopeAt = raw.indexOf(scopePrefix);
+    if (scopeAt >= 0
+      && _parseScopeExpansionBody(raw.slice(scopeAt + scopePrefix.length).trim())) {
+      return WORKER_DECLARED_SCOPE_EXPANSION;
+    }
+    const question = raw.replace(/^[`'"]+|[`'"]+$/g, "").trim();
+    if (question.length === 0 || /^<[^>]*>$/.test(question)) return null;
+    return "lead_decision_required";
+  }
+  return null;
 }
 
 // 控制面执行合同的共用条款：只读合同与交付合同引用同一份常量，正文只定义
@@ -484,7 +547,7 @@ export function composeDeliveryExecutionContract({ allowedPaths, backendSuppleme
     "- AUTHORIZED WORK SCOPE (single source of truth — the WAO control plane persists and delivers this exact list before you start; do not infer, widen, or observe scope from the filesystem):",
     `- AUTHORIZED_PATHS_JSON: ${encodeAuthorizedPathsJson(allowedPaths)}`,
     '- Each changed path must be EXACTLY one of the entries above, or a descendant on a "/" segment boundary: "src" authorizes "src/a.js" and "src/d/b.js", but NOT "src2/a.js" or "srcfoo". Matching is case-sensitive — case-shape is authoritative ("src" does not authorize "SRC/a.js").',
-    "- If your task requires a path NOT covered by the list above, do NOT edit it: STOP, leave your changes as unstaged working-tree changes, report `SCOPE_EXPANSION_REQUIRED: <repo-relative-path> — <reason>`, and await instructions.",
+    "- For an unauthorized path, do NOT edit: STOP and report `SCOPE_EXPANSION_REQUIRED: <repo-relative-path> — <reason>`. For any other real conflict needing the Lead: STOP and report `LEAD_DECISION_REQUIRED: <question>`. Keep changes unstaged.",
     `- A later turn of this conversation may restate this contract at the top of the user message, starting with "${RESUMED_INSTRUCTIONS_MARKER}". That restatement is issued by this same control plane and replaces this contract and any earlier restatement, AUTHORIZED_PATHS_JSON included.`,
   ].join("\n");
 }
@@ -509,39 +572,56 @@ export function composeDeliveryRoleContract({ roleContract, allowedPaths, backen
 }
 
 /**
- * 第 157 批（TD-386）：把本轮生效的交付验证命令清单接在 worker 的任务正文末尾。
+ * 第 331a 批：所有交付运行的任务正文都附带的交付说明（唯一常量）。
+ * 事实偏差按仓库证据自行处理并申报；涉及产品/架构/接口/范围/验收的冲突停下提问。
+ */
+export const DELIVERY_NOTES_TEXT =
+  "DELIVERY NOTES (WAO control plane): If a fact differs from the prompt (a path, symbol, current behaviour or test location) and you can follow the repository evidence inside the authorized paths without changing the agreed behaviour, interfaces or acceptance criteria, do so, finish, and list each such deviation in your final answer as \"prompt said -> you did -> why\". If the work would change product or architecture decisions, interfaces, scope or acceptance criteria, requirements contradict each other, authorization is missing, or the prompt says to ask in this situation: stop, leave changes unstaged, make `LEAD_DECISION_REQUIRED: <question>` the first line of your final answer, then state what you found, where it conflicts with the prompt, the options, and the one you recommend and why. The prompt may tighten or loosen how much you decide yourself on facts; it cannot hand you product, architecture, scope or acceptance decisions.";
+
+/**
+ * 第 157 批（TD-386）：把本轮生效的交付验证命令清单接在 worker 的任务正文末尾；
+ * 第 331a 批起所有交付运行（含声明了 verificationUnavailableReason 的交付）再附加
+ * 交付说明块。
  *
  * 这是这一块的唯一组装点（开始、每次续修、resume 重放、派发服务的命令行预算预判都调用
  * 它）。输入是 prepareDeliveryRequest 规范化之后的 verification —— 也就是 WAO 之后真正
  * 要跑的那份（含经 executionProfileId 解析出来的命令；命令顺序即执行顺序：setup 在前、
  * 断言命令在后）。
  *
- * 不加块的情形（prompt 逐字节不变）：没有验证命令（含声明了
- * verificationUnavailableReason 的交付、没有交付的运行、只读运行——它们都到不了这里带
- * 命令的 verification），或者 prompt 不是字符串。
+ * 不加块的情形（prompt 逐字节不变）：没有交付的运行、只读运行（调用方传入的
+ * verification 不是带命令或 unavailableReason 的交付验证对象），或者 prompt 不是字符串。
  *
  * 编码与 AUTHORIZED_PATHS_JSON 同一方式：单行 JSON 数组，命令里的引号、反斜杠、换行与
  * 控制字符都成为 JSON 转义，既不会破坏这一行的结构，也不会伪造新的字段行。
  *
  * @param {string} prompt — Lead 的原始任务正文（本轮用户消息）
- * @param {{commands?: string[], setupCommands?: string[], verificationTimeoutMs?: number}} [verification]
+ * @param {{commands?: string[], unavailableReason?: string, setupCommands?: string[], verificationTimeoutMs?: number}} [verification]
  *   prepareDeliveryRequest(...).verification
- * @returns {string} the task prompt with the fixed verification block appended (or prompt)
+ * @returns {string} the task prompt with the fixed verification block (when commands exist) and notes block appended (or prompt)
  */
 export function composeTaskPromptWithDeliveryVerification(prompt, verification) {
-  const commands = Array.isArray(verification?.commands) ? verification.commands : [];
-  if (typeof prompt !== "string" || commands.length === 0) return prompt;
-  const setupCommands = Array.isArray(verification?.setupCommands) ? verification.setupCommands : [];
-  const lines = [DELIVERY_VERIFICATION_HEADER];
-  if (setupCommands.length > 0) {
-    lines.push(`- VERIFICATION_SETUP_COMMANDS_JSON: ${encodeContractJsonArray(setupCommands)}`);
+  if (typeof prompt !== "string") return prompt;
+  if (verification === null || typeof verification !== "object") return prompt;
+  const commands = Array.isArray(verification.commands) ? verification.commands : [];
+  const hasReason = typeof verification.unavailableReason === "string"
+    && verification.unavailableReason.trim().length > 0;
+  if (commands.length === 0 && !hasReason) return prompt;
+  const blocks = [];
+  if (commands.length > 0) {
+    const setupCommands = Array.isArray(verification.setupCommands) ? verification.setupCommands : [];
+    const lines = [DELIVERY_VERIFICATION_HEADER];
+    if (setupCommands.length > 0) {
+      lines.push(`- VERIFICATION_SETUP_COMMANDS_JSON: ${encodeContractJsonArray(setupCommands)}`);
+    }
+    lines.push(`- VERIFICATION_COMMANDS_JSON: ${encodeContractJsonArray(commands)}`);
+    if (verification.verificationTimeoutMs !== undefined) {
+      lines.push(`- VERIFICATION_TIMEOUT_MS: ${verification.verificationTimeoutMs} (${DELIVERY_VERIFICATION_TIMEOUT_NOTE})`);
+    }
+    blocks.push(lines.join("\n"));
   }
-  lines.push(`- VERIFICATION_COMMANDS_JSON: ${encodeContractJsonArray(commands)}`);
-  if (verification?.verificationTimeoutMs !== undefined) {
-    lines.push(`- VERIFICATION_TIMEOUT_MS: ${verification.verificationTimeoutMs} (${DELIVERY_VERIFICATION_TIMEOUT_NOTE})`);
-  }
-  const block = lines.join("\n");
-  return prompt.length === 0 ? block : `${prompt}\n\n${block}`;
+  blocks.push(DELIVERY_NOTES_TEXT);
+  const appended = blocks.join("\n\n");
+  return prompt.length === 0 ? appended : `${prompt}\n\n${appended}`;
 }
 
 /**

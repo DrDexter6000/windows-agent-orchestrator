@@ -78,7 +78,7 @@
 import { homedir } from "node:os";
 import { resolve, sep, win32 } from "node:path";
 
-import { findState, TERMINAL_STATES, STATE_CHANGE_REASON, PROCESS_MISSING_CONFIRMED_TYPE } from "./transcript.js";
+import { findState, TERMINAL_STATES, STATE_CHANGE_REASON, PROCESS_MISSING_CONFIRMED_TYPE, isWorkerQuestionTerminal, projectWorkerQuestion } from "./transcript.js";
 import { boundReportScope } from "./metrics.js";
 import { assessRunEvidence } from "./runEvidenceAssessment.js";
 import { isObservedVitalSign, isOwnerOnlyTelemetryEvent } from "./runEvent.js";
@@ -105,6 +105,7 @@ export const DIAGNOSIS_CATEGORIES = Object.freeze([
   "aborted_manual",
   "workdir_escape",
   "delivery_packaging_failed",
+  "worker_question",
   "unknown",
   "none",
 ]);
@@ -1386,6 +1387,20 @@ function diagnoseFailureInner(events, expectedRunId, options = {}) {
           isolationViolation,
           { worktreeRoot: findBoundWorktreeRoot(evs, expectedRunId) },
         ),
+      }],
+    };
+  }
+
+  // 第 331a 批：worker 按交付合同停手并等待 Lead 决定——具名诊断（control_plane），
+  // 不与 unknown / delivery_packaging_failed 混淆。只认有效 expectedRunId 绑定的终态。
+  if (hasValidExpectedRunId && isWorkerQuestionTerminal(evs, expectedRunId)) {
+    const question = projectWorkerQuestion(evs, expectedRunId);
+    const kindFact = question === null ? "" : ` (kind=${question.kind})`;
+    return {
+      category: "worker_question",
+      evidence: [{
+        eventType: "run.worker_question",
+        fact: `worker stopped and asked the Lead for a decision${kindFact} — read its final message for the question`,
       }],
     };
   }

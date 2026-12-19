@@ -39,6 +39,7 @@ import {
 } from "../../deliveryFailureCodes.js";
 import { ISOLATION_VIOLATION_REASONS } from "../../diagnosis.js";
 import { RUN_STATES } from "../../transcript.js";
+import { WORKER_QUESTION_KINDS } from "../../application/roleContract.js";
 import { createSecretRedactor } from "../../secretRedaction.js";
 import {
   boundWorkspaceMismatchText,
@@ -112,6 +113,21 @@ export const RUN_DELIVERY_INPUT = z.object({
 
 // M11-10: readiness closed set, derived from the application SSOT.
 export const READINESS_ENUM = z.enum([...DELIVERY_READINESS_STATES]);
+
+// 第 331a 批：worker 停手提问的有界闭集 kind（SSOT = roleContract WORKER_QUESTION_KINDS）。
+const WORKER_QUESTION_SCHEMA = z.object({
+  kind: z.enum([...WORKER_QUESTION_KINDS]),
+}).strict();
+
+export function safeProjectWorkerQuestion(value) {
+  if (value === null || value === undefined) return null;
+  if (typeof value !== "object" || Array.isArray(value)) throw new Error("bad workerQuestion");
+  if (Object.keys(value).some((k) => k !== "kind")) throw new Error("bad workerQuestion shape");
+  if (typeof value.kind !== "string" || !WORKER_QUESTION_KINDS.includes(value.kind)) {
+    throw new Error("bad workerQuestion kind");
+  }
+  return { kind: value.kind };
+}
 
 // M11-8C closeout: the packaging failure-code enum is DERIVED from the single
 // SSOT (deliveryFailureCodes.js) + the "unknown" projection sentinel. There is
@@ -245,6 +261,8 @@ const RUN_DELIVERY_OUTPUT_BASE = z.object({
   decisionType: DECISION_TYPE_ENUM.nullable(),
   // Failure-only field (non-null iff deliveryAvailable === false).
   deliveryFailure: z.object({ code: PACKAGING_FAILURE_CODE_ENUM }).nullable(),
+  // 第 331a 批：worker 停手提问的闭集 kind（有界 { kind }；其余情形 null）。
+  workerQuestion: WORKER_QUESTION_SCHEMA.nullable(),
   // Additive nullable retained-candidate inventory + closed-set kind. Non-null
   // only after the application service proves every ownership/base/fact/read
   // condition; otherwise null (Lead verifies manually — never an auto stop).
@@ -514,6 +532,8 @@ export function selectDeliverySemanticNotes(payload) {
     // shared selector recognizes a point-in-time isolation failure (no readiness
     // label) — null/absent everywhere else (readiness stays authoritative).
     isolationFailureCode: payload.isolationFailure?.code ?? null,
+    // 第 331a 批：point-in-time 的 worker 提问（无 readiness 标签时据此选 note）。
+    workerQuestionKind: payload.workerQuestion?.kind ?? null,
   });
 }
 export function buildRunDeliveryPayload(runId, view) {
@@ -571,6 +591,7 @@ export function buildRunDeliveryPayload(runId, view) {
       acceptanceStatus: null,
       decisionType: null,
       deliveryFailure: failure ? { code: failure.code ?? "unknown" } : null,
+      workerQuestion: safeProjectWorkerQuestion(view.workerQuestion),
       // Additive candidate inventory is projected only for a recognized
       // recovery kind. Any malformed/unsafe service value collapses to null,
       // never an error or partial truth.
@@ -673,6 +694,7 @@ export function buildRunDeliveryPayload(runId, view) {
     acceptanceStatus,
     decisionType,
     deliveryFailure: null,
+    workerQuestion: null,
     // M12-1S1: success views never carry the failure-only inventory.
     candidateInventory: null,
     candidateKind: null,
@@ -802,6 +824,8 @@ export function registerRunDelivery(ctx) {
           // nextStep；不带 waitMs 的即时查询不给。
           if (result.waitReturnedEarly === false) {
             payload.nextStep = buildNextStep({ surface: "mcp", situation: "delivery_unsettled" });
+          } else if (result.readiness === "worker_question") {
+            payload.nextStep = buildNextStep({ surface: "mcp", situation: "worker_question" });
           } else if (result.supersededByRunId && isValidRunId(result.supersededByRunId)) {
             // 第 120 批：收口的交付已有被采纳的后代（派生事实）——无需再裁决，
             // 也不再给 run_continue 提示（谱系只裁决最终候选）。第 120 批续修
@@ -879,7 +903,9 @@ export function registerRunDelivery(ctx) {
         // 第 120 批：即时查询也给出"已有被采纳的后代，无需再裁决"（派生事实，
         // 复用已有的可选 nextStep 字段——不改输出 schema）。等待路径在收口
         // 提前返回时给同一句。第 120 批续修（审查 A5）：渲染前校验后代 runId。
-        if (delivery.supersededByRunId && isValidRunId(delivery.supersededByRunId)) {
+        if (payload.workerQuestion !== null) {
+          payload.nextStep = buildNextStep({ surface: "mcp", situation: "worker_question" });
+        } else if (delivery.supersededByRunId && isValidRunId(delivery.supersededByRunId)) {
           payload.nextStep = buildNextStep({
             surface: "mcp",
             situation: "delivery_superseded",

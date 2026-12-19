@@ -18,7 +18,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execSync } from "node:child_process";
 import { createRequire, syncBuiltinESMExports } from "node:module";
-import { mkdtempSync, rmSync, writeFileSync, mkdirSync, existsSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync, mkdirSync, existsSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -183,6 +183,32 @@ test("M12-7-WT-05: non-canonical base/delivery commit fails closed before mutati
     );
     // Worktree was NOT mutated by the failed calls.
     assert.equal(git("symbolic-ref --short HEAD", wt), `wao/${parentRunId}`);
+  } finally {
+    rmSync(repo, { recursive: true, force: true });
+  }
+});
+
+test("M12-7-WT-06（第 331a 批）: worker_question 父运行（无交付提交）的未暂存/未跟踪候选原样保留", () => {
+  const repo = makeRepo();
+  const parentRunId = "run_parent_wq_wt";
+  const childRunId = "run_child_wq_wt";
+  const wt = addWorktree(repo, parentRunId);
+  try {
+    const base = git("rev-parse HEAD", repo);
+    // 提问后 worker 留下的候选：修改 tracked + 新增 untracked（均未暂存）。
+    writeFileSync(join(wt, "keep.txt"), "worker-question-change\n", "utf8");
+    mkdirSync(join(wt, "src"), { recursive: true });
+    writeFileSync(join(wt, "src", "candidate.js"), "untrackedCandidate();\n", "utf8");
+    const res = prepareContinuationWorktree(wt, {
+      parentRunId, childRunId, baseCommit: base, deliveryCommit: null,
+    });
+    assert.equal(res.branch, `wao/${childRunId}`);
+    assert.equal(git("symbolic-ref --short HEAD", wt), `wao/${childRunId}`);
+    assert.equal(git("rev-parse HEAD", wt), base, "HEAD 保持在谱系基点");
+    // 候选字节逐字保留（未暂存/未跟踪都不丢）。
+    assert.equal(readFileSync(join(wt, "keep.txt"), "utf8"), "worker-question-change\n");
+    assert.equal(readFileSync(join(wt, "src", "candidate.js"), "utf8"), "untrackedCandidate();\n");
+    assert.equal(git("diff --name-only --cached", wt), "", "index 不夹带候选");
   } finally {
     rmSync(repo, { recursive: true, force: true });
   }

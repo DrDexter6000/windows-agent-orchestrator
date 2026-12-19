@@ -45,7 +45,8 @@ import {
   findLatestBound,
   extractCanonicalAgentId,
   TERMINAL_STATES,
-  STATE_CHANGE_REASON, transcriptPathFor, inheritableOwnerTaskType } from "../transcript.js";
+  STATE_CHANGE_REASON, transcriptPathFor, inheritableOwnerTaskType,
+  isWorkerQuestionTerminal } from "../transcript.js";
 import { identifyProjectFromCwd, productionProjectIo } from "../projectIdentity.js";
 import { resolveRunDirForWrite, projectFactForWrite, resolveTranscriptPath } from "../projectBuckets.js";
 import {
@@ -707,13 +708,17 @@ export function continuationOutcomeFactLine({ parentEvents, parentRunId, parentS
   if (parentState === "timed_out") {
     line = `上一轮以超时结束；${reuseClause}`;
   } else if (parentState === "failed") {
-    let category = "unknown";
-    try {
-      category = diagnoseFailure(parentEvents, parentRunId)?.category ?? "unknown";
-    } catch {
-      // 诊断失败只影响这一句的类别——用闭集里的 unknown，不让续跑因此失败。
+    if (isWorkerQuestionTerminal(parentEvents, parentRunId)) {
+      line = `上一轮停下等待 Lead 决定，本轮带来 Lead 的答复；${reuseClause}`;
+    } else {
+      let category = "unknown";
+      try {
+        category = diagnoseFailure(parentEvents, parentRunId)?.category ?? "unknown";
+      } catch {
+        // 诊断失败只影响这一句的类别——用闭集里的 unknown，不让续跑因此失败。
+      }
+      line = `上一轮以失败结束（${category}）；${reuseClause}`;
     }
-    line = `上一轮以失败结束（${category}）；${reuseClause}`;
   } else if (parentState === "aborted") {
     const source = abortedSource(parentEvents, parentRunId);
     if (source.kind === "lead_stop") {

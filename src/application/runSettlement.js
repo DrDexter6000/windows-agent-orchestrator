@@ -22,6 +22,8 @@ import {
   projectReverifyChain,
   TERMINAL_STATES,
   hasReverifyFact,
+  isWorkerQuestionTerminal,
+  projectWorkerQuestion,
 } from "../transcript.js";
 import { ISOLATION_VIOLATION_REASONS } from "../diagnosis.js";
 
@@ -43,6 +45,7 @@ export const RUN_SETTLEMENT_REASONS = Object.freeze([
   "no_delivery_requested",
   "packaging_failed",
   "isolation_failed",
+  "worker_question",
   "delivery_settled",
   // undeterminable
   "invalid_snapshot",
@@ -258,6 +261,15 @@ export function determineRunSettlement(events, runId) {
   }
   if (failed.length === 1) {
     return settlementResult("settled", "packaging_failed", baseFacts);
+  }
+
+  // 第 331a 批：worker 停手等待 Lead 决定 → 已收口（Lead 读问题并续接答复）；
+  // 没有交付提交也没有打包/验证事件。
+  if (isWorkerQuestionTerminal(events, runId)) {
+    return settlementResult("settled", "worker_question", {
+      ...baseFacts,
+      workerQuestion: projectWorkerQuestion(events, runId),
+    });
   }
 
   // 未请求交付 → settled。

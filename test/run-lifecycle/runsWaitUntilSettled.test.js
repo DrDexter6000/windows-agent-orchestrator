@@ -4319,6 +4319,42 @@ test("ATT-08: omitted --check-in-minutes uses the 30-minute default; re-arm copi
   }
 });
 
+test("U-27 (第 331a 批): worker_question 立即收口——CLI 终行/JSON nextStep 给读问题、续接答复与 full candidate", async () => {
+  const dir = makeRunDir();
+  try {
+    const runId = "run_u27_wq";
+    writeLines(dir, runId, [
+      started(runId),
+      { type: "run.worker_question", runId, agentId: "coder_low", kind: "lead_decision_required" },
+      { type: "run.state_change", runId, agentId: "coder_low", from: "running", to: "failed", reason: "worker_question" },
+    ]);
+    const r = await runWaitSettled({ dir, runId });
+    assert.equal(r.exitCode, undefined, "已收口立即返回退出 0");
+    assert.equal(r.outLines[1], "Settlement: settled (worker_question)");
+    const next = r.outLines[2];
+    assert.ok(next.startsWith("Next step: Settled: worker stopped to ask the Lead."), next);
+    assert.ok(next.includes(`wao collect ${runId}`), "读问题");
+    assert.ok(next.includes(`wao runs continue ${runId} --prompt-file <FILE>`), "续接答复");
+    assert.match(next, /must cover any changes the worker already left/);
+    assert.match(next, /inherit the parent contract or pass an explicit replacement/);
+    assert.match(next, /full candidate/i);
+    assert.match(next, /not --since-parent/);
+    assert.ok(next.includes("--since-parent (the parent has no delivery commit, so it is refused)"));
+    assert.ok(next.endsWith("Verification passed is not acceptance."));
+    assert.ok(!next.includes("lineage-close"), "单一 nextStep：不推关线");
+
+    const j = await runWaitSettled({ dir, runId, asJson: true });
+    assert.equal(j.exitCode, undefined);
+    const parsed = JSON.parse(j.out);
+    assert.equal(parsed.settlement.reason, "worker_question");
+    assert.equal(parsed.settlement.status, "settled");
+    assert.equal(parsed.nextStep, next.slice("Next step: ".length));
+    assert.ok(!("packagingFacts" in parsed), "无交付打包事实面");
+  } finally {
+    cleanupDir(dir);
+  }
+});
+
 // ═══════════════════════════════════════════════════════════════════════════
 // 第 243 批：打包失败码是 empty_diff（这一轮没有改动可交付）时，收口终行给出两条路——
 // 本来就不需要改：关掉谱系（lineage-close，先空跑看计划再加 --apply）；本该改却没
