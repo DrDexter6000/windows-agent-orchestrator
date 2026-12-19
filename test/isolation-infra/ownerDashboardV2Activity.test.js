@@ -4052,6 +4052,13 @@ test("N7 Markdown: what is inside backticks is never formatted; a javascript: li
   assert.match(cssRule(".md p"), /white-space:\s*pre-line/);
 });
 
+test("N7c Markdown: a line of three or more dashes is a rule; a table's rule line, dashes in a code block and two dashes are not", () => {
+  const root = mdOf("above\n---\nbelow\n\n-----\n| a | b |\n| --- | --- |\n| 1 | 2 |\n```\n---\n```\n--");
+  assert.deepEqual(root.children.map((child) => child.tag), ["p", "hr", "p", "hr", "div", "pre", "p"]);
+  assert.equal(byTag(root, "table").length, 1);
+  assert.deepEqual([byTag(root, "pre")[0].textContent, root.children[6].textContent], ["---", "--"]);
+});
+
 test("N7b Markdown: a bold may wrap inline code — the bold is drawn with the code inside it; everything else renders as before", () => {
   // The brief's shape: `**`tools/x.py::f`** — text` used to show raw stars, because the code span was
   // cut out before bold was looked for.

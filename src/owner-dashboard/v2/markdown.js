@@ -5,7 +5,7 @@
 // real nodes in the page and fake ones in a test.
 //
 // Known: # ## ### headings, paragraphs, - / * lists, 1. lists, > quotes, ``` code blocks, | tables
-// (with their rule line), **bold** (which may wrap `inline code`), `inline code`, and
+// (with their rule line), a --- line, **bold** (which may wrap `inline code`), `inline code`, and
 // [text](http(s)://…) links. Everything else is shown as the words it is: markup characters are
 // text, four hashes are text, a lone pipe line is text, a link to anything but http(s) is text.
 // Nothing inside backticks is formatted.
@@ -24,6 +24,7 @@ const HEADING = /^(#{1,3})\s+(.*)$/;
 const BULLET = /^\s*[-*]\s+/;
 const NUMBERED = /^\s*\d+\.\s+/;
 const QUOTE = /^>\s?/;
+const RULE = /^\s*-{3,}\s*$/;
 const TABLE_ROW = /^\s*\|/;
 const TABLE_RULE = /^\s*\|?\s*:?-+:?\s*(\|\s*:?-+:?\s*)*\|?\s*$/;
 
@@ -121,7 +122,7 @@ function inline(text, ctx, withLinks = true, withBold = true) {
 const cellsOf = (line) => line.trim().replace(/^\|/, "").replace(/\|$/, "").split("|").map((cell) => cell.trim());
 const isTableStart = (lines, i) => TABLE_ROW.test(lines[i]) && i + 1 < lines.length && TABLE_RULE.test(lines[i + 1]);
 /** Does this line open a block of its own (so a paragraph stops before it)? */
-const opensBlock = (lines, i) => FENCE.test(lines[i]) || HEADING.test(lines[i]) || BULLET.test(lines[i]) || NUMBERED.test(lines[i]) || QUOTE.test(lines[i]) || isTableStart(lines, i);
+const opensBlock = (lines, i) => FENCE.test(lines[i]) || RULE.test(lines[i]) || HEADING.test(lines[i]) || BULLET.test(lines[i]) || NUMBERED.test(lines[i]) || QUOTE.test(lines[i]) || isTableStart(lines, i);
 
 /** The cells of a row, at most MAX_CELLS: the rest of a longer row is ONE last cell of plain text. */
 function cappedCells(line) {
@@ -184,6 +185,11 @@ export function renderMarkdown(src, h) {
       while (i < lines.length && !FENCE.test(lines[i])) body.push(lines[i++]);
       i += 1;
       blocks.push(ctx.make("pre", null, ctx.make("code", null, body.join("\n"))));
+      continue;
+    }
+    if (RULE.test(line)) {
+      blocks.push(ctx.make("hr", null));
+      i += 1;
       continue;
     }
     const heading = HEADING.exec(line);

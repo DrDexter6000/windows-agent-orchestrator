@@ -1529,8 +1529,10 @@ button.seat:hover { background: var(--accent-soft); }
 .md blockquote { margin: 8px 0; padding: 4px 10px; border-left: 2px solid var(--accent-line); color: var(--mute); white-space: pre-line; }
 .md a { color: var(--accent); text-decoration: underline; }
 .md-scroll { max-width: 100%; margin: 6px 0; overflow-x: auto; }
-.md table { border-collapse: collapse; font-size: 12.5px; }
-.md th, .md td { padding: 4px 8px; border: 1px solid var(--line2); text-align: left; }
+.md hr { margin: 12px 0; border: 0; border-top: 1px solid var(--line2); }
+/* break-word: a word is never cut to squeeze a column in; a table too wide scrolls in .md-scroll. */
+.md table { border-collapse: collapse; font-size: 12.5px; overflow-wrap: break-word; }
+.md th, .md td { padding: 4px 8px; border: 1px solid var(--line2); text-align: left; vertical-align: top; }
 
 /* The History page's filter line: four slim triggers under the search box. A trigger shows its word, or
    the chosen value in the accent colour; its thin menu floats over the list (absolute: nothing below
