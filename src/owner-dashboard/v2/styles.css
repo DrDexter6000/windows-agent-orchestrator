@@ -1019,13 +1019,6 @@ button.row:hover { background: var(--accent-soft); }
   .seat-line-extra { flex: 1 1 100%; min-width: 0; }
 }
 
-.sb-text {
-  margin: 0;
-  overflow-wrap: anywhere;
-  white-space: pre-wrap;
-  font: 400 13px/20px var(--mono);
-}
-
 .image-row { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 12px; }
 .thumb-btn { padding: 0; background: none; border: 1.5px solid var(--line2); cursor: pointer; }
 .thumb { display: block; max-width: 96px; max-height: 96px; }
