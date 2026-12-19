@@ -4052,6 +4052,24 @@ test("N7 Markdown: what is inside backticks is never formatted; a javascript: li
   assert.match(cssRule(".md p"), /white-space:\s*pre-line/);
 });
 
+test("N7c Markdown: a line of three or more dashes is a rule; a table's rule line, dashes in a code block and two dashes are not", () => {
+  const root = mdOf("above\n---\nbelow\n\n-----\n| a | b |\n| --- | --- |\n| 1 | 2 |\n```\n---\n```\n--");
+  assert.deepEqual(root.children.map((child) => child.tag), ["p", "hr", "p", "hr", "div", "pre", "p"]);
+  assert.equal(byTag(root, "table").length, 1);
+  assert.deepEqual([byTag(root, "pre")[0].textContent, root.children[6].textContent], ["---", "--"]);
+});
+
+test("N7d Markdown: a line of backticks with text of its own loses nothing; a longer fence holds a shorter one; a long cell is marked", () => {
+  assert.ok(mdOf("```npm test``` runs the suite\nnext").textContent.includes("npm test"), "not taken for a fence");
+  assert.ok(mdOf("```npm test``` runs the suite\nnext").textContent.includes("runs the suite\nnext"));
+  const trailing = mdOf("```\na\n``` after\nb\n```\nend");
+  assert.deepEqual(trailing.children.map((child) => [child.tag, child.textContent]), [["pre", "a\n``` after\nb"], ["p", "end"]], "a fence with words after it does not close");
+  const nested = mdOf("````md\n```js\nx\n```\n````\nend");
+  assert.deepEqual(nested.children.map((child) => [child.tag, child.textContent]), [["pre", "```js\nx\n```"], ["p", "end"]]);
+  const cells = byTag(mdOf("| a | b |\n| - | - |\n| ok | 这是一段比较长的中文说明文字，不该被挤成一条 |"), "td");
+  assert.deepEqual(cells.map((cell) => cell.className), ["", "md-long"]);
+});
+
 test("N7b Markdown: a bold may wrap inline code — the bold is drawn with the code inside it; everything else renders as before", () => {
   // The brief's shape: `**`tools/x.py::f`** — text` used to show raw stars, because the code span was
   // cut out before bold was looked for.

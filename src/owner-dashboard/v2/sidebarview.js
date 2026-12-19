@@ -489,7 +489,7 @@ function deliverableNodes(vm, lang, sui, wanted, views, actions, brands) {
     return [
       sectionHead(t(lang, "sb.d.answer")),
       h("p", { class: "muted", text: sourceWord(d.answer.source, lang) }),
-      h("pre", { class: "sb-text" }, d.answer.text),
+      renderMarkdown(d.answer.text, h),
       d.answer.truncated ? h("p", { class: "muted", text: t(lang, "sb.d.answerCut", { n: d.answer.keptChars, total: d.answer.totalChars }) }) : null,
     ];
   }

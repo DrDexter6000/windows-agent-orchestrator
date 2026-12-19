@@ -2019,7 +2019,6 @@ test("V8 Deliverable, a code delivery drawn (real body): commit, source, files, 
   assert.deepEqual(actions.calls.pop(), ["setTab", "brief"]);
   const brief = panelRoot(vm, "en", SUI({ tab: "brief" })).root;
   assert.deepEqual([byTag(byClass(brief, "md")[0], "h1")[0].textContent, byTag(byClass(brief, "md")[0], "p")[0].textContent], ["Migrate orders table", "The task text."], "the brief, as the server bound it — drawn as Markdown");
-  assert.equal(byClass(brief, "sb-text").length, 0, "no preformatted block any more");
   assert.equal(byClass(brief, "md").length, 1);
   assert.equal(byClass(brief, "sb-panel")[0].textContent.includes("Commit"), false, "one tab at a time");
   const activity = panelRoot(vm, "en", SUI({ tab: "activity" })).root;
@@ -2104,12 +2103,13 @@ test("V10 Deliverable, review seats / research / none / unavailable / images dra
   byClass(seatView.root, "seat-btn")[0].click();
   assert.deepEqual(seatView.actions.calls.pop(), ["openWorker", "run_astra"], "a click on a seat opens THAT seat's panel");
   assert.ok(byClass(seatView.root, "seat-q1").some((n) => n.className.includes("tone-bad") && n.textContent === "fix first"), "a FIX_FIRST verdict carries the bad tone and its plain word");
-  // Research: the answer text as sent (and only as text), the source.
+  // Research: the answer drawn as Markdown (its words only as text), the source.
   const answer = (id, textValue) => { const b = builder(id); head(b); working(b, T0 + 3000); say(b, T0 + 4000, textValue); terminal(b, T0 + 5000); return b.events; };
-  const research = panelOf(await bodyOf({ run: finishedRow("run_rs", { taskType: "research", deliveryRequested: false }), events: answer("run_rs", "Use <b>keyset</b> pagination.\n- it scales") }));
+  const research = panelOf(await bodyOf({ run: finishedRow("run_rs", { taskType: "research", deliveryRequested: false }), events: answer("run_rs", "Use <b>keyset</b> pagination.\n- **it** `scales`") }));
   const researchView = panelRoot(research).root;
-  assert.equal(byClass(researchView, "sb-text")[0].textContent, "Use <b>keyset</b> pagination.\n- it scales", "markup characters are drawn as text, verbatim");
-  assert.equal(byTag(researchView, "b").length, 0, "and never become elements");
+  const answerMd = byClass(researchView, "md")[0];
+  assert.deepEqual([byTag(answerMd, "p")[0].textContent, byTag(answerMd, "li")[0].textContent], ["Use <b>keyset</b> pagination.", "it scales"], "no raw marks; HTML in the answer stays text");
+  assert.deepEqual([byTag(answerMd, "b").map((n) => n.textContent), byTag(answerMd, "code").map((n) => n.textContent)], [["it"], ["scales"]], "only the Markdown makes elements");
   assert.ok(byClass(researchView, "sb-panel")[0].textContent.includes("Reported by the run"), "whose word the answer is, in plain words");
   const longAnswer = panelOf(await bodyOf({ run: finishedRow("run_rl", { taskType: "research", deliveryRequested: false }), events: answer("run_rl", "z".repeat(70_000)) }));
   assert.ok(panelRoot(longAnswer).root.textContent.includes("Showing the first 65536 of 70000 characters."));
