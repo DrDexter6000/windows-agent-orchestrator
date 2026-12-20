@@ -82,6 +82,10 @@ read_when: 配置一条车道、写 Owner 的个人设定、kimi / deepseek / mi
 
 都可不写（没启用的车道也能写）。不进派发解析/运行记录；`dispatchHold`/`use` 在 `wao lanes`、`lead_preflight`、派发回执里提示，不拦截。认证跳过 `dispatchHold` 车道；看板读额度两者都跳过：`hideOnDashboard` 车道照常可派，车道页无卡、历史页「按订阅」不列，同一订阅要全藏才不少算 token。写错只作废那一处，`wao registry validate` 指出位置；写进 `laneOverrides` 整表报错。
 
+### 车道画像的维护
+
+画像在 `config/lane-traits.json`。measured 格由 Lead 凭证据维护并向 Owner 汇报（在役事实看 `npm run lane-stats`）；成本档与 Owner 自己的评分只有 Owner 改。能由画像推出的结论不另写成 Owner 规则；Owner 口头给的选车道规矩当场写进 `ownerRules`；Owner 原话被事实推翻时可改写或删除，动手前向 Owner 确认。
+
 ### 旧格式迁移
 
 车道键还在 `agents` 里的旧注册表会被以 `registry_migration_required` 拒绝。先预览再加 `--apply` 运行 `scripts/migration/registry-lane-overrides.mjs`（升级时 `install.ps1` 自动执行）。新格式也报这个码时，见本页开头的表。

@@ -43,7 +43,7 @@ Spec 文件是内层 delivery 对象，不是 MCP `run_dispatch` 参数那一层
 
 交付规格凡允许 worker 新增、移动或删除 `*.test.js` 文件，必须同时把 `test/manifest.json` 纳入 `allowedPaths`，并在任务书要求同步登记。否则交付提交独立过 canonical 验证必失败（manifest 漂移 = INVALID ENVIRONMENT），只能 Lead 事后补登记。
 
-**任务书纪律**（Lead 写交付任务书时）：给 bounded 任务与许可路径、读写/环境约束；已知的技术做法（改哪里、怎么改、为什么）与要避开的坑，硬约束与建议分开（琐碎任务不硬凑）；验收命令或可观察结果、最终回复形状；不给 roadmap 或其他 worker 的上下文；授权确切路径并要求至少一条独立验证命令（WAO 交付后按列出顺序独立重跑、第一条失败即停，不采信 worker 自测：只列证明这次改动所需的最窄一组，快的、最可能红的放前面，整套测试留给 Lead 合入前跑），确无可跑命令时写明原因（`verificationUnavailableReason`）；WAO 仓自己的交付怎么列见 `docs/testing.md`；不要 commit 或提交哈希（交付提交归 WAO），要 changed paths/tests/risks 与偏离任务书之处。验证命令 WAO 会附在任务正文末尾，不必重抄。
+**任务书纪律**（Lead 写交付任务书时）：给 bounded 任务、目的（为什么做、做成什么样算数）与 worker 从仓库里查不到的背景；许可路径、读写/环境约束；已知的技术做法（改哪里、怎么改、为什么）、不建议的做法、预计的难点与风险，硬约束与建议分开（琐碎任务不硬凑）；验收命令或可观察结果、最终回复形状；返工任务书同样写清改到什么程度算修好；不给 roadmap 或其他 worker 的上下文；授权确切路径并要求至少一条独立验证命令（WAO 交付后按列出顺序独立重跑、第一条失败即停，不采信 worker 自测：只列证明这次改动所需的最窄一组，快的、最可能红的放前面，整套测试留给 Lead 合入前跑），确无可跑命令时写明原因（`verificationUnavailableReason`）；WAO 仓自己的交付怎么列见 `docs/testing.md`；不要 commit 或提交哈希（交付提交归 WAO），要 changed paths/tests/risks 与偏离任务书之处。验证命令 WAO 会附在任务正文末尾，不必重抄。
 
 Delivery 模式在 worktree 隔离中运行 worker，完成后打包一个 atomic delivery commit，然后运行验证命令。`--format json` 返回完整 DeliveryRef 和 `verificationFailed` / `verificationUnavailable` 标志。schema 语义见 `docs/02-architecture.md` §4.6-4.8。
 

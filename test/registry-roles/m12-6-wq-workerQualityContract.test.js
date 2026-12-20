@@ -44,7 +44,7 @@ import {
 
 // ===== Fixtures =====
 
-// The six formal canonical worker identities (docs/team-roles.md, decision
+// The six formal canonical worker identities (decision
 // 0005): every normal valid canonical worker that has a role contract today.
 const CANONICAL_IDS = ["researcher", "coder_hq", "coder_low", "coder_mm", "tester", "auditor"];
 

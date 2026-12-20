@@ -1431,7 +1431,7 @@ export class RunManager {
         throw new Error(
           `Refused dispatch: worker "${agentId}" did not pass core certification — ${reasons.join("; ")}. `
           + `Run \`npm run reliability -- --agent ${agentId}\` to certify, or set manualOverride:"cleared" if owner-backed. `
-          + `(06-18 lesson: dispatch safety must not rely on model-behavior assumptions). See docs/team-roles.md.`
+          + `(06-18 lesson: dispatch safety must not rely on model-behavior assumptions). See docs/certification-runbook.md.`
         );
       }
     }

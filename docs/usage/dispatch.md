@@ -145,6 +145,8 @@ npm run cli -- run glm-flash --prompt "审查这个函数" --background
 npm run cli -- runs wait <runId1> <runId2> --until-settled
 ```
 
+同一车道同时派 2–4 个相互独立的任务通常没有问题；本机并发取样见 `wao lanes` 的 `concurrency` 行，那不是服务方承诺的限额，长任务、大上下文下可能更低。出现超时或限流（诊断指向 provider）就按事实降并发重派，WAO 不设上限也不代为排队。同一个复用会话不能重叠派发；写同一个检出会互相踩，写任务用隔离工作树；交付验证在本机串行（见[交付](delivery.md)「同机验证串行化闸」）。
+
 ## 场景 4：worktree 隔离（每个 run 独立工作树）
 
 ```powershell
@@ -203,7 +205,7 @@ Kimi 车道模型策略：registry 用结构化 `model.id` 与 `reasoning.effort
 
 ### 选 worker 与角色注入
 
-角色合同自动注入：Lead 只写具体任务 prompt，无需复制角色说明。角色在派发时选择：CLI `run --lane <车道> --role <角色>`，MCP 给 `lane` + `role`；与 `agentId` 二选一，混用以 `dispatch_selector_invalid` 拒绝。合同取自 `config/roles/<角色>.md`；只给 `agentId` 时按车道别名角色取，否则沿用该 registry 条目的 `systemPrompt`（入库别名表为空、车道表不带 `systemPrompt`，故按车道名派发不注入）。`systemPrompt` 相对路径按 WAO 安装根解析、不依赖调用者 cwd。后端不支持注入（`supportsRoleContract` 非严格 true）时，请求了角色或配了 `systemPrompt` 的派发在 spawn 前 fail-closed；注入通道与加载时序见[架构](../02-architecture.md) §1「角色合同注入」。WAO 不把角色合同保存为 `prompt.sent`，Lead/model 不能经 `run_dispatch` 覆盖角色（strict schema）。
+角色合同自动注入：Lead 只写具体任务 prompt，无需复制角色说明。角色在派发时选择：CLI `run --lane <车道> --role <角色>`，MCP 给 `lane` + `role`；与 `agentId` 二选一，混用以 `dispatch_selector_invalid` 拒绝。合同取自 `config/roles/<角色>.md`（文件名即角色名；不存在、非常规文件、空白、超 4096 字节、非法 UTF-8 或含不安全控制字符都在派发前拒绝）；只给 `agentId` 时按车道别名角色取，否则沿用该 registry 条目的 `systemPrompt`（入库别名表为空、车道表不带 `systemPrompt`，故按车道名派发不注入）。`systemPrompt` 相对路径按 WAO 安装根解析、不依赖调用者 cwd。后端不支持注入（`supportsRoleContract` 非严格 true）时，请求了角色或配了 `systemPrompt` 的派发在 spawn 前 fail-closed；注入通道与加载时序见[架构](../02-architecture.md) §1「角色合同注入」。WAO 不把角色合同保存为 `prompt.sent`，Lead/model 不能经 `run_dispatch` 覆盖角色（strict schema）。
 
 ### 交付（`delivery`）
 
