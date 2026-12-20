@@ -228,10 +228,10 @@
       "aliases": {}
     },
     {
-      "id": "hydrogen",
+      "id": "helium",
       "backend": "antigravity-cli",
       "model": {
-        "id": "gemini-4-hydrogen"
+        "id": "gemini-helium"
       },
       "reasoning": {
         "effort": "xhigh"

@@ -81,7 +81,7 @@ Versions are the ones last verified on the maintainer's machine.
 | minimax | MiniMax-M4 | MiniMax Code 0.8.7 |
 | carbon | gemini-4-carbon | Antigravity CLI 1.5.31 |
 | neon | gemini-4-neon | Antigravity CLI 1.5.31 |
-| hydrogen | gemini-4-hydrogen | Antigravity CLI 1.5.31 |
+| helium | gemini-helium | Antigravity CLI 1.5.31 |
 | sonnet-agy | claude-sonnet-5-5 | Antigravity CLI 1.5.31 |
 | opus-agy | claude-opus-5-5 | Antigravity CLI 1.5.31 |
 

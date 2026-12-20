@@ -41,7 +41,7 @@ const REG = Object.fromEntries(
 
 // ── 活体基线钉（G7 冻结快照：改 lanes.json 必须同 diff 看到这里） ────────────
 
-test("W1 活体：config/lanes.json 16 车道/0 别名/4 角色，结构零 issue（0046 步⑧ -gpt-sol-56；第 98 批 +fable；第 149 批 +sonnet；第 251 批 +minimax；第 252 批 +carbon/neon/hydrogen；第 318 批 +sonnet-agy/opus-agy）", () => {
+test("W1 活体：config/lanes.json 16 车道/0 别名/4 角色，结构零 issue（0046 步⑧ -gpt-sol-56；第 98 批 +fable；第 149 批 +sonnet；第 251 批 +minimax；第 252 批 +carbon/neon/hydrogen；第 318 批 +sonnet-agy/opus-agy；第 336 批 hydrogen→helium）", () => {
   assert.ok(LIVE.ok, `结构 issues 必须为空，实际：${JSON.stringify(LIVE.issues)}`);
   assert.equal(LIVE.lanes.length, 16);
   const aliases = LIVE.lanes.flatMap((l) => Object.keys(l.aliases ?? {}));
@@ -91,7 +91,7 @@ test("W3a 映射冻结（R4 红队'标签互换'防御）：laneId→轴/wiringA
     { id: "fable", backend: "claude-code", modelId: "claude-fable-5-2", effort: "high", aliases: {} },
     { id: "glm-flash", backend: "zcode", modelId: "bigmodel-api/GLM-5.3-Flash", effort: "max", aliases: {} },
     { id: "glm-pro", backend: "zcode", modelId: "bigmodel-api/GLM-5.4", effort: "max", aliases: {} },
-    { id: "hydrogen", backend: "antigravity-cli", modelId: "gemini-4-hydrogen", effort: "xhigh", aliases: {} },
+    { id: "helium", backend: "antigravity-cli", modelId: "gemini-helium", effort: "xhigh", aliases: {} },
     { id: "kimi", backend: "kimi-web", modelId: "kimi-code/k3.1-pro", effort: null, aliases: {} },
     { id: "minimax", backend: "minimax-code", modelId: "MiniMax-M4", effort: "max", aliases: {} },
     { id: "neon", backend: "antigravity-cli", modelId: "gemini-4-neon", effort: "high", aliases: {} },
@@ -112,7 +112,7 @@ test("W3a 映射冻结（R4 红队'标签互换'防御）：laneId→轴/wiringA
   // 2026-10-10 Owner 裁定：astra effort high→medium（medium 档认证取证待重跑；
   // 派发门禁不受影响——TD-186：effort 不进门禁身份，仅认证证据适用性视图暂 mismatched）。
   // 第 251 批：+minimax 车道（minimax-code 后端/MiniMax-M4/effort=max——Owner 12-09 定最高档）。
-  // 第 252 批：+carbon/neon/hydrogen 三条车道（antigravity-cli 后端，effort medium/high/xhigh）。
+  // 第 252 批：+carbon/neon/hydrogen（第 336 批换成 helium）三条车道（antigravity-cli 后端，effort medium/high/xhigh）。
   // 第 318 批：+sonnet-agy/opus-agy（antigravity-cli 后端，Claude 模型，effort high）。
 });
 
