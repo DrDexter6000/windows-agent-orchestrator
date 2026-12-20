@@ -38,7 +38,7 @@ export const NEXT_STEP_SURFACES = Object.freeze(["mcp", "cli"]);
 // 那一支给两条路——不需要改就关谱系，本该改却没改就诊断后重派/续修；b246：其余
 // 失败收口（isolation_failed、非 empty_diff 的 packaging_failed）在"先诊断"后面
 // 同样补上关谱系的出口——不再追这条线就关掉它；b246 续修：no_delivery_requested
-// 的终态是 failed 时也说明失败并补同一出口，completed 一字不改）；
+// 的终态是 failed 时也说明失败并补同一出口；第 338 批：可续时带上续接命令）；
 // verifier_gone 是等待器证明终态等验证的运行
 // 已无验证进程（只有 CLI 面）；runner_gone（第 83 批 B）是等待器证明非终态
 // 运行已无 runner 进程——出口是 settle/stop、只在 Lead 决定时用（只有 CLI 面）；
@@ -491,7 +491,8 @@ function renderOnce(surface, situation, runId, extras, maxLen) {
           // 调用方从收口事实的终态传入；未知按原样）。
           text = extras.terminalState === "failed"
             ? `Settled: no delivery was requested and the run failed. Diagnose with wao runs diagnose ${runId}. ${closeLineageClause(extras.lineageRootRunId, runId)} Collect the result with wao collect ${runId}. Verification passed is not acceptance.`
-            : `Settled. No delivery was requested; collect the result with wao collect ${runId}. Verification passed is not acceptance.`;
+            // 第 338 批：可续的只读/普通运行也说能接着用（判定由调用方给）。
+            : `Settled. No delivery was requested; collect the result with wao collect ${runId}.${extras.continuable ? ` For a recheck or follow-up on the same material, wao runs continue ${runId} --prompt-file <FILE> can resume the same worker conversation; it checks eligibility first.` : ""} Verification passed is not acceptance.`;
           break;
         default:
           throw new Error(`buildNextStep: settled_line needs a settled settlementReason, got: ${JSON.stringify(extras.settlementReason)}`);
@@ -705,6 +706,7 @@ export function runnerUnprovenReport({ state, refusal, quietMs, rebooted }) {
  *   no_delivery_requested 用：收口事实里的运行终态（verifier_gone："failed" →
  *   重新打包形状的续验文案，其余/completed → 既有文案；settled_line："failed" →
  *   说明失败并补诊断与关线出口，其余/completed/未给 → 既有文案）
+ * @param {boolean} [input.continuable] — settled_line 的 no_delivery_requested 用：可续时带续接命令
  * @param {boolean} [input.completedEmpty] — delivery_continuable 用（b197）：运行
  *   的绑定 run.completed 带闭集 completionMarker=completed_empty（worker 零产出）
  *   时置 true——那一支不说"续接同一会话"，改为陈述空完成事实并指出可另起派发。
@@ -748,6 +750,7 @@ export function buildNextStep({
   acceptanceStatus = null,
   terminalState = null,
   completedEmpty = false,
+  continuable = false,
   workerQuestion = false,
   supersededByRunId = null,
   seatRunIds = null,
@@ -843,6 +846,7 @@ export function buildNextStep({
     acceptanceStatus,
     terminalState,
     completedEmpty: completedEmpty === true,
+    continuable: continuable === true,
     workerQuestion: workerQuestion === true,
     supersededByRunId,
     seatRunIds: Array.isArray(seatRunIds) ? seatRunIds : [],

@@ -755,11 +755,18 @@ async function renderSettledOutcome({ outcome, runId, runDir, deps = {} }) {
     // b246 续修：no_delivery_requested 的终行要按终态分流（failed 说明失败并补诊断/
     // 关线出口，completed 不变）——终态也来自同一份收口事实。
     const packaging = s.reason === "packaging_failed" ? packagingFactsOf(outcome.events, runId) : null;
+    // 第 338 批：没请求交付、正常完成且有产出的可续运行，终行带上续接命令（同一判定函数）。
+    const continuable = s.reason === "no_delivery_requested" && s.facts.state === "completed" && !completedEmpty
+      && await deliveryContinuableHint({
+        events: outcome.events, runId, runDir,
+        readTranscriptFn: deps.readTranscriptFn ?? readTranscript,
+      });
     const nextStep = buildNextStep({
       surface: "cli",
       situation,
       runId,
       settlementReason: s.reason,
+      ...(continuable ? { continuable } : {}),
       acceptanceStatus,
       terminalState: s.facts.state,
       ...(completedEmpty ? { completedEmpty } : {}),

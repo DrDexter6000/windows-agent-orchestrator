@@ -1244,6 +1244,9 @@ test("NEXT-31 (b246 续修): no_delivery_requested 终态 failed——说明失�
   assert.equal(line({ terminalState: "completed" }), GOLDEN.settled_no_delivery, "completed 一字不变");
   assert.equal(line(), GOLDEN.settled_no_delivery, "拿不到终态保持原样");
   assert.equal(line({ terminalState: "stopped" }), GOLDEN.settled_no_delivery, "其它终态也保持原样");
+  // 第 338 批：可续时多一句续接命令；超长 runId 照旧降级、不超长。
+  assert.match(line({ terminalState: "completed", continuable: true }), new RegExp(`wao runs continue ${RUN_ID} --prompt-file <FILE>`));
+  assert.ok(line({ runId: "run_" + "z".repeat(124), continuable: true }).length <= NEXT_STEP_MAX_LEN);
   const failed = line({ terminalState: "failed" });
   assert.match(failed, /no delivery was requested and the run failed/, `说明失败: ${failed}`);
   assert.ok(failed.includes(`wao runs diagnose ${RUN_ID}`), `诊断: ${failed}`);
