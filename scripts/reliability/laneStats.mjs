@@ -1765,7 +1765,9 @@ async function addedFilesBetweenCommits({ candidates, fromCommit, toCommit, diff
  * 文件读不出（不是坏行）计 unreadable，不猜它的谱系归属。
  *
  * @param {{runDir: string, readTranscriptFn?: Function, diffAddedFilesFn?: Function,
- *   bundleIndexFn?: Function, bundleGitFn?: Function}} input — bundleIndexFn 建回收存档
+ *   bundleIndexFn?: Function, bundleGitFn?: Function,
+ *   inWindowFn?: (rootDispatchAt: string|null) => boolean}} input — inWindowFn 按根运行的
+ *   派发时刻判谱系进不进统计，窗外谱系的续修新增文件不比对、留 null；bundleIndexFn 建回收存档
  *   索引、bundleGitFn 跑取法 c 的 init/fetch（都是测试缝；缺省 buildBundleIndex /
  *   gitRead）。两者都只在整个收集真要用到取法 c 时才调用：索引最多一次、临时仓库最多
  *   一个、每张 bundle 最多 fetch 一次。
@@ -1773,7 +1775,7 @@ async function addedFilesBetweenCommits({ candidates, fromCommit, toCommit, diff
  */
 export async function collectRunFacts({
   runDir, readTranscriptFn = readTranscript, diffAddedFilesFn = gitAddedFiles,
-  bundleIndexFn = buildBundleIndex, bundleGitFn = gitRead,
+  bundleIndexFn = buildBundleIndex, bundleGitFn = gitRead, inWindowFn = () => true,
 }) {
   const { files } = lineageMemberFiles(runDir);
   const pathByRunId = new Map();
@@ -1934,6 +1936,7 @@ export async function collectRunFacts({
     for (const run of Object.values(runs)) {
       const parent = runs[acrossQuestionRounds(run, runs)?.parentRunId]; // 提问轮没有交付提交：越过它
       if (parent === undefined) continue;
+      if (!inWindowFn(runs[run.rootRunId]?.dispatchAt ?? null)) continue; // 窗外谱系不进统计：不花 git 比对
       if (typeof parent.deliveryCommit !== "string" || typeof run.deliveryCommit !== "string") continue;
       const candidates = [...new Set([
         run.worktreePath, run.cwd, parent.worktreePath, parent.cwd,
