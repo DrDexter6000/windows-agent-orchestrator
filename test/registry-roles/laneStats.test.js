@@ -61,7 +61,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -1509,13 +1509,25 @@ test("collectRunFacts：谱系根/父边走现有读法，收口看每轮终态�
     assert.equal(runs.run_ct_child.transcriptIncomplete, false);
     assert.ok(diffCalls.some((c) => c.fromCommit === rootCommit && c.toCommit === DELIVERY_COMMIT), "父轮 → 子轮交付提交的 git 差异被调用");
 
-    // 时间窗：窗外谱系不做 git 比对（留 null），其余事实照收；窗内的照常比对。
-    diffCalls.length = 0;
-    const outside = await collectRunFacts({ runDir, diffAddedFilesFn, inWindowFn: (at) => at !== t1 });
-    assert.deepEqual(diffCalls, [], "窗外谱系一次都不比对");
-    assert.deepEqual(outside.runs, { ...runs, run_ct_child: { ...runs.run_ct_child, addedFiles: null } });
-    const inside = await collectRunFacts({ runDir, diffAddedFilesFn, inWindowFn: (at) => at === t1 });
-    assert.deepEqual(inside.runs.run_ct_child, runs.run_ct_child, "按根运行的派发时刻判，不按子轮自己的");
+    // 时间窗按根运行的派发时刻判，不按本轮或父轮的：第三轮的父轮在 t2，根在 t1。
+    const thirdCommit = "d".repeat(40);
+    writeFileSync(join(runDir, "run_ct_third.jsonl"), [
+      submittedLine("run_ct_third", "sol", t6, { parentRunId: "run_ct_child", rootRunId: "run_ct_root" }),
+      sessionReuseLine("run_ct_third", "sol", t6, "run_ct_root", "resume"),
+      deliveryStartedLine("run_ct_third", "sol", t6, { cwd: "C:/lane-stats-fixture" }),
+      ...deliveryLines("run_ct_third", "sol", t6, { verdict: "accepted", commit: thirdCommit }),
+    ].join("\n") + "\n");
+    const compared = async (inWindowFn) => {
+      diffCalls.length = 0;
+      const { runs: facts } = await collectRunFacts({ runDir, diffAddedFilesFn, inWindowFn });
+      return { facts, pairs: new Set(diffCalls.map((c) => `${c.fromCommit[0]}${c.toCommit[0]}`)) };
+    };
+    const outside = await compared((at) => at !== t1);
+    assert.deepEqual(outside.pairs, new Set(), "根在窗外：整条谱系一次都不比对");
+    assert.deepEqual(outside.facts.run_ct_child, { ...runs.run_ct_child, addedFiles: null }, "其余事实照收");
+    const inside = await compared((at) => at === t1);
+    assert.deepEqual(inside.pairs, new Set(["cb", "bd"]), "根在窗内：两轮续修都比对");
+    assert.deepEqual(inside.facts.run_ct_child, runs.run_ct_child);
 
     const { lineages, relationIncomplete } = buildLineages({ runs, consults: [] });
     assert.equal(relationIncomplete, 1, "坏父边那条谱系单列");
@@ -2597,7 +2609,7 @@ test("CLI：三段 --json 与文本输出；窗外谱系的代理两种输出同
     const verdictAt = "2026-11-02T09:00:00.000Z";
     const consultCreated = "2026-11-03T08:00:00.000Z"; // 窗外（--until 2026-11-03）
     writeFileSync(join(runDir, "run_cli_root.jsonl"), [
-      deliveryStartedLine("run_cli_root", "sol", t1),
+      deliveryStartedLine("run_cli_root", "sol", t1, { cwd: dir }),
       sessionReuseLine("run_cli_root", "sol", t1, "run_cli_root", "first"),
       ...deliveryLines("run_cli_root", "sol", t1, { changedFiles: ["src/x.js"], verdict: "rejected" }),
       stateLine("run_cli_root", "sol", t1, "running", "completed", "finished"),
@@ -2628,16 +2640,21 @@ test("CLI：三段 --json 与文本输出；窗外谱系的代理两种输出同
       declaredFields: { Q1: MERGE_Q1 },
       seats: [{ agentId: "sol", runId: "run_cli_seat_a" }, { agentId: "kimi", runId: "run_cli_seat_b" }],
     }));
+    const gitTrace = join(dir, "git-trace.log"); // git 自己写的调用记录
     const runCli = (args) => {
+      rmSync(gitTrace, { force: true });
       const r = spawnSync(process.execPath, [join(REPO_ROOT, "scripts", "lane-stats-cli.mjs"), ...args], {
         encoding: "utf8",
         timeout: 120000,
+        env: { ...process.env, GIT_TRACE: gitTrace },
       });
       assert.equal(r.status, 0, `CLI 退出码 0（stderr: ${r.stderr}）`);
       return r.stdout;
     };
+    const ranGitDiff = () => existsSync(gitTrace) && /--name-status/.test(readFileSync(gitTrace, "utf8"));
     const window = ["--run-dir", runDir, "--since", "2026-11-01", "--until", "2026-11-03", consultsDir];
     const parsed = JSON.parse(runCli([...window, "--json"]));
+    assert.equal(ranGitDiff(), true, "窗内谱系照常做 git 比对");
     assert.equal(parsed.code.settledLineages, 1);
     assert.equal(parsed.code.unsettledLineages, 0);
     assert.equal(parsed.code.relationIncompleteLineages, 0);
@@ -2671,6 +2688,7 @@ test("CLI：三段 --json 与文本输出；窗外谱系的代理两种输出同
     assert.equal(wide.code.lanes.sol.total.forcedRounds, 1, "移动时间窗不改变审查逼出的归因");
     // 谱系根也移出窗口：代理与文本一起清零（两种输出同样不计窗外谱系）。
     const outside = JSON.parse(runCli(["--run-dir", runDir, "--since", "2026-10-01", "--until", "2026-11-01", consultsDir, "--json"]));
+    assert.equal(ranGitDiff(), false, "窗外谱系不做 git 比对");
     assert.equal(outside.code.settledLineages, 0);
     assert.deepEqual(outside.seats.proxies, {}, "窗外谱系不进代理");
     const outsideText = runCli(["--run-dir", runDir, "--since", "2026-10-01", "--until", "2026-11-01", consultsDir]);
