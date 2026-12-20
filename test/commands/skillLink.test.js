@@ -13,8 +13,10 @@
 //     ——不猜、无覆盖参数。
 //   - unlink --apply 只删 linked-current，删完确认链接没了、目标检出文件还在；
 //     其余状态不动、如实报告；--all 按槽位路径去重。
-//   - doctor 按宿主表逐槽位报告、恒 INFO（机器态不影响 verdict）、按槽位路径
-//     去重、写明"链接在不等于宿主已加载"。
+//   - doctor 按宿主表逐槽位报告、缺槽位恒 INFO（机器态不影响 verdict）、按槽位
+//     路径去重、写明"链接在不等于宿主已加载"；唯一例外=缺槽位且探测确认读它的
+//     宿主已注册 WAO MCP → WARN（本批；doctor 注册状态的 WARN 纪律在
+//     doctorReadinessCoherence.test.js，此处只钉槽位面恒 INFO）。
 //   - 未知宿主固定文案拒绝并列出宿主；无 skillSlot 的宿主零写入打印手工指引。
 //
 // 隔离：一律用临时目录充当用户主目录与检出根（绝不碰真实用户主目录）；git 拓扑
@@ -298,13 +300,90 @@ test("决定0107: 未知宿主固定文案拒绝并列出宿主闭集；无 skil
       linkSkill({ host: "no-such-host", homeDir: home, checkoutRoot: checkout }),
       /未知宿主：no-such-host.*claude-code, codex, zcode, kimi-code, opencode, claude-desktop, antigravity, dsh/,
     );
-    const manual = await linkSkill({ host: "zcode", homeDir: home, checkoutRoot: checkout });
+    // opencode 没有核实的技能槽位也没有手工登记事实：维持原手工话术，零写入。
+    const manual = await linkSkill({ host: "opencode", homeDir: home, checkoutRoot: checkout });
     assert.equal(manual.mode, "manual");
     assert.match(manual.note, /按该宿主的文档安装/);
-    assert.ok(!existsSync(join(home, ".zcode")), "无槽位宿主零写入");
+    assert.ok(!existsSync(join(home, ".opencode")), "无槽位宿主零写入");
   } finally {
     rmSync(home, { recursive: true, force: true });
     rmSync(checkout, { recursive: true, force: true });
+  }
+});
+
+// ── zcode 槽位与本批 antigravity 手工登记（2026-12-20 核实事实）───────────────
+
+test("本批: zcode 有核实槽位——预览零写入，--apply 在共享槽位建链接（homeProof=.zcode）", async () => {
+  const checkout = makeFixtureCheckout();
+  const home = makeHome(".zcode");
+  const slot = join(home, ".agents", "skills", "wao-orchestrator");
+  try {
+    const preview = await linkSkill({ host: "zcode", homeDir: home, checkoutRoot: checkout, gitProbe: GIT_CLEAN_MAIN });
+    assert.equal(preview.mode, "preview");
+    assert.equal(preview.state, "absent");
+    assert.equal(preview.hostInstalled, true, "安装证据用宿主自身主目录 .zcode");
+    assert.ok(!existsSync(join(home, ".agents")), "预览不得建共享槽位目录");
+    const linked = await linkSkill({ host: "zcode", homeDir: home, checkoutRoot: checkout, gitProbe: GIT_CLEAN_MAIN, apply: true });
+    assert.equal(linked.mode, "linked");
+    assertLinkedCurrent(slot, checkout);
+    // 反向：.zcode 不在 = zcode 没装 → 拒绝（共享槽位 homeProof 纪律）。
+    const home2 = makeHome(".agents");
+    try {
+      await expectRefusal(
+        linkSkill({ host: "zcode", homeDir: home2, checkoutRoot: checkout, gitProbe: GIT_CLEAN_MAIN, apply: true }),
+        /未安装/,
+      );
+    } finally {
+      rmSync(home2, { recursive: true, force: true });
+    }
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+    rmSync(checkout, { recursive: true, force: true });
+  }
+});
+
+test("本批: antigravity manual——给 skills.json 位置与由检出根派生的可照抄条目，带不带 --apply 都零写入", async () => {
+  const checkout = makeFixtureCheckout();
+  const home = makeHome(".gemini");
+  const skillsJson = join(home, ".gemini", "config", "skills.json");
+  try {
+    for (const apply of [false, true]) {
+      const r = await linkSkill({ host: "antigravity", homeDir: home, checkoutRoot: checkout, apply });
+      assert.equal(r.mode, "manual", `apply=${apply} 也是 manual（该宿主跳过 junction）`);
+      assert.equal(r.configFile, "~/.gemini/config/skills.json");
+      assert.equal(r.entry.path, dirname(checkout).replace(/\\/g, "/"), "path = 检出根父目录（正斜杠，条目只扫一层）");
+      assert.deepEqual(r.entry.include_only, [checkout.split(/[\\/]/).pop()], "include_only = 检出根的目录名");
+      assert.match(r.note, /entries/, "说明条目并入 entries 数组");
+      assert.match(r.note, /开新会话/, "说明改完要开新会话");
+      assert.match(r.note, /零写入/, "明说零写入");
+    }
+    assert.ok(!existsSync(join(home, ".gemini", "config")), "--apply 也不建 config 目录（skills.json 由用户自己建）");
+    // 可照抄性：模拟用户把 entry 并进一份 skills.json，整份文件仍是合法 JSON。
+    mkdirSync(join(home, ".gemini", "config"), { recursive: true });
+    writeFileSync(skillsJson, JSON.stringify({ entries: [] }), "utf8");
+    const result = await linkSkill({ host: "antigravity", homeDir: home, checkoutRoot: checkout });
+    const doc = JSON.parse(readFileSync(skillsJson, "utf8"));
+    doc.entries.push(result.entry);
+    writeFileSync(skillsJson, JSON.stringify(doc), "utf8");
+    const roundTrip = JSON.parse(readFileSync(skillsJson, "utf8"));
+    assert.deepEqual(roundTrip.entries[0], result.entry, "条目并入 entries 数组后仍可解析");
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+    rmSync(checkout, { recursive: true, force: true });
+  }
+});
+
+test("本批: antigravity 检出根是盘符根时给不出条目（entry=null，note 说明，仍零写入）", async () => {
+  const home = makeHome(".gemini");
+  try {
+    const root = process.platform === "win32" ? "X:\\" : "/";
+    const r = await linkSkill({ host: "antigravity", homeDir: home, checkoutRoot: root, apply: true });
+    assert.equal(r.mode, "manual");
+    assert.equal(r.entry, null, "目录名为空 → 条目无法生成");
+    assert.match(r.note, /无法生成/, "note 说明原因");
+    assert.ok(!existsSync(join(home, ".gemini", "config")), "零写入不变");
+  } finally {
+    rmSync(home, { recursive: true, force: true });
   }
 });
 
@@ -368,7 +447,7 @@ test("决定0107: unlink --all 按槽位路径去重（共享槽位一条），�
 
     const inventory = skillSlotInventory({ homeDir: home, checkoutRoot: checkout });
     const agents = inventory.find((s) => s.dir === ".agents/skills");
-    assert.deepEqual(agents.hosts.sort(), ["codex", "kimi-code"], "共享槽位必须列出全部读它的宿主");
+    assert.deepEqual(agents.hosts.sort(), ["codex", "kimi-code", "zcode"], "共享槽位必须列出全部读它的宿主（zcode 2026-12-20 起有核实槽位）");
 
     const result = await unlinkSkill({ all: true, homeDir: home, checkoutRoot: checkout, apply: true });
     assert.equal(result.removed, 2, "只删两条指向本检出的链接");
@@ -446,7 +525,13 @@ test("决定0107: doctor 按宿主表逐槽位报告（去重/状态/恒 INFO/�
       { dir: ".opencode/skills", slotPath: join(checkout, "fixture-unknown-slot"), hosts: ["opencode"], state: "unknown", target: null },
       { dir: ".shared/skills", slotPath: join(checkout, "fixture-shared-absent"), hosts: ["codex", "kimi-code"], state: "absent", target: null },
     ];
-    const parsed = await captureDoctorChecks({ cwd, skillSlotInventory: () => slots });
+    const parsed = await captureDoctorChecks({
+      cwd,
+      skillSlotInventory: () => slots,
+      // 注册探测注入缝：固定"未注册"，槽位面维持恒 INFO（WARN 升级的钉在
+      // doctorReadinessCoherence.test.js）；测试绝不读真实主目录。
+      hostRegistrationProbe: async () => "not_registered",
+    });
     const byName = (name) => parsed.checks.find((c) => c.name === name);
     const claude = byName("skill_slot_claude-skills");
     const agents = byName("skill_slot_agents-skills");

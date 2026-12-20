@@ -6,6 +6,7 @@ import { QUOTA_SOURCE, httpQuotaContext, readHttpQuota } from "./httpQuota.js";
 import { MinimaxCodeParser } from "./parsers/minimaxCode.js";
 import { inheritedEnvNames } from "../envPolicy.js";
 import { createEnvResolver } from "../application/credentialReadiness.js";
+import { minimaxPurityAdvice } from "./minimaxPurity.js";
 
 // MiniMax Code（MiniMax 官方 CLI，npm 包 `@minimax-ai/code`，bin `cli.js` / `mcode`）
 // 的 backend。接线事实全部来自 2026-12-09 在本机 0.8.7 上的只读实测
@@ -363,4 +364,7 @@ export class MinimaxCodeBackend extends ProcessBackend {
       // 目录被占用等：留给 OS 临时清理，不因收尾失败让 run 终态处理崩掉。
     }
   }
+
+  // worker 纯净建议（可选能力，factory 的 workerPurityAdviceFor 查询；判定本体在 minimaxPurity.js）。
+  workerPurityAdvice(agent, opts) { return minimaxPurityAdvice(agent, opts); }
 }

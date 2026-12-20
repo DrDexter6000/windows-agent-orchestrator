@@ -53,6 +53,8 @@ async function doctorChecks(root, { userEnvReader, scopedEnvReader } = {}) {
       runDir: join(root, "runs"),
       ...(userEnvReader ? { userEnvReader } : {}),
       ...(scopedEnvReader ? { scopedEnvReader } : {}),
+      // 本批注入缝的隔离 stub：doctor 测试不真探测宿主注册（不读真实主目录）。
+      hostRegistrationProbe: async () => "not_registered",
     });
   } finally {
     restoreConsole();

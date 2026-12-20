@@ -16,7 +16,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, dirname, resolve } from "node:path";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { createHash } from "node:crypto";
 import { readUsageDocs } from "../_usageDocs.mjs";
@@ -1977,5 +1977,131 @@ test("决定 0066: opencode 片段形态 + 文件式宿主带 configFile；帮�
     assert.match(HELP_TEXT, /mcp status \[--host <host>\]/);
   } finally {
     rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// ── 本批：bind 三条路的输出都带技能下一步（接好 MCP ≠ 技能就位）────────────────
+// 接好 MCP 却没装 SKILL.md 的人（维护者的 Claude Code 就这样漏装了几个月）在
+// bind 输出里直接看到该跑的命令。文案由 mcpWorkspaceActivation 的一个小函数
+// 产出（skillNextStep），三条路共用，别处不手写。
+
+test("本批: mcp bind 三条路（codex 真绑定 / snippet / 表外）的输出都带技能下一步", async () => {
+  const { bindWorkspace } = await import("../../src/application/mcpWorkspaceActivation.js");
+  const dir = mkdtempSync(join(tmpdir(), "wao-bind-skill-next-"));
+  makeGitRepo(dir);
+  try {
+    // codex 真绑定路：结果带 nextStep（CLI 会把它打印进输出）。命令写法与
+    // doctor / install.ps1 一致（npm run cli -- skill link --host <host>）。
+    const bound = await bindWorkspace({ host: "codex", cwd: dir, hooks: fakeCodexHooks() });
+    assert.equal(bound.bound, true);
+    assert.match(bound.nextStep, /npm run cli -- skill link --host codex/, "下一步给 skill link 命令（与 doctor/install 同写法）");
+    assert.match(bound.nextStep, /--apply/, "写明先预览再加 --apply");
+
+    // snippet 宿主路：有核实槽位的宿主同样给 skill link 命令。
+    const snippet = await bindWorkspace({ host: "claude-code", cwd: dir });
+    assert.equal(snippet.mode, "snippet");
+    assert.match(snippet.nextStep, /npm run cli -- skill link --host claude-code/);
+
+    // antigravity：没有 junction 槽位但有 skillManual（手工登记）事实——仍是
+    // 同一条 skill link 命令（link 会打印 skills.json 条目）。
+    const agy = await bindWorkspace({ host: "antigravity", cwd: dir });
+    assert.match(agy.nextStep, /npm run cli -- skill link --host antigravity/);
+
+    // 表外宿主路：没有任何技能事实 → 按该宿主文档装，目标=本检出根。
+    const generic = await bindWorkspace({ host: "totally-unknown", cwd: dir });
+    assert.equal(generic.mode, "generic-snippet");
+    assert.match(generic.nextStep, /totally-unknown/);
+    assert.match(generic.nextStep, /SKILL\.md/, "点名装的是 SKILL.md");
+    assert.match(generic.nextStep, /checkout/, "写明目标检出根");
+    assert.doesNotMatch(generic.nextStep, /skill link/, "没有技能事实的宿主不指 skill link");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// stdout 末行钉住：bind 的三种输出路都以 nextStep 全文收尾——用户照最后一条照抄
+// 就是完整的装技能命令，不会漏。codex 真绑定（含"已绑定"幂等提前返回）一并钉。
+function lastNonEmptyLine(stdout) {
+  const lines = String(stdout).split("\n").filter((l) => l.trim().length > 0);
+  return lines[lines.length - 1] ?? "";
+}
+
+function parseBindJson(stdout) {
+  return JSON.parse(stdout.slice(stdout.indexOf("{"), stdout.lastIndexOf("}") + 1));
+}
+
+test("本批: CLI mcp bind 末行=nextStep 全文（snippet 路）；codex 真绑定与幂等提前返回同断言", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "wao-bind-cli-next-"));
+  makeGitRepo(dir);
+  const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..");
+  const run = (args) => spawnSync(process.execPath, [join(repoRoot, "src", "cli.js"), ...args], {
+    encoding: "utf8",
+    timeout: 120_000,
+    env: { ...process.env, WAO_SKIP_VERSION_GUARD: "1" },
+  });
+  try {
+    // snippet 路（antigravity）：末行 = JSON 里 nextStep 全文。
+    const agy = run(["mcp", "bind", "--host", "antigravity", "--cwd", dir]);
+    assert.equal(agy.status, 0, `exit=${agy.status} stderr=${agy.stderr}`);
+    const agyParsed = parseBindJson(agy.stdout);
+    assert.match(agyParsed.nextStep, /skill link --host antigravity/);
+    assert.equal(lastNonEmptyLine(agy.stdout), agyParsed.nextStep, "snippet 路末行=nextStep 全文");
+
+    // codex 真绑定路：真 codex CLI（CODEX-INTEGRATION 同环境）。
+    const first = run(["mcp", "bind", "--host", "codex", "--cwd", dir]);
+    assert.equal(first.status, 0, `exit=${first.status} stderr=${first.stderr}`);
+    const firstParsed = parseBindJson(first.stdout);
+    assert.equal(firstParsed.bound, true);
+    assert.equal(lastNonEmptyLine(first.stdout), firstParsed.nextStep, "codex 首次绑定末行=nextStep 全文");
+
+    // 幂等提前返回路（已绑定）：末行同样是 nextStep 全文。
+    const again = run(["mcp", "bind", "--host", "codex", "--cwd", dir]);
+    assert.equal(again.status, 0, `exit=${again.status} stderr=${again.stderr}`);
+    const againParsed = parseBindJson(again.stdout);
+    assert.equal(againParsed.bound, true);
+    assert.equal(againParsed.status, "configured");
+    assert.equal(lastNonEmptyLine(again.stdout), againParsed.nextStep, "幂等提前返回末行=nextStep 全文");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// ── hostRegistrationState：注册判定的唯一实现（审查修）────────────────────────
+// codex 的"项目绑定或用户级注册"合并只写在 mcpWorkspaceActivation（按描述符
+// autoBind 判）；这里用临时 home 的真实探测钉四态，statusAllHosts 与 doctor 的
+// 缺省探测都取同一函数。
+
+test("本批: hostRegistrationState——文件式宿主真实探测 + autoBind 合并 + 未知宿主 unknown", async () => {
+  const activation = await import("../../src/application/mcpWorkspaceActivation.js");
+  const dir = mkdtempSync(join(tmpdir(), "wao-regstate-"));
+  const home = mkdtempSync(join(tmpdir(), "wao-regstate-home-"));
+  makeGitRepo(dir);
+  try {
+    assert.equal(await activation.hostRegistrationState("kimi-code", { home, env: {} }), "not_registered", "空 home=未注册");
+    writeJson(join(home, ".kimi-code", "mcp.json"), { mcpServers: { wao: waoEntry(stdioOfThisRepo()) } });
+    assert.equal(await activation.hostRegistrationState("kimi-code", { home, env: {} }), "registered", "指向本检出=registered");
+    writeJson(join(home, ".kimi-code", "mcp.json"), { mcpServers: { wao: waoEntry("Z:/elsewhere/src/mcp/stdio.js") } });
+    assert.equal(await activation.hostRegistrationState("kimi-code", { home, env: {} }), "registered_other_target");
+
+    // autoBind 合并（按描述符判，不写死某家）：项目未绑定 + 用户级未注册 → 未注册。
+    assert.equal(await activation.hostRegistrationState("codex", { cwd: dir, hooks: fakeCodexHooks() }), "not_registered");
+    // 用户级已注册（项目未绑定）→ registered。
+    const userServer = { name: "wao", enabled: true, transport: { type: "stdio", ...waoEntry(stdioOfThisRepo()) } };
+    assert.equal(
+      await activation.hostRegistrationState("codex", { cwd: dir, hooks: { ...fakeCodexHooks(), codexUserList: async () => [userServer] } }),
+      "registered",
+    );
+    // 项目级已绑定（用户级未注册）→ registered。
+    const fk = fakeCodexHooks();
+    await activation.bindWorkspace({ host: "codex", cwd: dir, hooks: fk });
+    assert.equal(await activation.hostRegistrationState("codex", { cwd: dir, hooks: fk }), "registered");
+    // statusResult 复用：与现算同值（statusAllHosts 免二次探测的通路）。
+    const st = await activation.statusWorkspace({ host: "codex", cwd: dir, hooks: fk, includeUserRegistration: true });
+    assert.equal(await activation.hostRegistrationState("codex", { cwd: dir, hooks: fk, statusResult: st }), "registered");
+
+    assert.equal(await activation.hostRegistrationState("no-such-host", {}), "unknown", "未知宿主=unknown");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+    rmSync(home, { recursive: true, force: true });
   }
 });

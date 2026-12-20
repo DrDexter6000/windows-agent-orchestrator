@@ -85,6 +85,8 @@ async function mcpBindCommand(args, config) {
       console.log(`Paste into ${result.configFile ?? `${host} config`}:`);
       console.log(result.snippet.yaml);
     }
+    console.log("");
+    console.log(result.nextStep);
     return;
   }
   console.log(
@@ -94,6 +96,8 @@ async function mcpBindCommand(args, config) {
   console.log(
     `The project must be trusted by Codex (open in Codex Desktop once to establish trust).`,
   );
+  console.log("");
+  console.log(result.nextStep);
 }
 
 /**

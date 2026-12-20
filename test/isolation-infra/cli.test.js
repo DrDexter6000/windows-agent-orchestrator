@@ -638,7 +638,7 @@ test("wao doctor: 结构异常的 .wao/ 仍 FAIL（回归保护——结构坏�
     ], {
       cwd: process.cwd(),
       encoding: "utf8",
-      env: process.env,
+      env: doctorSpawnEnv(),
       timeout: 10000,
     });
     const parsed = JSON.parse(result.stdout);
@@ -664,7 +664,7 @@ test("TD-95 #1: doctor 对多余 .wao/ 目录给迁移建议（不只报异常�
       "src/cli.js", "wao", "doctor",
       "--cwd", dir,
       "--format", "json",
-    ], { cwd: process.cwd(), encoding: "utf8", env: process.env, timeout: 10000 });
+    ], { cwd: process.cwd(), encoding: "utf8", env: doctorSpawnEnv(), timeout: 10000 });
     const parsed = JSON.parse(result.stdout);
     const waoInit = parsed.checks.find((c) => c.name === "wao_init");
     assert.ok(waoInit);
@@ -768,7 +768,7 @@ test("R5-B: doctor scoped——registry 无 worker 时 CLI/key 全部 INFO 跳�
       "--registry", registryPath,
       "--cwd", dir,
       "--format", "json",
-    ], { cwd: process.cwd(), encoding: "utf8", env: process.env, timeout: 10000 });
+    ], { cwd: process.cwd(), encoding: "utf8", env: doctorSpawnEnv(), timeout: 10000 });
 
     const parsed = JSON.parse(result.stdout);
     assert.equal(parsed.schemaVersion, 1, "JSON 顶层应有 schemaVersion=1");
@@ -808,7 +808,7 @@ test("R5-B: doctor 无法映射的 backend 给 WARN 不静默；--warn-as-error 
       "--registry", registryPath,
       "--cwd", dir,
       "--format", "json",
-    ], { cwd: process.cwd(), encoding: "utf8", env: process.env, timeout: 10000 });
+    ], { cwd: process.cwd(), encoding: "utf8", env: doctorSpawnEnv(), timeout: 10000 });
     const parsed = JSON.parse(base.stdout);
     const map = parsed.checks.find((c) => c.name === "backend_map_mystery");
     assert.ok(map, "无法映射的 backend 应有 WARN 检查项（不静默）");
@@ -827,7 +827,7 @@ test("R5-B: doctor 无法映射的 backend 给 WARN 不静默；--warn-as-error 
       "--cwd", dir,
       "--format", "json",
       "--warn-as-error",
-    ], { cwd: process.cwd(), encoding: "utf8", env: process.env, timeout: 10000 });
+    ], { cwd: process.cwd(), encoding: "utf8", env: doctorSpawnEnv(), timeout: 10000 });
     const parsed2 = JSON.parse(asError.stdout);
     assert.match(parsed2.verdict, /（--warn-as-error）/, "verdict 应标注 --warn-as-error");
     assert.equal(asError.status, 1, "--warn-as-error 时任一 WARN → exit 1");
@@ -855,7 +855,7 @@ test("R5-B: doctor scoped key——只查保留 worker 声明的 env 名；缺�
       "--registry", registryPath,
       "--cwd", dir,
       "--format", "json",
-    ], { cwd: process.cwd(), encoding: "utf8", env: process.env, timeout: 30000 });
+    ], { cwd: process.cwd(), encoding: "utf8", env: doctorSpawnEnv(), timeout: 30000 });
     const parsed = JSON.parse(result.stdout);
     const key = parsed.checks.find((c) => c.name === "key_WAO_TEST_NO_SUCH_KEY_R5B");
     assert.ok(key, "应只查 worker 声明的 env 名");
@@ -881,7 +881,7 @@ test("R5-B: doctor registry 缺位回退——CLI/key INFO + onboarding 提示�
       "--registry", missingPath,
       "--cwd", dir,
       "--format", "json",
-    ], { cwd: process.cwd(), encoding: "utf8", env: process.env, timeout: 10000 });
+    ], { cwd: process.cwd(), encoding: "utf8", env: doctorSpawnEnv(), timeout: 10000 });
     const parsed = JSON.parse(result.stdout);
     const reg = parsed.checks.find((c) => c.name === "registry");
     assert.ok(reg, "缺位回退应有 registry INFO 项");
@@ -1087,7 +1087,7 @@ test("R5-B: doctor fresh clone 缺槽位无多余 → wao_init WARN（不 FAIL�
       "--registry", join(dir, "nope.json"),
       "--cwd", dir,
       "--format", "json",
-    ], { cwd: process.cwd(), encoding: "utf8", env: process.env, timeout: 10000 });
+    ], { cwd: process.cwd(), encoding: "utf8", env: doctorSpawnEnv(), timeout: 10000 });
     const parsed = JSON.parse(result.stdout);
     const waoInit = parsed.checks.find((c) => c.name === "wao_init");
     assert.ok(waoInit);
@@ -1143,7 +1143,7 @@ test("R8-2: doctor registry cwd——坏 cwd 给 WARN（DEGRADED，exit 0）+ ru
       "--registry", registryPath,
       "--cwd", dir,
       "--format", "json",
-    ], { cwd: process.cwd(), encoding: "utf8", env: process.env, timeout: 10000 });
+    ], { cwd: process.cwd(), encoding: "utf8", env: doctorSpawnEnv(), timeout: 10000 });
     const parsed = JSON.parse(result.stdout);
 
     const warn = parsed.checks.find((c) => c.name === "cwd_researcher");
@@ -1210,7 +1210,7 @@ test("R8-C C-8/C-10: doctor cwd 检查——sessionReuse worker 的 INFO/WARN �
       "--registry", registryPath,
       "--cwd", dir,
       "--format", "json",
-    ], { cwd: process.cwd(), encoding: "utf8", env: process.env, timeout: 10000 });
+    ], { cwd: process.cwd(), encoding: "utf8", env: doctorSpawnEnv(), timeout: 10000 });
     const parsed = JSON.parse(result.stdout);
 
     // 状态 1（正常面）：cwd "." 的 sessionReuse worker → INFO + 拒因预告
@@ -1249,7 +1249,7 @@ test("R8-2: doctor registry 缺位 → cwd 检查 INFO 跳过（沿用 R5-B U1 �
       "--registry", join(dir, "does-not-exist", "agents.json"),
       "--cwd", dir,
       "--format", "json",
-    ], { cwd: process.cwd(), encoding: "utf8", env: process.env, timeout: 10000 });
+    ], { cwd: process.cwd(), encoding: "utf8", env: doctorSpawnEnv(), timeout: 10000 });
     const parsed = JSON.parse(result.stdout);
     const cwdInfo = parsed.checks.find((c) => c.name === "cwd");
     assert.ok(cwdInfo, "registry 缺位应有聚合 cwd INFO 项（与 keys 同款）");

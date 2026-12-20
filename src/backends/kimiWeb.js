@@ -114,7 +114,6 @@ import {
 } from "../runEvent.js";
 import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { join, resolve } from "node:path";
 import { isProcessPlaceholderSessionId } from "./processBackend.js";
 import { QUOTA_SOURCE, httpQuotaContext, quotaBrandOfSource, readHttpQuota } from "./httpQuota.js";
 import { kimiServerTokenFile, isValidKimiHome, isValidServeWorkspaceDir } from "../envPolicy.js";
@@ -124,6 +123,7 @@ import { IDLE_WATCH_IDLE_THRESHOLD_MS, startServeIdleWatch } from "./kimiServeId
 import { boundThinkingText, createSecretRedactor } from "../secretRedaction.js";
 import { createStallTracker } from "./stallBudget.js";
 import { projectSessionActivity, disableServePersonalSkills } from "./kimiServeOps.js";
+import { isDefaultKimiHome, kimiWebPurityAdvice } from "./kimiWebPurity.js";
 
 // role/task 分隔符（"\n\n---\n\n"）——prompt 级 role-contract 通道的 backend
 // （kimi-web / zcode）共用同一分隔形状，避免两套事实并存。
@@ -618,7 +618,7 @@ export class KimiWebBackend {
    */
   async personalSkillsDisableNote(agent) {
     if (typeof agent?.kimiHome !== "string" || agent.kimiHome.length === 0) return null;
-    if (isDefaultKimiHome(agent.kimiHome, this._homeDirFn)) {
+    if (isDefaultKimiHome(agent.kimiHome, this._homeDirFn())) {
       return "kimi-web backend: the lane's kimiHome is the user's own kimi home — "
         + "WAO does not disable skills there; the worker may see the user's personal skills";
     }
@@ -1522,6 +1522,9 @@ export class KimiWebBackend {
     // #3：最终抛出点统一清洗（全出口）。
     throw sanitizeError(lastError, token);
   }
+
+  // worker 纯净建议（可选能力，factory 的 workerPurityAdviceFor 查询；判定本体在 kimiWebPurity.js）。
+  workerPurityAdvice(agent, opts) { return kimiWebPurityAdvice(agent, opts); }
 }
 
 // Bearer token 每次请求时解析；优先级：spawn 捕获的桥接值（runManager 的
@@ -2219,17 +2222,5 @@ function joinServeNotes(a, b) {
   if (a === null) return b;
   if (b === null) return a;
   return `${a}; ${b}`;
-}
-
-// kimiHome 是否指回使用者自己的默认 kimi 主目录（<home>/.kimi-code）。规范化 =
-// resolve（消掉 `.`/`..` 段）+ 去尾部分隔符；Windows 路径大小写不敏感，比较前双方
-// 折叠小写，其余平台原样比较。homedirFn 是注入缝（测试不读真实主目录）。
-function isDefaultKimiHome(value, homedirFn) {
-  const norm = (p) => resolve(p).replace(/[\\/]+$/, "");
-  const target = norm(value);
-  const own = norm(join(homedirFn(), ".kimi-code"));
-  return process.platform === "win32"
-    ? target.toLowerCase() === own.toLowerCase()
-    : target === own;
 }
 

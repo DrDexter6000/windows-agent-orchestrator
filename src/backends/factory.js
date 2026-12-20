@@ -160,6 +160,33 @@ export function quotaBrandFor(agent, opts = {}) {
   return typeof brand === "string" && brand.length > 0 ? brand : null;
 }
 
+/**
+ * worker 纯净体检的可选能力查询（quotaReaderFor / quotaBrandFor 同类）：按
+ * agent.backend 构造后端，它实现了 workerPurityAdvice 就返回其建议——
+ * null（纯净）或 { detail, fix }（给 doctor 的 INFO 文案，不含任何文件内容）；
+ * 没实现该能力的后端返回 null，构造或调用抛错一律 null。哪些车道的纯净取决于
+ * 使用者自己的设置，判定本体在各后端的能力实现体（kimiWebPurity.js /
+ * minimaxPurity.js）——共享层不出现后端身份串、不按运行时名分支（仓库不变量 3）。
+ *
+ * @param {object} agent - 规范化后的 agent
+ * @param {object} [opts] - 透传 backendFor 与能力实现（homeDir/readFileFn/agentId）
+ * @returns {null|{detail: string, fix: string}}
+ */
+export function workerPurityAdviceFor(agent, opts = {}) {
+  let backend;
+  try {
+    backend = backendFor(agent, opts);
+  } catch {
+    return null; // 未知后端：纯净面不猜
+  }
+  if (typeof backend.workerPurityAdvice !== "function") return null;
+  try {
+    return backend.workerPurityAdvice(agent, opts) ?? null;
+  } catch {
+    return null;
+  }
+}
+
 // ── 服务端中止实现的选择（wao stop / run_stop 的服务端路由，唯一选择处） ─────────
 //
 // 会话记录（session.created）带 serveUrl 的运行，停止时由这里按会话记录的 backend

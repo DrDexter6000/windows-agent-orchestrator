@@ -38,9 +38,19 @@ export function runCliOnPathNode(cmd) {
 }
 
 // TD-107：doctor 系列共用——dummy key 让 verdict 不被本机密钥缺失污染。
+// 本批（审查修）：HOME/USERPROFILE 指向每次调用自建的空临时目录，删掉三个会把
+// 宿主配置/车道主目录指回真实主目录的变量——doctor 的技能槽位盘点与注册探测
+// 从此只看见空 home（槽位全缺、全部未注册），测试不再随本机状态漂移。空目录
+// 不清理（每次一个空目录，量小；清理进程退出钩子会拖慢/复杂化测试）。
 export function doctorSpawnEnv() {
+  const emptyHome = mkdtempSync(join(tmpdir(), "wao-doctor-empty-home-"));
   return {
     ...process.env,
+    HOME: emptyHome,
+    USERPROFILE: emptyHome,
+    CODEX_HOME: undefined, // 删除：codex 用户级注册探测不得读真实 ~/.codex
+    CLAUDE_CONFIG_DIR: undefined, // 删除：claude-code 全局配置不得读真实位置
+    KIMI_CODE_HOME: undefined, // 删除：kimi 车道主目录不得指向真实主目录
     KIMI_WEB_TOKEN: process.env.KIMI_WEB_TOKEN || "td107-test-key",
     KIMI_API_KEY: process.env.KIMI_API_KEY || "td107-test-key",
     DEEPSEEK_API_KEY: process.env.DEEPSEEK_API_KEY || "td107-test-key",
