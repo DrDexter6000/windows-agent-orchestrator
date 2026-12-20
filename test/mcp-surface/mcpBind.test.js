@@ -2091,6 +2091,13 @@ test("本批: hostRegistrationState——文件式宿主真实探测 + autoBind 
       await activation.hostRegistrationState("codex", { cwd: dir, hooks: { ...fakeCodexHooks(), codexUserList: async () => [userServer] } }),
       "registered",
     );
+    // 用户级条目指向别处（项目未绑定）→ registered_other_target，不并成 registered
+    // （复核修：消费方要区分"指向本检出"；statusAllHosts 仍把它算已注册）。
+    const otherUser = { name: "wao", enabled: true, transport: { type: "stdio", ...waoEntry("Z:/elsewhere/src/mcp/stdio.js") } };
+    assert.equal(
+      await activation.hostRegistrationState("codex", { cwd: dir, hooks: { ...fakeCodexHooks(), codexUserList: async () => [otherUser] } }),
+      "registered_other_target",
+    );
     // 项目级已绑定（用户级未注册）→ registered。
     const fk = fakeCodexHooks();
     await activation.bindWorkspace({ host: "codex", cwd: dir, hooks: fk });

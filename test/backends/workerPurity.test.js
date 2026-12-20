@@ -235,3 +235,75 @@ test("workerPurityAdviceFor: 实现能力的后端给建议；没实现/未知�
   );
   assert.equal(throwing, null, "能力抛错一律 null（共享层不因体检崩）");
 });
+
+// ── 复核修：父链收紧与直接子键（宁可多提示，不假绿灯）─────────────────────────
+
+test("minimaxUserSkillSourcesNotOff: 无顶层 skills: 的 external:/sources: 链不算已关", () => {
+  assert.deepEqual(
+    minimaxUserSkillSourcesNotOff("api_key: x\n"
+      + "external:\n"
+      + "  sources:\n"
+      + "    user-cc: { enabled: false }\n"
+      + "    user-codex: { enabled: false }\n"
+      + "    user-agents: { enabled: false }\n"),
+    ["user-cc", "user-codex", "user-agents"],
+    "顶层 external/sources（前面没有 skills:）→ 三项全没设",
+  );
+  assert.deepEqual(
+    minimaxUserSkillSourcesNotOff("skills: []\n"
+      + "external:\n"
+      + "  sources:\n"
+      + "    user-cc: { enabled: false }\n"
+      + "    user-codex: { enabled: false }\n"
+      + "    user-agents: { enabled: false }\n"),
+    ["user-cc", "user-codex", "user-agents"],
+    "skills: [] 不开块 → 顶层 external 接不上 → 没设",
+  );
+});
+
+test("minimaxUserSkillSourcesNotOff: 三项只认 sources 的直接子键；flow enabled 只认顶层键", () => {
+  assert.deepEqual(
+    minimaxUserSkillSourcesNotOff("skills:\n  external:\n    sources:\n"
+      + "      x:\n"
+      + "        user-cc: { enabled: false }\n"
+      + "        user-codex: { enabled: false }\n"
+      + "        user-agents: { enabled: false }\n"),
+    ["user-cc", "user-codex", "user-agents"],
+    "三项嵌在兄弟键下（非直接子键）→ 全没设",
+  );
+  assert.deepEqual(
+    minimaxUserSkillSourcesNotOff("skills:\n  external:\n    sources:\n"
+      + "      user-cc: { enabled: false }\n"
+      + "      meta:\n"
+      + "        user-cc: { enabled: true }\n"
+      + "      user-codex: { enabled: false }\n"
+      + "      user-agents: { enabled: false }\n"),
+    [],
+    "同名项以第一个直接子键层为准（更深的不算）",
+  );
+  assert.deepEqual(
+    minimaxUserSkillSourcesNotOff('skills:\n  external:\n    sources:\n      user-cc: { meta: { enabled: false }, enabled: true }\n'),
+    ["user-cc", "user-codex", "user-agents"],
+    "flow 顶层 enabled=true 是结论（嵌套在别的键里的 enabled 不算）",
+  );
+  assert.deepEqual(
+    minimaxUserSkillSourcesNotOff('skills:\n  external:\n    sources:\n      user-cc: { x-enabled: false }\n'),
+    ["user-cc", "user-codex", "user-agents"],
+    "x-enabled 不是 enabled",
+  );
+  assert.deepEqual(
+    minimaxUserSkillSourcesNotOff("skills:\n  external:\n    sources:\n      user-cc:\n        meta:\n          enabled: false\n"),
+    ["user-cc", "user-codex", "user-agents"],
+    "分行 enabled 在更深后代层不算（只认直接子键层）",
+  );
+  assert.deepEqual(
+    minimaxUserSkillSourcesNotOff("skills:\n  external:\n    sources:\n"
+      + "      user-cc:\n"
+      + "        path: a\n"
+      + "        enabled: false\n"
+      + "      user-codex: { enabled: false }\n"
+      + "      user-agents: { enabled: false }\n"),
+    [],
+    "直接子键层的 enabled（前面有兄弟键）照样认",
+  );
+});

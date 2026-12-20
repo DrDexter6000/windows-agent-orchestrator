@@ -753,9 +753,11 @@ async function codexUserRegistration(h) {
 /**
  * 某宿主上 WAO MCP 的注册状态（REGISTRATION_STATES 四态）——**注册判定的唯一实现**：
  *   - 文件式宿主：hostRegistrationProbe 的只读文件探测；
- *   - autoBind 宿主（按描述符判，不写死某家）：项目级绑定 或 用户级注册任一成立
- *     即 registered（合并逻辑只写在这里，statusAllHosts 与 doctor 缺省探测都经
- *     本函数取值，不写第二份合并）。
+ *   - autoBind 宿主（按描述符判，不写死某家）：项目级绑定（本检出的 exact
+ *     contract）→ registered；否则如实保留用户级的 registered /
+ *     registered_other_target——不把"指向别处"并成"已注册"（statusAllHosts 把
+ *     两者都算已注册，行为不变；要区分指向的消费方用精确态）。合并逻辑只写在
+ *     这里，statusAllHosts 与 doctor 缺省探测都经本函数取值，不写第二份合并。
  * 未知宿主 / 探测抛错 → "unknown"，绝不折算成未注册。
  * @param {string} hostId
  * @param {{cwd?: string, home?: string, io?: object, env?: object, platform?: string,
@@ -779,10 +781,14 @@ export async function hostRegistrationState(hostId, { cwd, home, io, env, platfo
   }
   try {
     const st = statusResult ?? await statusWorkspace({ host: hostId, cwd, hooks, includeUserRegistration: true, probe: probeOpts });
+    // 项目级绑定是本检出的 exact contract → registered；否则如实保留用户级的
+    // registered / registered_other_target（statusAllHosts 把两者都算已注册，行为
+    // 不变；消费方要区分"指向本检出"时——如 doctor 的缺槽位 WARN——用精确态）。
+    if (st.bound) return "registered";
     const user = st.userRegistration?.state;
-    return st.bound || user === "registered" || user === "registered_other_target"
-      ? "registered"
-      : user === "not_registered" ? "not_registered" : "unknown";
+    if (user === "registered") return "registered";
+    if (user === "registered_other_target") return "registered_other_target";
+    return user === "not_registered" ? "not_registered" : "unknown";
   } catch {
     return "unknown";
   }

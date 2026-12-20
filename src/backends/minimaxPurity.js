@@ -42,13 +42,17 @@ function keyValue(line) {
 
 /**
  * minimax config.yaml 里 skills.external.sources 的三项个人技能源中，**没有**
- * 被认成 `enabled: false` 的项。认法（不加 YAML 依赖，只认常见的：
+ * 被认成 `enabled: false` 的项。零泄漏：只返回项名，绝不返回文件原文。
+ * 认法（不加 YAML 依赖，只认常见的：
  *   - 先去掉首行 BOM 与行尾注释（`skills:` 等父键后可带注释）；
- *   - 用缩进栈定位 skills: → external: → sources: 链——external 必须是 skills
- *     的直接子键、sources 必须是 external 的直接子键（缩进回退到父级或更浅即
- *     出块），无关段里的同名键不算；
- *   - 项的两种写法：flow `user-cc: { enabled: false, path: x }`（花括号内允许
- *     别的键），或分行 `user-cc:` 后该项块内任意一行的 `enabled: false`；
+ *   - 用缩进栈定位 skills: → external: → sources: 链——skills 必须在顶层
+ *     （没有更外层键），external 必须是 skills 的直接子键、sources 必须是
+ *     external 的直接子键（缩进回退到父级或更浅即出块），无关段里的同名键、
+ *     没有顶层 skills: 的 external:/sources: 链都不算；
+ *   - 三项只认 sources 的直接子键（同名项只认第一个直接子键层的）；
+ *   - 项的两种写法：flow `user-cc: { enabled: false, path: x }`（enabled 只认
+ *     该映射的**顶层**键），或分行 `user-cc:` 后**直接子键**层的 `enabled: false`
+ *     （更深的后代键不算）；
  *   - 值只认字面量小写 true/false——带引号、表达式、花括号外的拖尾、解析不出
  *     一律按"没设"（返回为未停用，宁可多提示不假绿灯）。
  */
@@ -56,7 +60,9 @@ export function minimaxUserSkillSourcesNotOff(configYamlText) {
   const wanted = [...MINIMAX_USER_SKILL_SOURCES];
   const off = new Set();
   const lines = String(configYamlText ?? "").replace(/^\uFEFF/, "").split(/\r?\n/).map(stripLineComment);
-  // 链定位：裸键 skills: 压栈；external:/sources: 只有栈顶恰为上一层裸键时才算命中。
+  // 链定位：skills 只在栈空（顶层）时命中；external/sources 只有非空父级恰为
+  // 上一层环时命中——否则 null === null 的空链会被误判命中（无 skills: 的顶层
+  // external:/sources: 会假绿灯）。
   let skillsEntry = null;
   let externalEntry = null;
   let sourcesEntry = null;
@@ -70,9 +76,9 @@ export function minimaxUserSkillSourcesNotOff(configYamlText) {
     const parent = stack.length > 0 ? stack[stack.length - 1] : null;
     if (kv.valueText.length === 0) {
       // 裸键开块：命中的是链上的一环就记为该环，否则作为无关段占位（可被回退弹出）。
-      const ring = kv.key === "skills" && skillsEntry === null ? "skills"
-        : kv.key === "external" && parent === skillsEntry ? "external"
-          : kv.key === "sources" && parent === externalEntry ? "sources"
+      const ring = kv.key === "skills" && stack.length === 0 && skillsEntry === null ? "skills"
+        : kv.key === "external" && skillsEntry !== null && parent === skillsEntry ? "external"
+          : kv.key === "sources" && externalEntry !== null && parent === externalEntry ? "sources"
             : null;
       const entry = { indent: kv.indent, ring };
       stack.push(entry);
@@ -83,38 +89,89 @@ export function minimaxUserSkillSourcesNotOff(configYamlText) {
     // 带值键不开块、不压栈：它不可能是任何键的父级。
   }
   if (sourcesEntry !== null) {
+    // 逐项扫 sources 块（相对栈与链定位同一套 pop 规则）：三项只认 sources 的
+    // 直接子键，同名项只认第一个直接子键层的。
     for (const name of wanted) {
+      const blockStack = [{ indent: sourcesEntry.indent, ring: "sources" }];
       for (let i = sourcesAt + 1; i < lines.length; i += 1) {
         if (lines[i].trim() === "") continue;
         const kv = keyValue(lines[i]);
         if (!kv) continue;
         if (kv.indent <= sourcesEntry.indent) break; // 缩进回退 = 出了 sources 块
-        if (kv.key !== name) continue;
-        // flow：valueText 是花括号映射，里面 enabled: true|false（允许别的键）。
+        while (blockStack.length > 0 && blockStack[blockStack.length - 1].indent >= kv.indent) blockStack.pop();
+        const parent = blockStack.length > 0 ? blockStack[blockStack.length - 1] : null;
+        if (parent === null || parent.ring !== "sources") {
+          // 更深层的同名键不算；其余子键占位压栈保持父子关系。
+          if (kv.valueText.length === 0 && parent !== null) blockStack.push({ indent: kv.indent, ring: "other" });
+          continue;
+        }
+        if (kv.key !== name) {
+          if (kv.valueText.length === 0) blockStack.push({ indent: kv.indent, ring: "other" });
+          continue;
+        }
+        // 命中直接子键层的同名项：只认这一个。
+        // flow：顶层键里恰有 enabled 且值为字面量 false 才算停用。
         const flow = /^\{(.*)\}$/.exec(kv.valueText);
         if (flow) {
-          const enabled = /\benabled:[ \t]*(true|false)\b/.exec(flow[1]);
-          if (enabled?.[1] === "false") off.add(name);
+          const entries = flowTopLevelEntries(flow[1]);
+          if (entries !== null && entries.get("enabled") === "false") off.add(name);
           break;
         }
-        // 分行：该项块内（缩进更深，回退即止）任意一行的 enabled: 字面量。
+        // 分行：enabled 必须在该项的直接子键层（首个更深层的缩进），更深后代不算。
         if (kv.valueText.length === 0) {
+          let childIndent = null;
           for (let j = i + 1; j < lines.length; j += 1) {
             if (lines[j].trim() === "") continue;
             const inner = keyValue(lines[j]);
             if (!inner) continue;
             if (inner.indent <= kv.indent) break;
-            if (inner.key === "enabled") {
+            if (childIndent === null) childIndent = inner.indent;
+            if (inner.indent === childIndent && inner.key === "enabled") {
               if (inner.valueText === "false") off.add(name);
               break;
             }
           }
         }
-        break; // 同名项只认第一个（重复键按首见处理）
+        break; // 同名项只认第一个直接子键层的
       }
     }
   }
   return wanted.filter((name) => !off.has(name));
+}
+
+/**
+ * flow 映射（花括号内文本）的**顶层**键值对：引号感知地按深度 0 切顶层逗号，
+ * 每段必须是 `key: value`。有认不出的顶层片段 → null（整条 flow 按没设）。
+ * 嵌套在别的键值对里的 enabled 不在顶层——`{ meta: { enabled: false } }` 与
+ * `{ x-enabled: false }` 都不含顶层 enabled。
+ */
+function flowTopLevelEntries(text) {
+  const parts = [];
+  let depth = 0;
+  let quote = null;
+  let cur = "";
+  for (let i = 0; i < text.length; i += 1) {
+    const ch = text[i];
+    if (quote) {
+      cur += ch;
+      if (ch === "\\") { cur += text[i + 1] ?? ""; i += 1; continue; }
+      if (ch === quote) quote = null;
+      continue;
+    }
+    if (ch === '"' || ch === "'") { quote = ch; cur += ch; continue; }
+    if (ch === "{" || ch === "[") { depth += 1; cur += ch; continue; }
+    if (ch === "}" || ch === "]") { depth -= 1; cur += ch; continue; }
+    if (ch === "," && depth === 0) { parts.push(cur); cur = ""; continue; }
+    cur += ch;
+  }
+  parts.push(cur);
+  const out = new Map();
+  for (const part of parts) {
+    const m = /^([A-Za-z0-9_.-]+):(.*)$/.exec(part.trim());
+    if (!m) return null;
+    out.set(m[1], m[2].trim());
+  }
+  return out;
 }
 
 /** 缺省读取：超 1 MiB 不读；读不了返回 null（调用方按"没设"处理）。 */
