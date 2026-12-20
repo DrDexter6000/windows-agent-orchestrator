@@ -1509,6 +1509,14 @@ test("collectRunFacts：谱系根/父边走现有读法，收口看每轮终态�
     assert.equal(runs.run_ct_child.transcriptIncomplete, false);
     assert.ok(diffCalls.some((c) => c.fromCommit === rootCommit && c.toCommit === DELIVERY_COMMIT), "父轮 → 子轮交付提交的 git 差异被调用");
 
+    // 时间窗：窗外谱系不做 git 比对（留 null），其余事实照收；窗内的照常比对。
+    diffCalls.length = 0;
+    const outside = await collectRunFacts({ runDir, diffAddedFilesFn, inWindowFn: (at) => at !== t1 });
+    assert.deepEqual(diffCalls, [], "窗外谱系一次都不比对");
+    assert.deepEqual(outside.runs, { ...runs, run_ct_child: { ...runs.run_ct_child, addedFiles: null } });
+    const inside = await collectRunFacts({ runDir, diffAddedFilesFn, inWindowFn: (at) => at === t1 });
+    assert.deepEqual(inside.runs.run_ct_child, runs.run_ct_child, "按根运行的派发时刻判，不按子轮自己的");
+
     const { lineages, relationIncomplete } = buildLineages({ runs, consults: [] });
     assert.equal(relationIncomplete, 1, "坏父边那条谱系单列");
     const byRoot = Object.fromEntries(lineages.map((l) => [l.rootRunId, l]));

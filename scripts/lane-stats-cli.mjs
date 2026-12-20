@@ -108,7 +108,7 @@ const standaloneReviews = explicitDirs
 const lanes = aggregateSeatVerdicts(consults, standaloneReviews);
 
 // 写代码谱系：转录事实一次读完，再按 --since/--until 过滤根运行的派发时间。
-const { runs, unreadable } = await collectRunFacts({ runDir });
+const { runs, unreadable } = await collectRunFacts({ runDir, inWindowFn: inWindow });
 const all = buildLineages({ runs, consults: consultsAll });
 const lineages = all.lineages.filter((lineage) => inWindow(lineage.dispatchAt));
 const relationIncomplete = all.unattached
