@@ -807,31 +807,31 @@
       },
       "effortNote": "effort 经 --effort 下发（high）；档位由上游按模型广告的档位在开轮前校验——不支持的组合以 result.status=ERROR + invalid model selection 失败（配置错误，不静默降级）"
     },
-    "hydrogen": {
+    "helium": {
       "ratings": {
         "research": {
           "stars": 3,
           "basis": "measured",
           "n": 99,
-          "score": { "hits": 71, "total": 99, "label": "与 Lead 终裁一致" },
-          "evidence": "同题横评（2026-12-10，gemini-4-hydrogen xhigh，台账重建 5 题×1 轮，逐条对照 Lead 终裁）",
-          "note": "正确率同档最高之一；引文全部逐字，超长 5 处；中位 4.1 分钟"
+          "score": { "hits": 69, "total": 99, "label": "与 Lead 终裁一致" },
+          "evidence": "同题横评（2026-12-20，gemini-helium xhigh，台账重建 5 题×1 轮，逐条对照 Lead 终裁）",
+          "note": "正确率与同档持平；引文全部逐字，超长 1 处；同题最快，中位 1.9 分钟"
         },
         "code": {
           "stars": 3,
           "basis": "measured",
-          "n": 40,
-          "score": { "hits": 40, "total": 40, "label": "隐藏测试通过" },
-          "evidence": "同题横评（2026-12-10/11，gemini-4-hydrogen xhigh，写代码 2 题，按隐藏测试判分；WAO 加沙箱说明之后）",
-          "note": "四轮全过，含最难的 DEC-15，中位 15 分钟（C2 一轮 37 分钟）；题偏易，分不出 3 和 4 星，按 3 星入场"
+          "n": 56,
+          "score": { "hits": 56, "total": 56, "label": "隐藏测试通过" },
+          "evidence": "同题横评（2026-12-20，gemini-helium xhigh，写代码 2 题×2 轮，按隐藏测试判分）",
+          "note": "四轮全过，含最难的 DEC-15，中位 9 分钟；题偏易，分不出 3 和 4 星，按 3 星入场"
         },
         "review": {
-          "stars": 2,
+          "stars": 4,
           "basis": "measured",
-          "n": 4,
-          "score": { "hits": 3, "total": 6, "label": "关键缺陷找到" },
-          "evidence": "同题横评（2026-12-10，gemini-4-hydrogen xhigh，5 个含真缺陷的会审题×1 轮，按答案键人工判分）",
-          "note": "偏松、漏得多：V4、V5 没找到关键缺陷，V4 还判通过；V3 被沙箱拒读中止、不计；中位 11 分钟"
+          "n": 15,
+          "score": { "hits": 21, "total": 24, "label": "关键缺陷找到" },
+          "evidence": "同题横评（2026-12-20，gemini-helium xhigh，5 个含真缺陷的会审题×3 轮，按答案键人工判分）",
+          "note": "三轮找到 7、8、6/8（另有半条），判先修 12/15：V4 三轮都判带备注通过，Lead 要看条目、别只看结论；没考“该放行”的题，误挡率未知；中位 4.5 分钟"
         },
         "design": {
           "stars": null,
@@ -852,7 +852,7 @@
       },
       "ratedAgainst": {
         "backend": "antigravity-cli",
-        "modelId": "gemini-4-hydrogen",
+        "modelId": "gemini-helium",
         "providerID": null,
         "effort": "xhigh"
       },
@@ -865,12 +865,12 @@
       ],
       "contextWindow": {
         "tokens": 512000,
-        "source": "official（Gemini 4 系官方上下文 512000；该型号未单独核实）"
+        "source": "official（Antigravity 官方文档：Helium 最多 512K；Gemini API 版为 1048576）"
       },
       "multimodal": {
         "image": true,
         "video": false,
-        "source": "未核实"
+        "source": "official（型号支持图、视频、音频与 PDF 输入；经 agy 看视频未实测）"
       },
       "effortNote": "effort 经 --effort 下发（xhigh）；档位由上游按模型广告的档位在开轮前校验——不支持的组合以 result.status=ERROR + invalid model selection 失败（配置错误，不静默降级）"
     },
