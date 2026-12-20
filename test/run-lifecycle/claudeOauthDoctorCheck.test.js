@@ -51,6 +51,8 @@ async function doctorChecks(root, args = []) {
       registry: join(root, "agents.json"), // 缺席 → registry INFO 路径
       stateDir: join(root, "wao"),
       runDir: join(root, "runs"),
+      // 本批注入缝的隔离 stub：doctor 测试不真探测宿主注册（不读真实主目录）。
+      hostRegistrationProbe: async () => "not_registered",
     });
   } finally {
     restoreConsole();

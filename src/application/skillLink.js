@@ -25,6 +25,8 @@
 //     删完确认链接没了、目标检出里的文件还在；绝不用 rmSync({ recursive })。
 //   - link 在不等于宿主已加载：宿主是否真读该目录以 hostDescriptors 的
 //     skillSlot 核实证据为准，本模块不声称加载。
+//   - skillManual 宿主（antigravity）恒零写入：不读目录链接（junction 无效），
+//     link 只打印它的技能配置位置与由检出根派生的登记条目。
 //
 // 依赖方向：application → hostAdapters（shared 叶子，下向）。不 import
 // commands/mcp/SDK/zod。测试经 homeDir / checkoutRoot / gitProbe 注入缝隔离，
@@ -155,6 +157,22 @@ function slotPathFor(descriptor, homeDir) {
   return join(homeDir, descriptor.skillSlot.dir, SKILL_LINK_NAME);
 }
 
+/**
+ * skillManual 宿主（antigravity）的手工登记条目：由检出根派生，纯函数零 I/O。
+ * 它的 skills.json 条目只扫一层——path 写检出根的**父目录**（正斜杠写法实测可用），
+ * include_only 写检出根的目录名。条目由用户并入该文件 entries 数组，WAO 不代写。
+ * 检出根本身是盘符根（目录名为空）时返回 null——条目要有目录名，无法生成。
+ */
+export function skillManualEntry(checkoutRoot) {
+  const root = resolve(String(checkoutRoot));
+  const name = root.split(/[\\/]/).pop();
+  if (!name) return null;
+  return {
+    path: dirname(root).replace(/\\/g, "/"),
+    include_only: [name],
+  };
+}
+
 // skillSlot.homeProof 缺省 = dir 首段（~/.claude/skills → ~/.claude）；
 // 共享槽位在表里显式给出宿主自身主目录。
 function homeProofDir(descriptor, homeDir) {
@@ -203,6 +221,32 @@ export async function linkSkill({
   const descriptor = findHostDescriptor(host);
   if (!descriptor) throw new Error(unknownHostError(host, "skill link"));
   if (!descriptor.skillSlot) {
+    // skillManual 宿主（antigravity）：给配置文件位置 + 由检出根派生的可照抄条目。
+    // 带不带 --apply 都零写入（WAO 不写宿主配置文件）；改完要开新会话才生效。
+    if (descriptor.skillManual) {
+      const configFile = descriptor.skillManual.configFile;
+      const entry = skillManualEntry(checkoutRoot);
+      if (entry === null) {
+        return {
+          mode: "manual",
+          host,
+          configFile,
+          entry: null,
+          note: `无法生成登记条目：本检出根本身是盘符根（${resolve(String(checkoutRoot))}），` +
+            "条目的 include_only 需要目录名。" +
+            "WAO 不写宿主配置文件——带不带 --apply 都零写入。",
+        };
+      }
+      return {
+        mode: "manual",
+        host,
+        configFile,
+        entry,
+        note: `${host} 不读目录链接（实测跳过 junction），WAO 技能要手工登记进它的技能配置：` +
+          `把上面的 entry 并入 ${configFile} 的 entries 数组（文件不存在就新建），改完开新会话。` +
+          "WAO 不写宿主配置文件——带不带 --apply 都零写入。",
+      };
+    }
     return { mode: "manual", host, note: "没有核实的技能槽位——按该宿主的文档安装（WAO 不写宿主配置文件）" };
   }
 

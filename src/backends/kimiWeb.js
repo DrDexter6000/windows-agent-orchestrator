@@ -122,6 +122,7 @@ import { IDLE_WATCH_IDLE_THRESHOLD_MS, startServeIdleWatch } from "./kimiServeId
 import { boundThinkingText, createSecretRedactor } from "../secretRedaction.js";
 import { createStallTracker } from "./stallBudget.js";
 import { projectSessionActivity } from "./kimiServeOps.js";
+import { kimiWebPurityAdvice } from "./kimiWebPurity.js";
 
 // role/task 分隔符（"\n\n---\n\n"）——prompt 级 role-contract 通道的 backend
 // （kimi-web / zcode）共用同一分隔形状，避免两套事实并存。
@@ -1473,6 +1474,9 @@ export class KimiWebBackend {
     // #3：最终抛出点统一清洗（全出口）。
     throw sanitizeError(lastError, token);
   }
+
+  // worker 纯净建议（可选能力，factory 的 workerPurityAdviceFor 查询；判定本体在 kimiWebPurity.js）。
+  workerPurityAdvice(agent, opts) { return kimiWebPurityAdvice(agent, opts); }
 }
 
 // Bearer token 每次请求时解析；优先级：spawn 捕获的桥接值（runManager 的

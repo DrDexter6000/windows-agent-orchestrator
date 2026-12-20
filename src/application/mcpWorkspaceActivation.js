@@ -76,6 +76,25 @@ function stdioPath() { return join(REPO_ROOT, "src", "mcp", "stdio.js"); }
 function registryPath() { return pairedDefaultRegistryPath(REPO_ROOT); }
 function runDirPath() { return join(REPO_ROOT, "runs"); }
 
+// ── Skill next step（bind 三条路共用的下一步文案；一个小函数产出，别处不手写）──
+
+/**
+ * 接好 MCP 之后的新用户缺口：MCP 工具在、SKILL.md 操作手册不在。bind 的每条
+ * 输出路都带一句下一步（nextStep 字段），把"装技能"指到 skill link：
+ *   - 表内宿主有核实的技能事实（skillSlot 或 skillManual）→ 给 skill link 命令
+ *     （antigravity 的 link 打印 skills.json 手工条目，同一命令两种形态）；
+ *   - 没有任何技能事实的宿主（表内其余 + 表外）→ 按该宿主文档装，目标=本检出根。
+ */
+function skillNextStep(host) {
+  const descriptor = findHostDescriptor(host);
+  if (descriptor && (descriptor.skillSlot || descriptor.skillManual)) {
+    return `NEXT: install the WAO skill (SKILL.md) so a Lead running in ${host} can see it: ` +
+      `npm run cli -- skill link --host ${host} — preview first, then add --apply.`;
+  }
+  return `NEXT: install the WAO skill (SKILL.md) into ${host} per ${host}'s own docs — ` +
+    `the skill target is this WAO checkout: ${REPO_ROOT}.`;
+}
+
 // ── Expected server contract ─────────────────────────────────────────────────
 
 /**
@@ -457,6 +476,7 @@ export async function bindWorkspace({ host, cwd, hooks }) {
       knownHosts: SUPPORTED_HOSTS,
       stdio: generic.mcpServers.wao,
       snippet: { configShape: "mcpServers", ...generic },
+      nextStep: skillNextStep(host),
       note:
         `GENERIC SNIPPET — NOT BOUND, FORMAT NOT VERIFIED FOR ${host}: ${host} is not in WAO's host table ` +
         `(known hosts: ${SUPPORTED_HOSTS.join(", ")}). Register a stdio MCP server named "wao" with the command/args above ` +
@@ -480,6 +500,7 @@ export async function bindWorkspace({ host, cwd, hooks }) {
       hostVerified: descriptor.hostVerified,
       snippet,
       example,
+      nextStep: skillNextStep(host),
       // 决定 0066：文件式注册的宿主给出要并入的配置文件位置（有注册子命令的宿主无此字段）。
       ...(descriptor.configHint ? { configFile: descriptor.configHint } : {}),
       note:
@@ -524,6 +545,7 @@ export async function bindWorkspace({ host, cwd, hooks }) {
     return {
       bound: true, host, workspaceRoot: canonicalRoot, status: "configured",
       gitHead: proof.gitHead, dirty: proof.dirty,
+      nextStep: skillNextStep(host),
     };
   }
   // activation_incomplete, not_configured, unmanaged_exact_server, codex_cli_unavailable
@@ -619,6 +641,7 @@ export async function bindWorkspace({ host, cwd, hooks }) {
   return {
     bound: true, host, workspaceRoot: canonicalRoot, status: "configured",
     gitHead: proof.gitHead, dirty: proof.dirty,
+    nextStep: skillNextStep(host),
   };
 }
 
@@ -728,25 +751,58 @@ async function codexUserRegistration(h) {
 }
 
 /**
- * 全宿主一览（`mcp status` 不带 --host）：逐个描述符给出注册状态。codex 行的
- * registered 取"项目级绑定 或 用户级注册"——任一成立 Lead 在 codex 里就有工具。
+ * 某宿主上 WAO MCP 的注册状态（REGISTRATION_STATES 四态）——**注册判定的唯一实现**：
+ *   - 文件式宿主：hostRegistrationProbe 的只读文件探测；
+ *   - autoBind 宿主（按描述符判，不写死某家）：项目级绑定 或 用户级注册任一成立
+ *     即 registered（合并逻辑只写在这里，statusAllHosts 与 doctor 缺省探测都经
+ *     本函数取值，不写第二份合并）。
+ * 未知宿主 / 探测抛错 → "unknown"，绝不折算成未注册。
+ * @param {string} hostId
+ * @param {{cwd?: string, home?: string, io?: object, env?: object, platform?: string,
+ *          hooks?: object, statusResult?: object}} [input]
+ *   statusResult：调用方已就位的 statusWorkspace 结果（statusAllHosts 复用同一份，
+ *   免得 autoBind 宿主被探测两次）。
+ * @returns {Promise<"registered"|"registered_other_target"|"not_registered"|"unknown">}
+ */
+export async function hostRegistrationState(hostId, { cwd, home, io, env, platform, hooks, statusResult } = {}) {
+  const descriptor = findHostDescriptor(hostId);
+  if (!descriptor) return "unknown";
+  const probeOpts = {
+    ...(io !== undefined ? { io } : {}),
+    ...(home !== undefined ? { home } : {}),
+    ...(env !== undefined ? { env } : {}),
+    ...(platform !== undefined ? { platform } : {}),
+  };
+  if (!descriptor.autoBind) {
+    const probed = probeHostRegistration(hostId, { expectedStdio: stdioPath(), cwd, ...probeOpts });
+    return probed?.state ?? "unknown";
+  }
+  try {
+    const st = statusResult ?? await statusWorkspace({ host: hostId, cwd, hooks, includeUserRegistration: true, probe: probeOpts });
+    const user = st.userRegistration?.state;
+    return st.bound || user === "registered" || user === "registered_other_target"
+      ? "registered"
+      : user === "not_registered" ? "not_registered" : "unknown";
+  } catch {
+    return "unknown";
+  }
+}
+
+/**
+ * 全宿主一览（`mcp status` 不带 --host）：逐个描述符给出注册状态。registered 列
+ * 与 doctor 缺省探测同源（hostRegistrationState）；codex 行的 status/userRegistration
+ * 仍来自这次 statusWorkspace（经 statusResult 复用，不二次探测）。
  */
 export async function statusAllHosts({ cwd, hooks, probe, env = process.env }) {
   const hosts = [];
   for (const d of HOST_DESCRIPTORS) {
     const st = await statusWorkspace({ host: d.id, cwd, hooks, probe, includeUserRegistration: true });
-    let registered = st.registered ?? null;
-    if (d.autoBind) {
-      const user = st.userRegistration?.state;
-      registered = st.bound || user === "registered" || user === "registered_other_target"
-        ? true
-        : user === "not_registered" ? false : null;
-    }
+    const state = await hostRegistrationState(d.id, { cwd, hooks, statusResult: st, ...(probe ?? {}) });
     hosts.push({
       host: d.id,
       label: d.label,
       hostVerified: d.hostVerified,
-      registered,
+      registered: state === "unknown" ? null : state !== "not_registered",
       status: st.status,
       ...(st.userRegistration ? { userRegistration: st.userRegistration.state } : {}),
     });

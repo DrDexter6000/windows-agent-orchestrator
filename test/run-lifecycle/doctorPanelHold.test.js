@@ -47,6 +47,8 @@ async function doctorPanel(root, args) {
       userEnvReader: async () => undefined,
       scopedEnvReader: async () => ({ status: "absent" }),
       loadLanesConfigFn: () => lanesDoc,
+      // 本批注入缝的隔离 stub：doctor 测试不真探测宿主注册（不读真实主目录）。
+      hostRegistrationProbe: async () => "not_registered",
     });
   } finally {
     console.log = original;
