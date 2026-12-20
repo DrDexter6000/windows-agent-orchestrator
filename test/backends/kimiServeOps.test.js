@@ -270,3 +270,162 @@ test("TD-261a: listServeSessions 把 connection_refused 映射为新 reason（ht
   });
   assert.equal(r.ok, false); assert.equal(r.reason, "http_error");
 });
+
+// ===== worker 席位的个人技能停用（kimiWeb 派发前的 serve 原语）=====
+
+import { listServeSkills, disableServeSkill, disableServePersonalSkills, isPersonalServeSkill } from "../../src/backends/kimiServeOps.js";
+
+test("技能: listServeSkills 读取边界——data.skills / data.items / data 为数组都认；其余形状 shape_unknown", async () => {
+  const list = (data) => listServeSkills({
+    baseUrl: "http://x", token: "t",
+    fetchImpl: async () => jsonResponse({ code: 0, data }),
+  });
+  const entry = { name: "s", source: "user", scope: "global", path: "C:/p/s" };
+  let r = await list({ skills: [entry] });
+  assert.equal(r.ok, true);
+  assert.deepEqual(r.items, [{ name: "s", source: "user", scope: "global", path: "C:/p/s", enabled: true }]);
+  r = await list({ items: [entry] });
+  assert.equal(r.ok, true);
+  assert.equal(r.items.length, 1, "data.items 兼容");
+  r = await list([entry]);
+  assert.equal(r.ok, true);
+  assert.equal(r.items.length, 1, "data 本身为数组兼容");
+  // enabled:false = 上游"停用过"的形状，原样保留
+  r = await list({ skills: [{ ...entry, enabled: false }] });
+  assert.deepEqual(r.items[0].enabled, false);
+  // 形状不认识 → shape_unknown（"未知"不得折叠成空列表）
+  for (const data of [{}, { skills: "nope" }, { skills: 42 }, { data: 1 }, null]) {
+    r = await list(data);
+    assert.deepEqual(r, { ok: false, reason: "shape_unknown" }, JSON.stringify(data));
+  }
+  // 非对象条目跳过（归一不发明字段）
+  r = await list({ skills: [entry, "junk", null, 5] });
+  assert.equal(r.ok, true);
+  assert.equal(r.items.length, 1);
+});
+
+test("技能: listServeSkills 闭集失败分类——非 2xx 与信封错误归 upstream_rejected，超时/传输/拒连各归各位", async () => {
+  const withFetch = async (fetchImpl) => listServeSkills({ baseUrl: "http://x", token: "t", fetchImpl });
+  let r = await withFetch(async () => ({ status: 404, text: async () => "no route" }));
+  assert.deepEqual({ ok: r.ok, reason: r.reason }, { ok: false, reason: "upstream_rejected" }, "路由级 404");
+  r = await withFetch(async () => jsonResponse({ code: 40001, msg: "bad" }));
+  assert.deepEqual({ ok: r.ok, reason: r.reason }, { ok: false, reason: "upstream_rejected" }, "信封错误");
+  r = await withFetch(async () => { const e = new Error("abort"); e.name = "AbortError"; throw e; });
+  assert.deepEqual(r, { ok: false, reason: "timeout" });
+  r = await withFetch(async () => { throw Object.assign(new Error("refused"), { code: "ECONNREFUSED" }); });
+  assert.equal(r.reason, "connection_refused");
+  r = await withFetch(async () => { throw Object.assign(new Error("dns"), { code: "ENOTFOUND" }); });
+  assert.equal(r.reason, "http_error");
+});
+
+test("技能: isPersonalServeSkill——scope global + 非 builtin + 带 path 才是个人技能", () => {
+  assert.equal(isPersonalServeSkill({ scope: "global", source: "user", path: "C:/p/s" }), true);
+  assert.equal(isPersonalServeSkill({ scope: "global", source: "builtin", path: "C:/b" }), false, "内置保留");
+  assert.equal(isPersonalServeSkill({ scope: "project", source: "user", path: "D:/proj/s" }), false, "项目技能保留");
+  assert.equal(isPersonalServeSkill({ scope: "global", source: "user" }), false, "缺 path 不是");
+  assert.equal(isPersonalServeSkill({ scope: "global", source: "user", path: "" }), false, "空 path 不是");
+  assert.equal(isPersonalServeSkill(null), false);
+});
+
+test("技能: disableServePersonalSkills——只发仍启用的个人技能，逐个 POST {path, enabled:false}；全成 → ok", async () => {
+  const posts = [];
+  const r = await disableServePersonalSkills({
+    baseUrl: "http://x", token: "t",
+    fetchImpl: async (url, init = {}) => {
+      posts.push({ url: String(url), method: init.method ?? "GET", body: init.body ? JSON.parse(init.body) : null });
+      if ((init.method ?? "GET") === "GET") {
+        return jsonResponse({ code: 0, data: { skills: [
+          { name: "a", source: "user", scope: "global", path: "C:/p/a" },
+          { name: "b", source: "user", scope: "global", path: "C:/p/b", enabled: false },
+          { name: "c", source: "builtin", scope: "global", path: "C:/p/c" },
+          { name: "d", source: "user", scope: "project", path: "D:/p/d" },
+        ] } });
+      }
+      return jsonResponse({ code: 0, data: {} });
+    },
+  });
+  assert.deepEqual(r, { ok: true, disabled: 1 }, "已停用的不再发；内置/项目不碰");
+  assert.deepEqual(posts, [
+    { url: "http://x/api/v1/skills", method: "GET", body: null },
+    { url: "http://x/api/v1/skills:set-enabled", method: "POST", body: { path: "C:/p/a", enabled: false } },
+  ], "恰一次列表读 + 逐个 POST，body 形状固定");
+});
+
+test("技能: disableServePersonalSkills——首见失败即停（余下不再拖），闭集报余量；列表读不到 remaining=null", async () => {
+  // 第一个 POST 就被上游拒绝：remaining 记全部待停用数，第二个不再发
+  const posts = [];
+  let r = await disableServePersonalSkills({
+    baseUrl: "http://x", token: "t",
+    fetchImpl: async (url, init = {}) => {
+      if ((init.method ?? "GET") === "GET") {
+        return jsonResponse({ code: 0, data: { skills: [
+          { name: "a", source: "user", scope: "global", path: "C:/p/a" },
+          { name: "b", source: "user", scope: "global", path: "C:/p/b" },
+        ] } });
+      }
+      posts.push(JSON.parse(init.body));
+      return jsonResponse({ code: 50001, msg: "denied" });
+    },
+  });
+  assert.deepEqual(r, { ok: false, reason: "upstream_rejected", disabled: 0, remaining: 2 });
+  assert.equal(posts.length, 1, "首见失败即停");
+  // 列表超时：数量未知 → remaining null；零次 POST
+  r = await disableServePersonalSkills({
+    baseUrl: "http://x", token: "t",
+    fetchImpl: async () => { const e = new Error("abort"); e.name = "AbortError"; throw e; },
+  });
+  assert.deepEqual(r, { ok: false, reason: "timeout", disabled: 0, remaining: null });
+  // 第二个 POST 超时：第一个已确认，remaining=1（超时形状按 TD-261a 同款注入）
+  r = await disableServePersonalSkills({
+    baseUrl: "http://x", token: "t",
+    fetchImpl: async (url, init = {}) => {
+      if ((init.method ?? "GET") === "GET") {
+        return jsonResponse({ code: 0, data: { skills: [
+          { name: "a", source: "user", scope: "global", path: "C:/p/a" },
+          { name: "b", source: "user", scope: "global", path: "C:/p/b" },
+        ] } });
+      }
+      if (JSON.parse(init.body).path === "C:/p/a") return jsonResponse({ code: 0, data: {} });
+      const e = new Error("abort"); e.name = "AbortError"; throw e;
+    },
+  });
+  assert.deepEqual(r, { ok: false, reason: "timeout", disabled: 1, remaining: 1 });
+});
+
+test("技能: disableServePersonalSkills 共享截止——到点不再发下一个 POST（reason=deadline，闭集新值）", async () => {
+  const posts = [];
+  const r = await disableServePersonalSkills({
+    baseUrl: "http://x", token: "t",
+    deadlineMs: 0, // 列表之后立即到点：一个 POST 都不发
+    fetchImpl: async (url, init = {}) => {
+      if ((init.method ?? "GET") === "GET") {
+        return jsonResponse({ code: 0, data: { skills: [
+          { name: "a", source: "user", scope: "global", path: "C:/p/a" },
+          { name: "b", source: "user", scope: "global", path: "C:/p/b" },
+        ] } });
+      }
+      posts.push(JSON.parse(init.body));
+      return jsonResponse({ code: 0, data: {} });
+    },
+  });
+  assert.deepEqual(r, { ok: false, reason: "deadline", disabled: 0, remaining: 2 },
+    "到点按未确认数量返回失败，不再发下一个 POST");
+  assert.equal(posts.length, 0, "零次 POST");
+});
+
+test("技能: disableServePersonalSkills 共享截止——剩余时间小于单请求上限时，每请求超时取剩余时间", async () => {
+  // 假 fetch 挂起但响应 abort 信号（真 fetch 的最小替身）：单请求上限 60s 远大于剩余
+  // 80ms——若实现取错，测试会挂满 60s 被运行器收割；取对了 ~80ms 内按 timeout 收口。
+  const hangingFetch = (url, init = {}) => new Promise((_resolve, reject) => {
+    init.signal?.addEventListener("abort", () => {
+      const e = new Error("abort"); e.name = "AbortError"; reject(e);
+    });
+  });
+  const started = Date.now();
+  const r = await disableServePersonalSkills({
+    baseUrl: "http://x", token: "t", deadlineMs: 80, timeoutMs: 60_000, fetchImpl: hangingFetch,
+  });
+  assert.deepEqual(r, { ok: false, reason: "timeout", disabled: 0, remaining: null },
+    "列表读先撞剩余时间（reason=timeout，数量未知）");
+  assert.ok(Date.now() - started < 5_000, "收口在剩余时间量级，而不是 60s 单请求上限");
+});

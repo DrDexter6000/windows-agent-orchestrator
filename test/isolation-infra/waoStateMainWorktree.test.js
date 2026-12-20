@@ -325,6 +325,10 @@ test("0111 CLI: doctor 提示工作树里留下的本地状态（info，不判�
           ...CONFIG(root),
           userEnvReader: async () => undefined,
           scopedEnvReader: async () => ({ status: "absent" }),
+          // 隔离缝（本批）：槽位/注册探测不读真实主目录、不随本机状态漂移。
+          homeDir: root,
+          skillSlotInventory: () => [],
+          hostRegistrationProbe: async () => "not_registered",
         });
       } finally {
         console.log = orig;
@@ -379,6 +383,10 @@ test("209: doctor 对缺席的 decisions/ 给说明行（info，不算缺槽位/
         ...CONFIG(root),
         userEnvReader: async () => undefined,
         scopedEnvReader: async () => ({ status: "absent" }),
+        // 隔离缝（本批）：槽位/注册探测不读真实主目录、不随本机状态漂移。
+        homeDir: root,
+        skillSlotInventory: () => [],
+        hostRegistrationProbe: async () => "not_registered",
       });
     } finally {
       console.log = orig;

@@ -3548,6 +3548,291 @@ test("kimi-web 0075: 没声明 serveWorkspaceDir 不做任何事；声明了 →
   assert.equal(normalizeAgent("kimi", { ...makeAgent(), serveWorkspaceDir: ws }).serveWorkspaceDir, ws);
 });
 
+// ===== worker 不带使用者的个人技能（kimiHome 车道派发前的 serve 技能停用）=====
+// 硬约束（决定 0074 同源）：只有声明了 kimiHome（serve 用私有主目录）才调技能接口
+// ——停用写进该 serve 的 KIMI_CODE_HOME/config.toml，默认家是使用者自己的 kimi 配置。
+
+const skillsHome = async (fn) => {
+  const { mkdtempSync, writeFileSync, rmSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const home = mkdtempSync(join(tmpdir(), "wao-kimi-skills-"));
+  writeFileSync(join(home, "server.token"), `${TOKEN_VALUE}\n`, "utf8");
+  try {
+    return await fn(home);
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+};
+
+test("kimi-web 技能: kimiHome 在场——只逐个停用仍启用的个人技能（内置/项目/已停用不发），先于建会话，成功无说明", async () => {
+  await skillsHome(async (home) => {
+    const skills = [
+      { name: "personal-a", source: "user", scope: "global", path: "C:/users/me/.agents/skills/a" },
+      { name: "personal-b", source: "user", scope: "global", path: "C:/users/me/.agents/skills/b" },
+      { name: "builtin", source: "builtin", scope: "global", path: "C:/kimi/builtin/skill" },
+      { name: "project", source: "project", scope: "project", path: "D:/proj/.agents/skills/p" },
+      { name: "already-off", source: "user", scope: "global", path: "C:/users/me/.agents/skills/off", enabled: false },
+    ];
+    const disables = [];
+    const lane = turnScriptServer("session_skills1", { script: [[kimiTurn({ answer: "ok" })]] });
+    const { fetchImpl, calls } = kimiServer((url, init = {}) => {
+      const method = init.method ?? "GET";
+      if (method === "GET" && url === `${makeAgent().serveUrl}/api/v1/skills`) return envelope({ skills });
+      if (method === "POST" && url === `${makeAgent().serveUrl}/api/v1/skills:set-enabled`) {
+        disables.push(JSON.parse(init.body));
+        return envelope({});
+      }
+      return lane.handler(url, init);
+    });
+    const backend = new KimiWebBackend({ fetchImpl, timeout: 5000, retries: 0 });
+    const handle = await backend.spawn(makeAgent({ kimiHome: home }), { prompt: "hi" });
+    lane.markSpawned();
+    const events = [];
+    for await (const ev of handle.events(undefined, { pollInterval: 5 })) events.push(ev);
+    assert.deepEqual(disables, [
+      { path: "C:/users/me/.agents/skills/a", enabled: false },
+      { path: "C:/users/me/.agents/skills/b", enabled: false },
+    ], "逐个停用仍启用的个人技能；内置/项目/已停用不发");
+    const skillCalls = calls.filter((c) => c.url.includes("/api/v1/skills"));
+    assert.equal(skillCalls.filter((c) => !c.url.includes(":set-enabled")).length, 1, "技能列表恰读一次");
+    assert.ok(skillCalls.every((c) => c.headers.authorization === `Bearer ${TOKEN_VALUE}`), "技能接口用 kimiHome 主目录解析出的 token");
+    const firstSkill = calls.findIndex((c) => c.url.includes("/api/v1/skills"));
+    const createAt = calls.findIndex((c) => c.method === "POST" && c.url === `${makeAgent().serveUrl}/api/v1/sessions`);
+    assert.ok(firstSkill >= 0 && firstSkill < createAt, "停用发生在建会话之前");
+    assert.deepEqual(events.filter((ev) => ev.kind === "message" && ev.role === "system"), [], "全部停用成功 → 无说明");
+    assert.equal(events.at(-1).reason, "completed", "派发照常完成");
+  });
+});
+
+test("kimi-web 技能: 续接轮同样在派发前停用", async () => {
+  await skillsHome(async (home) => {
+    const disables = [];
+    const lane = turnScriptServer("session_skills_resume", { script: [[kimiTurn({ answer: "ok" })]] });
+    const { fetchImpl, calls } = kimiServer((url, init = {}) => {
+      const method = init.method ?? "GET";
+      if (method === "GET" && url === `${makeAgent().serveUrl}/api/v1/skills`) return envelope({ skills: [{ name: "p", source: "user", scope: "global", path: "C:/u/skills/p" }] });
+      if (method === "POST" && url === `${makeAgent().serveUrl}/api/v1/skills:set-enabled`) {
+        disables.push(JSON.parse(init.body));
+        return envelope({});
+      }
+      return lane.handler(url, init);
+    });
+    const backend = new KimiWebBackend({ fetchImpl, timeout: 5000, retries: 0 });
+    const task = { prompt: "hi", sessionReuse: { turn: "resume" }, priorProviderSessionId: "session_skills_resume" };
+    const handle = await backend.spawn(makeAgent({ kimiHome: home }), task);
+    lane.markSpawned();
+    const events = [];
+    for await (const ev of handle.events(undefined, { pollInterval: 5 })) events.push(ev);
+    assert.deepEqual(disables, [{ path: "C:/u/skills/p", enabled: false }], "续接轮同样停用");
+    const firstSkill = calls.findIndex((c) => c.url.includes("/api/v1/skills"));
+    const submitAt = calls.findIndex((c) => c.method === "POST" && c.url.endsWith("/prompts"));
+    assert.ok(firstSkill >= 0 && firstSkill < submitAt, "停用发生在续接提交之前");
+    assert.equal(events.at(-1).reason, "completed");
+  });
+});
+
+test("kimi-web 技能: 没声明 kimiHome → 两个接口零次调用（绝不碰使用者自己的 kimi 配置）", async () => {
+  const lane = turnScriptServer("session_skills2", { script: [[kimiTurn({ answer: "ok" })]] });
+  const { fetchImpl, calls } = kimiServer(lane.handler);
+  const backend = new KimiWebBackend({ fetchImpl, timeout: 5000, retries: 0 });
+  const handle = await backend.spawn(makeAgent(), { prompt: "hi" });
+  lane.markSpawned();
+  const events = [];
+  for await (const ev of handle.events(undefined, { pollInterval: 5 })) events.push(ev);
+  assert.equal(calls.filter((c) => c.url.includes("/api/v1/skills")).length, 0, "零次调用");
+  assert.deepEqual(events.filter((ev) => ev.kind === "message" && ev.role === "system"), [], "无说明");
+});
+
+test("kimi-web 技能: 列表读不到（404 路由）→ 派发照常 + events 首条 system 说明（数量未知、原因；无技能名无路径）", async () => {
+  await skillsHome(async (home) => {
+    const lane = turnScriptServer("session_skills3", { script: [[kimiTurn({ answer: "ok" })]] });
+    const { fetchImpl } = kimiServer((url, init = {}) => {
+      if (String(url).includes("/api/v1/skills")) return jsonResponse({ code: 1, msg: "route not found" }, 404);
+      return lane.handler(url, init);
+    });
+    const backend = new KimiWebBackend({ fetchImpl, timeout: 5000, retries: 0 });
+    const handle = await backend.spawn(makeAgent({ kimiHome: home }), { prompt: "hi" });
+    lane.markSpawned();
+    const events = [];
+    for await (const ev of handle.events(undefined, { pollInterval: 5 })) events.push(ev);
+    const notes = events.filter((ev) => ev.kind === "message" && ev.role === "system");
+    assert.equal(notes.length, 1, "恰一条说明");
+    const text = notes[0].parts.map((p) => p.text).join("");
+    assert.match(text, /could not all be disabled/);
+    assert.match(text, /skill list is unreadable \(count unknown\)/, "列表读不到 → 数量未知如实写");
+    assert.match(text, /upstream_rejected/, "404 路由 → upstream_rejected");
+    assert.ok(!text.includes("C:/") && !text.includes("\\"), "说明不带绝对路径");
+    assert.ok(!JSON.stringify(events).includes("personal-a"), "技能名不进转录");
+    assert.equal(events.at(-1).reason, "completed", "失败不拦派发");
+  });
+});
+
+test("kimi-web 技能: 停用 POST 被拒 → 首见失败即停（余下不发），说明写明余量与原因；全部已停用则零 POST 零说明", async () => {
+  await skillsHome(async (home) => {
+    // 两个待停用、第一个 POST 就被拒：第二个不再发，说明写 remaining 2
+    const disables = [];
+    const lane1 = turnScriptServer("session_skills4", { script: [[kimiTurn({ answer: "ok" })]] });
+    const first = kimiServer((url, init = {}) => {
+      const method = init.method ?? "GET";
+      if (method === "GET" && url === `${makeAgent().serveUrl}/api/v1/skills`) {
+        return envelope({ skills: [
+          { name: "a", source: "user", scope: "global", path: "C:/u/skills/a" },
+          { name: "b", source: "user", scope: "global", path: "C:/u/skills/b" },
+        ] });
+      }
+      if (method === "POST" && url === `${makeAgent().serveUrl}/api/v1/skills:set-enabled`) {
+        disables.push(JSON.parse(init.body));
+        return envelope(null, { code: 50001, msg: "denied" });
+      }
+      return lane1.handler(url, init);
+    });
+    const backend1 = new KimiWebBackend({ fetchImpl: first.fetchImpl, timeout: 5000, retries: 0 });
+    const handle1 = await backend1.spawn(makeAgent({ kimiHome: home }), { prompt: "hi" });
+    lane1.markSpawned();
+    const events1 = [];
+    for await (const ev of handle1.events(undefined, { pollInterval: 5 })) events1.push(ev);
+    assert.deepEqual(disables, [{ path: "C:/u/skills/a", enabled: false }], "首见失败即停，余下不再发");
+    const text1 = events1.filter((ev) => ev.kind === "message" && ev.role === "system")[0].parts[0].text;
+    assert.match(text1, /2 enabled personal skill\(s\) left unconfirmed/, "说明写明余量");
+    assert.match(text1, /upstream_rejected/, "说明写明原因");
+    assert.ok(!text1.includes("C:/u/skills"), "说明不带技能路径");
+    assert.equal(events1.at(-1).reason, "completed", "派发照常完成");
+
+    // 个人技能全部已停用：不发 POST、不写说明（列表仍读一次）
+    const postCalls = [];
+    const lane2 = turnScriptServer("session_skills5", { script: [[kimiTurn({ answer: "ok" })]] });
+    const second = kimiServer((url, init = {}) => {
+      const method = init.method ?? "GET";
+      if (method === "GET" && url === `${makeAgent().serveUrl}/api/v1/skills`) {
+        return envelope({ skills: [{ name: "off", source: "user", scope: "global", path: "C:/u/skills/off", enabled: false }] });
+      }
+      if (method === "POST" && url === `${makeAgent().serveUrl}/api/v1/skills:set-enabled`) postCalls.push(url);
+      return lane2.handler(url, init);
+    });
+    const backend2 = new KimiWebBackend({ fetchImpl: second.fetchImpl, timeout: 5000, retries: 0 });
+    const handle2 = await backend2.spawn(makeAgent({ kimiHome: home }), { prompt: "hi" });
+    lane2.markSpawned();
+    const events2 = [];
+    for await (const ev of handle2.events(undefined, { pollInterval: 5 })) events2.push(ev);
+    assert.equal(postCalls.length, 0, "已停用的不再发");
+    assert.deepEqual(events2.filter((ev) => ev.kind === "message" && ev.role === "system"), [], "全部已停用 → 无说明");
+    assert.equal(events2.at(-1).reason, "completed");
+  });
+});
+
+test("kimi-web 技能: kimiHome 车道令牌文件缺失 → 停用步零请求零说明，派发照常以既有固定错误失败", async () => {
+  const { mkdtempSync, rmSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const home = mkdtempSync(join(tmpdir(), "wao-kimi-skills-notoken-"));
+  try {
+    const lane = turnScriptServer("session_skills6", { script: [[kimiTurn({ answer: "ok" })]] });
+    const { fetchImpl, calls } = kimiServer(lane.handler);
+    const backend = new KimiWebBackend({ fetchImpl, timeout: 5000, retries: 0 });
+    await assert.rejects(
+      () => backend.spawn(makeAgent({ kimiHome: home }), { prompt: "hi" }),
+      /server token file .* is missing or empty/,
+    );
+    assert.equal(calls.filter((c) => c.url.includes("/api/v1/skills")).length, 0, "没令牌就不发技能请求");
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test("kimi-web 技能: kimiHome 指回使用者默认主目录 → 视同没声明：零调用、留一句说明、派发照常；别的私有主目录照常停用", async () => {
+  const { mkdirSync, mkdtempSync, writeFileSync, rmSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const { join, sep } = await import("node:path");
+  const fakeHome = mkdtempSync(join(tmpdir(), "wao-kimi-fakehome-"));
+  const defaultHome = join(fakeHome, ".kimi-code");
+  const privateHome = join(fakeHome, "private-kimi-home");
+  try {
+    // 两个主目录都备好 server.token（判等只看路径；走完整派发需要令牌）。
+    for (const home of [defaultHome, privateHome]) {
+      mkdirSync(home, { recursive: true });
+      writeFileSync(join(home, "server.token"), `${TOKEN_VALUE}\n`, "utf8");
+    }
+    // 判等注入缝：homedir 固定指到假家——测试绝不读这台机器真实的用户主目录。
+    const kimiHomeVariants = [
+      defaultHome,
+      defaultHome + sep,
+      ...(process.platform === "win32" ? [join(fakeHome, ".KIMI-CODE")] : []),
+    ];
+    for (const [i, kimiHome] of kimiHomeVariants.entries()) {
+      const lane = turnScriptServer(`session_default_home_${i}`, { script: [[kimiTurn({ answer: "ok" })]] });
+      const { fetchImpl, calls } = kimiServer(lane.handler);
+      const backend = new KimiWebBackend({ fetchImpl, timeout: 5000, retries: 0, homeDirFn: () => fakeHome });
+      const handle = await backend.spawn(makeAgent({ kimiHome }), { prompt: "hi" });
+      lane.markSpawned();
+      const events = [];
+      for await (const ev of handle.events(undefined, { pollInterval: 5 })) events.push(ev);
+      assert.equal(calls.filter((c) => c.url.includes("/api/v1/skills")).length, 0,
+        `零次调用（${JSON.stringify(kimiHome)}）——那是使用者自己的 kimi 配置`);
+      const notes = events.filter((ev) => ev.kind === "message" && ev.role === "system");
+      assert.deepEqual(notes.map((ev) => ev.parts.map((p) => p.text).join("")), [
+        "kimi-web backend: the lane's kimiHome is the user's own kimi home — "
+        + "WAO does not disable skills there; the worker may see the user's personal skills",
+      ], "恰一句说明（不写绝对路径），派发照常");
+      assert.equal(events.at(-1).reason, "completed");
+    }
+    // 反例：fakeHome 下的别的目录（≠ 默认主目录）照常走停用流程（技能接口被调）。
+    const lane = turnScriptServer("session_private_home", { script: [[kimiTurn({ answer: "ok" })]] });
+    const { fetchImpl, calls } = kimiServer((url, init = {}) => {
+      const method = init.method ?? "GET";
+      if (method === "GET" && url === `${makeAgent().serveUrl}/api/v1/skills`) return envelope({ skills: [] });
+      return lane.handler(url, init);
+    });
+    const backend = new KimiWebBackend({ fetchImpl, timeout: 5000, retries: 0, homeDirFn: () => fakeHome });
+    const handle = await backend.spawn(makeAgent({ kimiHome: privateHome }), { prompt: "hi" });
+    lane.markSpawned();
+    const events = [];
+    for await (const ev of handle.events(undefined, { pollInterval: 5 })) events.push(ev);
+    assert.equal(calls.filter((c) => c.url.includes("/api/v1/skills")).length, 1,
+      "不是默认主目录 → 照常调用技能接口（判等只认 <home>/.kimi-code）");
+    assert.deepEqual(events.filter((ev) => ev.kind === "message" && ev.role === "system"), [], "无事可做 → 无说明");
+    assert.equal(events.at(-1).reason, "completed");
+  } finally {
+    rmSync(fakeHome, { recursive: true, force: true });
+  }
+});
+
+test("kimi-web 技能: serve 拉起说明与停用失败说明同时在场 → serve 说明在前逐字节不变，'; ' 衔接", async () => {
+  await skillsHome(async (home) => {
+    const ws = process.platform === "win32" ? "D:\\wao-serve-ws" : "/wao-serve-ws";
+    const lane = turnScriptServer("session_skills_both_notes", { script: [[kimiTurn({ answer: "ok" })]] });
+    const { fetchImpl } = kimiServer((url, init = {}) => {
+      const method = init.method ?? "GET";
+      if (method === "GET" && url === `${makeAgent().serveUrl}/api/v1/skills`) {
+        return envelope({ skills: [{ name: "p", source: "user", scope: "global", path: "C:/u/skills/p" }] });
+      }
+      if (method === "POST" && url === `${makeAgent().serveUrl}/api/v1/skills:set-enabled`) {
+        return envelope(null, { code: 50001, msg: "denied" });
+      }
+      return lane.handler(url, init);
+    });
+    const backend = new KimiWebBackend({
+      fetchImpl, timeout: 5000, retries: 0,
+      ensureServeFn: async () => ({ started: true, pid: 777, waitedMs: 4200, answer: "ok" }),
+    });
+    const handle = await backend.spawn(makeAgent({ kimiHome: home, serveWorkspaceDir: ws }), { prompt: "hi" });
+    lane.markSpawned();
+    const events = [];
+    for await (const ev of handle.events(undefined, { pollInterval: 5 })) events.push(ev);
+    const port = new URL(makeAgent().serveUrl).port;
+    const serveNote = `kimi-web backend: the worker serve on port ${port} was not running; `
+      + "started it (pid 777; the lane declares serveWorkspaceDir); answering after 4 s";
+    const skillNote = "kimi-web backend: the worker serve's user skills could not all be disabled "
+      + "(1 enabled personal skill(s) left unconfirmed; upstream_rejected) — dispatch continues "
+      + "and the worker may see the user's personal skills";
+    const notes = events.filter((ev) => ev.kind === "message" && ev.role === "system");
+    assert.equal(notes.length, 1, "两条说明并成一条 system 消息");
+    assert.equal(notes[0].parts.map((p) => p.text).join(""), `${serveNote}; ${skillNote}`,
+      "serve 说明在前、逐字节不变；'; ' 衔接；技能说明带数量与原因");
+    assert.equal(events.at(-1).reason, "completed", "派发照常完成");
+  });
+});
+
 // ===== 分段发言（§2.2 约定）：同一步的 assistant_message 首尾相接成一段，不同步各是一段 =====
 
 test("kimi-web 分步: 工具调用之间说的话与最后的答案分属不同 step → 各发一条 assistant message；同一步的 assistant_message 首尾相接", async () => {

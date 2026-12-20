@@ -310,3 +310,116 @@ export async function countServeChildren({ pid, execFileFn, timeoutMs = 10000 })
     );
   });
 }
+
+// ===== worker 席位的个人技能停用（kimiWeb 派发前调用，2026-12-20 Lead 实测）=====
+//
+// serve 的 HTTP 接口：
+//   - GET  /api/v1/skills → data.skills[]（读取边界兼容 data.skills / data.items /
+//     data 为数组），条目 {name, source, scope, path}；停用过的条目带 enabled:false。
+//   - POST /api/v1/skills:set-enabled，body {path, enabled:false}——写进该 serve 的
+//     KIMI_CODE_HOME/config.toml，已有会话与新会话即时生效。
+// 个人技能 = scope==="global" 且 source!=="builtin" 且带 path；项目技能（scope 非
+// global）与内置技能保留。
+//
+// 纪律同本文件既有原语：单发永不重试、超时经 AbortController 有界、闭集结果、
+// 载荷不回显正文。逐条停用首见失败即停（serve 无应答/拒绝时，余下条目只会逐个
+// 再拖一个超时）；列表读与逐个 POST 共用一份截止时间（SERVE_SKILLS_DEADLINE_MS）
+// ——技能多的 serve 也不会把派发拖过它，每个请求的超时取"单请求上限"与"剩余时间"
+// 的较小者。调用方（kimiWeb）fail-open：任何失败不拦派发，只落一句给 Lead 的说明。
+
+// 派发前停用窗口的单请求上界。停用是派发的添头不是主体，取本文件原语的缺省口。
+const SERVE_SKILL_OP_TIMEOUT_MS = 8000;
+// 停用全程的共享截止时间（列表读 + 全部 POST 合计）。20 秒 ≈ 两个单请求上界再多几次
+// 快速往返——一个坏 serve 至多拖一个单请求超时加一小段余量，绝不按技能数线性放大。
+const SERVE_SKILLS_DEADLINE_MS = 20_000;
+
+/** 技能条目里"要停用的个人技能"谓词（读取边界归一后的形状）。 */
+export function isPersonalServeSkill(skill) {
+  return skill?.scope === "global"
+    && skill?.source !== "builtin"
+    && typeof skill?.path === "string" && skill.path.length > 0;
+}
+
+/**
+ * 列 serve 的技能。闭集结果：
+ *   { ok:true, items:[{name, source, scope, path, enabled}] }（enabled 缺席按 true
+ *   ——上游只在停用过的条目上带 enabled:false）
+ *   { ok:false, reason:"timeout"|"connection_refused"|"http_error"|"upstream_rejected"
+ *     |"shape_unknown" }（非 2xx 与信封 code!==0 都归 upstream_rejected）。
+ */
+export async function listServeSkills({ baseUrl, token, fetchImpl = globalThis.fetch, timeoutMs = SERVE_SKILL_OP_TIMEOUT_MS }) {
+  const r = await serveRequest({ baseUrl, token, method: "GET", path: "/api/v1/skills", fetchImpl, timeoutMs });
+  if (r.aborted) return { ok: false, reason: "timeout" };
+  if (r.connectionRefused) return { ok: false, reason: "connection_refused" };
+  if (r.transportError) return { ok: false, reason: "http_error" };
+  if (r.code !== 0 || r.httpStatus < 200 || r.httpStatus >= 300) {
+    return { ok: false, reason: "upstream_rejected", ...(Number.isInteger(r.code) ? { code: r.code } : {}) };
+  }
+  const rows = Array.isArray(r.data?.skills) ? r.data.skills
+    : Array.isArray(r.data?.items) ? r.data.items
+      : Array.isArray(r.data) ? r.data
+        : null;
+  if (rows === null) return { ok: false, reason: "shape_unknown" };
+  const items = rows
+    .filter((it) => it && typeof it === "object" && !Array.isArray(it))
+    .map((it) => ({
+      name: typeof it.name === "string" ? it.name : null,
+      source: typeof it.source === "string" ? it.source : null,
+      scope: typeof it.scope === "string" ? it.scope : null,
+      path: typeof it.path === "string" ? it.path : null,
+      enabled: it.enabled !== false,
+    }));
+  return { ok: true, items };
+}
+
+/**
+ * 停用单个技能（POST …:set-enabled {path, enabled:false}）。闭集：
+ * { ok:true } / { ok:false, reason }（同 listServeSkills 的 reason 闭集）。
+ */
+export async function disableServeSkill({ baseUrl, token, path, fetchImpl = globalThis.fetch, timeoutMs = SERVE_SKILL_OP_TIMEOUT_MS }) {
+  const r = await serveRequest({
+    baseUrl, token, method: "POST",
+    path: "/api/v1/skills:set-enabled",
+    body: { path, enabled: false },
+    fetchImpl, timeoutMs,
+  });
+  if (r.aborted) return { ok: false, reason: "timeout" };
+  if (r.connectionRefused) return { ok: false, reason: "connection_refused" };
+  if (r.transportError) return { ok: false, reason: "http_error" };
+  if (r.code !== 0 || r.httpStatus < 200 || r.httpStatus >= 300) {
+    return { ok: false, reason: "upstream_rejected", ...(Number.isInteger(r.code) ? { code: r.code } : {}) };
+  }
+  return { ok: true };
+}
+
+/**
+ * 派发前的个人技能停用全程：列出 → 把仍启用的个人技能逐个停用。列表读与全部 POST
+ * 共用一份截止时间（deadlineMs，注入缝供测试收紧）：每个请求的超时取"单请求上限"
+ * （timeoutMs）与"剩余时间"的较小者，到点不再发下一个 POST。闭集结果：
+ *   { ok:true, disabled:n }
+ *   { ok:false, reason, disabled:n, remaining:n|null }
+ * reason = listServeSkills 的闭集，另有 "deadline"（共享截止到点，仍有未发的待停用条目）。
+ * remaining = 未确认停用的仍启用个人技能数；列表本身读不到时为 null（数量未知）。
+ */
+export async function disableServePersonalSkills({
+  baseUrl, token, fetchImpl = globalThis.fetch,
+  timeoutMs = SERVE_SKILL_OP_TIMEOUT_MS, deadlineMs = SERVE_SKILLS_DEADLINE_MS,
+}) {
+  const deadline = Date.now() + deadlineMs;
+  const remainingMs = () => deadline - Date.now();
+  const listed = await listServeSkills({ baseUrl, token, fetchImpl, timeoutMs: Math.min(timeoutMs, remainingMs()) });
+  if (!listed.ok) return { ok: false, reason: listed.reason, disabled: 0, remaining: null };
+  const pending = listed.items
+    .filter((it) => isPersonalServeSkill(it) && it.enabled)
+    .map((it) => it.path);
+  let disabled = 0;
+  for (const path of pending) {
+    if (remainingMs() <= 0) {
+      return { ok: false, reason: "deadline", disabled, remaining: pending.length - disabled };
+    }
+    const r = await disableServeSkill({ baseUrl, token, path, fetchImpl, timeoutMs: Math.min(timeoutMs, remainingMs()) });
+    if (!r.ok) return { ok: false, reason: r.reason, disabled, remaining: pending.length - disabled };
+    disabled += 1;
+  }
+  return { ok: true, disabled };
+}

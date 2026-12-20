@@ -49,6 +49,10 @@ async function doctorRun(root) {
       runDir: join(root, "runs"),
       userEnvReader: async () => undefined,
       scopedEnvReader: async () => ({ status: "absent" }),
+      // 本批注入缝的隔离 stub：doctor 测试不真探测宿主注册（不读真实主目录）。
+      hostRegistrationProbe: async () => "not_registered",
+      // 主目录注入缝：纯净检查的默认主目录比较与 installer 根探测都用它。
+      homeDir: join(root, "home"),
     });
   } finally {
     console.log = original;
@@ -107,5 +111,28 @@ test("决定 0074: 无 kimiHome 的 kimi-web 车道不在本检查面", async ()
     writeFileSync(join(root, "server.token"), "tok-stray", "utf8"); // 同目录无关文件——不应被认领
     const report = await doctorRun(root);
     assert.equal(tokenCheckOf(report), undefined, "无 kimiHome 声明 → 无 token 文件检查条目");
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+// ── worker 纯净模式（本批）：kimi-web 车道带不带使用者的个人技能 ────────────────
+// 端到端只保留"未声明 → INFO"一条（doctor 经 factory 的 workerPurityAdviceFor
+// 出条目）；指回默认/私有主目录的判定细节在 test/backends/workerPurity.test.js
+// 的 kimiWebPurityAdvice 单测里。默认主目录的比较用注入的 homeDir——测试绝不读
+// 真实主目录。
+
+const purityCheckOf = (report) => report.checks.find((c) => c.name === "worker_purity_kim");
+
+test("本批: kimi-web 未声明 kimiHome → INFO（会带使用者个人技能，fix 指路私有主目录）", async () => {
+  const root = await makeEnv({ withKimiHome: false });
+  try {
+    const report = await doctorRun(root);
+    const check = purityCheckOf(report);
+    assert.ok(check, "worker_purity_kim 条目在场");
+    assert.equal(check.pass, true, "advisory INFO 不判 fail");
+    assert.equal(check.level, "info");
+    assert.match(check.detail, /没声明 kimiHome/);
+    assert.match(check.detail, /个人技能/, "写明后果：worker 会带个人技能");
+    assert.match(check.fix, /kimiHome/);
+    assert.match(check.fix, /私有主目录/, "fix 指路设私有主目录");
   } finally { rmSync(root, { recursive: true, force: true }); }
 });

@@ -121,7 +121,7 @@ npm run cli -- skill link --host <host>          # 预览，零写入
 npm run cli -- skill link --host <host> --apply  # 创建 junction
 ```
 
-- 各宿主的槽位路径与核实证据的家是**宿主表**（`src/hostAdapters/hostDescriptors.js` 的 `skillSlot` 字段）——本文档不再逐个列路径，`--apply` 会建在核实过的槽位里；没有核实槽位的宿主（命令会明说）**按该宿主的文档安装**，WAO 不写宿主配置文件。
+- 各宿主的槽位路径与核实证据的家是**宿主表**（`src/hostAdapters/hostDescriptors.js` 的 `skillSlot` 字段）——本文档不再逐个列路径，`--apply` 会建在核实过的槽位里；不读目录链接的宿主（如 antigravity）命令会给出要并入它技能配置的条目，其余没有核实槽位的宿主**按该宿主的文档安装**；WAO 不写宿主配置文件。
 - 共享槽位（如 codex 与 kimi-code 都读的用户级目录）只链接一次，两个宿主同时受益——`wao doctor` 的逐槽位报告会列出每个槽位被哪些宿主读。
 - 摘链接用 `npm run cli -- skill unlink --host <host> --apply`：只删链接本身（非递归 rmdir），目标检出不动；物理拷贝（把整仓复制进槽位）是漂移源，`wao doctor` 会如实报告，收敛方式=改为链接或删除，**不维护拷贝同步**。
 - "链接在"不等于"宿主已加载"：槽位读不读以宿主表的核实证据为准。

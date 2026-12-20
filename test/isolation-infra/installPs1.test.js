@@ -177,3 +177,18 @@ test("160 终审 A：旧进程匹配（斜杠/大小写归一、路径边界、�
     assert.equal((r.stdout ?? "").trim(), expected, cmd + " @ " + installPath + " stderr=" + r.stderr);
   }
 });
+
+// ===== 本批：下一步文案带 skill link 命令（接好 MCP ≠ 技能就位，AGENT_ONBOARDING §4b）=====
+test("要求 10 扩充：Write-WaoNextSteps 含 skill link --host <host> 下一步并指向 §4b；标题引用范围含 §4b", () => {
+  const src = readFileSync(PS1, "utf8");
+  const start = src.indexOf("function Write-WaoNextSteps");
+  const end = src.indexOf("安装主流程", start);
+  assert.ok(start > -1 && end > start, "Write-WaoNextSteps 函数在场");
+  const fn = src.slice(start, end);
+  assert.match(fn, /npm run cli -- skill link --host <host>/, "下一步必须给 skill link 命令");
+  assert.match(fn, /# §4b/, "skill link 行指向 AGENT_ONBOARDING §4b（装 WAO skill 节）");
+  assert.match(fn, /§4b\/§4c\/§4d/, "下一步标题的引用范围含 §4b");
+  const sectionComment = src.slice(0, start);
+  assert.match(sectionComment, /要求 10：下一步文案（逐字引用 AGENT_ONBOARDING\.md §4b\/§4c\/§4d 的命令）/,
+    "节注释的引用范围同步含 §4b");
+});

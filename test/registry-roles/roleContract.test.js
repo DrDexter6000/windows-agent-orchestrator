@@ -593,10 +593,13 @@ test("第 149 批: 真实组装的交付/只读合同（身份头 + WQ 纪律 + 
 });
 
 // 第 149 批修正二：紧样本——codex 的 .cmd 兜底路径（TOML 转义 + cmd.exe 引号，最贵的一条）、
-// 最长角色 + 结构化身份头、codex 补充条款、15 条各 ~80 字符的授权路径。首轮（312 字符的停进程句）
+// 最长角色 + 结构化身份头、codex 补充条款、14 条各 ~80 字符的授权路径。首轮（312 字符的停进程句）
 // 在这个样本上还剩约 10 字符，修正一的 323 字符句让它被预检拒绝；缩短后要回约 40 字符。
 // .cmd 预算含 ComSpec 的保守引号上界，样本里钉死 ComSpec，结果不随机器环境变。
-test("第 149 批: codex .cmd 带 15 条授权路径的紧样本在预算内", async () => {
+// 2026-12-20：codex 每次再按次关使用者的个人技能/插件/连接器（--disable plugins、
+// --disable apps、-c skills.include_instructions=false，argv 约 +72 字符）后 15 条样本整体越界，
+// 条数降为 14（本样本只断言 pad 0 在预算内；重钉余量的权威数字见 b155 同款口径的下一条）。
+test("第 149 批: codex .cmd 带 14 条授权路径的紧样本在预算内", async () => {
   const { composeDeliveryExecutionContract, composeRoleContractWithIdentity, loadRoleContract } =
     await import("../../src/application/roleContract.js");
   const { compileInvocation } = await import("../../src/backends/processBackend.js");
@@ -607,7 +610,7 @@ test("第 149 批: codex .cmd 带 15 条授权路径的紧样本在预算内", a
     .sort((a, b) => b.body.length - a.body.length)[0];
   const codex = new CodexBackend();
   const agent = { model: { id: "gpt-5.5" }, reasoning: { effort: "xhigh" } };
-  const paths = Array.from({ length: 15 }, (_, i) => `src/${"d".repeat(71)}/f${String(i).padStart(2, "0")}.js`);
+  const paths = Array.from({ length: 14 }, (_, i) => `src/${"d".repeat(71)}/f${String(i).padStart(2, "0")}.js`);
   const savedComSpec = process.env.ComSpec;
   process.env.ComSpec = "C:\\Windows\\System32\\cmd.exe";
   try {
@@ -617,7 +620,7 @@ test("第 149 批: codex .cmd 带 15 条授权路径的紧样本在预算内", a
       const builtArgs = getBuildArgs(codex)(agent, { prompt: "p", roleContract });
       assert.doesNotThrow(
         () => compileInvocation({ binary: "C:\\bin\\t.cmd", builtArgs, platform: "win32" }),
-        `codex .cmd 15 条授权路径（${identity ? "lane/role" : "agentId"} 身份头）在预算内`,
+        `codex .cmd 14 条授权路径（${identity ? "lane/role" : "agentId"} 身份头）在预算内`,
       );
     }
   } finally {
@@ -636,6 +639,9 @@ test("第 149 批: codex .cmd 带 15 条授权路径的紧样本在预算内", a
 // 这条紧样本离 .cmd 预算只剩几十字符。
 // codex 每次加 `--disable memories`（不读使用者个人记忆）后同一样本实测 39 / 12，基线重钉为
 // 35 / 10。这个样本只在 codex 走 .cmd 启动时才算数；平常 WAO 直接用 node 跑 codex.js。
+// 2026-12-20：codex 再按次关使用者的个人技能/插件/连接器（--disable plugins、--disable apps、
+// -c skills.include_instructions=false，argv 约 +72 字符）后 15 条样本整体越界（pad 0 都放不下），
+// 条数降为 14；同一样本实测余量 61 / 34，基线重钉为 57 / 31（留 4 / 3 汉字余量）。
 test("第 155 批 + b194: auditor.md 以重钉后的基线余量，在更接近真实安装路径的 codex .cmd 下仍能启动", async () => {
   const { composeDeliveryExecutionContract, composeRoleContractWithIdentity, loadRoleContract } =
     await import("../../src/application/roleContract.js");
@@ -649,13 +655,13 @@ test("第 155 批 + b194: auditor.md 以重钉后的基线余量，在更接近�
   assert.ok(Buffer.byteLength(longest.body, "utf8") <= 2894, `auditor.md ${Buffer.byteLength(longest.body, "utf8")} 字节不超过改动前的 2894`);
   const codex = new CodexBackend();
   const agent = { model: { id: "gpt-5.5" }, reasoning: { effort: "xhigh" } };
-  const paths = Array.from({ length: 15 }, (_, i) => `src/${"d".repeat(71)}/f${String(i).padStart(2, "0")}.js`);
+  const paths = Array.from({ length: 14 }, (_, i) => `src/${"d".repeat(71)}/f${String(i).padStart(2, "0")}.js`);
   const savedComSpec = process.env.ComSpec;
   process.env.ComSpec = "C:\\Windows\\System32\\cmd.exe";
   try {
     for (const [label, identity, baselineMargin] of [
-      ["agentId", undefined, 35],
-      ["lane/role", { laneId: "coder_hq", roleId: longest.id }, 10],
+      ["agentId", undefined, 57],
+      ["lane/role", { laneId: "coder_hq", roleId: longest.id }, 31],
     ]) {
       for (const pad of [0, baselineMargin]) {
         const role = composeRoleContractWithIdentity({
@@ -668,6 +674,19 @@ test("第 155 批 + b194: auditor.md 以重钉后的基线余量，在更接近�
           `codex .cmd（C:\\tools\\bin\\codex.cmd）${label} 身份头：auditor.md 再追加 ${pad} 个汉字仍在预算内（基线余量 ${baselineMargin}）`,
         );
       }
+    }
+    // 新边界（2026-12-20，codex 每次按次关使用者的个人技能/插件/连接器后）：15 条同形状
+    // 的 auditor 样本整体越界——显式报预算错误拒绝，绝不静默截断（第 324 批同款写法）。
+    const paths15 = Array.from({ length: 15 }, (_, i) => `src/${"d".repeat(71)}/f${String(i).padStart(2, "0")}.js`);
+    for (const identity of [undefined, { laneId: "coder_hq", roleId: longest.id }]) {
+      const role = composeRoleContractWithIdentity({ roleContract: longest.body, agentId: "coder_hq", ...(identity ? { identity } : {}) });
+      const roleContract = `${composeDeliveryExecutionContract({ allowedPaths: paths15, backendSupplement: codex.deliveryContractSupplement })}\n\n---\n\n${role}`;
+      const builtArgs = getBuildArgs(codex)(agent, { prompt: "p", roleContract });
+      assert.throws(
+        () => compileInvocation({ binary: "C:\\tools\\bin\\codex.cmd", builtArgs, platform: "win32" }),
+        /exceeds the conservative command-line budget/,
+        `auditor 同形状 15 条（${identity ? "lane/role" : "agentId"} 身份头）加三项 codex 参数后越界被拒`,
+      );
     }
   } finally {
     if (savedComSpec === undefined) delete process.env.ComSpec;

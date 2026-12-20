@@ -114,6 +114,24 @@ test("首轮与 resume 轮都按次关掉使用者的 codex 记忆", () => {
   }
 });
 
+test("首轮与 resume 轮都按次关掉使用者的个人技能、插件与连接器（apps）", () => {
+  const backend = new CodexBackend();
+  for (const task of [
+    { prompt: "p" },
+    { prompt: "p", sessionReuse: RESUME_ROUTING, priorProviderSessionId: CODEX_THREAD },
+  ]) {
+    const args = backend.buildArgs({ model: { id: "m" } }, task);
+    const atPlugins = args.indexOf("plugins");
+    const atApps = args.indexOf("apps");
+    assert.ok(atPlugins > 0 && args[atPlugins - 1] === "--disable", "--disable plugins 成对出现在 argv 里");
+    assert.ok(atApps > 0 && args[atApps - 1] === "--disable", "--disable apps 成对出现在 argv 里");
+    assert.ok(atPlugins < atApps, "plugins 在 apps 之前（构建次序固定）");
+    const atSkills = args.indexOf("skills.include_instructions=false");
+    assert.ok(atSkills > 0 && args[atSkills - 1] === "-c", "-c skills.include_instructions=false 成对出现");
+    assert.ok(Math.max(atPlugins, atApps, atSkills) < args.length - 1, "三项都在末尾提示位之前");
+  }
+});
+
 test("readOnly 任务不分支：参数与普通任务逐字节相同（同样 workspace-write）", () => {
   const backend = new CodexBackend();
   const plain = backend.buildArgs({}, { prompt: "review only" });

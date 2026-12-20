@@ -48,8 +48,9 @@
 //                 （新技能几秒内出现在正在运行的会话），不读 ~/.agents/skills；
 //                 codex 0.165.0 读 ~/.agents/skills 与 ~/.codex/skills；kimi-code
 //                 2.4.0 读 ~/.agents/skills 与 ~/.kimi-code/skills，不读
-//                 ~/.kimi/skills；zcode CLI 0.17.1 未核实（无头 -p 两次报 SQLite
-//                 迁移初始化失败）；opencode / claude-desktop / dsh 未测。
+//                 ~/.kimi/skills；zcode 4.2.1 读 ~/.zcode/skills 与 ~/.agents/skills
+//                 （2026-12-20 补核实，见描述符内证据；旧记录「zcode CLI 0.17.1 未核实」
+//                 随之作废）；opencode / claude-desktop / dsh 未测。
 //
 // 决定 0107（2026-11-02 Owner 批准的窄口子）：可选 skillSlot——该宿主读取技能的
 // 目录（相对用户主目录）+ 核实证据（日期、宿主版本、方法）。纯事实字段
@@ -60,6 +61,13 @@
 //   homeProof   — 可选：证明宿主已安装的用户主目录（相对主目录）。缺省 = dir 的
 //                 首段；共享槽位（.agents/skills）不是任何宿主自己的安装证据，
 //                 必须显式给出宿主自身的主目录。
+//   alsoReads   — 可选：该宿主**额外**在读的技能目录（如宿主自己的 ~/.codex/skills，
+//                 相对主目录）。doctor 判"接了 MCP 却没装技能"前会一并看这些目录
+//                 （任一目录里已有 wao-orchestrator 就不算缺）；纯事实字段。
+//   skillManual — 可选：宿主不读目录链接（实测跳过 junction）时，技能要手工登记
+//                 进它自己的技能配置。纯事实字段（configHint 同类）：只记配置
+//                 文件位置与核实证据；登记条目的内容由 skill link 从检出根派生
+//                 （skillLink.js），宿主配置文件照旧一律不写。
 //
 // 决定 0066 附加轴（不属三能力矩阵，纯事实字段）：
 //   configHint — 无注册子命令的宿主（文件式注册）要并入片段的配置文件位置；
@@ -195,8 +203,11 @@ export const HOST_DESCRIPTORS = [
     detectEnv: ["CODEX_THREAD_ID"], // codex exec 0.159.2 的 shell 环境实见
     sessionEnv: ["CODEX_THREAD_ID"],
     skillSlot: {
-      dir: SKILL_SLOT_AGENTS_DIR, // 与 kimi-code 共享（只定义一次）；~/.codex/skills 同样在读，但不在此重复第二份槽位
+      dir: SKILL_SLOT_AGENTS_DIR, // 与 kimi-code / zcode 共享（只定义一次）；共享槽位只写这一份
       homeProof: ".codex", // .agents 是共享目录，不证明 codex 装没装——安装证据用宿主自身主目录
+      // 宿主自己的技能目录同样在读（2026-11-02 探针实测 ~/.agents/skills 与
+      // ~/.codex/skills 都读）：doctor 判"接了 MCP 却没装技能"前先看这些目录。
+      alsoReads: [".codex/skills"],
       evidence: {
         date: "2026-11-02",
         hostVersion: "codex 0.165.0",
@@ -214,6 +225,18 @@ export const HOST_DESCRIPTORS = [
     renderSnippet: zcodePluginShape,
     example: () =>
       "zcode plugins marketplace add <本地名录目录> && zcode plugins install wao@wao-local —— 名录与插件包内容见 mcp bind --host zcode 的 emit（接入步骤见 AGENT_ONBOARDING）",
+    skillSlot: {
+      dir: SKILL_SLOT_AGENTS_DIR, // 与 codex / kimi-code 共享（只定义一次）；~/.zcode/skills 同样在读，但不在此重复第二份槽位
+      homeProof: ".zcode", // .agents 是共享目录，安装证据用宿主自身主目录
+      // 宿主自己的技能目录同样在读（2026-12-20 核实，见 evidence）：doctor 判
+      // "接了 MCP 却没装技能"前先看这些目录。
+      alsoReads: [".zcode/skills"],
+      evidence: {
+        date: "2026-12-20",
+        hostVersion: "ZCode 4.2.1",
+        method: "会话库多次经 ~/.agents/skills 加载 wao-orchestrator（2026-10 至 11 月）；4.2.1 代码仍读 ~/.zcode/skills 与 ~/.agents/skills，无头会话列出了该目录的技能",
+      },
+    },
   },
   {
     id: "kimi-code",
@@ -227,6 +250,9 @@ export const HOST_DESCRIPTORS = [
     skillSlot: {
       dir: SKILL_SLOT_AGENTS_DIR, // 与 codex 共享（只定义一次）；~/.kimi-code/skills 同样在读，~/.kimi/skills 不读
       homeProof: ".kimi-code", // .agents 是共享目录，安装证据用宿主自身主目录
+      // 宿主自己的技能目录同样在读（2026-11-02 探针实测 ~/.agents/skills 与
+      // ~/.kimi-code/skills 都读）：doctor 判"接了 MCP 却没装技能"前先看这些目录。
+      alsoReads: [".kimi-code/skills"],
       evidence: {
         date: "2026-11-02",
         hostVersion: "kimi-code 2.4.0",
@@ -273,6 +299,15 @@ export const HOST_DESCRIPTORS = [
     configHint: "~/.gemini/config/mcp_config.json",
     example: () =>
       "把 mcp bind --host antigravity emit 的 mcpServers.wao 条目并入 ~/.gemini/config/mcp_config.json，重启 Antigravity",
+    // 不给 skillSlot：实测（2026-12-20）它跳过目录链接，junction 建了也无效。
+    skillManual: {
+      configFile: "~/.gemini/config/skills.json",
+      evidence: {
+        date: "2026-12-20",
+        hostVersion: "agy 1.6.1（CLI 核实；桌面 App 未单独核实）",
+        method: "实测：能列出 ~/.agents/skills 里的普通目录，但跳过目录链接（junction 无效）；skills.json 条目生效且只扫一层——path 写检出根的父目录、include_only 写检出根的目录名，D:/… 正斜杠写法实测可用",
+      },
+    },
   },
   {
     id: "dsh",

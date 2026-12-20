@@ -113,6 +113,7 @@ import {
   WRITE_INTENT_CORRELATION_STATUS,
 } from "../runEvent.js";
 import { readFileSync } from "node:fs";
+import { homedir } from "node:os";
 import { isProcessPlaceholderSessionId } from "./processBackend.js";
 import { QUOTA_SOURCE, httpQuotaContext, quotaBrandOfSource, readHttpQuota } from "./httpQuota.js";
 import { kimiServerTokenFile, isValidKimiHome, isValidServeWorkspaceDir } from "../envPolicy.js";
@@ -121,7 +122,8 @@ import { ensureServeRunning } from "./kimiServeStart.js";
 import { IDLE_WATCH_IDLE_THRESHOLD_MS, startServeIdleWatch } from "./kimiServeIdleWatch.js";
 import { boundThinkingText, createSecretRedactor } from "../secretRedaction.js";
 import { createStallTracker } from "./stallBudget.js";
-import { projectSessionActivity } from "./kimiServeOps.js";
+import { projectSessionActivity, disableServePersonalSkills } from "./kimiServeOps.js";
+import { isDefaultKimiHome, kimiWebPurityAdvice } from "./kimiWebPurity.js";
 
 // role/task 分隔符（"\n\n---\n\n"）——prompt 级 role-contract 通道的 backend
 // （kimi-web / zcode）共用同一分隔形状，避免两套事实并存。
@@ -320,6 +322,7 @@ export class KimiWebBackend {
   // 构造零副作用（registry validate 会静态构造——backendCapabilitySnapshot 同款要求）。
   constructor({
     fetchImpl = globalThis.fetch, timeout = 30_000, retries = 2, ensureServeFn = ensureServeRunning, abortSettleMs = 500,
+    homeDirFn = homedir,
   } = {}) {
     if (!fetchImpl) {
       throw new Error("fetch is required");
@@ -331,6 +334,9 @@ export class KimiWebBackend {
     this.ensureServeFn = ensureServeFn;
     // 中止后复查前的等待（见 abortActivePrompt；测试注入缝）。
     this.abortSettleMs = abortSettleMs;
+    // 用户主目录注入缝（antigravityCli/deepSeekAcp 同款）：判 kimiHome 是否指回使用者
+    // 自己的默认 kimi 主目录用；测试指向临时主目录，绝不读这台机器真实的家。
+    this._homeDirFn = homeDirFn;
   }
 
   async spawn(agent, task, opts = {}) {
@@ -350,11 +356,18 @@ export class KimiWebBackend {
       && (typeof task.priorProviderSessionId !== "string" || task.priorProviderSessionId.length === 0
         || isProcessPlaceholderSessionId(task.priorProviderSessionId));
     const serveStartNote = malformedResume ? null : await this.ensureServe(agent);
+    // worker 不带使用者的个人技能：声明了 kimiHome 的车道在建会话/续接之前，把该
+    // serve 上仍启用的个人技能逐个停用。硬约束：没声明 kimiHome 就完全不调接口
+    // （serve 的技能停用写进它自己的 KIMI_CODE_HOME/config.toml——默认家是使用者
+    // 自己的 kimi 配置，绝不碰）。失败不拦派发，说明并进 serveStartNote 这条既有
+    // 通道；全部已停用时不发请求、不留说明。
+    const skillNote = malformedResume ? null : await this.personalSkillsDisableNote(agent);
+    const preDispatchNote = joinServeNotes(serveStartNote, skillNote);
     try {
-      return await this.spawnSession(agent, task, opts, serveStartNote);
+      return await this.spawnSession(agent, task, opts, preDispatchNote);
     } catch (error) {
-      // 拉起过 serve 而后续步骤失败：说明跟着错误走（否则 Lead 不知道这次派发留下了一个 serve）。
-      if (serveStartNote !== null && error instanceof Error) error.message = `${error.message} [${serveStartNote}]`;
+      // 拉起过 serve / 留了停用说明而后续步骤失败：说明跟着错误走（否则 Lead 不知道这次派发留下了一个 serve）。
+      if (preDispatchNote !== null && error instanceof Error) error.message = `${error.message} [${preDispatchNote}]`;
       throw error;
     }
   }
@@ -590,6 +603,42 @@ export class KimiWebBackend {
       ? `answering after ${seconds} s`
       : `after ${seconds} s the port answers but not with success for this lane's token — the request that follows reports the reason`;
     return `kimi-web backend: the worker serve on port ${port} was not running; ${what}; ${outcome}`;
+  }
+
+  /**
+   * 派发前的个人技能停用（worker 不带使用者的个人技能，2026-12-20 Lead 实测）。
+   * 只对声明了 kimiHome 的车道做（serve 用的是私有主目录）；接口原语与"个人技能"
+   * 判据在 kimiServeOps（listServeSkills / disableServePersonalSkills，全程有共享
+   * 截止时间兜底）。本方法 fail-open 且绝不抛出：任何失败返回一句给 Lead 的说明
+   * （写数量与原因，不写技能名与绝对路径），派发照常；全部已停用 / 无事可做返回
+   * null（不发 POST、不写说明）。令牌解析失败同样静默——没有令牌派发本身就会失败
+   * （createSession 的固定错误会先点名），这里不抢戏、也不多发任何请求。
+   * 特例：kimiHome 规范化后指回使用者自己的默认 kimi 主目录（<home>/.kimi-code）时，
+   * 那里就是使用者的配置、不是 WAO 的私有主目录——视同没声明，零调用，只留一句说明。
+   */
+  async personalSkillsDisableNote(agent) {
+    if (typeof agent?.kimiHome !== "string" || agent.kimiHome.length === 0) return null;
+    if (isDefaultKimiHome(agent.kimiHome, this._homeDirFn())) {
+      return "kimi-web backend: the lane's kimiHome is the user's own kimi home — "
+        + "WAO does not disable skills there; the worker may see the user's personal skills";
+    }
+    let token;
+    try {
+      token = resolveBearerToken(agent);
+    } catch {
+      return null;
+    }
+    const result = await disableServePersonalSkills({
+      baseUrl: agent.serveUrl,
+      token,
+      fetchImpl: this.fetch,
+    });
+    if (result.ok) return null;
+    const count = result.remaining === null
+      ? "the skill list is unreadable (count unknown)"
+      : `${result.remaining} enabled personal skill(s) left unconfirmed`;
+    return `kimi-web backend: the worker serve's user skills could not all be disabled `
+      + `(${count}; ${result.reason}) — dispatch continues and the worker may see the user's personal skills`;
   }
 
   async awaitSessionIdle(agent, sessionId, { silentTimeout = 60_000, interval = 1000 } = {}) {
@@ -1473,6 +1522,9 @@ export class KimiWebBackend {
     // #3：最终抛出点统一清洗（全出口）。
     throw sanitizeError(lastError, token);
   }
+
+  // worker 纯净建议（可选能力，factory 的 workerPurityAdviceFor 查询；判定本体在 kimiWebPurity.js）。
+  workerPurityAdvice(agent, opts) { return kimiWebPurityAdvice(agent, opts); }
 }
 
 // Bearer token 每次请求时解析；优先级：spawn 捕获的桥接值（runManager 的
@@ -2162,5 +2214,13 @@ function stringifyValue(value) {
 
 function trimSlash(value) {
   return value.replace(/\/+$/, "");
+}
+
+// 派发前的多条说明（serve 拉起、技能停用）并成 serveStartNote 通道里的一句话；
+// 两条都在场用分号衔接，单条形状逐字节不变。
+function joinServeNotes(a, b) {
+  if (a === null) return b;
+  if (b === null) return a;
+  return `${a}; ${b}`;
 }
 

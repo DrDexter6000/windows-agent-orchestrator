@@ -28,8 +28,13 @@
 // 与 makeRoot 全在 try 内（任何异常路径都恢复环境变量）；环境变量用测试专用名；
 // User/Machine 作用域读取经 config 注入 stub（同 kimiTokenFile/doctorPanelHold 的
 // 隔离纪律——真读只在真 doctor 跑）。值不回显进断言。
+// 5. 本批（技能缺口升级）——absent 槽位 + 探测确认读它的宿主已注册 WAO MCP →
+//    WARN 点名宿主并给 skill link fix（真缺口：MCP 工具在、SKILL.md 手册不在）；
+//    未注册/unknown/抛错维持 INFO；linked-current 不变；探测只对 absent 槽位的
+//    宿主做。注册探测经 config.hostRegistrationProbe 注入 stub（本文件所有 doctor
+//    调用的缺省 stub=未注册——测试绝不读真实主目录/不真起 codex 子进程）。
 
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from "node:fs";
+import { mkdtempSync, mkdirSync, writeFileSync, rmSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -40,7 +45,7 @@ import { BACKEND_OWN_READINESS } from "../../src/application/backendCliMap.js";
 
 // 捕获 console.log 原始行（doctorRun 的解析面 + 本文件第 4 组"整段输出不回显"
 // 断言的原文面——敏感串可能藏在任何 string 字段里，必须对着未解析的全文断言）。
-async function doctorRunLines(root, args = ["--format", "json"], { userEnvReader } = {}) {
+async function doctorRunLines(root, args = ["--format", "json"], { userEnvReader, skillSlotInventory, hostRegistrationProbe, homeDir, stateDir } = {}) {
   const lines = [];
   const original = console.log;
   console.log = (...args2) => { lines.push(args2.map(String).join(" ")); };
@@ -48,10 +53,16 @@ async function doctorRunLines(root, args = ["--format", "json"], { userEnvReader
   try {
     await waoDoctorCommand(args, {
       registry: join(root, "agents.json"),
-      stateDir: join(root, "wao"),
+      // 相对 ".wao"（可覆盖）：随 --cwd 解析到夹具根的 .wao，wao_init 判"已初始化"。
+      stateDir: stateDir ?? ".wao",
       runDir: join(root, "runs"),
       userEnvReader: userEnvReader ?? (async () => undefined),
       scopedEnvReader: async () => ({ status: "absent" }),
+      // 缺省 stub=未注册：测试不真探测宿主注册（不读真实主目录、不起 codex 子进程）；
+      // 槽位升级用例经同名参数喂固定四态。
+      hostRegistrationProbe: hostRegistrationProbe ?? (async () => "not_registered"),
+      ...(skillSlotInventory ? { skillSlotInventory } : {}),
+      ...(homeDir ? { homeDir } : {}),
     });
   } finally {
     console.log = original;
@@ -60,8 +71,8 @@ async function doctorRunLines(root, args = ["--format", "json"], { userEnvReader
   return lines;
 }
 
-async function doctorRun(root, { userEnvReader } = {}) {
-  const lines = await doctorRunLines(root, ["--format", "json"], { userEnvReader });
+async function doctorRun(root, options = {}) {
+  const lines = await doctorRunLines(root, options.args ?? ["--format", "json"], options);
   const jsonLine = lines.find((l) => l.trimStart().startsWith("{"));
   assert.ok(jsonLine, "doctor json 输出在场");
   return JSON.parse(jsonLine);
@@ -604,6 +615,304 @@ test("TD-318: invocation_method 动态值含换行（installer 根版本）—�
   } finally {
     if (savedUserProfile === undefined) delete process.env.USERPROFILE;
     else process.env.USERPROFILE = savedUserProfile;
+    if (root) rmSync(root, { recursive: true, force: true });
+  }
+});
+
+// ── 本批（第 5 组）：absent 槽位 + 确知已注册 WAO MCP → WARN（真缺口）────────────
+
+// 干净初态根：完整 .wao/ 六槽位 + 空 registry + 注入主目录——非槽位面全绿，
+// verdict 断言只反映槽位升级的分级。
+function makeCleanRoot() {
+  const root = mkdtempSync(join(tmpdir(), "wao-doctor-skillgap-"));
+  mkdirSync(join(root, ".wao"), { recursive: true });
+  writeFileSync(join(root, ".wao", "project.md"), "", "utf8");
+  for (const slot of ["decisions", "pipeline", "handoff", "runs", "migration"]) {
+    mkdirSync(join(root, ".wao", slot), { recursive: true });
+  }
+  writeFileSync(join(root, "agents.json"), JSON.stringify({ agents: {} }), "utf8");
+  return root;
+}
+
+const absentClaudeSlot = (root) => ({
+  dir: ".claude/skills",
+  slotPath: join(root, "fixture-claude-slot"),
+  hosts: ["claude-code"],
+  state: "absent",
+  target: null,
+});
+
+test("本批: absent 槽位 + 宿主已注册 WAO MCP → WARN 点名宿主、fix 给 skill link（计入 verdict）", async () => {
+  let root;
+  try {
+    root = makeCleanRoot();
+    const report = await doctorRun(root, {
+      args: ["--format", "json", "--cwd", root],
+      homeDir: join(root, "home"),
+      skillSlotInventory: () => [absentClaudeSlot(root)],
+      hostRegistrationProbe: async (host) => (host === "claude-code" ? "registered" : "not_registered"),
+    });
+    const check = report.checks.find((c) => c.name === "skill_slot_claude-skills");
+    assert.ok(check, "缺槽位检查在场");
+    assert.equal(check.pass, true, "advisory WARN 不判 fail");
+    assert.equal(check.level, "warn");
+    assert.equal(check.status, "warn");
+    assert.match(check.detail, /claude-code/, "点名接了 MCP 的宿主");
+    assert.match(check.detail, /已注册/, "写明注册状态");
+    assert.match(check.detail, /SKILL\.md/, "写明 Lead 看不到操作手册");
+    assert.match(check.fix, /skill link --host claude-code --apply/, "fix 给该宿主的 skill link 命令");
+    assert.match(report.verdict, /DEGRADED/, "真缺口计入 verdict（唯一例外于槽位恒 INFO）");
+  } finally {
+    if (root) rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("本批: registered_other_target 维持 INFO（装的是别份 WAO 的技能，本检出不替它报缺口）", async () => {
+  let root;
+  try {
+    root = makeCleanRoot();
+    const report = await doctorRun(root, {
+      args: ["--format", "json", "--cwd", root],
+      homeDir: join(root, "home"),
+      skillSlotInventory: () => [absentClaudeSlot(root)],
+      hostRegistrationProbe: async () => "registered_other_target",
+    });
+    const check = report.checks.find((c) => c.name === "skill_slot_claude-skills");
+    assert.ok(check, "缺槽位检查在场");
+    assert.equal(check.level, "info", "other_target 不升 WARN（本检出的 doctor 不替别份安装报缺口）");
+    assert.equal(report.verdict, "HEALTHY（advisory，非门禁）");
+  } finally {
+    if (root) rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("本批: registered 但宿主自己的技能目录里已有 wao-orchestrator（任意形态）→ 不算缺，维持 INFO", async () => {
+  let root;
+  try {
+    root = makeCleanRoot();
+    const home = join(root, "home");
+    // codex 的 alsoReads 目录 ~/.codex/skills：放一个普通目录形态的 wao-orchestrator。
+    mkdirSync(join(home, ".codex", "skills", "wao-orchestrator"), { recursive: true });
+    const agentsSlot = {
+      dir: ".agents/skills",
+      slotPath: join(root, "fixture-agents-slot"),
+      hosts: ["codex", "kimi-code"],
+      state: "absent",
+      target: null,
+    };
+    const report = await doctorRun(root, {
+      args: ["--format", "json", "--cwd", root],
+      homeDir: home,
+      skillSlotInventory: () => [agentsSlot],
+      hostRegistrationProbe: async (host) => (host === "codex" ? "registered" : "not_registered"),
+    });
+    const check = report.checks.find((c) => c.name === "skill_slot_agents-skills");
+    assert.ok(check, "缺槽位检查在场");
+    assert.equal(check.level, "info", "宿主自己目录里已有技能 → 不升 WARN");
+    assert.equal(report.verdict, "HEALTHY（advisory，非门禁）");
+
+    // 断链形态也算"装了"（lstat 不穿透链接；目标不可达仍不误报缺口）。
+    rmSync(join(home, ".codex", "skills", "wao-orchestrator"), { recursive: true, force: true });
+    symlinkSync(join(home, "no-such-target"), join(home, ".codex", "skills", "wao-orchestrator"),
+      process.platform === "win32" ? "junction" : "dir");
+    const brokenReport = await doctorRun(root, {
+      args: ["--format", "json", "--cwd", root],
+      homeDir: home,
+      skillSlotInventory: () => [agentsSlot],
+      hostRegistrationProbe: async (host) => (host === "codex" ? "registered" : "not_registered"),
+    });
+    const brokenCheck = brokenReport.checks.find((c) => c.name === "skill_slot_agents-skills");
+    assert.equal(brokenCheck.level, "info", "断链的 wao-orchestrator 也算装了（不误报）");
+  } finally {
+    if (root) rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("本批: 未注册 / 探测 unknown / 探测抛错 → 维持 INFO，verdict HEALTHY", async () => {
+  let root;
+  try {
+    root = makeCleanRoot();
+    const cases = [
+      ["未注册", async () => "not_registered"],
+      ["unknown", async () => "unknown"],
+      ["抛错", async () => { throw new Error("probe boom"); }],
+    ];
+    for (const [label, probe] of cases) {
+      const report = await doctorRun(root, {
+        args: ["--format", "json", "--cwd", root],
+        homeDir: join(root, "home"),
+        skillSlotInventory: () => [absentClaudeSlot(root)],
+        hostRegistrationProbe: probe,
+      });
+      const check = report.checks.find((c) => c.name === "skill_slot_claude-skills");
+      assert.ok(check, `${label}：缺槽位检查在场`);
+      assert.equal(check.level, "info", `${label}：探测不出注册就不报缺口`);
+      assert.equal(check.status, "info");
+      assert.equal(report.verdict, "HEALTHY（advisory，非门禁）", `${label}：verdict 不受影响`);
+    }
+  } finally {
+    if (root) rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("本批: 共享槽位只报一条，点名已注册的那家；linked-current 即使已注册也维持 INFO；非 absent 槽位零探测", async () => {
+  let root;
+  try {
+    root = makeCleanRoot();
+    // 共享槽位（codex + kimi-code）：只有 kimi-code 已注册 → 一条 WARN 点名 kimi-code。
+    const sharedSlot = {
+      dir: ".agents/skills",
+      slotPath: join(root, "fixture-agents-slot"),
+      hosts: ["codex", "kimi-code"],
+      state: "absent",
+      target: null,
+    };
+    const warnReport = await doctorRun(root, {
+      args: ["--format", "json", "--cwd", root],
+      homeDir: join(root, "home"),
+      skillSlotInventory: () => [sharedSlot],
+      hostRegistrationProbe: async (host) => (host === "kimi-code" ? "registered" : "not_registered"),
+    });
+    const warns = warnReport.checks.filter((c) => c.name === "skill_slot_agents-skills");
+    assert.equal(warns.length, 1, "同一槽位只出一条");
+    assert.equal(warns[0].level, "warn");
+    assert.match(warns[0].detail, /kimi-code/, "点名已注册的宿主");
+    assert.ok(!warns[0].detail.includes("codex 的 WAO MCP 已注册"), "未注册的宿主不被点名");
+    assert.equal(warns[0].fix.includes("也可用"), false, "只有一个已注册宿主时 fix 不给备选");
+
+    // linked-current 即使已注册也不升 WARN（已链接不是缺口）。
+    const linkedSlot = { ...absentClaudeSlot(root), state: "linked-current", target: root };
+    let linkedProbeCalls = 0;
+    const linkedReport = await doctorRun(root, {
+      args: ["--format", "json", "--cwd", root],
+      homeDir: join(root, "home"),
+      skillSlotInventory: () => [linkedSlot],
+      hostRegistrationProbe: async () => { linkedProbeCalls += 1; return "registered"; },
+    });
+    const linkedCheck = linkedReport.checks.find((c) => c.name === "skill_slot_claude-skills");
+    assert.equal(linkedCheck.level, "info", "linked-current 维持 INFO");
+    assert.equal(linkedReport.verdict, "HEALTHY（advisory，非门禁）");
+
+    // 耗时纪律：非 absent 槽位不做注册探测（linked-current 用例探测 0 次）。
+    assert.equal(linkedProbeCalls, 0, "只对 absent 槽位的宿主探测");
+  } finally {
+    if (root) rmSync(root, { recursive: true, force: true });
+  }
+});
+
+// ── 本批（第 6 组）：worker 纯净模式——minimax 车道的个人技能源停用核对 ──────────
+// config.yaml 含使用者的 API key：用明显的假 key 字面量钉死"任何输出不含 key 的
+// 任何字符"（json 与 text 两种输出面都查）；解析只取三项开关值。
+// 隔离：数据目录与 config.yaml 全在临时目录；homeDir 注入——不读真实主目录。
+
+const MINIMAX_FAKE_KEY = "MMX-FAKE-KEY-SENTINEL-42";
+const minimaxPurityOf = (report) => report.checks.find((c) => c.name === "worker_purity_mm");
+
+function writeMinimaxRegistry(root, dataDir) {
+  writeFileSync(join(root, "agents.json"), JSON.stringify({
+    agents: { mm: {
+      backend: "minimax-code",
+      cwd: root,
+      credentialEnv: "TEST_DOCTOR_MINIMAX_KEY",
+      env: {
+        ...(dataDir ? { MINIMAX_DATA_DIR: dataDir, MCODE_REGION: "cn" } : {}),
+      },
+    } },
+  }), "utf8");
+}
+
+async function minimaxDoctorRun(root, { configYaml = null, withDataDir = true } = {}) {
+  const dataDir = join(root, "minimax-data");
+  if (withDataDir) mkdirSync(dataDir, { recursive: true });
+  if (configYaml !== null) writeFileSync(join(dataDir, "config.yaml"), configYaml, "utf8");
+  writeMinimaxRegistry(root, withDataDir ? dataDir : null);
+  const options = {
+    userEnvReader: async (name) => (name === "TEST_DOCTOR_MINIMAX_KEY" ? "dummy-user-scope" : undefined),
+    homeDir: join(root, "home"),
+  };
+  const jsonLines = await doctorRunLines(root, ["--format", "json", "--cwd", root], options);
+  const jsonRaw = jsonLines.join("\n");
+  const report = JSON.parse(jsonLines.find((l) => l.trimStart().startsWith("{")));
+  const textLines = await doctorRunLines(root, ["--cwd", root], options);
+  return { report, jsonRaw, textRaw: textLines.join("\n") };
+}
+
+test("本批: minimax 三项全停用（flow 与分行两种写法混用）→ 零条目", async () => {
+  let root;
+  try {
+    root = mkdtempSync(join(tmpdir(), "wao-doctor-purity-mm-ok-"));
+    const { report } = await minimaxDoctorRun(root, {
+      configYaml: [
+        "skills:",
+        "  external:",
+        "    sources:",
+        "      user-cc: { enabled: false }",
+        "      user-codex:",
+        "        enabled: false",
+        "      user-agents: { enabled: false }",
+      ].join("\n"),
+    });
+    assert.equal(minimaxPurityOf(report), undefined, "三项全 enabled:false → 无 worker_purity 条目");
+  } finally {
+    if (root) rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("本批: minimax 缺一项（enabled: true / 没写 / 读不出都算缺）→ INFO 点名缺项、fix 给要补的行", async () => {
+  let root;
+  try {
+    root = mkdtempSync(join(tmpdir(), "wao-doctor-purity-mm-miss-"));
+    const { report } = await minimaxDoctorRun(root, {
+      configYaml: [
+        "skills:",
+        "  external:",
+        "    sources:",
+        "      user-cc: { enabled: false }",
+        "      user-codex: { enabled: true }",
+        "      user-agents: { enabled: false ",
+      ].join("\n"),
+    });
+    const check = minimaxPurityOf(report);
+    assert.ok(check, "worker_purity_mm 条目在场");
+    assert.equal(check.pass, true, "advisory INFO 不判 fail");
+    assert.equal(check.level, "info");
+    assert.equal(check.status, "info");
+    assert.match(check.detail, /缺：user-codex、user-agents/, "恰好点名未停用的两项");
+    assert.match(check.detail, /个人技能/, "写明后果");
+    assert.match(check.fix, /user-codex: \{ enabled: false \}/, "fix 给要补的那行");
+    assert.match(check.fix, /已有同名项/, "fix 写明改法：已有同名项改 enabled，没有再补");
+    assert.ok(!check.fix.includes("user-cc: { enabled: false }"), "已停用的项不进 fix");
+    assert.match(check.fix, /minimax 车道的一次性启用/, "fix 指路 lanes.md");
+  } finally {
+    if (root) rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("本批: minimax 文件里有 key 时零漏出——json 与 text 输出都不含 key 的任何字符；乱写法按未停用", async () => {
+  let root;
+  try {
+    root = mkdtempSync(join(tmpdir(), "wao-doctor-purity-mm-key-"));
+    const { report, jsonRaw, textRaw } = await minimaxDoctorRun(root, {
+      configYaml: [
+        `api_key: "${MINIMAX_FAKE_KEY}"`,
+        "skills:",
+        "  external:",
+        "    sources:",
+        '      user-cc: { enabled: "false" }',
+        "      user-codex:",
+        "        path: ~/.claude/skills",
+        "      user-agents: { enabled: false } trailing",
+      ].join("\n"),
+    });
+    const check = minimaxPurityOf(report);
+    assert.ok(check, "乱写法（引号值/别的键/行尾拖尾）→ 三项按未停用 → INFO");
+    assert.equal(check.level, "info");
+    assert.match(check.detail, /user-cc/, "引号里的 false 不算停用");
+    assert.match(check.detail, /user-codex/, "下一行是别的键=没认出");
+    assert.match(check.detail, /user-agents/, "拖尾的 flow 行不算");
+    assert.ok(!jsonRaw.includes(MINIMAX_FAKE_KEY), "json 整段输出不含假 key 的任何字符");
+    assert.ok(!textRaw.includes(MINIMAX_FAKE_KEY), "text 整段输出不含假 key 的任何字符");
+  } finally {
     if (root) rmSync(root, { recursive: true, force: true });
   }
 });

@@ -539,13 +539,14 @@ function Invoke-WaoDoctorAdvisory {
     }
 }
 
-# ── 要求 10：下一步文案（逐字引用 AGENT_ONBOARDING.md §4c/§4d 的命令）──────────
+# ── 要求 10：下一步文案（逐字引用 AGENT_ONBOARDING.md §4b/§4c/§4d 的命令）──────────
 
 function Write-WaoNextSteps {
     param([string]$Path)
     Write-Host ''
-    Write-Host '安装完成。下一步（命令逐字来自 AGENT_ONBOARDING.md §4c/§4d）：' -ForegroundColor Green
+    Write-Host '安装完成。下一步（命令逐字来自 AGENT_ONBOARDING.md §4b/§4c/§4d）：' -ForegroundColor Green
     Write-Host "  cd $Path"
+    Write-Host '  npm run cli -- skill link --host <host>                              # §4b（装 WAO skill：先预览，再 --apply）'
     Write-Host '  npm run cli -- wao onboarding --agent <车道 id> --apply               # 生成/更新 config/agents.json（新格式）'
     Write-Host '  npm run cli -- registry list --registry config/agents.json           # §4d'
     Write-Host '  npm run cli -- registry validate --registry config/agents.json      # §4d'

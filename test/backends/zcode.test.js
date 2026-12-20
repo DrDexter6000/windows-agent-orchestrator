@@ -35,6 +35,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import {
   ZcodeBackend,
   ZCODE_ROLE_TASK_SEPARATOR,
+  ZCODE_TOOL_DENYLIST,
   splitZcodeModelRef,
 } from "../../src/backends/zcode.js";
 import { backendCapabilitySnapshot, backendFor } from "../../src/backends/factory.js";
@@ -497,7 +498,8 @@ test("zcode ②: spawn argv = node <zcode.cjs> app-server；create/setModel/setM
   const create = peer.framesOf("session/create")[0];
   assert.deepEqual(
     create.params,
-    { workspace: { workspacePath: agent.cwd, workspaceKey: "wao-coder_zcode" } },
+    { workspace: { workspacePath: agent.cwd, workspaceKey: "wao-coder_zcode" }, toolDenylist: ZCODE_TOOL_DENYLIST },
+    "workspace 三元组 + toolDenylist（Skill 工具按次拒掉——worker 不带使用者个人技能）",
   );
   const setModel = peer.framesOf("session/setModel")[0];
   assert.deepEqual(
@@ -545,6 +547,18 @@ test("zcode ②b: effort 缺省不传 options（部分模型缺 reasoningLevel �
   );
   await collect(handle);
   child.kill();
+});
+
+// worker 不带使用者的个人技能（2026-12-20）：create 与 resume 两处的 toolDenylist
+// 必须共用 ZCODE_TOOL_DENYLIST 单一常量——复制字面量会造第二份会漂的值
+// （codexSandbox 的源级钉同款纪律）。
+test("zcode 源级钉：create 与 resume 的 toolDenylist 来自 ZCODE_TOOL_DENYLIST 单一常量", () => {
+  const src = readFileSync(new URL("../../src/backends/zcode.js", import.meta.url), "utf8");
+  assert.equal((src.match(/toolDenylist: ZCODE_TOOL_DENYLIST/g) ?? []).length, 2,
+    "恰两处引用（session/create 与 session/resume）");
+  assert.equal((src.match(/toolDenylist: \[/g) ?? []).length, 0,
+    "不出现裸写字面量的第二份值");
+  assert.deepEqual(ZCODE_TOOL_DENYLIST, ["Skill"], "常量形状冻结");
 });
 
 test("zcode ②c: setModel 上游 zod 教学错误如实透传（code/data.name/message 固定形状）；失败清理走注入 killFn", async () => {
@@ -4384,7 +4398,8 @@ test("zcode ⑨: resume 轮不 create，先 session/resume 装载 → setModel �
   // "Session is not active"）。
   const resume = peer.framesOf("session/resume")[0];
   assert.ok(resume, "resume 轮必须先发 session/resume");
-  assert.deepEqual(resume.params, { sessionId: prior }, "resume params = 前任 sess_ id（rGt：sessionId 必填，zcode.cjs:72）");
+  assert.deepEqual(resume.params, { sessionId: prior, toolDenylist: ZCODE_TOOL_DENYLIST },
+    "resume params = 前任 sess_ id + toolDenylist（worker 不带使用者个人技能）");
   const indexOf = (method) => peer.clientFrames.findIndex((f) => f.method === method);
   assert.ok(indexOf("session/resume") < indexOf("session/setModel"), "resume 先于 setModel");
   assert.ok(indexOf("session/setModel") < indexOf("session/setMode"), "setModel 先于 setMode（写许可放开同 setModel 一样每次派发生效）");
@@ -4427,8 +4442,8 @@ test("第 163 批：consult_lineage 续接走同一条 session/resume 通道（�
     },
   });
   assert.equal(peer.framesOf("session/create").length, 0, "resume 轮绝不 create");
-  assert.deepEqual(peer.framesOf("session/resume")[0].params, { sessionId: prior },
-    "consult_lineage 同样以 session/resume {sessionId} 装载前任会话");
+  assert.deepEqual(peer.framesOf("session/resume")[0].params, { sessionId: prior, toolDenylist: ZCODE_TOOL_DENYLIST },
+    "consult_lineage 同样以 session/resume {sessionId, toolDenylist} 装载前任会话");
   assert.ok(peer.framesOf("session/send")[0].params.sessionId === prior, "send 作用于前任会话");
   assert.equal(handle.backendSessionId, prior);
   child.kill();

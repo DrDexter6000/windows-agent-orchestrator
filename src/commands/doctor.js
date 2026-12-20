@@ -46,7 +46,7 @@
 // 本模块内部 helper：_doctorParseSmoke、whichCli（均为 doctor 专用，随 doctor
 // 族搬迁）。
 
-import { existsSync, readdirSync, statSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, statSync, readFileSync, lstatSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { resolve, join, dirname, sep, isAbsolute, parse } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -98,14 +98,23 @@ import { assessPanelReadiness, deriveReadyState } from "../application/panelRead
 // R9：doctor INFO 文案与 waoStage 的 skip 码闭集对账（同一 SSOT import，禁值指纹）。
 import { PANEL_SKIP_REASONS } from "../waoStage.js";
 import { LOAD_BEARING_ENV_BY_BACKEND, resolveLoadBearingEnvFull } from "../application/loadBearingEnv.js";
-import { probeMachineWiring } from "../backends/factory.js";
+// worker 纯净体检（本批）与就绪探测同一工厂：workerPurityAdviceFor 是可选
+// 后端能力查询（判定本体在各后端的能力实现体，共享层不出现后端身份串）。
+import { probeMachineWiring, workerPurityAdviceFor } from "../backends/factory.js";
 import { readWindowsUserEnv as readWindowsUserEnvValue } from "../application/credentialReadiness.js";
 // TD-223（2026-10-07）：OAuth 临时目录报数复用 sweep 模块 dry-run（判定规则单一
 // 实现；doctor 只报数，永不执行删除）。
 import { sweepClaudeOauthDirs } from "../application/oauthDirSweep.js";
 // 决定 0107：技能槽位盘点（按宿主表 skillSlot 逐槽位、按槽位路径去重；状态闭集
 // 与 link/unlink 共用 skillLink.js 同一份实现——本文件不写第三份状态判定）。
-import { skillSlotInventory } from "../application/skillLink.js";
+// SKILL_LINK_NAME：槽位里 wao 链接的名字（alsoReads 判定复用同一份，不写第二份字面量）。
+import { skillSlotInventory, SKILL_LINK_NAME } from "../application/skillLink.js";
+// 本批：absent 槽位升级 WARN 的注册探测复用 mcp status 全宿主一览的同一实现
+// hostRegistrationState（注册判定唯一出处：文件式宿主只读探测；autoBind 宿主的
+// "项目绑定或用户级注册"合并也只在那一份）——不另写第二份合并。
+import { hostRegistrationState } from "../application/mcpWorkspaceActivation.js";
+// alsoReads 判定需要按宿主 id 找描述符（hostAdapters 下向边；commands/skill.js 同款）。
+import { findHostDescriptor } from "../hostAdapters/hostDescriptors.js";
 // 第 254 批：binary 在 %LOCALAPPDATA% 下（MSIX 打包宿主会重定向进应用包）的 INFO 判定
 // 与诊断的 spawn ENOENT 判读共用同一份路径比较（core 下向 import）。
 import { isPathUnderLocalAppData } from "../diagnosis.js";
@@ -145,6 +154,45 @@ async function whichCli(name) {
   } catch {
     return false;
   }
+}
+
+/**
+ * 某宿主上 WAO MCP 的注册状态（hostRegistrationState 的四态）——absent 槽位
+ * 升级 WARN 用。合并逻辑与 mcp status 全宿主一览同源（hostRegistrationState）；
+ * 探测抛错 → "unknown"，绝不折算成未注册。
+ */
+async function defaultRegistrationProbe(hostId, cwd, homeDir) {
+  try {
+    return await hostRegistrationState(hostId, { cwd, home: homeDir });
+  } catch {
+    return "unknown";
+  }
+}
+
+// ── worker 纯净模式（本批）──────────────────────────────────────────────────
+//
+// 另一批改动后，多数车道的 worker 一律不带使用者的个人技能（代码写死）；只有
+// 两类车道取决于使用者自己的设置，doctor 在此如实体检（恒 INFO，见 5c/5d 纪律）：
+//   - kimi-web：声明了私有 kimiHome（≠ 使用者默认 ~/.kimi-code）才停用个人技能；
+//   - minimax-code：数据目录 config.yaml 的 skills.external.sources 三项个人
+//     技能源全部 enabled: false 才不带。
+// minimax 的 config.yaml 存着使用者的 API key——零泄漏纪律：解析只取那三项的
+// 开关值，文件其余内容不回显、不进 detail/fix、不进错误信息；读不了或解析不出
+// 按"没设"处理（同一条 INFO），不报错。
+
+/**
+ * 宿主任一技能目录（skillSlot.dir + alsoReads）下是否已有 wao-orchestrator——
+ * 任意形态（junction/目录/文件，含断链，lstat 不穿透）都算"装了"。返回命中的
+ * 目录名（相对主目录）或 null。
+ */
+function hostOwnsWaoSkillEntry(descriptor, homeDir) {
+  for (const dir of [descriptor.skillSlot.dir, ...(descriptor.skillSlot.alsoReads ?? [])]) {
+    try {
+      lstatSync(join(homeDir, dir, SKILL_LINK_NAME));
+      return dir;
+    } catch { /* 不在这个目录（ENOENT 等）→ 看下一个 */ }
+  }
+  return null;
 }
 
 // backend → CLI 探测映射：单一权威表在 ../application/backendCliMap.js（R6-C3 收敛）。
@@ -191,6 +239,9 @@ export async function waoDoctorCommand(args, config) {
   const options = parseOptions(args);
   const cwd = resolveTargetCwd(options);
   const checks = [];
+  // 主目录注入缝（config.homeDir）：worker 纯净检查的默认主目录比较、槽位盘点的
+  // 注册探测与 installer 根探测共用——测试给临时目录，绝不读真实主目录。
+  const doctorHome = config?.homeDir ?? homedir();
 
   // 1. Node 版本（受支持区间只在 src/nodeVersionGuard.js 判定——此处不复制版本规则）
   const nodeVerdict = checkNodeVersion(process.version);
@@ -495,6 +546,27 @@ export async function waoDoctorCommand(args, config) {
         pass: false,
         detail: `kimi-web worker ${id} 的 token 文件缺失或为空: ${tokenFile}（kimiHome 车道的派发凭据=该文件，缺失或为空时派发在建会话之前即被拒）；run: 在该主目录拉起一次 kimi web serve 生成 server.token（第一次在该主目录拉起时自动生成——见 wao manual lanes "kimi 车道的 worker serve"）`,
         fix: `在该 kimiHome 主目录拉起一次 kimi web serve 生成 ${tokenFile}（wao manual lanes "kimi 车道的 worker serve"）`,
+      });
+    }
+  }
+
+  // 5a‴. worker 纯净模式体检（本批，advisory，恒 INFO——机器态/个人设置不影响
+  //      verdict/退出码，5c/5d 纪律）：多数车道的 worker 一律不带使用者的个人技能（代码写死，体检不用查）；
+  //      哪些车道取决于使用者自己的设置是**可选的后端能力**——经 factory 的
+  //      workerPurityAdviceFor 查询（backendFor 构造，后端没实现该能力即 null），
+  //      共享层不出现后端身份串、不按运行时名分支（仓库不变量 3）。有建议
+  //      （{detail, fix}，不含任何文件内容）就出一条 INFO（一条车道一条，零 OK
+  //      噪音）；null 零条目。
+  if (registryOk) {
+    for (const [id, agent] of effectiveRegistryEntries) {
+      const advice = workerPurityAdviceFor(agent, { homeDir: doctorHome, agentId: id });
+      if (!advice) continue;
+      pushCheck(checks, {
+        name: `worker_purity_${id}`,
+        pass: true,
+        level: "info",
+        detail: advice.detail,
+        fix: advice.fix,
       });
     }
   }
@@ -994,17 +1066,23 @@ export async function waoDoctorCommand(args, config) {
     installLines.push("PATH 上无全局 \`wao\`——用 \`npm run cli -- <command>\`（经 Node 启动器）调用；这是仓内正常调用形态，不是安装缺失。");
   }
   // 技能槽位盘点（决定 0107）：按宿主表 skillSlot 逐槽位报告（按槽位路径去重），
-  // 替换旧的 ~/.agents/skills 单槽位硬编码探测。全部恒 INFO（5c/5d 纪律：机器
-  // 态不得影响 verdict/退出码——开发机/用户机的槽位态差异会让 doctor 常态
-  // DEGRADED）。对外口径："链接在"不等于"宿主已加载"——宿主是否真读该目录以
-  // 宿主表 skillSlot 的核实证据为准。已安装的槽位照旧喂三根盘点（B 根：
-  // junction=同体零漂移；物理拷贝=漂移源，做 SKILL.md 同步检查，TD-191⑥）。
+  // 替换旧的 ~/.agents/skills 单槽位硬编码探测。槽位态本身仍是机器态、不判坏
+  // （absent/linked-other/物理拷贝/断链一律 INFO——开发机/用户机的槽位态差异不
+  // 该让 doctor 常态 DEGRADED）。唯一例外（本批）：absent 槽位且探测确认读它的
+  // 宿主至少一家已注册 WAO MCP——这是真缺口：MCP 工具在、SKILL.md 操作手册不在
+  // （接好 MCP 却没装技能的 Lead 有工具没手册），升 WARN 计入 verdict。注册状态
+  // 复用 mcp status 的探测（statusWorkspace 同一套），只对 absent 槽位的宿主做
+  // （codex 探测可能起子进程）——槽位都链接着的机器一次探测都不跑；未注册、
+  // 探测 unknown 或抛错维持 INFO。对外口径不变："链接在"不等于"宿主已加载"——
+  // 宿主是否真读该目录以宿主表 skillSlot 的核实证据为准。已安装的槽位照旧喂
+  // 三根盘点（B 根：junction=同体零漂移；物理拷贝=漂移源，做 SKILL.md 同步检查，
+  // TD-191⑥）。
   const checkoutRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..");
   // 注入缝（与 userEnvReader/scopedEnvReader 同款惯例）：测试经 config.skillSlotInventory
-  // 喂固定槽位事实，真 doctor 才读真实用户主目录——测试绝不碰主目录。
+  // 喂固定槽位事实、经 config.hostRegistrationProbe 喂固定注册状态，真 doctor 才
+  // 读真实主目录——测试绝不碰主目录。
   const inventoryFn = config?.skillSlotInventory ?? skillSlotInventory;
-  // 主目录同样可注入（槽位盘点与下方 installer 根探测共用）：测试给临时目录。
-  const doctorHome = config?.homeDir ?? homedir();
+  const registrationProbe = config?.hostRegistrationProbe ?? defaultRegistrationProbe;
   const slotInventory = inventoryFn({ checkoutRoot, homeDir: doctorHome });
   // 三根盘点（TD-191⑥ 一致性机制，Owner 2026-10-02 裁定 C=日常根）：收集各在场
   // 安装形态的版本事实，末尾统一做一致性裁决报告——只报事实与漂移，不自动选根。
@@ -1015,6 +1093,36 @@ export async function waoDoctorCommand(args, config) {
     const hostsText = slot.hosts.join("、");
     const noteTail = "链接在不等于宿主已加载（加载以宿主表 skillSlot 的核实证据为准）。";
     if (slot.state === "absent") {
+      // 本批：缺槽位 + 确知已注册 → WARN（真缺口，见上方注释）；其余缺槽位仍是
+      // INFO（未安装指引，不是坏——fresh 机器的正常初态）。升 WARN 须同时满足：
+      //   ① 注册状态恰为 registered（指向本检出）——other_target 的宿主装的是
+      //      别份 WAO 的技能，本检出的 doctor 不替它报缺口；
+      //   ② 宿主任一技能目录（槽位 + alsoReads，如 codex 的 ~/.codex/skills）
+      //      都没有 wao-orchestrator（任意形态）——装在宿主自己目录里不算缺。
+      // 同槽位多家宿主共用时仍只出这一条（槽位粒度不变），detail 点名命中的那些。
+      const confirmedHosts = [];
+      for (const hostId of slot.hosts) {
+        let state = "unknown";
+        try {
+          state = await registrationProbe(hostId, cwd, doctorHome);
+        } catch {
+          state = "unknown"; // 探测抛错维持 INFO——不因探测故障报缺口
+        }
+        if (state !== "registered") continue;
+        const descriptor = findHostDescriptor(hostId);
+        if (descriptor?.skillSlot && hostOwnsWaoSkillEntry(descriptor, doctorHome)) continue;
+        confirmedHosts.push(hostId);
+      }
+      if (confirmedHosts.length > 0) {
+        pushCheck(checks, {
+          name: slotName,
+          pass: true,
+          level: "warn",
+          detail: `宿主 ${confirmedHosts.join("、")} 的 WAO MCP 已注册指向本检出（这个宿主里的 Lead 有 WAO 工具），但该宿主读的技能目录里都没有 WAO 技能（${escapeControlChars(slot.slotPath)} 缺位）——Lead 看不到 SKILL.md 操作手册；run: npm run cli -- skill link --host <宿主>（先预览再 --apply）。${noteTail}`,
+          fix: `npm run cli -- skill link --host ${confirmedHosts[0]} --apply（先预览${confirmedHosts.length > 1 ? `；也可用 --host ${confirmedHosts.slice(1).join(" / ")}` : ""}）`,
+        });
+        continue;
+      }
       // 缺槽位是 INFO（未安装指引），不是坏——fresh 机器的正常初态。
       pushCheck(checks, {
         name: slotName,

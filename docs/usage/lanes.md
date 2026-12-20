@@ -133,7 +133,7 @@ minimax 车道驱动 MiniMax 官方 CLI「MiniMax Code」（npm 包 `@minimax-ai
    $env:MINIMAX_API_KEY = [Environment]::GetEnvironmentVariable('MINIMAX_API_KEY','User')
    & (Get-Command node).Source "$(npm root -g)\@minimax-ai\code\cli.js" provider set-minimax-key --api-key-env MINIMAX_API_KEY
    ```
-   之后 WAO 只查 `MINIMAX_API_KEY` 有没有值（`wao doctor` 的 `key_*` 检查），不打印、不复制、不传给子进程，也不读数据目录里的 `config.yaml`。派发只在 npm 的标准全局目录里找 `cli.js`；自定义了 npm 前缀时，在 `laneOverrides.minimax` 写 `prependArgs` = `["<cli.js 的绝对路径>"]`，否则就绪检查通过也可能派发失败。
+   之后 WAO 只查 `MINIMAX_API_KEY` 有没有值（`wao doctor` 的 `key_*` 检查），不打印、不复制、不传给子进程，`config.yaml` 只由 `wao doctor` 读第 6 步那三项技能开关，其余内容不读出、不回显。派发只在 npm 的标准全局目录里找 `cli.js`；自定义了 npm 前缀时，在 `laneOverrides.minimax` 写 `prependArgs` = `["<cli.js 的绝对路径>"]`，否则就绪检查通过也可能派发失败。
 5. 在 `laneOverrides.minimax` 写本机值（`env` 是整键替换）；派发时 PATH 上的 `node` 与第 1 步不是同一个版本时，再写 `binary` = 那个 node 的绝对路径：
    ```jsonc
    "minimax": {
@@ -141,7 +141,16 @@ minimax 车道驱动 MiniMax 官方 CLI「MiniMax Code」（npm 包 `@minimax-ai
      "binary": "C:/Program Files/nodejs/node.exe"
    }
    ```
-6. `npm run cli -- registry validate`，再看 `wao lanes` 是否就绪。`wao lanes` 的就绪只看 PATH 上有没有 `mcode` 与 `MINIMAX_API_KEY` 在不在；数据目录由 onboarding 与 `wao doctor` 查。只 `setx` 这个变量不会让 MiniMax 认证成功，key 要按第 4 步记进数据目录。
+6. 让 worker 不带你的个人技能：在数据目录的 `config.yaml` 里加下面几行，已有顶层 `skills:` 就并到它下面（只关 `~/.claude`、`~/.codex`、`~/.agents` 三处用户级技能，MiniMax 自带的与项目自己的保留；MiniMax Code 0.8.7 实测）：
+   ```yaml
+   skills:
+     external:
+       sources:
+         user-cc: { enabled: false }
+         user-codex: { enabled: false }
+         user-agents: { enabled: false }
+   ```
+7. `npm run cli -- registry validate`，再看 `wao lanes` 是否就绪。`wao lanes` 的就绪只看 PATH 上有没有 `mcode` 与 `MINIMAX_API_KEY` 在不在；数据目录由 onboarding 与 `wao doctor` 查。只 `setx` 这个变量不会让 MiniMax 认证成功，key 要按第 4 步记进数据目录。
 
 权限档位固定 `--permission smart`：工作目录外的写入被运行时自己的权限门拒绝（`full` 会放行树外写入，WAO 不用）。这不是 OS 级沙箱——交付运行时 WAO 仍按上报的写入与写入意图做事后越界判定。
 
@@ -205,7 +214,7 @@ serve 为每个会话在创建时拉起 6-8 个助手进程（datasource/analyze
 
 ### 私有主目录（根治助手进程堆积）
 
-助手进程是主目录里的插件与 `mcp.json` 拉起的。不装它们的私有主目录（`KIMI_CODE_HOME`）下，serve 不拉任何助手进程——这是根治办法。
+助手进程是主目录里的插件与 `mcp.json` 拉起的。不装它们的私有主目录（`KIMI_CODE_HOME`）下，serve 不拉任何助手进程——这是根治办法。声明了它，WAO 每次派发前还会在这个 serve 上停用你的个人技能（写进私有主目录的 `config.toml`），worker 只带 kimi 自带的与项目自己的技能；停用失败不拦派发，worker 可能仍看得到你的个人技能，转录里留一句说明。没声明、或它就是你自己的 `~/.kimi-code` 时，WAO 不停用技能，免得改到你自己的 kimi 配置。
 
 车道覆盖（`laneOverrides.kimi`）写 `"kimiHome": "<私有主目录绝对路径>"` 即指向它：
 
