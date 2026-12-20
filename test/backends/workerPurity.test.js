@@ -307,3 +307,67 @@ test("minimaxUserSkillSourcesNotOff: 三项只认 sources 的直接子键；flow
     "直接子键层的 enabled（前面有兄弟键）照样认",
   );
 });
+
+// ── 复核修：冒号后必须空白或行尾；块标量正文不是键；父链守卫 ────────────────────
+
+test("minimaxUserSkillSourcesNotOff: 冒号后必须空白或行尾（不做去空格兼容）", () => {
+  // 分行写法里 enabled:false（冒号后无空白）不是键值对。
+  assert.deepEqual(
+    minimaxUserSkillSourcesNotOff("skills:\n  external:\n    sources:\n      user-cc:\n        enabled:false\n"),
+    ["user-cc", "user-codex", "user-agents"],
+  );
+  // flow 内 enabled:false（冒号后无空白）→ 该映射认不出 → 按没设。
+  assert.deepEqual(
+    minimaxUserSkillSourcesNotOff("skills:\n  external:\n    sources:\n      user-cc: {enabled:false}\n"),
+    ["user-cc", "user-codex", "user-agents"],
+  );
+  // 外层键 user-cc:{ … }（冒号后无空白）不是键值行 → 按没设。
+  assert.deepEqual(
+    minimaxUserSkillSourcesNotOff("skills:\n  external:\n    sources:\n      user-cc:{ enabled: false }\n"),
+    ["user-cc", "user-codex", "user-agents"],
+  );
+});
+
+test("minimaxUserSkillSourcesNotOff: 块标量（note: | 及指示符变体）的缩进正文是字符串不是键", () => {
+  assert.deepEqual(
+    minimaxUserSkillSourcesNotOff("skills:\n  external:\n    sources:\n"
+      + "      note: |\n"
+      + "        user-cc: { enabled: false }\n"
+      + "        user-codex: { enabled: false }\n"
+      + "        user-agents: { enabled: false }\n"),
+    ["user-cc", "user-codex", "user-agents"],
+    "note: | 正文里的三项不算",
+  );
+  // 指示符变体（>-）：正文只有 user-cc 一行，块外的两项照常判定。
+  assert.deepEqual(
+    minimaxUserSkillSourcesNotOff("skills:\n  external:\n    sources:\n"
+      + "      note: >-\n"
+      + "        user-cc: { enabled: false }\n"
+      + "      user-codex: { enabled: false }\n"
+      + "      user-agents: { enabled: false }\n"),
+    ["user-cc"],
+    "正文行被跳过、块外项照常判定",
+  );
+});
+
+test("minimaxUserSkillSourcesNotOff: 守卫——skills 必须顶层；external 必须非空父级", () => {
+  // skills 嵌在 plugins: 下 → 不是顶层环 → 整条链不成立。
+  assert.deepEqual(
+    minimaxUserSkillSourcesNotOff("plugins:\n"
+      + "  skills:\n"
+      + "    external:\n"
+      + "      sources:\n"
+      + "        user-cc: { enabled: false }\n"
+      + "        user-codex: { enabled: false }\n"
+      + "        user-agents: { enabled: false }\n"),
+    ["user-cc", "user-codex", "user-agents"],
+  );
+  // 顶层只有 sources:（external 缺席）→ 链不成立。
+  assert.deepEqual(
+    minimaxUserSkillSourcesNotOff("sources:\n"
+      + "  user-cc: { enabled: false }\n"
+      + "  user-codex: { enabled: false }\n"
+      + "  user-agents: { enabled: false }\n"),
+    ["user-cc", "user-codex", "user-agents"],
+  );
+});

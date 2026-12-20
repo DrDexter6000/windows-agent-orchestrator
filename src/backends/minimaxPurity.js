@@ -35,16 +35,43 @@ function stripLineComment(line) {
 
 /** 剥注释后的 `key: value` 切分；不是键值行返回 null。父键 valueText 为空。 */
 function keyValue(line) {
-  const m = /^([ \t]*)([A-Za-z0-9_.-]+):(.*)$/.exec(line);
+  // 冒号后必须是空白或行尾：`enabled:false`、`user-cc:{ … }` 在 YAML 里不是键值
+  // 对（plain 标量）——认不出按"没设"，不做去空格兼容。
+  const m = /^([ \t]*)([A-Za-z0-9_.-]+):(?:[ \t]+(.*))?$/.exec(line);
   if (!m) return null;
-  return { indent: m[1].length, key: m[2], valueText: m[3].trim() };
+  return { indent: m[1].length, key: m[2], valueText: (m[3] ?? "").trim() };
+}
+
+/**
+ * 跳过块标量正文：`note: |` / `note: >`（含 `|-`、`>+`、`|2-` 等指示符）之后
+ * 缩进更深的行是字符串内容，不是键。写法与 src/application/hostRegistrationProbe.js
+ * 的 scanYamlLines 同款（该实现未导出且 backends 不上向依赖 application，无法
+ * 直接 import——就地同构，语义与它一致，不分叉）。
+ */
+function stripBlockScalarBodies(lines) {
+  const out = [];
+  let blockIndent = -1;
+  for (const line of lines) {
+    if (line.trim() === "") continue;
+    const indent = /^[ \t]*/.exec(line)[0].length;
+    if (blockIndent >= 0) {
+      if (indent > blockIndent) continue;
+      blockIndent = -1;
+    }
+    if (/:\s*[|>](?:[+-]?\d+|\d+[+-]?|[+-])?\s*$/.test(line)) blockIndent = indent;
+    out.push(line);
+  }
+  return out;
 }
 
 /**
  * minimax config.yaml 里 skills.external.sources 的三项个人技能源中，**没有**
  * 被认成 `enabled: false` 的项。零泄漏：只返回项名，绝不返回文件原文。
  * 认法（不加 YAML 依赖，只认常见的：
- *   - 先去掉首行 BOM 与行尾注释（`skills:` 等父键后可带注释）；
+ *   - 先去掉首行 BOM 与行尾注释（`skills:` 等父键后可带注释），并跳过块标量
+ *     （`note: |` 等）的缩进正文——那是字符串不是键；
+ *   - 键冒号后必须是空白或行尾（`enabled:false`、`user-cc:{ … }` 不是键值对，
+ *     不做去空格兼容）；
  *   - 用缩进栈定位 skills: → external: → sources: 链——skills 必须在顶层
  *     （没有更外层键），external 必须是 skills 的直接子键、sources 必须是
  *     external 的直接子键（缩进回退到父级或更浅即出块），无关段里的同名键、
@@ -59,7 +86,9 @@ function keyValue(line) {
 export function minimaxUserSkillSourcesNotOff(configYamlText) {
   const wanted = [...MINIMAX_USER_SKILL_SOURCES];
   const off = new Set();
-  const lines = String(configYamlText ?? "").replace(/^\uFEFF/, "").split(/\r?\n/).map(stripLineComment);
+  const lines = stripBlockScalarBodies(
+    String(configYamlText ?? "").replace(/^\uFEFF/, "").split(/\r?\n/).map(stripLineComment),
+  );
   // 链定位：skills 只在栈空（顶层）时命中；external/sources 只有非空父级恰为
   // 上一层环时命中——否则 null === null 的空链会被误判命中（无 skills: 的顶层
   // external:/sources: 会假绿灯）。
@@ -167,9 +196,9 @@ function flowTopLevelEntries(text) {
   parts.push(cur);
   const out = new Map();
   for (const part of parts) {
-    const m = /^([A-Za-z0-9_.-]+):(.*)$/.exec(part.trim());
-    if (!m) return null;
-    out.set(m[1], m[2].trim());
+    const m = /^([A-Za-z0-9_.-]+):(?:[ \t]+(.*))?$/.exec(part.trim());
+    if (!m) return null; // 冒号后无空白的片段不是键值对 → 整条 flow 按没设
+    out.set(m[1], (m[2] ?? "").trim());
   }
   return out;
 }
