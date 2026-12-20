@@ -1,6 +1,6 @@
 import { execFile } from "node:child_process";
 import {
-  closeSync, existsSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, realpathSync, statSync,
+  closeSync, existsSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, realpathSync, renameSync, rmSync, statSync, writeFileSync,
 } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, resolve, sep } from "node:path";
@@ -204,6 +204,23 @@ export const ANTIGRAVITY_RUNTIME_HOME_RELATIVE = join(".wao", "runtimes", "antig
 
 // agy 认的两个主目录变量（值相同）。固定在 runtimeEnv 注入——车道 env 覆盖不了它们。
 export const ANTIGRAVITY_HOME_ENV_NAMES = Object.freeze(["USERPROFILE", "HOME"]);
+
+// worker 不带 agy 的自带技能（2026-12-20 实测，agy 1.6.1）：agy 从主目录下的
+// `.gemini/config/skills.json` 读一份顶层 exclude 名单，写进去后技能列表从 7 项变为
+// 空（Lead 实测，连同项目技能一起看不到）。名单只点名 6 个自带技能——antigravity_
+// guide 是目录名、antigravity-guide 是技能名，两种写法都排，共 7 项；entries 留空。
+// 这份文件写在本 backend 自建的 WAO 私有主目录里（ensureAntigravityRuntimeHome），
+// 绝不碰使用者自己的 `~/.gemini`。字节形状冻结：这份 JSON 就是实测生效的那一份。
+export const ANTIGRAVITY_SKILLS_EXCLUDE = Object.freeze([
+  "agy-customizations",
+  "antigravity_guide",
+  "antigravity-guide",
+  "conversations",
+  "run-workflow",
+  "swarm_monitor",
+  "swarm_pane",
+]);
+export const ANTIGRAVITY_SKILLS_JSON = JSON.stringify({ entries: [], exclude: [...ANTIGRAVITY_SKILLS_EXCLUDE] });
 
 // 本 backend 自持的 env 名：权威值只由 runtimeEnv 给，车道 env 的同名/大小写变体在 spawn
 // 前剥离（Windows 的 env 名不分大小写，变体写法会与权威值并存进子进程 env block）。
@@ -420,8 +437,12 @@ function antigravityHomeEnv(dir) {
  * WAO 自己的 agy 主目录（`<WAO 进程的用户主目录>/.wao/runtimes/antigravity-cli/home`），
  * 不存在就建，返回绝对路径。建不出来直接失败——绝不把 Owner 的主目录交给 agy（那会让他
  * 装的 MCP 与插件进 worker 的工具清单）。homeDirFn 是测试注入缝（缺省 os.homedir）。
+ * 建好后还保证自带技能的排除名单在场（ANTIGRAVITY_SKILLS_JSON，私有主目录内的
+ * `.gemini/config/skills.json`）：内容相同不动，文件缺失或被改过就整份重写（临时文件 +
+ * rename）。写不出来同样直接失败——名单不在场，agy 的自带技能就会进 worker 的工具清单
+ * （与主目录同一条"宁可拒绝派发"的口径）。
  */
-function ensureAntigravityRuntimeHome(homeDirFn) {
+function ensureAntigravityRuntimeHome(homeDirFn, renameFn = renameSync) {
   const dir = join(homeDirFn(), ANTIGRAVITY_RUNTIME_HOME_RELATIVE);
   try {
     mkdirSync(dir, { recursive: true });
@@ -432,7 +453,44 @@ function ensureAntigravityRuntimeHome(homeDirFn) {
       + "(that would expose the Owner's MCP servers and plugins to the headless worker)",
     );
   }
+  ensureAntigravitySkillsExclusion(dir, renameFn);
   return dir;
+}
+
+/**
+ * 自带技能排除名单的在场保证（见 ANTIGRAVITY_SKILLS_JSON 的注释）。读取失败按"要写"
+ * 处理，真正的失败由写路径如实上报。重写走**每次唯一**的临时文件（含 pid 与随机串——
+ * 并发派发共用一个主目录，固定名会让两个写者互踩）+ rename（同卷原子替换，Windows 上
+ * rename 会覆盖已存在的目标文件）；catch 只清理自己刚写的那个临时文件。rename 失败后
+ * **再读一次目标**：另一个写者可能已经把期望字节写好（同一名单，写谁的都是同一份），
+ * 已是期望字节就按成功收场；仍不对才拒绝派发。renameFn 是测试注入缝（缺省 renameSync）。
+ */
+function ensureAntigravitySkillsExclusion(home, renameFn = renameSync) {
+  const target = join(home, ".gemini", "config", "skills.json");
+  let current = null;
+  try {
+    current = readFileSync(target, "utf8");
+  } catch {
+    current = null;
+  }
+  if (current === ANTIGRAVITY_SKILLS_JSON) return;
+  const temp = `${target}.${process.pid}.${Date.now().toString(36)}.${Math.random().toString(36).slice(2, 8)}.wao-tmp`;
+  try {
+    mkdirSync(dirname(target), { recursive: true });
+    writeFileSync(temp, ANTIGRAVITY_SKILLS_JSON, "utf8");
+    renameFn(temp, target);
+  } catch (error) {
+    try { rmSync(temp, { force: true }); } catch { /* 只清自己的临时文件；清理尽力，不遮盖真实失败 */ }
+    // rename 失败不必然是坏事：并发下另一个写者可能已经把名单写好（同一份字节）。
+    let settled = null;
+    try { settled = readFileSync(target, "utf8"); } catch { settled = null; }
+    if (settled === ANTIGRAVITY_SKILLS_JSON) return;
+    throw new Error(
+      `antigravity-cli could not write the worker skills exclusion (${target}): `
+      + `${String(error?.message ?? error)} — refusing to start agy without it `
+      + "(agy's built-in skills would show up in the worker's tool list)",
+    );
+  }
 }
 
 /**
@@ -804,6 +862,7 @@ export class AntigravityCliBackend extends ProcessBackend {
       homeDirFn = homedir,
       lstatFn = lstatSync,
       realpathFn = realpathSync.native,
+      skillsRenameFn = renameSync,
       ...superOpts
     } = opts;
     super({
@@ -836,7 +895,7 @@ export class AntigravityCliBackend extends ProcessBackend {
       // 控制面自持段（车道 env 覆盖不了）：关后台自更新 + WAO 自己的 agy 主目录。
       runtimeEnv: () => ({
         [ANTIGRAVITY_DISABLE_AUTO_UPDATE_ENV]: "true",
-        ...antigravityHomeEnv(ensureAntigravityRuntimeHome(this._homeDirFn)),
+        ...antigravityHomeEnv(ensureAntigravityRuntimeHome(this._homeDirFn, this._skillsRenameFn)),
       }),
       ...superOpts,
     });
@@ -848,6 +907,8 @@ export class AntigravityCliBackend extends ProcessBackend {
     // 用户主目录注入缝（同 deepSeekAcp 的 _containmentPatchPathOverride）：测试指向临时主目录，
     // 绝不在这台机器真实的 ~/.wao 下建目录。runtimeEnv 在 spawn 时读它。
     this._homeDirFn = homeDirFn;
+    // 技能名单写入的 rename 注入缝（测试造"rename 失败但别人已写好目标"的并发形状）。
+    this._skillsRenameFn = skillsRenameFn;
     // 结束后比对等 agy 退出的上限（生产 30s；测试用小值，不拖慢套件）。
     this._exitWaitMs = Number.isFinite(exitWaitMs) && exitWaitMs > 0 ? exitWaitMs : AGY_EXIT_WAIT_MS;
     // 本轮解析器是否已收到 result（每次 spawn 换一个新对象，避免旧事件流读到新一轮状态）。

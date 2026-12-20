@@ -181,6 +181,14 @@ const BACKEND_NAME = "zcode";
 // prompt 级角色合同通道的 backend 用同一分隔形状，避免两套事实并存。
 export const ZCODE_ROLE_TASK_SEPARATOR = "\n\n---\n\n";
 
+// worker 不带使用者的个人技能（2026-12-20 实测，zcode 4.2.1）：session/create 与
+// session/resume 的 params 都带 toolDenylist，把上游的 Skill 工具拒之门外——否则
+// 使用者本机的个人技能整张列给模型（实测首轮输入 17479 → 12668 token），既费
+// token 又会把 worker 引去做无关的事。按次生效、不动使用者的配置；create 与
+// resume 两处共用本常量。实测（Lead）：Skill 工具被拒后技能列表为 NONE——项目自己
+// .agents/skills 里的技能同样看不到；项目的 AGENTS.md 照常带进来，不受影响。
+export const ZCODE_TOOL_DENYLIST = Object.freeze(["Skill"]);
+
 // 无进展兜底阈值：**已有产出后**连续 60 拍轮询无新 part → done(failed,
 // "turn stalled")（真停滞的有界收口）。零 part 阶段（本轮基线后尚无任何产出）
 // 本门**不生效**——分相纪律 kimiWeb R9 F3 同族，缺席分支由下方思考预算收口。
@@ -1748,7 +1756,7 @@ export class ZcodeBackend {
         // （15256 zKo → D4 → 15251 QPn），至少有 session.sessionId 且等于前任 id。
         const resumed = await request(
           "session/resume",
-          { sessionId: resumeSessionId },
+          { sessionId: resumeSessionId, toolDenylist: ZCODE_TOOL_DENYLIST },
           CREATE_TIMEOUT_MS,
         );
         const resumedId = resumed?.session?.sessionId;
@@ -1762,6 +1770,7 @@ export class ZcodeBackend {
       } else {
         const created = await request("session/create", {
           workspace: { workspacePath: agent.cwd, workspaceKey: workspaceKeyOf(agent) },
+          toolDenylist: ZCODE_TOOL_DENYLIST,
         }, CREATE_TIMEOUT_MS);
         const createdId = created?.session?.sessionId;
         if (typeof createdId !== "string" || createdId.length === 0) {

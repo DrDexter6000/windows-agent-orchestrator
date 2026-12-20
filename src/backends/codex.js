@@ -262,6 +262,13 @@ export class CodexBackend extends ProcessBackend {
         // 材料：按次关掉，不动使用者的配置。实测（codex-cli 0.177.4）首轮与续接轮
         // 都生效；建会话时带着记忆的旧会话，续接时说明仍在。
         args.push("--disable", "memories");
+        // 同理按次关掉使用者的个人技能说明、插件与连接器（apps——Gmail/日历/云盘
+        // 等）：worker 只带任务与项目自己的规矩，这些是使用者交互会话的材料，整张
+        // 列给模型既费 token 又会把 worker 引去做无关的事。实测（codex-cli 0.178.0）
+        // 首轮与续接轮都生效；内置生图工具不受影响（实测仍能生成并拷出图片）。
+        args.push("--disable", "plugins");
+        args.push("--disable", "apps");
+        args.push("-c", "skills.include_instructions=false");
         // M11-9: model from canonical structured field.
         if (agent.model?.id) {
           args.push("--model", agent.model.id);

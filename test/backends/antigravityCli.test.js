@@ -34,7 +34,7 @@ import test, { after } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { EventEmitter } from "node:events";
-import { lstatSync, mkdirSync, mkdtempSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, relative } from "node:path";
 import { PassThrough } from "node:stream";
@@ -47,6 +47,8 @@ import {
   ANTIGRAVITY_RUNTIME_HOME_RELATIVE,
   ANTIGRAVITY_SESSION_SETTINGS,
   ANTIGRAVITY_SETTINGS_JSON,
+  ANTIGRAVITY_SKILLS_EXCLUDE,
+  ANTIGRAVITY_SKILLS_JSON,
   ANTIGRAVITY_ROLE_TASK_SEPARATOR,
   ANTIGRAVITY_SANDBOX_GUIDANCE,
   antigravityPromptText,
@@ -661,6 +663,94 @@ test("env：建不出 WAO 自己的 agy 主目录 → 起 agy 之前拒绝（绝
     assert.equal(spawned, false, "目录建不出来就不起 agy（否则它会读 Owner 的 ~/.gemini）");
   } finally {
     rmSync(blockedRoot, { recursive: true, force: true });
+  }
+});
+
+// worker 不带 agy 的自带技能（2026-12-20，agy 1.6.1 实测）：WAO 私有主目录里的
+// `.gemini/config/skills.json` 顶层 exclude 名单——首次写入、相同不重写、被改过会纠正；
+// 写失败与建主目录同一条"宁可拒绝派发"的口径。这份文件在 WAO 自己的私有主目录里，
+// 绝不落在使用者的 ~/.gemini（各场景都用注入的临时主目录）。
+test("skills.json：首次写入实测名单、相同不重写、被改过会纠正、写失败拦截派发", async () => {
+  const EXPECTED_BYTES = '{"entries":[],"exclude":["agy-customizations","antigravity_guide","antigravity-guide","conversations","run-workflow","swarm_monitor","swarm_pane"]}';
+  assert.equal(ANTIGRAVITY_SKILLS_JSON, EXPECTED_BYTES, "名单字节冻结（Lead 实测生效的那一份）");
+  assert.deepEqual([...ANTIGRAVITY_SKILLS_EXCLUDE], [
+    "agy-customizations", "antigravity_guide", "antigravity-guide", "conversations",
+    "run-workflow", "swarm_monitor", "swarm_pane",
+  ], "恰好 7 项：6 个自带技能，antigravity 的目录名/技能名两种写法都排；不排项目技能");
+  const skillsFileOf = (root) => join(root, ANTIGRAVITY_RUNTIME_HOME_RELATIVE, ".gemini", "config", "skills.json");
+  const spawnOnce = async (root) => {
+    const backend = makeBackend({ homeDirFn: () => root });
+    backend._spawnFn = () => makeStubChild({ refuse: true });
+    await assert.rejects(() => backend.spawn(baseAgent(), { prompt: "skills probe" }), /agy-stub/);
+  };
+
+  const root = mkdtempSync(join(tmpdir(), "wao-agy-skills-"));
+  try {
+    // 首次派发：文件不在场就写出来，字节与实测名单一致。
+    const target = skillsFileOf(root);
+    await spawnOnce(root);
+    assert.equal(readFileSync(target, "utf8"), ANTIGRAVITY_SKILLS_JSON, "首次写入");
+    assert.ok(target.startsWith(root), "写的是 WAO 私有主目录里的文件，不是 ~/.gemini");
+    // 内容相同：再派发不重写（mtime 不动）。
+    const before = statSync(target).mtimeMs;
+    await spawnOnce(root);
+    assert.equal(statSync(target).mtimeMs, before, "内容相同就不动");
+    // 被改过：下一次派发纠正回实测名单。
+    writeFileSync(target, '{"entries":[],"exclude":[]}', "utf8");
+    await spawnOnce(root);
+    assert.equal(readFileSync(target, "utf8"), ANTIGRAVITY_SKILLS_JSON, "被改过会纠正");
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+
+  // 写失败（文件位被一个目录占住）：起 agy 之前拒绝，错误点名文件，agy 一步都没跑。
+  const blocked = mkdtempSync(join(tmpdir(), "wao-agy-skills-blocked-"));
+  try {
+    mkdirSync(skillsFileOf(blocked), { recursive: true });
+    const backend = makeBackend({ homeDirFn: () => blocked });
+    let spawned = false;
+    backend._spawnFn = () => {
+      spawned = true;
+      return makeStubChild();
+    };
+    await assert.rejects(
+      () => backend.spawn(baseAgent(), { prompt: "x" }),
+      (err) => err.message.includes("could not write the worker skills exclusion")
+        && err.message.includes(skillsFileOf(blocked))
+        && err.message.includes("built-in skills"),
+    );
+    assert.equal(spawned, false, "名单写不出来就不起 agy");
+  } finally {
+    rmSync(blocked, { recursive: true, force: true });
+  }
+});
+
+// 并发写不互踩：临时文件名每次唯一（含 pid 与随机串），只清自己的；rename 失败时再读
+// 一次目标——另一个写者可能已经把期望字节写好（同一份名单），已是期望字节就按成功收场，
+// 不拒绝派发。注入缝造出真实并发的形状：目标先被改坏（本次因此走写路径），rename 时
+// "别人"恰好写对并让本次 rename 失败。
+test("skills.json：并发下 rename 失败但别人已写好目标 → 算成功，不拒绝派发；自己的临时文件被清走", async () => {
+  const skillsFileOf = (root) => join(root, ANTIGRAVITY_RUNTIME_HOME_RELATIVE, ".gemini", "config", "skills.json");
+  const root = mkdtempSync(join(tmpdir(), "wao-agy-skills-race-"));
+  try {
+    const target = skillsFileOf(root);
+    // 预置：目标被改坏（≠ 期望字节），本次派发因此进入写路径。
+    mkdirSync(dirname(target), { recursive: true });
+    writeFileSync(target, '{"entries":[],"exclude":[]}', "utf8");
+    const backend = makeBackend({ homeDirFn: () => root });
+    // rename 缝：先扮演"另一个写者"把目标写成期望字节，再让本次 rename 失败。
+    backend._skillsRenameFn = (from, to) => {
+      writeFileSync(to, ANTIGRAVITY_SKILLS_JSON, "utf8");
+      throw new Error("injected rename failure (another writer already wrote the target)");
+    };
+    backend._spawnFn = () => makeStubChild({ refuse: true });
+    // 不拒绝（走到 spawn 才被 stub 拒）：重读目标已是期望字节，按成功收场。
+    await assert.rejects(() => backend.spawn(baseAgent(), { prompt: "race probe" }), /agy-stub/);
+    assert.equal(readFileSync(target, "utf8"), ANTIGRAVITY_SKILLS_JSON, "目标就是期望字节");
+    const leftovers = readdirSync(dirname(target)).filter((name) => name.includes("wao-tmp"));
+    assert.deepEqual(leftovers, [], "本次写自己的临时文件被清走，不在 config 目录留残件");
+  } finally {
+    rmSync(root, { recursive: true, force: true });
   }
 });
 

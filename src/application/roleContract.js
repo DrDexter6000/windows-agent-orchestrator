@@ -485,7 +485,9 @@ const SHARED_CLAUSE_SECRETS_AND_ENV =
 // 命令收尾条款末句（第 149 批）：只停自己的命令启动的进程，按启动时取得的确切 pid 或经启动
 // 它的工具停，不按名称/命令行/路径匹配——本运行的 WAO runner 命令行带 run id（另有 run dir、
 // registry、可选 cwd，没有工作树路径），按命令行匹配会把它一起停掉。这句经命令行传给
-// claude-code / codex，Windows .cmd 预算已很紧（codex 带 15 条授权路径的样本只剩几十字符），
+// claude-code / codex，Windows .cmd 预算已很紧（codex 紧样本现有 14 条授权路径；2026-12-20
+// 起 codex 另带 --disable plugins/apps 与 -c skills.include_instructions=false，15 条同形状
+// 样本已整体越界——边界钉在 test/registry-roles/roleContract.test.js 的第 155 批），
 // 句子（含前导空格）守 ≤280 字符，测试钉住。
 // b194：首句原先只说"命令"。worker 用后台子代理改完测试就结束了这一轮，控制面把只说了
 // "已启动"的运行判成完成、打包交付，子代理的改动没进交付（65 个测试红）。条款扩到命令、

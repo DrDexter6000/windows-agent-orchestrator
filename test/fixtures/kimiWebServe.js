@@ -94,6 +94,24 @@ export function turnsEnvelope(turns, { hasMore = false } = {}) {
   return envelope({ turns, has_more: hasMore });
 }
 
+/** 技能列表信封（data.skills[]；读取边界的兼容形状见 kimiServeOps.listServeSkills）。 */
+export function skillsEnvelope(skills = []) {
+  return envelope({ skills });
+}
+
+/** 技能停用接口的路由与应答（POST /api/v1/skills:set-enabled → code 0）。 */
+export function skillsRoutes(serveUrl, { skills = [], onDisable = null } = {}) {
+  return (url, init = {}) => {
+    const method = init.method ?? "GET";
+    if (method === "GET" && url === `${serveUrl}/api/v1/skills`) return skillsEnvelope(skills);
+    if (method === "POST" && url === `${serveUrl}/api/v1/skills:set-enabled`) {
+      if (onDisable) onDisable(JSON.parse(init.body ?? "{}"));
+      return envelope({});
+    }
+    return null;
+  };
+}
+
 /** prompts 列表信封（2.6.3：data {active, queued[]}）；条目可传 id 字符串或完整对象。 */
 export function promptsEnvelope(active = null, queued = []) {
   const entry = (value, status) => (typeof value === "string" ? { prompt_id: value, user_message_id: value, status } : value);
@@ -197,7 +215,10 @@ const turnsPath = (serveUrl, sessionId) => `${serveUrl}/api/v1/sessions/${sessio
  * 提交前的轮。
  */
 export function spawnOkRoutes(sessionId = "session_new", preTurns = [], serveUrl = KIMI_TEST_SERVE_URL) {
-  return (url) => {
+  const skills = skillsRoutes(serveUrl);
+  return (url, init) => {
+    const skillAnswer = skills(url, init);
+    if (skillAnswer !== null) return skillAnswer;
     if (url === `${serveUrl}/api/v1/sessions`) return envelope({ id: sessionId });
     if (url === `${serveUrl}/api/v1/sessions/${sessionId}`) {
       return detailEnvelope(sessionId, false, false, null);
@@ -222,8 +243,11 @@ export function turnScriptServer(sessionId, {
 } = {}, serveUrl = KIMI_TEST_SERVE_URL) {
   let spawned = false;
   let polls = 0;
+  const skills = skillsRoutes(serveUrl);
   const handler = (url, init = {}) => {
     const method = init.method ?? "GET";
+    const skillAnswer = skills(url, init);
+    if (skillAnswer !== null) return skillAnswer;
     if (url === `${serveUrl}/api/v1/sessions`) return envelope({ id: sessionId });
     if (url === `${serveUrl}/api/v1/sessions/${sessionId}`) {
       return detailEnvelope(sessionId, false, false, null);
@@ -316,6 +340,7 @@ export function runServer(serveUrl = KIMI_TEST_SERVE_URL, {
       session.turnState = "completed";
     }
   };
+  const skills = skillsRoutes(serveUrl);
   const sessionTurns = (session) => {
     const promptIds = [session.promptId];
     if (session.turnState === "completed") {
@@ -337,6 +362,10 @@ export function runServer(serveUrl = KIMI_TEST_SERVE_URL, {
     if (init.method === "POST" && urlStr === base) {
       return envelope({ id: newSession() });
     }
+    // 技能接口（默认空列表——kimiHome 车道派发前的停用探测；本夹具的使用者不声明 kimiHome，
+    // 这两条只是让意外命中也有据可答）。
+    const skillAnswer = skills(urlStr, init);
+    if (skillAnswer !== null) return skillAnswer;
     // 逐会话分派：/sessions/<id>、/sessions/<id>/agents/main/turns、/sessions/<id>/prompts…。
     const rest = urlStr.startsWith(`${base}/`) ? urlStr.slice(base.length + 1) : null;
     const [sid, ...tail] = rest ? rest.split(/[/?]/) : [];
