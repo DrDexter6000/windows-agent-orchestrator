@@ -206,8 +206,8 @@ export const ANTIGRAVITY_RUNTIME_HOME_RELATIVE = join(".wao", "runtimes", "antig
 export const ANTIGRAVITY_HOME_ENV_NAMES = Object.freeze(["USERPROFILE", "HOME"]);
 
 // worker 不带 agy 的自带技能（2026-12-20 实测，agy 1.6.1）：agy 从主目录下的
-// `.gemini/config/skills.json` 读一份顶层 exclude 名单，写进去后技能列表从 7 项变为
-// 空（Lead 实测，连同项目技能一起看不到）。名单只点名 6 个自带技能——antigravity_
+// `.gemini/config/skills.json` 读一份顶层 exclude 名单，写进去后自带技能从列表里消失、
+// 只剩项目自己的技能（Lead 实测）。名单只点名 6 个自带技能——antigravity_
 // guide 是目录名、antigravity-guide 是技能名，两种写法都排，共 7 项；entries 留空。
 // 这份文件写在本 backend 自建的 WAO 私有主目录里（ensureAntigravityRuntimeHome），
 // 绝不碰使用者自己的 `~/.gemini`。字节形状冻结：这份 JSON 就是实测生效的那一份。
