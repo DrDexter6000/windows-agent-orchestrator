@@ -1498,6 +1498,34 @@ function seedRootLines(dir, rootRunId, { closed = false } = {}) {
   ]);
 }
 
+test("U-12b（第 338 批）: 没请求交付的可续运行收口 → 终行与 JSON 带续接命令；不可续、线已关、空完成不带", async () => {
+  const dir = makeRunDir();
+  try {
+    const settle = async (runId, { lineage = [], done = [], root = null } = {}) => {
+      if (root) seedRootLines(dir, root.id, { closed: root.closed });
+      writeLines(dir, runId, [started(runId, { delivery: false }), ...lineage, stateChange(runId, "completed"), ...done]);
+      const text = await runWaitSettled({ dir, runId });
+      const json = JSON.parse((await runWaitSettled({ dir, runId, asJson: true })).out);
+      assert.equal(text.outLines.at(-1), `Next step: ${json.nextStep}`, "文本与 JSON 同一句");
+      return json.nextStep;
+    };
+    const plain = (id) => `Settled. No delivery was requested; collect the result with wao collect ${id}. Verification passed is not acceptance.`;
+    const withResume = (id) => `Settled. No delivery was requested; collect the result with wao collect ${id}. For a recheck or follow-up on the same material, wao runs continue ${id} --prompt-file <FILE> can resume the same worker conversation; it checks eligibility first. Verification passed is not acceptance.`;
+
+    assert.equal(await settle("run_ro_first", { lineage: [lineageFirst("run_ro_first")] }), withResume("run_ro_first"));
+    assert.equal(await settle("run_ro_next", {
+      lineage: [lineageResume("run_ro_next", "run_ro_root")], root: { id: "run_ro_root", closed: false },
+    }), withResume("run_ro_next"), "续接轮照样给");
+    assert.equal(await settle("run_ro_nolineage"), plain("run_ro_nolineage"), "没有可续谱系");
+    assert.equal(await settle("run_ro_closed", {
+      lineage: [lineageResume("run_ro_closed", "run_ro_rootc")], root: { id: "run_ro_rootc", closed: true },
+    }), plain("run_ro_closed"), "谱系已关");
+    assert.equal(await settle("run_ro_empty", {
+      lineage: [lineageFirst("run_ro_empty")], done: [completed("run_ro_empty", { completionMarker: "completed_empty" })],
+    }), plain("run_ro_empty"), "空完成没有可接的内容");
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
 test("U-12: 可续未决定交付收口 → 终行与 JSON 的 nextStep 用 delivery_continuable", async () => {
   const dir = makeRunDir();
   try {
