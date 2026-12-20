@@ -1,8 +1,8 @@
 // scripts/reliability/laneStats.mjs
 //
 // Lane statistics: the deterministic in-service facts that together with the
-// exam support the lane profile's measured stars (docs/team-roles.md「车道与角色
-// 的事实在哪里」). Read-only, no advice stars, no ranking, no recommendation —
+// exam support the lane profile's measured stars (docs/usage/lanes.md
+// 「车道画像的维护」). Read-only, no advice stars, no ranking, no recommendation —
 // judgment stays with the Lead. The CLI entry is scripts/lane-stats-cli.mjs.
 //
 // Output has three sections:

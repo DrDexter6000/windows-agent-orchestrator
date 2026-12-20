@@ -1,14 +1,14 @@
 # 认证 Runbook（认证操作正文唯一权威）
 
 > 状态：运维（Runbook）类。本文件是认证操作正文的**唯一权威**；`docs/usage.md` 原位置只保留原具名标题与指向本文件的单向链接，不保留第二份当前正文（迁移单位是完整正文，不是锚点清单）。
-> 阅读入口：`docs/ssot.md` §0.1 `seat-certify` 行（无条件全文必读两份之一）；多行动面命中取并集、正文显式依赖继续跟进、读取输出被截断必须补齐。判读 `containmentEvidence`（越界写拦截活体取证）或 `sandboxEnforcement`（OS 写沙箱执行取证）时连读 `docs/02-architecture.md` §4.6 Coder Delivery Contract 与 §4.1 状态机（追加依赖，非独立入口）。
+> 阅读入口：`docs/ssot.md` §0.1 `seat-certify` 行（无条件全文必读）；多行动面命中取并集、正文显式依赖继续跟进、读取输出被截断必须补齐。判读 `containmentEvidence`（越界写拦截活体取证）或 `sandboxEnforcement`（OS 写沙箱执行取证）时连读 `docs/02-architecture.md` §4.6 Coder Delivery Contract 与 §4.1 状态机（追加依赖，非独立入口）。
 > 本文件自足承载认证操作正文，**不把必需认证义务路由回 `docs/usage.md`**；命令/参数参考仍在生成层 `docs/surface/`（权威源是代码，随代码再生成）。
 
 ## 认证结果用于派发选择的边界
 
 当前派发策略：
-- 选车道看 Owner 规则与画像；认证只说可靠性，不定派谁。**本行不定名单**：哪些车道经认证，查 `registry list`（当前配置 × 历史认证的**匹配投影**，不重验运行时；简表把台账缺失/不可读折叠成"无认证记录"，且**投影不含 certificationScope**——delta/full 只在 summary 磁盘层，双指针互补，勿把 `registry list` 当充分条件；需判适用性时用 `registry list --cert-evidence` 与"认证证据绑定执行画像"节）与当前 runDir 下的 `reliability-summary.json` 的 `workers` 字段（认证台账权威），角色划分权威见 `docs/team-roles.md`（席位名单是活配置，写进本文必漂移——负向守卫钉住本节不得出现席位 id）。
-- 角色合同以 `config/roles/*.md` 为准（Lead 的职责与派工原则见 `docs/team-roles.md`），车道的仓库事实（四轴、默认接线、认证档位）在 `config/lanes.json`、本机差异在私有注册表（见 `docs/usage/lanes.md`），车道用法见车道画像（`config/lane-traits.json`）。
+- 选车道看 Owner 规则与画像；认证只说可靠性，不定派谁。**本行不定名单**：哪些车道经认证，查 `registry list`（当前配置 × 历史认证的**匹配投影**，不重验运行时；简表把台账缺失/不可读折叠成"无认证记录"，且**投影不含 certificationScope**——delta/full 只在 summary 磁盘层，双指针互补，勿把 `registry list` 当充分条件；需判适用性时用 `registry list --cert-evidence` 与"认证证据绑定执行画像"节）与当前 runDir 下的 `reliability-summary.json` 的 `workers` 字段（认证台账权威）（席位名单是活配置，写进本文必漂移——负向守卫钉住本节不得出现席位 id）。
+- 角色合同以 `config/roles/*.md` 为准（Lead 的职责与派工见 `SKILL.md`），车道的仓库事实（四轴、默认接线、认证档位）在 `config/lanes.json`、本机差异在私有注册表（见 `docs/usage/lanes.md`），车道用法见车道画像（`config/lane-traits.json`）。
 - runtime/model 是否可进入 strict dispatch，以 `npm run reliability` 生成的 `runs/reliability-summary.json.workers` 为准（本行是**参考**；认证的门禁语义——MCP 默认 advisory、可选认证清单门禁，CLI `--require-certified`——见"认证与当前就绪"节，两回事不混写）。
 - 组合层认证的对象是车道（身份四元组 `{backend, model.id, providerID, providerKey}`），证明的是下文「能力轴分层骨架」所列组合层轴在该车道上走通；角色内容与对新角色的胜任不在认证面内，换角色不触发整套认证，角色适合与否由 Lead 判断（角色合同能否送达模型由组件层探针验证，见「组件层验证」第 3 条）。`reliability-summary.json` 的 `workers` 按车道指纹键（`lane:<16hex>`）聚合，同四元组的多条接线合成一条记录；没有身份事实的 legacy case 归入同一 agentId 最近一次声明的车道键，该 agentId 的 case 全都没有身份事实时才落 `seat:<agentId>` 键。
 
@@ -67,8 +67,7 @@ reliability 认证的 `metricsNonZero` 检查按 backend 能力声明条件适�
 
 **第一分叉（先判断要的是哪一面）**：
 
-- **只换模型** = 改既有车道在 `config/lanes.json` 里的 `model` 字段——lane 内操作（组合权在 Owner：
-  改车道表 + 付认证费，见 docs/team-roles.md §Lane）。
+- **只换模型** = 改既有车道在 `config/lanes.json` 里的 `model` 字段——lane 内操作（归 Owner，见下文「车道组合由 Owner 定」）。
 - **新 backend 的标准登记项——生命体征与收口**：口径只有一条，没有生命体征才由控制面收口，有生命体征去留归 Lead；适配层逐个落地。入册时写明并登记到 `src/backends/factory.js` 的 `CAPABILITY_NOTES.<backend>.vitalSigns`（缺项生成即红）：①控制面在这条后端上读得到哪些体征；②每道"等不到进展"的收口门到点时先看这些体征，全无才收口；③让收口门续命的体征落成 `runtime_activity` 事实（Lead 下钻时看得见）；④做不到的地方如实登记为例外。
 - **明确要求另一 CLI/runtime 驱动** = 新 backend = Owner 决策（backend 闭集成员增补属
   Owner 裁量）。
@@ -99,6 +98,12 @@ backend 设对应 env——Windows User 环境变量）→ smoke 首跑 → 承�
 ③ 新车道还要：画像条目（`config/lane-traits.json`）、`docs/usage/` 下的示例（如有）、`AGENT_ONBOARDING.md`
 （如有）、测试断言面（按红项逐一核对）、新测试文件登记 manifest；每台机器用
 `npm run cli -- wao onboarding --agent <车道> --apply` 启用它。
+
+### 车道组合由 Owner 定
+
+- **组合权在 Owner，选择权在 Lead。** Owner 在车道表加或改一条车道并付认证费；Lead 派发时只在已有车道里选。这是集合边界与纪律，不是自动门禁（可选门禁见「认证清单门禁（MCP 边界，默认关）」）。
+- **供应商突然停服**允许两段式：先入册，切换当刻跑 smoke，承担重要任务前补 delta 认证。
+- **换 harness 驱动同一模型**：Owner 新建一条车道并认证，新旧两个 id 并存，不在原 id 上改。原因是认证历史要隔离、可回退，而会话复用键按 canonical agentId 派生、不含 harness，原位换会把旧通道的会话续到新 harness。例外：旧通道已死（订阅取消、停服）时 Owner 可裁定原位迁移，会话复用机制重新评估，认证历史作废重跑。
 
 ## DSH ACP 后端接入合同（DeepSeekAcpBackend）
 

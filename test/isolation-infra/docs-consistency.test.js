@@ -318,7 +318,6 @@ test("面向 lead/user 的入口文档不得再使用旧 worker 示例名", () =
     "docs/smoke-guide.md",
     "docs/troubleshooting.md",
     "docs/02-architecture.md",
-    "docs/team-roles.md",
     "AGENT_ONBOARDING.md",
     // 迁出的旧 worker 名正文落在认证 runbook，扫描随之纳入新文件。
     CERT_RUNBOOK_DOC,
@@ -540,7 +539,7 @@ test("AGENTS.md 的 Documentation 一节只留指向 docs/ssot.md §2 的指针"
 test("状态机完整状态列表只在 02-architecture.md 权威定义，不外泄到其余契约文件", async () => {
   // 原则 3：一处定义，处处指针。状态链的期望值来自代码闭集 RUN_STATES
   // （src/transcript.js），不在测试里手抄状态名；完整状态列表只允许出现在
-  // 02-architecture.md §4.1，其余契约文件（PRD/SKILL/AGENTS/team-roles）只许提
+  // 02-architecture.md §4.1，其余契约文件（PRD/SKILL/AGENTS）只许提
   // "状态机"概念 + 指针。research/ 与 mN-audit.md 是冻结快照，允许保留历史定义。
   const { RUN_STATES } = await import("../../src/transcript.js");
   assert.ok(RUN_STATES.length >= 3, "RUN_STATES 闭集异常");
@@ -552,7 +551,6 @@ test("状态机完整状态列表只在 02-architecture.md 权威定义，不外
     "docs/01-prd.md",
     "SKILL.md",
     "AGENTS.md",
-    "docs/team-roles.md",
   ];
   for (const f of CONTRACT_FILES) {
     assert.ok(existsSync(join(ROOT, f)), `${f} 不存在（契约文件指针）`);
@@ -1921,18 +1919,18 @@ test("M12-6 FR-07 docs: architecture 指向 runDeliveryReverify.js 路径存在 
 // that truth across the live docs and the SKILL entrypoint size cap.
 // ============================================================
 
-test("M12-10: SKILL.md stays a slim entrypoint (≤ 12000 bytes)", () => {
+test("M12-10: SKILL.md stays a slim entrypoint (≤ 12700 bytes)", () => {
   // Owner 政策（2026-08-20 定策，R23-B 收口）：新增运维/语义文本**默认落权威文档**
   // （troubleshooting/usage 等，先例：round4 F-2 判读句落 §6.8 而非 SKILL）。
   // 申请抬上限仅当两条件同时成立：①新增内容确含重要语义信息；②SKILL.md 已无
   // 可无损压缩语义的空间——届时作为临时议题呈 Owner 批准，不得自行抬。
   // 2026-11-20（第 127 批）：SKILL.md 瘦身为单入口 + `wao manual` 按节指针
-  // （情形细节下沉到手册既有节，见决定 0115），当前约 10.9 KB；帽 14600→12000，
-  // 留约 1 KB 余量。历次抬帽经过不再追加——帽值唯一权威在本守卫的现值断言。
+  // （情形细节下沉到手册既有节，见决定 0115），Owner 2026-12-20 批准抬到 12700
+  // （补 Lead 标准流程，约留 2%）。历次抬帽经过不再追加——帽值唯一权威在本守卫的现值断言。
   const skill = read("SKILL.md");
   const bytes = Buffer.byteLength(skill, "utf8");
-  assert.ok(bytes <= 12000,
-    `SKILL.md must stay a slim entrypoint ≤ 12000 bytes (got ${bytes}); move detail to authority docs`);
+  assert.ok(bytes <= 12700,
+    `SKILL.md must stay a slim entrypoint ≤ 12700 bytes (got ${bytes}); move detail to authority docs`);
 });
 
 test("TD-166: SKILL.md 指针完整性——docs//references/ 路径存在，承重手册指针在场且可解析（关系型守卫，非值指纹）", async () => {
@@ -2174,22 +2172,10 @@ test("使用手册车道页的 claude-code registry 示例为原生形状（无 
 });
 
 
-test("team-roles.md 的 worker 角色表与角色库一一对应，职责只指向合同文件（决定 0090）", () => {
-  const roles = read("docs/team-roles.md");
-  const stems = readdirSync(join(ROOT, "config", "roles"))
-    .filter((f) => f.endsWith(".md")).map((f) => f.slice(0, -3)).sort();
-  assert.ok(stems.length > 0, "角色库为空");
-  const rowIds = [...roles.matchAll(/^\| `([a-z-]+)` \|/gm)].map((m) => m[1]).sort();
-  assert.deepEqual(rowIds, stems, "worker 角色表的行必须与 config/roles/*.md 一一对应");
-  for (const stem of stems) {
-    assert.ok(roles.includes(`\`config/roles/${stem}.md\``), `team-roles.md 的 ${stem} 行缺合同指针`);
-  }
-});
-
-test("SKILL.md 与 team-roles.md 不写车道名：车道怎么用只写在车道画像（决定 0090）", () => {
+test("SKILL.md 不写车道名：车道怎么用只写在车道画像（决定 0090）", () => {
   const laneIds = JSON.parse(read("config/lanes.json")).lanes.map((l) => l.id);
   assert.ok(laneIds.length > 0, "车道表为空");
-  for (const file of ["SKILL.md", "docs/team-roles.md"]) {
+  for (const file of ["SKILL.md"]) {
     const text = read(file);
     for (const id of laneIds) {
       const escaped = id.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -2475,7 +2461,7 @@ test("R5 onboarding surface anchors: install.ps1 path + hostExamples authority +
 // ============================================================
 // R9 / ADR 0023（2026-08-17）：三席会审产品化的关系型守卫。
 // 纪律（TD-120）：skip 码一律 import waoStage SSOT 做前向+反向对账，禁值指纹；
-// SKILL/team-roles/AGENT_ONBOARDING 的新表述锚 + 决策 0023 的 supersedes 与
+// SKILL/AGENT_ONBOARDING 的新表述锚 + 决策 0023 的 supersedes 与
 // 四码对账。失败 → 修文档（不是修测试）。
 // ============================================================
 
@@ -2746,7 +2732,7 @@ test("单次覆盖与 retry 继承的闭集码只有一个家（派发页；生�
 // 移出公开仓库，这项守卫只留公开文档侧的落点。
 // ---------------------------------------------------------------------------
 
-test("TD-161: ADR-0028 升格批公开文档指针存在性（架构 / runbook / team-roles / onboarding）", () => {
+test("TD-161: ADR-0028 升格批公开文档指针存在性（架构 / runbook / onboarding）", () => {
   // (1) 02-architecture AgentDef backend enum 行紧邻处注明成员增减属 Owner 决策
   //（闭集成员增补属 Owner 决策；曾评估未纳入的 runtime 先例）。
   const archLines = read("docs/02-architecture.md").split("\n");
@@ -2760,15 +2746,7 @@ test("TD-161: ADR-0028 升格批公开文档指针存在性（架构 / runbook /
     /^##+ .*接入新模型/m.test(read("docs/certification-runbook.md")),
     "docs/certification-runbook.md 缺「接入新模型 / 新运行时」节标题（TD-161 接入食谱落点）",
   );
-  // (3) team-roles.md §Lane 节指向 runbook 的接入节（模型面 vs runtime 面分叉定义；
-  // 第 210 批：用户面文档不再引用决定号，改钉公开落点）。
-  const roles = read("docs/team-roles.md");
-  const laneStart = roles.indexOf("## Lane");
-  const laneEnd = roles.indexOf("## 角色清单");
-  assert.ok(laneStart !== -1 && laneEnd > laneStart, "team-roles.md 缺 §Lane 节边界");
-  assert.ok(/docs\/certification-runbook\.md.*接入新模型/.test(roles.slice(laneStart, laneEnd)),
-    "team-roles.md §Lane 节缺接入节指针（docs/certification-runbook.md「接入新模型」）");
-  // (4) AGENT_ONBOARDING.md 含接入节指针（§4c 选择表后）。F4 收紧：两个关键词必须
+  // (3) AGENT_ONBOARDING.md 含接入节指针（§4c 选择表后）。F4 收紧：两个关键词必须
   // 同行共现——分立 includes 时删掉指针行里的目标路径仍能靠别处出现的同一路径
   // 假通过（auditor 变异验证实证）。
   const ob = read("AGENT_ONBOARDING.md");
@@ -2817,7 +2795,7 @@ test("上游 harness 原语表覆盖闭集并写明基线日", async () => {
 // 切换漂移，round 2 F8 实证：coder_hq/coder_low 已切 zcode 而正文仍写 Claude
 // Code worker）。负向钉：本节不得出现车道表的席位 id（词表派生自
 // config/lanes.json，非手写清单）；名单解析走 registry list /
-// reliability-summary / team-roles 三指针。
+// reliability-summary 两指针。
 test("派发策略指针钉: 认证结果用于派发选择的边界节不得写死席位 id", () => {
   const runbook = read(CERT_RUNBOOK_DOC);
   const heading = "## 认证结果用于派发选择的边界";
@@ -2831,7 +2809,7 @@ test("派发策略指针钉: 认证结果用于派发选择的边界节不得写
   assert.ok(seatIds.length > 0, "车道表无车道 id（守卫空转）");
   const hits = seatIds.filter((id) => new RegExp(`\\b${id}\\b`).test(section));
   assert.deepEqual(hits, [],
-    `席位 id 不得写死在本节（名单解析走三指针）；命中：${hits.join(", ")}`);
+    `席位 id 不得写死在本节（名单解析走上述指针）；命中：${hits.join(", ")}`);
 });
 
 // TD-200③（2026-10-02，双席会审；TD-406 b200 改造）：usage.md 的 MCP↔CLI 映射表
@@ -2934,7 +2912,7 @@ test("Current documentation heading resolver: missing or ambiguous anchors fail;
 });
 
 test("B3-③: 依赖完整——现行主表行保留 containmentEvidence 追加依赖指针（§4.6/§4.1，非独立入口），且依赖对真实正文成立", async () => {
-  // (0)（现行）文件级入口的两份必读文件之外，containmentEvidence 的追加依赖以简短指针
+  // (0)（现行）文件级入口的必读文件之外，containmentEvidence 的追加依赖以简短指针
   //     保留在 §0.1 主表 seat-certify 行内（入口唯一性由 B3-⑥/⑦ 钉住）。
   const entry = splitRowCells(seatCertifyMainRowFrom(read("docs/ssot.md")))[2];
   assert.ok(entry.includes("§4.6 Coder Delivery Contract"),
@@ -2973,9 +2951,9 @@ test("B3-③: 依赖完整——现行主表行保留 containmentEvidence 追加
 // §0.1 主表 seat-certify 行是唯一阅读入口：无条件全文必读各必读文件 + 三义务
 // （多行动面并集 / 正文显式依赖跟进 / 读取截断必须补齐）+ containmentEvidence
 // 追加依赖指针（关系核对在 B3-③）。第 209 批：在册限制的台账移出公开仓库，
-// 必读闭集由三份收为两份（runbook + team-roles）。静态测试只证明规则文本在场，
+// 必读闭集现为一份（认证 runbook）。静态测试只证明规则文本在场，
 // 不证明执行者真读完全文——这是本守卫的固有边界，不是可修的缺口。
-//   ⑥ 入口恰为两份必读文件的闭集——缺行 / 漏文件 / 重复替代 / 节选锚替代必红；
+//   ⑥ 入口恰为必读文件的闭集——缺行 / 漏文件 / 重复替代 / 节选锚替代必红；
 //     找行不借 tier1Paths（它对缺行返回 []，存在性外包给调用侧即假绿），
 //     自带"恰一行"断言
 //   ⑦ 无条件全文措辞 + 三义务在场——条件化 / 节选措辞、恢复索引入口
@@ -2985,12 +2963,10 @@ test("B3-③: 依赖完整——现行主表行保留 containmentEvidence 追加
 // ============================================================
 
 /** seat-certify 文件级入口的必读文件闭集（与 §0.1 主表行对账的期望全集）。
- * 仍在生效的规则正文都在现行文档：认证操作与组件层验证在 runbook，
- * 角色库校验在 team-roles；在册限制的台账是维护者私有记录，不在公开仓库，
+ * 仍在生效的规则正文都在 runbook（认证操作、组件层验证、车道组合）；在册限制的台账是维护者私有记录，不在公开仓库，
  * 因此不是阅读集合成员（决定档同理，只说明来由）。 */
 const SEAT_CERTIFY_REQUIRED_FILES = Object.freeze([
   CERT_RUNBOOK_DOC,
-  "docs/team-roles.md",
 ]);
 
 /** 从 ssot 全文取 §0.1 主表 seat-certify 行：缺行 / 多行都红。纯函数（文本输入）。
@@ -3018,11 +2994,11 @@ function assertSeatEntryFileSet(row) {
   for (const p of paths)
     assert.ok(!/ [§@]/.test(p), `必读项不得带节选锚（全文必读，节选不得替代全文）：${p}`);
   assert.deepEqual([...new Set(paths)].sort(), [...SEAT_CERTIFY_REQUIRED_FILES].sort(),
-    `seat-certify 必读集合必须恰为两份必读文件的闭集（重复替代/换文件都红）：${JSON.stringify(paths)}`);
+    `seat-certify 必读集合必须恰为必读文件的闭集（重复替代/换文件都红）：${JSON.stringify(paths)}`);
 }
 
 /** seat-certify 入口行里"私有台账另须全文读"那半句的固定锚（第 209 批：台账移出
- * 公开仓库，但阅读要求不取消）。公开两份的"无条件全文必读"只判这句话之前的
+ * 公开仓库，但阅读要求不取消）。公开部分的"无条件全文必读"只判这句话之前的
  * 那半句——不能拿私有台账半句里的"全文"给公开部分兜底。 */
 const SEAT_PRIVATE_LEDGER_ANCHOR = "维护者另须全文读私有台账";
 
@@ -3032,18 +3008,18 @@ const SEAT_PRIVATE_LEDGER_ANCHOR = "维护者另须全文读私有台账";
 function assertFileLevelSeatRow(row) {
   assertSeatEntryFileSet(row);
   const entry = splitRowCells(row)[2];
-  // —— ⑦a-0 私有台账半句：单独核（不在公开两份的闭集里，但阅读要求照旧）。
+  // —— ⑦a-0 私有台账半句：单独核（不在公开部分的闭集里，但阅读要求照旧）。
   const privateAt = entry.indexOf(SEAT_PRIVATE_LEDGER_ANCHOR);
   assert.ok(privateAt !== -1,
     `seat-certify 行缺「${SEAT_PRIVATE_LEDGER_ANCHOR}」——台账搬出公开仓库不等于取消这项全文阅读要求`);
   assert.ok(entry.slice(privateAt).includes("不在公开仓库"),
     "私有台账那半句须写明不在公开仓库（读者才知道去哪儿找）");
-  // —— ⑦a 公开两份的"无条件全文必读"：只判锚点之前的那半句（节选/条件化措辞
+  // —— ⑦a 公开部分的"无条件全文必读"：只判锚点之前的那半句（节选/条件化措辞
   //     替代必红）。私有台账半句的"全文"不参与本判定。
   const publicPart = entry.slice(0, privateAt);
   for (const t of ["无条件", "全文", "必读"])
     assert.ok(publicPart.includes(t),
-      `seat-certify 公开两份那半句缺规则 token "${t}"——必须写明无条件全文必读（条件化/节选阅读单位不得替代全文）`);
+      `seat-certify 公开部分那半句缺规则 token "${t}"——必须写明无条件全文必读（条件化/节选阅读单位不得替代全文）`);
   // —— ⑦b 不得恢复索引 / 裁量收窄路线（B3 试点已回退，不保留可选索引入口）。
   assert.ok(!entry.includes("§0.1.1"), "seat-certify 行不得再路由 §0.1.1 索引（试点已回退，不得保留可选索引路线）");
   assert.ok(!/阅读单位\s*=/.test(entry), "seat-certify 行不得再声明『阅读单位 = …』收窄（文件级入口唯一）");
@@ -3085,14 +3061,13 @@ test("B3-⑥: 现行入口 = 文件级必读文件闭集——缺行/漏文件/�
     "对照失效：缺行输入应使 tier1Paths 形状的 find 返回 undefined（[] 假绿路径在场，本守卫不得外包存在性）");
   assert.throws(() => seatCertifyMainRowFrom(noRow), /恰有一行/, "缺行必须红（行动面失去阅读路由）");
   // 负对照 2——漏文件：计数路径抓红。
-  const missing = row.replace("、`docs/team-roles.md`", "");
+  const missing = row.replace(`\`${CERT_RUNBOOK_DOC}\``, "");
   assert.notEqual(missing, row, "夹具失效：漏文件变异未生效");
-  assert.throws(() => assertSeatEntryFileSet(missing), /恰 2 个/, "漏文件必须红");
-  // 负对照 3——重复替代：计数不变（仍为闭集大小），去重集合对账抓红（变异目标 =
-  // team-roles，被 runbook 路径顶替后集合对账抓缺席者）。
-  const dup = row.replace("`docs/team-roles.md`", `\`${CERT_RUNBOOK_DOC}\``);
-  assert.notEqual(dup, row, "夹具失效：重复替代变异未生效");
-  assert.throws(() => assertSeatEntryFileSet(dup), /两份必读文件的闭集/, "重复替代必须红");
+  assert.throws(() => assertSeatEntryFileSet(missing), new RegExp(`恰 ${SEAT_CERTIFY_REQUIRED_FILES.length} 个`), "漏文件必须红");
+  // 负对照 3——换文件：计数不变（仍为闭集大小），集合对账抓红。
+  const swapped = row.replace(`\`${CERT_RUNBOOK_DOC}\``, "`docs/testing.md`");
+  assert.notEqual(swapped, row, "夹具失效：换文件变异未生效");
+  assert.throws(() => assertSeatEntryFileSet(swapped), /必读文件的闭集/, "换文件必须红");
   // 负对照 4——节选锚替代全文路径（文件级入口退化为节选路由）。
   const excerpt = row.replace(`\`${CERT_RUNBOOK_DOC}\``, `\`${CERT_RUNBOOK_DOC} §delta 认证规程\``);
   assert.notEqual(excerpt, row, "夹具失效：节选锚变异未生效");
@@ -3105,13 +3080,13 @@ test("B3-⑦: 无条件全文与三义务在场——条件化/节选措辞、�
   const onDemand = row.replace("无条件全文必读", "按需全文必读");
   assert.notEqual(onDemand, row, "夹具失效：条件化变异未生效");
   assert.throws(() => assertFileLevelSeatRow(onDemand), /"无条件"/, "条件化阅读不得替代无条件全文");
-  // 负对照——节选措辞替代"全文"。第 209 批：只动公开两份那半句（"无条件全文必读"
+  // 负对照——节选措辞替代"全文"。第 209 批：只动公开部分那半句（"无条件全文必读"
   // → "无条件节选必读"）；私有台账半句原样保留，它自己的"全文"不得给公开部分
   // 兜底——公开部分改成节选必须红。
   const excerptWording = row.replace("无条件全文必读", "无条件节选必读");
   assert.notEqual(excerptWording, row, "夹具失效：节选措辞变异未生效");
   assert.throws(() => assertFileLevelSeatRow(excerptWording), /"全文"/,
-    "公开两份改成节选必读必须红（私有台账半句的『全文』不得兜底）");
+    "公开部分改成节选必读必须红（私有台账半句的『全文』不得兜底）");
   // 负对照——私有台账那半句被删（或不再要求全文读）：另行判定，必须红。
   for (const [label, mutated] of [
     ["整句删除", row.replace("维护者另须全文读私有台账（在册限制；不在公开仓库）；", "")],
@@ -3157,7 +3132,7 @@ test("B3-⑦: 无条件全文与三义务在场——条件化/节选措辞、�
 // ============================================================
 // 认证正文迁移的原位链接可达性守卫：docs/certification-runbook.md 是认证操作
 // 正文唯一权威；使用手册各原位只留原具名标题 + 指向新文件的单向链接。历史引用
-// （docs/team-roles.md、AGENT_ONBOARDING.md、docs/tech-debt.md、
+// （AGENT_ONBOARDING.md、docs/tech-debt.md、
 // scripts/reliability/args.mjs「认证节」、src/backends/factory.js 能力轴骨架等）
 // 经这些标题到达新正文——本守卫钉住"标题在 + 链接在 + 目标节真实存在"三层关系，
 // 防空标题假绿（标题还在、链接被删或目标节改名时必须红）。断言核心抽成文本输入

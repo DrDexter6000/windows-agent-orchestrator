@@ -19,7 +19,6 @@
 
 - [docs/02-architecture.md](docs/02-architecture.md): layers, dependency direction matrix (machine-guarded), event contracts, module boundaries.
 - [docs/ssot.md](docs/ssot.md): documentation ownership map — which file owns which fact.
-- [docs/team-roles.md](docs/team-roles.md): worker roles, routing advisory, review conventions.
 
 ## Operations
 
