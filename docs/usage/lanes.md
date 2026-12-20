@@ -214,7 +214,7 @@ serve 为每个会话在创建时拉起 6-8 个助手进程（datasource/analyze
 
 ### 私有主目录（根治助手进程堆积）
 
-助手进程是主目录里的插件与 `mcp.json` 拉起的。不装它们的私有主目录（`KIMI_CODE_HOME`）下，serve 不拉任何助手进程——这是根治办法。声明了它，WAO 每次派发前还会在这个 serve 上停用你的个人技能（写进私有主目录的 `config.toml`），worker 只带 kimi 自带的与项目自己的技能；停用失败不拦派发，转录里留一句说明。没声明、或它就是你自己的 `~/.kimi-code` 时，WAO 不停用技能，免得改到你自己的 kimi 配置。
+助手进程是主目录里的插件与 `mcp.json` 拉起的。不装它们的私有主目录（`KIMI_CODE_HOME`）下，serve 不拉任何助手进程——这是根治办法。声明了它，WAO 每次派发前还会在这个 serve 上停用你的个人技能（写进私有主目录的 `config.toml`），worker 只带 kimi 自带的与项目自己的技能；停用失败不拦派发，worker 可能仍看得到你的个人技能，转录里留一句说明。没声明、或它就是你自己的 `~/.kimi-code` 时，WAO 不停用技能，免得改到你自己的 kimi 配置。
 
 车道覆盖（`laneOverrides.kimi`）写 `"kimiHome": "<私有主目录绝对路径>"` 即指向它：
 
