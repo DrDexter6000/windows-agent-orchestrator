@@ -18,8 +18,10 @@
 //     不按车道名、也不按额度池名——读的是同一份的车道自然只读一次。
 //   - 同键并发合并成一次读取（在途的 Promise 共用）。
 //   - ok 读数存全机共用的快照文件（quotaSnapshot.js）：CLI、各宿主的 MCP 服务与
-//     看板是独立进程，同键 10 分钟内只有第一个进程真读，其余进程读文件；到读数里
-//     最早的重置或恢复时刻提前失效，真读失败给文件里的旧值。时刻已过的读数不缓存。
+//     看板是独立进程，同键在 Lead 侧的新鲜线（QUOTA_LEAD_FRESHNESS_MS，30 分钟——
+//     看板开着时它是主要读者，Lead 这边 30 分钟内的数直接用）内只有第一个进程真读，
+//     其余进程读文件；到读数里最早的重置或恢复时刻提前失效，真读失败给文件里的
+//     旧值。时刻已过的读数不缓存。看板自己的 store 仍是 10 分钟（看板不等 Lead）。
 //   - 失败与无数据源不写快照。
 //   - 模块级单例 defaultQuotaStore 供命令层缺省使用；测试可注入独立的缓存或
 //     带临时路径的快照 store（overrides.cache）。
@@ -34,6 +36,20 @@ import { createQuotaSnapshotStore, QUOTA_SNAPSHOT_TTL_MS } from "./quotaSnapshot
 
 /** ok 读数的缓存上限（全机快照的新鲜度，与看板常规一轮间隔共用同一常量）；最早的 resetsAt 更早时以它为准。 */
 export const QUOTA_CACHE_TTL_MS = QUOTA_SNAPSHOT_TTL_MS;
+
+/**
+ * Lead 侧的新鲜线（30 分钟，Owner 定）：看板开着时它是主要读者，Lead 这边
+ * （wao lanes --quota 的缺省快照 store）30 分钟内的读数直接用，不重复真读。
+ * 看板的 store 不变——快照文件的缺省新鲜度仍是 10 分钟
+ * （quotaSnapshot.QUOTA_SNAPSHOT_TTL_MS，看板 store 与常规一轮间隔共用）。
+ */
+export const QUOTA_LEAD_FRESHNESS_MS = 30 * 60_000;
+
+/** Lead 侧的快照 store 参数：缺省路径 + 30 分钟新鲜线（缺省 store 与 snapshotPath 测试缝共用这一个入口；
+ *  导出供测试断言构造参数——新鲜线可断言，不必碰真实路径）。 */
+export function leadStoreOptions({ path, now } = {}) {
+  return { ...(path !== undefined ? { path } : {}), ...(now !== undefined ? { now } : {}), ttlMs: QUOTA_LEAD_FRESHNESS_MS };
+}
 
 /** 缓存键：来源与作用域都进键。 */
 export function quotaCacheKey({ source, scopeKey }) {
@@ -85,8 +101,12 @@ export function createQuotaCache({ ttlMs = QUOTA_CACHE_TTL_MS, now = () => Date.
   };
 }
 
-/** 缺省缓存：全机共用的快照 store（不传 cache 的调用方都经它跨进程共享读数）。 */
-const defaultQuotaStore = createQuotaSnapshotStore();
+/** 缺省 store 的构造参数（同一冻结对象传给缺省 store——测试不碰真实路径即可断言
+ *  "缺省 store 确实用了 30 分钟新鲜线"）。 */
+export const LEAD_QUOTA_STORE_OPTIONS = Object.freeze(leadStoreOptions());
+
+/** 缺省缓存：全机共用的快照 store，带 Lead 侧的 30 分钟新鲜线（不传 cache 的调用方都经它跨进程共享读数）。 */
+const defaultQuotaStore = createQuotaSnapshotStore(LEAD_QUOTA_STORE_OPTIONS);
 
 const isoNow = (now) => new Date(now()).toISOString();
 
@@ -144,10 +164,12 @@ export async function collectLaneQuota({ lanes, agents, resolver } = {}, overrid
   const seams = overrides ?? {};
   const readerFor = seams.readerFor ?? quotaReaderFor;
   const now = seams.now ?? Date.now;
-  // 缺省走全机共用的快照 store；snapshotPath 是它的测试缝（只在不传 cache 时生效，
-  // 测试用它注入临时路径，钉住"缺省确实是快照 store"）。store 与读取服务共用同一时钟缝。
+  // 缺省走全机共用的快照 store（30 分钟新鲜线，见 QUOTA_LEAD_FRESHNESS_MS）；
+  // snapshotPath 是它的测试缝（只在不传 cache 时生效，测试用它注入临时路径，钉住
+  // "缺省确实是快照 store"）。缺省 store 与缝 store 都经 leadStoreOptions 建——
+  // 新鲜线只有一个出处，缝的行为与生产一致。store 与读取服务共用同一时钟缝。
   const cache = seams.cache ?? (typeof seams.snapshotPath === "string" && seams.snapshotPath.length > 0
-    ? createQuotaSnapshotStore({ path: seams.snapshotPath, now })
+    ? createQuotaSnapshotStore(leadStoreOptions({ path: seams.snapshotPath, now }))
     : defaultQuotaStore);
   const envResolver = resolver ?? createEnvResolver(seams.userEnvReader);
   const readings = new Map();

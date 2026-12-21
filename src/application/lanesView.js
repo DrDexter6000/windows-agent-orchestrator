@@ -231,7 +231,7 @@ export function buildLanesView({ handle = null, lanesDoc = null, traitsResult = 
     traitsScale: traits.state === "ok" ? buildScaleLine(traits.scale) : null,
     // 0097：顶层两键原样投影（costTierScale 来自画像文件；ownerRules 来自私有
     // 注册表顶层，由句柄合成并进画像结果）。读不出/不合法时 null/[]——不造
-    // 默认值冒充。
+    // 默认值冒充观察事实。
     costTierScale: traits.state === "ok" ? traits.costTierScale ?? null : null,
     ownerRules: traits.state === "ok" ? traits.ownerRules ?? null : null,
     // 222 批：共用额度的固定说明（laneProfile SSOT 同一句；--json 顶层与 wao
@@ -248,4 +248,51 @@ export function buildLanesView({ handle = null, lanesDoc = null, traitsResult = 
       dispatchHold: "暂停说明=私有注册表 lanePolicy 的 dispatchHold（Owner 原话；只告知不拦截，派发决定权在 Lead）",
     },
   };
+}
+
+// ── 派工路线的车道行准备（本批新增）────────────────────────────────────────
+// routePlan 是纯函数：族系、高峰、暂停、额度状态都由调用方备好。车道行只在这里
+// 造（族系用 laneFamilyLabelOfAxes、高峰用 peakNowAt——laneProfile 的唯一实现），
+// 命令层不自己推断。
+
+/** 没有额度状态时的车道行兜底：untracked（没有来源=当正常用）。 */
+const UNTRACKED_QUOTA = Object.freeze({
+  state: "untracked", reason: "没有额度来源，当正常用", brief: "无数据源", tight: null, rolling: false,
+});
+
+/**
+ * 给 routePlan 备车道行：视图的车道行（有画像的带高峰声明）+ 注册表私有车道
+ * （没有画像=没有高峰声明，就是"无高峰"；族系按它的模型推断，可以未知；私有
+ * 车道今天挂不了暂停说明，held 恒 false）。额度状态由调用方按车道注入（同缓存
+ * 键的车道同一份结果）；没注入的兜成 untracked。
+ * @param {object} input
+ * @param {object} input.view        buildLanesView() 的产物（本模块自己的投影）
+ * @param {object} [input.quotaStates] 车道 id → computeQuotaState 的结果（quotaState.js）
+ * @param {number} input.nowMs       此刻（纯函数：时钟由参数给）
+ * @returns {Map<string, object>} 车道 id → { id, family, held, peak, quota }
+ */
+export function routeLaneRows({ view, quotaStates = {}, nowMs } = {}) {
+  const rows = new Map();
+  for (const row of Array.isArray(view?.lanes) ? view.lanes : []) {
+    const traits = row.traits ?? null;
+    const peak = traits != null && traits.peak !== undefined ? peakNowAt(traits.peak, nowMs) : null;
+    rows.set(row.id, {
+      id: row.id,
+      family: row.family ?? null,
+      held: row.dispatchHold != null,
+      peak,
+      quota: quotaStates[row.id] ?? UNTRACKED_QUOTA,
+    });
+  }
+  for (const row of Array.isArray(view?.registryLanes) ? view.registryLanes : []) {
+    if (rows.has(row.id)) continue; // 车道表与私有车道按构造不相交；防御重复
+    rows.set(row.id, {
+      id: row.id,
+      family: laneFamilyLabelOfAxes({ backend: row.backend ?? null, modelId: row.modelId ?? null }),
+      held: false, // 私有车道不在 lanePolicy 的暂停映射里（dispatchHolds 只收车道表的车道）
+      peak: null, // 没有画像=没有高峰声明：永远不在高峰
+      quota: quotaStates[row.id] ?? UNTRACKED_QUOTA,
+    });
+  }
+  return rows;
 }

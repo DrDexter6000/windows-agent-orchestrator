@@ -1026,6 +1026,21 @@ test("P19 Overview blocks (real chain): order, markers, type rows, lanes, longes
   assert.equal(idle.lastFinishedAgoMs, 5 * HOUR, "idle · last run finished 5h ago");
 });
 
+test("P19b the served quotaState word rides parseQuota → the cell (tight/exhausted light it; anything else, or a word the page doesn't know, stays neutral)", async () => {
+  const body = { refreshing: false, readAt: ago(HOUR), subscriptions: [
+    { brand: "claude", lanes: ["a"], status: "ok", quotaState: "tight", windows: [], balances: [] },
+    { brand: "codex", lanes: ["b"], status: "ok", quotaState: "exhausted", windows: [], balances: [] },
+    { brand: "glm", lanes: ["c"], status: "ok", quotaState: "surplus", windows: [], balances: [] },
+    { brand: "kimi", lanes: ["d"], status: "ok", quotaState: "not-a-word", windows: [], balances: [] },
+    { brand: "deepseek", lanes: ["e"], status: "ok", windows: [], balances: [] },
+  ], laneBrands: {} };
+  const vm = workers.buildQuota({ quota: { body, refreshing: false }, overview: null });
+  assert.deepEqual(vm.cells.map((cell) => [cell.title, cell.quotaState]), [
+    ["Claude", "tight"], ["Codex", "exhausted"], ["GLM", "surplus"], ["Kimi", null], ["DeepSeek", null],
+  ], "closed-set words pass through; unknown words and missing fields normalize to null");
+  // 沿用 V12 的视图规则在这里只钉数据面：wantsLook 的渲染断言在 V12。
+});
+
 test("P20 buildQuota (real chain): a lane's throttle mark rides the cell that owns it; a marked lane with no subscription is a bare cell", async () => {
   const bodies = await chain(snapshotOf({ runs: [
     snapRun("run_q", { laneId: "kimi", agentId: "kimi", state: "failed", failure: { category: "provider_capacity", code: "quota_exhausted" }, capacity: { code: "quota_exhausted", observedAt: ago(HOUR) }, terminalAt: ago(HOUR) }),
@@ -1994,11 +2009,11 @@ test("V12 section 01, the quota cells (real chain): a bare cell per running lane
     refreshing: false,
     readAt: new Date(Date.now() - 6 * MIN).toISOString(),
     subscriptions: [
-      { brand: "claude", lanes: ["glm-pro", "opus"], status: "ok", windows: [
+      { brand: "claude", lanes: ["glm-pro", "opus"], status: "ok", quotaState: "tight", windows: [
         { windowMins: 300, leftPercent: 84, resetsAt: new Date(GEN_MS + 130 * MIN).toISOString(), regen: false },
         { windowMins: 10080, leftPercent: 12, resetsAt: new Date(GEN_MS + 3 * DAY).toISOString(), regen: false },
       ], balances: [] },
-      { brand: "deepseek", lanes: ["sol"], status: "ok", windows: [], balances: [{ currency: "CNY", total: 4.2 }] },
+      { brand: "deepseek", lanes: ["sol"], status: "ok", quotaState: "normal", windows: [], balances: [{ currency: "CNY", total: 4.2 }] },
       { brand: "kimi", lanes: ["kimi"], status: "read_failed", windows: [], balances: [] },
     ],
     laneBrands: { "glm-pro": "glm" },
@@ -2019,13 +2034,15 @@ test("V12 section 01, the quota cells (real chain): a bare cell per running lane
     assert.equal(byClass(cells[index], "q-l")[0].textContent, cell.lanes.join(" · "), `${cell.key}: every cell names its lanes`);
   }
   assert.ok(byClass(root, "lane-run").length > 0, "fixture: a lane is at work");
-  // The windows: icon rows with the reset words, the percent, the bar; the low one carries the warning class.
+  // The windows: icon rows with the reset words, the percent, the bar — all neutral rows: the warning
+  // colour moved to the whole cell, driven by the served quotaState.
   const claude = cells[0];
   const windows = byClass(claude, "q-w");
   assert.equal(windows.length, 2);
   assert.match(byClass(claude, "q-w")[0].textContent, /resets in \d/, "soon: a clock away");
   assert.match(windows[1].textContent, /resets \w+ \d\d:\d\d/, "farther: weekday and clock");
-  assert.ok(windows[1].className.split(" ").includes("low"), "12% is the warning colour");
+  assert.ok(!windows[1].className.split(" ").includes("low"), "no window row lights up on its own any more");
+  for (const cell of cells) assert.ok(!cell.className.split(" ").includes("q-low"), "the border never speaks about quota (q-low is gone)");
   assert.ok(windows[0].children[0].children.some((n) => n.tag === "svg"), "the 5-hour window carries its icon");
   // The tick is the TIME left: three of seven days. No reset moment, no tick.
   const tickOf = (row) => byClass(row, "q-tick")[0]?.style.left ?? null;
@@ -2036,12 +2053,13 @@ test("V12 section 01, the quota cells (real chain): a bare cell per running lane
   renderMain(foldedRoot, quotaVm, "en", UI0(), actions);
   assert.deepEqual(byClass(foldedRoot, "q").map((cell) => [byClass(cell, "q-h")[0].textContent, byClass(cell, "q-l")[0].textContent]), cells.map((cell) => [byClass(cell, "q-h")[0].textContent, byClass(cell, "q-l")[0].textContent]));
   assert.deepEqual(["q-b", "q-foot"].map((name) => byClass(foldedRoot, name).length), [0, 0]);
-  // The folded head counts what wants a look: the window at 12%, the ¥4.2, the unreadable one — nothing once open.
+  // The folded head counts what wants a look: the tight state, the unreadable one — no longer the bare
+  // 12% window or the ¥4.2 (the server's state word decides) — nothing once open.
   const hintOf = (node) => byClass(find(node, (n) => n.getAttribute("data-fk") === "fold:sec:quota")[0], "q-hint").map((n) => n.textContent);
   const marked = quotaVm.quota.cells.slice(3).filter((cell) => cell.marks.length > 0).length;
-  assert.deepEqual([hintOf(foldedRoot), hintOf(root)], [[`${3 + marked} to check`], []]);
+  assert.deepEqual([hintOf(foldedRoot), hintOf(root)], [[`${2 + marked} to check`], []]);
   const calm = region();
-  renderMain(calm, { ...quotaVm, quota: { ...quotaVm.quota, cells: [{ ...quotaVm.quota.cells[0], windows: [], marks: [] }] } }, "en", UI0(), actions);
+  renderMain(calm, { ...quotaVm, quota: { ...quotaVm.quota, cells: [{ ...quotaVm.quota.cells[0], windows: [], marks: [], quotaState: "normal" }] } }, "en", UI0(), actions);
   assert.deepEqual(hintOf(calm), []);
   const wordOf = (node) => byClass(find(node, (n) => n.getAttribute("data-fk") === "fold:sec:quota")[0], "sec-x").map((n) => n.textContent);
   assert.deepEqual([wordOf(foldedRoot), wordOf(calm), wordOf(root)], [[], ["Show more"], ["Show less"]], "Owner 12-18: a hint replaces 'Show more'; without one the word stays; open keeps 'Show less'");
@@ -2049,11 +2067,12 @@ test("V12 section 01, the quota cells (real chain): a bare cell per running lane
   assert.equal(quotaFold.getAttribute("aria-expanded"), "false");
   quotaFold.click();
   assert.deepEqual(actions.calls.pop(), ["toggleCardFold", "sec:quota"]);
-  // The money row: the word, the amount, the warning colour under ¥5 for DeepSeek.
+  // The money row: the word and the amount — neutral rows; a ¥4.2 DeepSeek balance no longer lights
+  // anything (the served state word owns the rule now).
   const money = byClass(cells[1], "q-money")[0];
   assert.match(money.textContent, /Balance/);
   assert.equal(byTag(money, "strong")[0].textContent, "¥4.20");
-  assert.ok(money.className.split(" ").includes("low"), "a DeepSeek yuan balance under ¥5 is the warning colour");
+  assert.ok(!money.className.split(" ").includes("low"), "balances stay neutral");
   // Read failed: the cell still draws, and says so.
   assert.equal(byClass(cells[2], "q-none")[0].textContent, "Quota unreadable");
   // The foot: legend, read age, refresh (its own action).
@@ -2846,4 +2865,157 @@ test("G21 every tone-* / tag-* / sym-* / badge-* class name the v2 views write o
     for (const m of code.matchAll(/(?:tone|tag|sym|badge)-\$\{/g)) missing.push(`${name}: dynamic class template ${m[0]}…`);
   }
   assert.deepEqual(missing, [], "a class a view writes must have a rule, spelled out where the guard can see it");
+});
+// ── 续修第三轮：额度紧张画在额度条上（Owner 选定的画法）；边框一律不表达额度 ──
+
+test("V15 behind window (tight, subscription): the orange gap sits between fill and tick, the tick stays on top, the row carries the ahead figure (en/zh, hours)", async () => {
+  const bodies = await getShop();
+  // reset in 150min of a 300min window → 50% of TIME left; 30% of quota left →
+  // gap 30%..50%; (50−30)/100 × 5h = 1h ahead.
+  const body = { refreshing: false, readAt: GEN, subscriptions: [
+    { brand: "claude", lanes: ["sol"], status: "ok", quotaState: "tight", windows: [
+      { windowMins: 300, leftPercent: 30, resetsAt: new Date(GEN_MS + 150 * MIN).toISOString(), regen: false, behind: true },
+    ], balances: [] },
+  ], laneBrands: {} };
+  const vm = workers.buildQuota({ quota: { body, refreshing: false }, overview: null });
+  const en = region();
+  renderMain(en, workers.nowPage(mainOf(netOf(bodies, ["now"]), "now"), null, { body, refreshing: false }), "en", UI0({ folds: { "sec:quota": true } }), noopActions());
+  const row = byClass(en, "q-w")[0];
+  assert.ok(row.className.split(" ").includes("behind"), "the row is marked behind");
+  const bar = byClass(row, "q-bar")[0];
+  const fill = byTag(bar, "u")[0];
+  const gap = byClass(bar, "gap")[0];
+  const tick = byClass(bar, "q-tick")[0];
+  assert.equal(fill.style.width, "30%", "the fill is the quota left");
+  assert.equal(gap.style.left, "30%", "the gap starts where the fill ends");
+  assert.equal(gap.style.width, "20%", "the gap spans fill-end to tick");
+  assert.equal(tick.style.left, "50%", "the time tick sits at the gap's end");
+  assert.deepEqual(bar.children.map((n) => n.tag), ["u", "u", "i"], "DOM order keeps the tick painted on top of the gap");
+  assert.equal(byClass(en, "lag")[0].textContent, "1h ahead");
+  const zh = region();
+  renderMain(zh, workers.nowPage(mainOf(netOf(bodies, ["now"]), "now"), null, { body, refreshing: false }), "zh", UI0({ folds: { "sec:quota": true } }), noopActions());
+  assert.equal(byClass(zh, "lag")[0].textContent, "超前 1h");
+  assert.equal(byClass(zh, "lag")[0].getAttribute("title"), "用得比时间快：照现在的剩余，这么久不用，时间才追上额度。");
+});
+
+test("V15 past 99h the ahead figure switches to days", async () => {
+  const bodies = await getShop();
+  // reset in 100 days of a 7-day window → timeLeft clamps to 100%; (100−10)/100 × 168h = 151.2h → 6d.
+  const body = { refreshing: false, readAt: GEN, subscriptions: [
+    { brand: "claude", lanes: ["sol"], status: "ok", quotaState: "tight", windows: [
+      { windowMins: 10080, leftPercent: 10, resetsAt: new Date(GEN_MS + 100 * 24 * 60 * MIN).toISOString(), regen: false, behind: true },
+    ], balances: [] },
+  ], laneBrands: {} };
+  const root = region();
+  renderMain(root, workers.nowPage(mainOf(netOf(bodies, ["now"]), "now"), null, { body, refreshing: false }), "en", UI0({ folds: { "sec:quota": true } }), noopActions());
+  assert.equal(byClass(root, "lag")[0].textContent, "6d ahead");
+  // 不到 99h 仍是小时：reset in 90 days would clamp too — use a small case instead:
+  // reset in 144h of 168h → timeLeft 85.7%; left 5% → (80.7/100)×168 ≈ 135.6h → also days.
+  // A hours-scale case: reset in 20h of a 300min window is impossible (max 5h), so the hours
+  // figure is covered by V15's 1h assertion.
+});
+
+test("V15 rolling-refill tight: the whole fill goes orange (no gap, no figure); a window at 100% turns its percent orange; no q-low anywhere", async () => {
+  const bodies = await getShop();
+  const body = { refreshing: false, readAt: GEN, subscriptions: [
+    { brand: "kimi", lanes: ["kimi"], status: "ok", quotaState: "tight", windows: [
+      { windowMins: 10080, leftPercent: 30, resetsAt: null, regen: true },
+    ], balances: [] },
+    { brand: "codex", lanes: ["codex"], status: "ok", quotaState: "exhausted", windows: [
+      { windowMins: 300, leftPercent: 0, resetsAt: new Date(GEN_MS + 60 * MIN).toISOString(), regen: false, used: true },
+    ], balances: [] },
+  ], laneBrands: {} };
+  const vm = workers.buildQuota({ quota: { body, refreshing: false }, overview: null });
+  const root = region();
+  renderMain(root, workers.nowPage(mainOf(netOf(bodies, ["now"]), "now"), null, { body, refreshing: false }), "en", UI0({ folds: { "sec:quota": true } }), noopActions());
+  const rows = byClass(root, "q-w");
+  assert.equal(rows.length, 2);
+  const [rolling, used] = rows;
+  assert.ok(rolling.className.split(" ").includes("rolling-tight"), "the rolling window row is marked");
+  assert.ok(!rolling.className.split(" ").includes("behind"), "rolling tight has no gap marking");
+  assert.equal(byClass(rolling, "gap").length, 0, "no orange gap on a rolling window");
+  assert.equal(byClass(rolling, "lag").length, 0, "no ahead figure on a rolling window");
+  assert.ok(used.className.split(" ").includes("used"), "a window at 100% marks its percent");
+  assert.equal(byClass(used, "gap").length, 0);
+  for (const cell of byClass(root, "q")) assert.ok(!cell.className.split(" ").includes("q-low"), "q-low is gone from every cell in every state");
+});
+
+test("V15 balance stop line: the word turns Stopped and the amount goes orange; exhausted counts in the folded look counter", async () => {
+  const bodies = await getShop();
+  const body = { refreshing: false, readAt: GEN, subscriptions: [
+    { brand: "deepseek", lanes: ["sol"], status: "ok", quotaState: "exhausted", windows: [], balances: [{ currency: "CNY", total: 3.2, stopped: true }] },
+    { brand: "claude", lanes: ["opus"], status: "ok", quotaState: "normal", windows: [
+      { windowMins: 10080, leftPercent: 80, resetsAt: new Date(GEN_MS + 5 * 24 * 60 * MIN).toISOString(), regen: false },
+    ], balances: [] },
+  ], laneBrands: {} };
+  // Folded: the hint counts what wants a look — the exhausted balance cell (the normal one does not).
+  const folded = region();
+  renderMain(folded, workers.nowPage(mainOf(netOf(bodies, ["now"]), "now"), null, { body, refreshing: false }), "en", UI0(), noopActions());
+  const hint = byClass(find(folded, (n) => n.getAttribute("data-fk") === "fold:sec:quota")[0], "q-hint").map((n) => n.textContent);
+  const vm = workers.buildQuota({ quota: { body, refreshing: false }, overview: bodies.overview });
+  const marked = vm.cells.filter((cell) => cell.bare && cell.marks.length > 0).length;
+  assert.deepEqual(hint, [`${1 + marked} to check`], "exhausted counts in the look counter even without windows or marks (plus the shop's bare marked cells)");
+  // Open: the balance row reads "Stopped" and is orange; the healthy cell stays a plain Balance row.
+  const root = region();
+  renderMain(root, workers.nowPage(mainOf(netOf(bodies, ["now"]), "now"), null, { body, refreshing: false }), "en", UI0({ folds: { "sec:quota": true } }), noopActions());
+  const money = byClass(root, "q-money")[0];
+  assert.ok(money.className.split(" ").includes("stop"), "the balance row is marked as a stop");
+  assert.equal(byTag(money, "span")[0].textContent, "Stopped");
+  assert.equal(byTag(money, "strong")[0].textContent, "¥3.20");
+  const zh = region();
+  renderMain(zh, workers.nowPage(mainOf(netOf(bodies, ["now"]), "now"), null, { body, refreshing: false }), "zh", UI0({ folds: { "sec:quota": true } }), noopActions());
+  const zhMoney = byClass(zh, "q-money")[0];
+  assert.equal(byTag(zhMoney, "span")[0].textContent, "停用");
+  // A healthy subscription keeps the plain word: the normal cell has no balances at all.
+  assert.equal(byClass(root, "q-money").length, 1, "only the exhausted cell draws a balance row");
+  // A window at 100% carries the signal on its own row — the balance word stays "Balance".
+  const bothBody = { refreshing: false, readAt: GEN, subscriptions: [
+    { brand: "deepseek", lanes: ["sol2"], status: "ok", quotaState: "exhausted", windows: [
+      { windowMins: 300, leftPercent: 0, resetsAt: new Date(GEN_MS + 60 * MIN).toISOString(), regen: false, used: true },
+    ], balances: [{ currency: "CNY", total: 1 }] },
+  ], laneBrands: {} };
+  const both = region();
+  renderMain(both, workers.nowPage(mainOf(netOf(bodies, ["now"]), "now"), null, { body: bothBody, refreshing: false }), "en", UI0({ folds: { "sec:quota": true } }), noopActions());
+  assert.equal(byTag(byClass(both, "q-money")[0], "span")[0].textContent, "Balance", "with a window at 100%, the balance word stays");
+  assert.ok(byClass(both, "q-w")[0].className.split(" ").includes("used"), "the 100% window row carries the warning");
+});
+
+test("V15 defense: behind marks that the page cannot draw honestly produce no gap and no figure", async () => {
+  const bodies = await getShop();
+  const body = { refreshing: false, readAt: GEN, subscriptions: [
+    // regen window（无时间竖线）→ timeLeft null。
+    { brand: "a", lanes: ["a"], status: "ok", quotaState: "tight", windows: [
+      { windowMins: 300, leftPercent: 30, resetsAt: null, regen: true, behind: true }], balances: [] },
+    // 无重置时刻 → timeLeft null。
+    { brand: "b", lanes: ["b"], status: "ok", quotaState: "tight", windows: [
+      { windowMins: 300, leftPercent: 30, resetsAt: null, regen: false, behind: true }], balances: [] },
+    // 窗口长度缺失 → 无数字，且页面不画缺口（说明要求三缺一都不画）。
+    { brand: "c", lanes: ["c"], status: "ok", quotaState: "tight", windows: [
+      { windowMins: null, leftPercent: 30, resetsAt: new Date(GEN_MS + 60 * MIN).toISOString(), regen: false, behind: true }], balances: [] },
+    // 额度条已在竖线右边（时间比额度还少）→ 不画缺口。
+    { brand: "d", lanes: ["d"], status: "ok", quotaState: "tight", windows: [
+      { windowMins: 300, leftPercent: 60, resetsAt: new Date(GEN_MS + 90 * MIN).toISOString(), regen: false, behind: true }], balances: [] },
+  ], laneBrands: {} };
+  const root = region();
+  renderMain(root, workers.nowPage(mainOf(netOf(bodies, ["now"]), "now"), null, { body, refreshing: false }), "en", UI0({ folds: { "sec:quota": true } }), noopActions());
+  assert.deepEqual(byClass(root, "gap").map((n) => n.style.left), [], "四个防御场景都不画缺口");
+  assert.equal(byClass(root, "lag").length, 0, "也不写超前数字");
+  const rows = byClass(root, "q-w");
+  assert.equal(rows.length, 4, "行照常画（只有缺口与数字受防御）");
+});
+
+test("V15 low (tight, other-class window): the served low mark turns the percent orange and nothing else", async () => {
+  const bodies = await getShop();
+  const body = { refreshing: false, readAt: GEN, subscriptions: [
+    { brand: "claude", lanes: ["sol"], status: "ok", quotaState: "tight", windows: [
+      { windowMins: 10080, leftPercent: 5, resetsAt: null, regen: false, low: true }], balances: [] },
+  ], laneBrands: {} };
+  const root = region();
+  renderMain(root, workers.nowPage(mainOf(netOf(bodies, ["now"]), "now"), null, { body, refreshing: false }), "en", UI0({ folds: { "sec:quota": true } }), noopActions());
+  const row = byClass(root, "q-w")[0];
+  assert.ok(row.className.split(" ").includes("low"), "the served low mark marks the row");
+  assert.ok(!row.className.split(" ").includes("behind"), "no gap marking on an other-class window");
+  assert.equal(byClass(row, "gap").length, 0, "no gap");
+  assert.equal(byClass(row, "lag").length, 0, "no ahead figure");
+  assert.ok(byClass(row, "q-bar")[0].className.split(" ").includes("q-bar"), "the bar stays (no whole-fill orange rule on low — the percent carries the signal)");
 });

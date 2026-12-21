@@ -12,7 +12,7 @@
 // readyState 断言只验闭集成员（真探测随机器环境变化——不断言具体值）。
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync, writeFileSync, mkdirSync, readFileSync } from "node:fs";
+import { existsSync, mkdtempSync, rmSync, writeFileSync, mkdirSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { lanesCommand, quotaReadingFor } from "../../src/commands/lanes.js";
@@ -20,6 +20,7 @@ import { lanesCommand, quotaReadingFor } from "../../src/commands/lanes.js";
 import { QUOTA_POOL_NOTE } from "../../src/application/lanesView.js";
 import { displayWidth } from "../../src/application/onboarding.js";
 import { loadLanesConfig } from "../../src/dispatchResolution.js";
+import { makeLaneFactsHandle, readRegistry, validateRegistryBlocks } from "../../src/registry.js";
 import { createQuotaCache } from "../../src/application/laneQuota.js";
 import { noQuotaSource, quotaReadingFailed } from "../../src/backends/quotaRead.js";
 
@@ -1249,4 +1250,414 @@ test("287 wao lanes：车道表不可用时私有车道节整个省略（原车�
     assert.equal(payload.state, "lanes_invalid");
     assert.equal(exitCode, 1, "表不可用仍 exitCode 1");
   } finally { cleanupDir(dir); }
+});
+
+// ── 本批新增：派工路线（--quota 且注册表写了路线表时）─────────────────────────
+// 路线块在输出最前面（对照表之前）：每用途一行"用途 → 车道  理由"，有加用车道附
+// 一行；路线表写坏不报错退出（一行说明 + issues）；没写路线表时不输出这一块、
+// --json 不加 lanePlan。路线状态文件经 config.routeStatePath 注入临时路径——测试
+// 绝不碰真实路径。读取器沿用上面的假读取器（不起进程）。
+
+/** routes 版夹具：在 makeQuotaEnv 的注册表里加顶层 routes；路线状态文件用临时路径。 */
+function makeRoutesEnv(routes, wired = true) {
+  const { dir, traitsResult } = makeQuotaEnv({ wired });
+  if (routes !== undefined) {
+    const doc = JSON.parse(readFileSync(join(dir, "agents.json"), "utf8"));
+    doc.routes = routes;
+    writeFileSync(join(dir, "agents.json"), JSON.stringify(doc), "utf8");
+  }
+  return { dir, traitsResult, routeStatePath: join(dir, "route-state.json") };
+}
+
+test("本批 wao lanes --quota + routes：派工路线块在最前面；rotate 从轮换记录的下一格开始；escalate 附可加用；--json 带 lanePlan", async () => {
+  const env = makeRoutesEnv({
+    "plan-review": { order: ["sol", "astra"], mode: "rotate", escalate: ["other"] },
+    worker: { order: [["sol", "astra"], "other"], mode: "first" },
+    quota: { watchBelowPct: 42.9 },
+    notes: ["先省额度"],
+  });
+  // 周窗口剩 90%（订阅类，比值 <1 但 ≥42.9 线）→ normal：first 模式的"按首选"与
+  // rotate 的"从上一单的下一格轮到"才走得到（紧张的格会转去别的候选）。
+  const readers = fakeQuotaReaders(() => qOkReading({
+    limits: [{
+      limitId: "codex", limitName: "Codex",
+      windows: [
+        { windowMins: 300, usedPercent: 10, resetsAt: Q_RESETS[0], nextRegen: null },
+        { windowMins: 10080, usedPercent: 10, resetsAt: Q_RESETS[1], nextRegen: null },
+      ],
+    }],
+  }));
+  try {
+    // 轮换记录：上一单 plan-review 派给了 sol → 这次从下一格开始，取 astra。
+    writeFileSync(env.routeStatePath, JSON.stringify({
+      version: 1,
+      rotation: { "plan-review": { lane: "sol", runId: "run_prev", at: "2026-12-03T12:00:00.000Z" } },
+      regenTight: {},
+    }), "utf8");
+    const run = await runQuotaLanes(env.dir, env.traitsResult, ["--quota"], {
+      laneQuota: readers.laneQuota,
+      routeStatePath: env.routeStatePath,
+    });
+    const lines = run.lines;
+    const blockAt = lines.findIndex((l) => l === "派工路线:");
+    assert.ok(blockAt > 0 && blockAt < 6, `派工路线块在输出最前面（实际位置 ${blockAt}）`);
+    assert.match(lines[blockAt + 1], /^  plan-review → astra  /, `rotate 从上一单的下一格开始（实际：${lines[blockAt + 1]}）`);
+    assert.match(lines[blockAt + 2], /^    可加用 other/, "escalate 附可加用一行");
+    assert.match(lines[blockAt + 3], /^  worker → sol  /, "first 模式按首选（组内 sol 能用）");
+    assert.ok(lines[blockAt + 4] === "" || !lines[blockAt + 4].startsWith("    可加用"), "worker 没有 escalate 不附行");
+    // 其余输出照旧：对照表标题仍在路线块之后。
+    assert.ok(lines.some((l) => l.startsWith("车道对照表")), "对照表照常渲染");
+
+    const json = await runQuotaLanes(env.dir, env.traitsResult, ["--quota", "--json"], {
+      laneQuota: readers.laneQuota,
+      routeStatePath: env.routeStatePath,
+    });
+    assert.ok(json.payload.lanePlan, "--json 带 lanePlan");
+    assert.deepEqual(Object.keys(json.payload.lanePlan.purposes), ["plan-review", "worker"], "用途按闭集顺序");
+    assert.equal(json.payload.lanePlan.purposes["plan-review"].pick, "astra");
+    assert.deepEqual(json.payload.lanePlan.purposes["plan-review"].escalate, ["other"]);
+    assert.deepEqual(json.payload.lanePlan.notes, ["先省额度"]);
+    assert.deepEqual(json.payload.lanePlan.issues, []);
+    assert.equal(json.payload.lanePlan.purposes["plan-review"].firm, true, "读数都已知（订阅类）→ firm");
+  } finally { cleanupDir(env.dir); }
+});
+
+test("本批 wao lanes --quota + routes：滚动恢复读数的紧张标记写进注入的路线状态文件", async () => {
+  const env = makeRoutesEnv({
+    worker: { order: ["sol"], mode: "first" },
+  });
+  try {
+    // 剩 19%（已用 81 的周窗口改成无重置时刻、带 nextRegen）：≤20 → 紧张。
+    const readers = fakeQuotaReaders(() => qOkReading({
+      limits: [{ limitId: "codex", limitName: "Codex", windows: [{ windowMins: 10080, usedPercent: 81, resetsAt: null, nextRegen: { percent: 2, at: 1_800_000_600 } }] }],
+    }));
+    await runQuotaLanes(env.dir, env.traitsResult, ["--quota"], {
+      laneQuota: readers.laneQuota,
+      routeStatePath: env.routeStatePath,
+    });
+    const saved = JSON.parse(readFileSync(env.routeStatePath, "utf8"));
+    const cacheKey = JSON.stringify(["codex-app-server", "home-a"]);
+    assert.deepEqual(saved, { version: 1, rotation: {}, regenTight: { [cacheKey]: true } }, "紧张标记按缓存键落盘");
+  } finally { cleanupDir(env.dir); }
+});
+
+test("本批 wao lanes --quota + routes 写坏：一行说明 + issues，退出码与其余输出照旧；--json lanePlan 只有 issues", async () => {
+  const env = makeRoutesEnv({
+    worker: { order: ["sol"], mode: "最快" },
+  });
+  const readers = fakeQuotaReaders();
+  try {
+    const run = await runQuotaLanes(env.dir, env.traitsResult, ["--quota"], {
+      laneQuota: readers.laneQuota,
+      routeStatePath: env.routeStatePath,
+    });
+    const at = run.lines.findIndex((l) => l.startsWith("派工路线（路线表有问题"));
+    assert.ok(at > 0, "有一行降级说明");
+    assert.ok(run.lines[at + 1].startsWith("  - "), "issue 随说明列出");
+    assert.ok(!run.lines.some((l) => l === "派工路线:"), "没有正常路线块");
+    assert.equal(run.exitCode, undefined, "路线表写坏不改变退出码");
+    assert.ok(run.lines.some((l) => l.startsWith("车道对照表")), "其余输出照旧");
+
+    const json = await runQuotaLanes(env.dir, env.traitsResult, ["--quota", "--json"], {
+      laneQuota: readers.laneQuota,
+      routeStatePath: env.routeStatePath,
+    });
+    assert.deepEqual(json.payload.lanePlan.purposes, {});
+    assert.equal(json.payload.lanePlan.issues.length, 1);
+    assert.match(json.payload.lanePlan.issues[0], /mode 不合法/);
+  } finally { cleanupDir(env.dir); }
+});
+
+test("本批 wao lanes --quota 没写 routes：没有路线块、--json 无 lanePlan，其余输出不变", async () => {
+  const env = makeRoutesEnv(undefined);
+  const readers = fakeQuotaReaders();
+  try {
+    const run = await runQuotaLanes(env.dir, env.traitsResult, ["--quota"], {
+      laneQuota: readers.laneQuota,
+      routeStatePath: env.routeStatePath,
+    });
+    assert.ok(!run.text.includes("派工路线"), "没写路线表不出块");
+    assert.equal(existsSync(env.routeStatePath), false, "没写路线表也不碰路线状态文件");
+    const json = await runQuotaLanes(env.dir, env.traitsResult, ["--quota", "--json"], {
+      laneQuota: readers.laneQuota,
+      routeStatePath: env.routeStatePath,
+    });
+    assert.ok(!("lanePlan" in json.payload), "--json 不加 lanePlan 字段");
+  } finally { cleanupDir(env.dir); }
+});
+
+// ── 本批新增：注册表路线表（顶层 routes）的解析与降级（句柄面）──────────────
+// 按本批任务书"放进现有合适的注册表测试文件"的意图放在这里：本文件已持有
+// `wao lanes --quota` × 注册表 routes 的夹具与命令面断言，而 test/registry-roles/
+// registry.test.js 不在本批交付的授权路径清单里。与 ownerRules/lanePolicy 同一套
+// 纪律：坏值不抛、按档降级——结构坏（不是对象、mode 非法、order 为空或格形不对、
+// fallback 成环或指向不存在的用途）整表降级为 routes=null + issues；单个车道 id
+// 不在车道表也不在注册表私有车道里只把它从该路线去掉并记 issue。两个句柄
+// （注册表句柄与降级句柄）都有 routes()。
+
+const ROUTES_LANES_DOC = {
+  ok: true, sha256: "c".repeat(64),
+  lanes: [
+    { id: "lane-a", backend: "codex", model: { id: "gpt-x" } },
+    { id: "lane-b", backend: "zcode", model: { id: "p/m" } },
+  ],
+  issues: [], rolesHint: [],
+};
+
+async function registryWithRoutes(routes) {
+  const dir = mkdtempSync(join(tmpdir(), "wao-routes-reg-"));
+  const registryPath = join(dir, "agents.json");
+  writeFileSync(registryPath, JSON.stringify({
+    laneOverrides: { "lane-a": {} },
+    agents: { priv1: { backend: "codex", cwd: "D:/wao-routes" } },
+    ...(routes !== undefined ? { routes } : {}),
+  }), "utf8");
+  const registry = await readRegistry(registryPath, ROUTES_LANES_DOC);
+  return { registry, dir };
+}
+
+test("routes 解析：合法路线表挂在句柄上（私有车道算合法车道、quota/notes 原样提取）", async () => {
+  const { registry, dir } = await registryWithRoutes({
+    "worker": { order: ["lane-b", ["lane-a", "priv1"]], mode: "first", escalate: ["lane-a"] },
+    "plan-review": { order: ["lane-a"], mode: "rotate", fallback: "worker" },
+    quota: { watchBelowPct: 30, regen: { tightAtPct: 15 }, balanceStopBelow: { CNY: 20 }, usdToCny: 7 },
+    notes: ["先省额度", "会审优先"],
+  });
+  try {
+    const { routes, issues } = registry.routes();
+    assert.deepEqual(issues, []);
+    assert.deepEqual(Object.keys(routes.purposes), ["worker", "plan-review"], "purposes 保留书写顺序（闭集顺序是 routePlan 输出面的契约）");
+    assert.deepEqual(routes.purposes.worker.order, [["lane-b"], ["lane-a", "priv1"]], "私有车道 priv1 是合法路线车道");
+    assert.deepEqual(routes.purposes.worker.escalate, ["lane-a"]);
+    assert.deepEqual(routes.purposes["plan-review"].fallback, "worker");
+    assert.deepEqual(routes.quota, {
+      watchBelowPct: 30, regen: { tightAtPct: 15 }, balanceStopBelow: { CNY: 20 }, usdToCny: 7,
+    }, "quota 只收合法字段");
+    assert.deepEqual(routes.notes, ["先省额度", "会审优先"]);
+  } finally { cleanupDir(dir); }
+});
+
+test("routes 解析：没写 = { routes: null, issues: [] }；只有未知用途键 = 表在场但 purposes 空", async () => {
+  const absent = await registryWithRoutes(undefined);
+  try {
+    assert.deepEqual(absent.registry.routes(), { routes: null, issues: [] });
+  } finally { cleanupDir(absent.dir); }
+  const unknownPurpose = await registryWithRoutes({ bogus: { order: ["lane-a"], mode: "first" } });
+  try {
+    const { routes, issues } = unknownPurpose.registry.routes();
+    assert.deepEqual([routes.purposes, issues], [{}, []], "未知用途键不进 purposes（lanePlan 面报'没有可算的用途'）");
+  } finally { cleanupDir(unknownPurpose.dir); }
+});
+
+test("routes 解析：结构坏整表降级（mode 非法 / order 为空 / 格形不对 / fallback 指向不存在的用途 / 成环 / routes 不是对象）", async () => {
+  for (const [routes, fragment] of [
+    [{ worker: { order: ["lane-a"], mode: "最快" } }, "mode 不合法"],
+    [{ worker: { order: [], mode: "first" } }, "order 不能为空"],
+    [{ worker: { order: [42], mode: "first" } }, "格必须是车道 id"],
+    [{ worker: { order: ["lane-a"], mode: "first", fallback: "nope" } }, "fallback 不合法"],
+    [{ worker: { order: ["lane-a"], mode: "first", fallback: "worker" } }, "fallback 成环"],
+    [{ worker: { order: ["lane-a"], mode: "first", fallback: "image" },
+       image: { order: ["lane-a"], mode: "first", fallback: "worker" } }, "fallback 成环"],
+    ["不是对象", "必须是对象"],
+  ]) {
+    const { registry, dir } = await registryWithRoutes(routes);
+    try {
+      const { routes: table, issues } = registry.routes();
+      assert.equal(table, null, `${fragment}: 整表降级`);
+      assert.ok(issues.some((i) => i.includes(fragment)), `${fragment}: issue 点名原因（实际：${JSON.stringify(issues)}）`);
+    } finally { cleanupDir(dir); }
+  }
+  // escalate 坏形状：只去掉 escalate（逐字段降级），路线其余部分照常。
+  const escalateBad = await registryWithRoutes({ worker: { order: ["lane-a"], escalate: "lane-a", mode: "first" } });
+  try {
+    const { routes, issues } = escalateBad.registry.routes();
+    assert.notEqual(routes, null, "escalate 坏形状不是结构坏");
+    assert.deepEqual(routes.purposes.worker.escalate, [], "escalate 去掉");
+    assert.ok(issues.some((i) => i.includes("escalate 不合法")));
+  } finally { cleanupDir(escalateBad.dir); }
+});
+
+test("routes 解析：单个未知车道 id 只从该路线去掉并记 issue，其余照常；escalate 同口径", async () => {
+  const { registry, dir } = await registryWithRoutes({
+    worker: { order: ["ghost", ["lane-a", "nope2"]], mode: "first", escalate: ["priv1", "nope3"] },
+  });
+  try {
+    const { routes, issues } = registry.routes();
+    assert.notEqual(routes, null, "去 id 不是结构坏，路线照常");
+    assert.deepEqual(routes.purposes.worker.order, [["lane-a"]], "ghost 整格去掉、组内去掉 nope2");
+    assert.deepEqual(routes.purposes.worker.escalate, ["priv1"]);
+    assert.equal(issues.length, 3, "每个未知 id 一条 issue");
+    assert.ok(issues.every((i) => i.includes("不在车道表也不在注册表私有车道")));
+  } finally { cleanupDir(dir); }
+});
+
+test("routes 解析：降级句柄（注册表读不出时的宽松读取）也带 routes()；归属判定没有表时不做", () => {
+  const dir = mkdtempSync(join(tmpdir(), "wao-routes-fallback-"));
+  const registryPath = join(dir, "agents.json");
+  // registryFromDoc 会拒收（agents 撞车道 id），但原文是合法 JSON：降级句柄仍能解析 routes。
+  writeFileSync(registryPath, JSON.stringify({
+    laneOverrides: { "lane-a": {} },
+    agents: { "lane-a": { backend: "codex", cwd: "D:/wao-routes" } },
+    routes: { worker: { order: ["ghost-lane"], mode: "first" } },
+  }), "utf8");
+  try {
+    const handle = makeLaneFactsHandle(ROUTES_LANES_DOC, { registryPath });
+    const { routes, issues } = handle.routes();
+    assert.notEqual(routes, null, "降级句柄解析 routes（宽松读取）");
+    assert.deepEqual(routes.purposes.worker.order, [["ghost-lane"]], "没有可靠的表就不做车道归属判定（unknown 留给计算面兜底）");
+    assert.deepEqual(issues, []);
+    // 对象注入缝（无注册表概念）：routes=null、issues 空。
+    const bare = makeLaneFactsHandle(ROUTES_LANES_DOC);
+    assert.deepEqual(bare.routes(), { routes: null, issues: [] });
+  } finally { cleanupDir(dir); }
+});
+
+test("routes 解析：registry validate 按通道分报（坏值进 issues，未知键/未知用途进 infos）", () => {
+  const bad = { laneOverrides: { "lane-a": {} }, routes: { worker: { order: ["lane-a"], mode: "最快" } } };
+  assert.ok(validateRegistryBlocks(bad, ROUTES_LANES_DOC).issues.some((i) => i.includes("mode 不合法")), "结构坏进 issues");
+  const doc = {
+    laneOverrides: { "lane-a": {} },
+    routes: {
+      worker: { order: ["ghost", "lane-a"], mode: "first" },
+      bogus: { order: ["lane-a"], mode: "first" },
+    },
+  };
+  const { issues, infos } = validateRegistryBlocks(doc, ROUTES_LANES_DOC);
+  assert.ok(issues.some((i) => i.includes("ghost") && i.includes("去掉")), "未知车道 id 进 issues");
+  assert.ok(infos.some((i) => i.includes("bogus") && i.includes("不是已知用途")), "未知用途进 infos");
+});
+
+// ── 续修第二轮：路线块的准则与提示行；紧张标记沿用的读写；降级不碰路线状态文件 ──
+
+test("本批 wao lanes --quota + routes：块尾列准则（notes）与路线表提示（issues）；--json 同源", async () => {
+  const env = makeRoutesEnv({
+    "plan-review": { order: ["sol", "ghost", "astra"], mode: "rotate" },
+    worker: { order: ["sol"], mode: "first", quota: {} },
+    notes: ["先省额度", "会审优先"],
+    quota: { watchBelowPct: 42.9, bogus: 1 },
+  });
+  const readers = fakeQuotaReaders(() => qOkReading({
+    limits: [{
+      limitId: "codex", limitName: "Codex",
+      windows: [
+        { windowMins: 300, usedPercent: 10, resetsAt: Q_RESETS[0], nextRegen: null },
+        { windowMins: 10080, usedPercent: 10, resetsAt: Q_RESETS[1], nextRegen: null },
+      ],
+    }],
+  }));
+  try {
+    const run = await runQuotaLanes(env.dir, env.traitsResult, ["--quota"], {
+      laneQuota: readers.laneQuota,
+      routeStatePath: env.routeStatePath,
+    });
+    const notesAt = run.lines.findIndex((l) => l === "  准则：");
+    assert.ok(notesAt > 0, "块尾有准则：行");
+    assert.deepEqual(run.lines.slice(notesAt + 1, notesAt + 3), ["    - 先省额度", "    - 会审优先"], "准则逐条列出");
+    const hintAt = run.lines.findIndex((l) => l === "  路线表提示：");
+    assert.ok(hintAt > notesAt, "提示行在准则之后");
+    assert.ok(run.lines.slice(hintAt).some((l) => l.includes("ghost") && l.includes("去掉")), "去掉的未知车道随提示列出");
+    const json = await runQuotaLanes(env.dir, env.traitsResult, ["--quota", "--json"], {
+      laneQuota: readers.laneQuota,
+      routeStatePath: env.routeStatePath,
+    });
+    assert.deepEqual(json.payload.lanePlan.notes, ["先省额度", "会审优先"]);
+    assert.ok(json.payload.lanePlan.issues.some((i) => i.includes("ghost")), "--json issues 同源");
+    assert.deepEqual(json.payload.lanePlan.purposes["plan-review"].skipped, [],
+      "解析时去掉的车道不进 order，也就不在 skipped——它以 issue 报告");
+  } finally { cleanupDir(env.dir); }
+});
+
+test("本批 wao lanes --quota + routes：沿用路线状态文件里的紧张标记（true + 剩 30% → tight 且不写盘；剩 50% → 解除删键）", async (t) => {
+  const env = makeRoutesEnv({ worker: { order: ["sol"], mode: "first" } });
+  const cacheKey = JSON.stringify(["codex-app-server", "home-a"]);
+  try {
+    // 文件里已有 true；读数剩 35%（介于 20–40）→ 沿用紧张（没沿用会是 normal 的
+    // 轮换理由），标记没变不写盘。
+    const rolling = () => qOkReading({
+      limits: [{ limitId: "codex", limitName: "Codex", windows: [{ windowMins: 10080, usedPercent: 65, resetsAt: null, nextRegen: { percent: 2, at: 1_800_000_600 } }] }],
+    });
+    writeFileSync(env.routeStatePath, JSON.stringify({ version: 1, rotation: {}, regenTight: { [cacheKey]: true } }));
+    const readers30 = fakeQuotaReaders(() => rolling());
+    const run30 = await runQuotaLanes(env.dir, env.traitsResult, ["--quota"], {
+      laneQuota: readers30.laneQuota,
+      routeStatePath: env.routeStatePath,
+    });
+    assert.match(run30.text, /候选都紧张，取第一条能用的：sol 剩 35%/, "沿用落盘的紧张标记（否则理由会是 normal 的轮换句）");
+    assert.deepEqual(
+      JSON.parse(readFileSync(env.routeStatePath, "utf8")),
+      { version: 1, rotation: {}, regenTight: { [cacheKey]: true } },
+      "标记没变，不写盘",
+    );
+    // 恢复到剩 50%（≥40）→ 解除并删键。
+    const readers50 = fakeQuotaReaders(() => qOkReading({
+      limits: [{ limitId: "codex", limitName: "Codex", windows: [{ windowMins: 10080, usedPercent: 50, resetsAt: null, nextRegen: { percent: 2, at: 1_800_000_600 } }] }],
+    }));
+    const run50 = await runQuotaLanes(env.dir, env.traitsResult, ["--quota"], {
+      laneQuota: readers50.laneQuota,
+      routeStatePath: env.routeStatePath,
+    });
+    assert.match(run50.text, /sol 剩 50%，按首选/, "解除后 sol 恢复成可用非紧张的首选");
+    assert.deepEqual(JSON.parse(readFileSync(env.routeStatePath, "utf8")), { version: 1, rotation: {}, regenTight: {} }, "解除即删键");
+  } finally { cleanupDir(env.dir); }
+});
+
+test("本批 wao lanes --quota + routes 整表降级：不读也不写路线状态文件", async () => {
+  const env = makeRoutesEnv({ worker: { order: ["sol"], mode: "最快" } });
+  const readers = fakeQuotaReaders();
+  try {
+    const run = await runQuotaLanes(env.dir, env.traitsResult, ["--quota"], {
+      laneQuota: readers.laneQuota,
+      routeStatePath: env.routeStatePath,
+    });
+    assert.ok(run.text.includes("路线表有问题"), "降级说明在场");
+    assert.equal(existsSync(env.routeStatePath), false, "整表降级不碰路线状态文件");
+  } finally { cleanupDir(env.dir); }
+});
+
+test("routes 解析：坏的 quota 字段进 issues 并落缺省；坏 notes 进 issue 且 notes=[]", async () => {
+  const { registry, dir } = await registryWithRoutes({
+    worker: { order: ["lane-a"], mode: "first", priority: "high" },
+    quota: { watchBelowPct: 500, regen: { tightAtPct: 15, bogusAt: 1, clearAtPct: 40, surplusAbovePct: 80 }, balanceStopBelow: { CNY: -3, USD: 2 }, usdToCny: 7, mystery: true },
+    notes: ["合法的一条", 42],
+  });
+  try {
+    const { routes, issues } = registry.routes();
+    assert.notEqual(routes, null, "坏字段逐个降级，不整表降级");
+    assert.deepEqual(routes.notes, [], "坏 notes 按未给（[]）");
+    assert.deepEqual(routes.quota, { regen: { tightAtPct: 15, clearAtPct: 40, surplusAbovePct: 80 }, balanceStopBelow: { USD: 2 }, usdToCny: 7 },
+      "watchBelowPct=500 坏→缺省；CNY=-3 坏→该条去掉；USD=2 保留");
+    assert.ok(issues.some((i) => i.includes("watchBelowPct 不合法")), "坏 watchBelowPct 进 issues");
+    assert.ok(issues.some((i) => i.includes("CNY") && i.includes("按缺省处理")), "坏停用线如实说'按缺省处理'（CNY 缺省是 10，不是不判）");
+    assert.ok(issues.some((i) => i.includes("notes 不合法")), "坏 notes 进 issues");
+    // 未知子键的 infos 走 registry validate 通道（handle.routes() 的形状只有 routes+issues）。
+    const doc = JSON.parse(readFileSync(join(dir, "agents.json"), "utf8"));
+    const { infos } = validateRegistryBlocks(doc, ROUTES_LANES_DOC);
+    assert.ok(infos.some((i) => i.includes('.priority') && i.includes("未知键")), "路线对象的未知子键进 infos");
+    assert.ok(infos.some((i) => i.includes("quota.mystery") && i.includes("未知键")), "quota 的未知子键进 infos");
+    assert.ok(infos.some((i) => i.includes("regen.bogusAt") && i.includes("未知键")), "regen 的未知子键进 infos");
+  } finally { cleanupDir(dir); }
+});
+
+test("本批 wao lanes --quota + routes：冻住的观察时钟下，路线状态锁被占且未过期 → 在等待上限内返回且不写盘（lockClockFn 缝）", async (t) => {
+  const env = makeRoutesEnv({ worker: { order: ["sol"], mode: "first" } });
+  try {
+    // 活锁：别人刚盖戳、未过期。观察时钟冻住（TBL_NOW）——锁时钟用真实的 lockClockFn。
+    const lockPath = join(env.dir, "route-state.lock");
+    writeFileSync(lockPath, JSON.stringify({ holder: "someone-else", at: Date.now() }));
+    // rolling tight 且文件里没有标记 → 标记要变 → 会尝试进锁（冻住的观察时钟不影响）。
+    const readers = fakeQuotaReaders(() => qOkReading({
+      limits: [{ limitId: "codex", limitName: "Codex", windows: [{ windowMins: 10080, usedPercent: 85, resetsAt: null, nextRegen: { percent: 2, at: 1_800_000_600 } }] }],
+    }));
+    const started = Date.now();
+    const run = await runQuotaLanes(env.dir, env.traitsResult, ["--quota"], {
+      laneQuota: readers.laneQuota,
+      routeStatePath: env.routeStatePath,
+      lockClockFn: Date.now,
+    });
+    const elapsed = Date.now() - started;
+    assert.ok(elapsed < 10_000, `在上限内返回（实际 ${elapsed}ms；锁时钟错用冻住的 nowMsFn 会在这里挂死）`);
+    assert.match(run.text, /派工路线:/, "显示照常（写不了不连累）");
+    assert.equal(existsSync(env.routeStatePath), false, "没拿到锁：不写盘");
+    assert.deepEqual(JSON.parse(readFileSync(lockPath, "utf8")), { holder: "someone-else", at: JSON.parse(readFileSync(lockPath, "utf8")).at }, "别人的锁原样保留");
+  } finally { cleanupDir(env.dir); }
 });

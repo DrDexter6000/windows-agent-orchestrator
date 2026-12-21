@@ -10,11 +10,22 @@
 // 手动刷新那一轮 force，跳过快照一定真读。应答只有下面投影挑出的字段，没有错误原文。
 // readAt 是本轮各订阅读数 observedAt 里最早的（读的是文件里的旧格时不虚报新鲜）；
 // 没有读数时记开始读的时刻。
+//
+// 额度状态（本批新增）：每个订阅在服务端算一个 quotaState（quotaState.js 的闭集词：
+// surplus/normal/tight/exhausted/unknown/untracked），随订阅发给页面——页面只看
+// 这个词标黄，不再自己按 20%/¥5 的写死线判。规则读注册表 routes.quota（没写或
+// 写坏了用 quotaState 的缺省）。滚动恢复类的"紧张"标记跨轮沿用：读路线状态文件
+// （routeState.js，按额度缓存键），只在标记变化时写回——和快照同一个"缓存不能丢
+// 别人格"的纪律。路线状态文件只在真有滚动恢复类订阅时才读/写。
 
+import { resolve } from "node:path";
 import { normalizeAgent, readRegistry } from "../registry.js";
+import { stoppedBalanceFlags } from "./quotaState.js";
 import { quotaBrandFor } from "../backends/factory.js";
 import { collectLaneQuota } from "./laneQuota.js";
+import { computeQuotaState } from "./quotaState.js";
 import { createQuotaSnapshotStore, QUOTA_SNAPSHOT_TTL_MS } from "./quotaSnapshot.js";
+import { defaultRouteStatePath, readRouteState, updateRegenTight } from "./routeState.js";
 
 /** 品牌闭集，也是订阅的排列顺序；页面 v2/brands.js 按这些键取 logo。 */
 export const QUOTA_BRANDS = Object.freeze([
@@ -30,21 +41,49 @@ export const EMPTY_QUOTA_BOARD = Object.freeze({
 export const QUOTA_BOARD_MIN_INTERVAL_MS = QUOTA_SNAPSHOT_TTL_MS;
 export const QUOTA_BOARD_REFRESH_MIN_INTERVAL_MS = 30_000;
 
-/** 主额度项（没有名字的那一项；都有名字取第一项）的窗口，短的在前、长度未知的在最后。 */
-function windowsOf({ limits }) {
+/** 主额度项（没有名字的那一项；都有名字取第一项）的窗口，短的在前、长度未知的在最后。
+ *  服务端把信号都标好，页面只认标记：
+ *  - `used: true`：这个窗口已用 ≥100%（按原始数判，不按取整后的剩余）；
+ *  - tight 且该窗口是判定窗口（quotaState.windowIndex，主额度项原列表下标——投影
+ *    排序后按下标对回去）：订阅类的重置窗口带 `behind: true`（页面画缺口与"超前"
+ *    数字），"其余"类的窗口带 `low: true`（页面只把百分比变橙）；滚动恢复类的
+ *    判定窗口两个都不带（页面按 regen+tight 整条画橙）。其余窗口不带标记字段。 */
+function windowsOf({ limits }, stateWindowIndex = null, tight = false) {
   const main = limits.find((limit) => limit.limitName === null) ?? limits[0];
-  return [...main?.windows ?? []]
-    .sort((a, b) => (a.windowMins ?? Number.MAX_SAFE_INTEGER) - (b.windowMins ?? Number.MAX_SAFE_INTEGER))
-    .map((w) => ({
-      windowMins: w.windowMins,
-      leftPercent: Math.min(100, Math.max(0, Math.round((100 - w.usedPercent) * 10) / 10)),
-      resetsAt: w.resetsAt === null ? null : new Date(w.resetsAt * 1000).toJSON(), // 表示不了的时刻给 null
-      regen: w.nextRegen !== null, // 逐步回补：没有整份重置的时刻
-    }));
+  return [...(main?.windows ?? []).map((w, i) => ({ w, i }))]
+    .sort((a, b) => (a.w.windowMins ?? Number.MAX_SAFE_INTEGER) - (b.w.windowMins ?? Number.MAX_SAFE_INTEGER))
+    .map(({ w, i }) => {
+      const mark = {};
+      if (w.usedPercent >= 100) mark.used = true;
+      if (tight && i === stateWindowIndex) {
+        if (w.resetsAt !== null) mark.behind = true;
+        else if (w.nextRegen === null) mark.low = true;
+      }
+      return {
+        windowMins: w.windowMins,
+        leftPercent: Math.min(100, Math.max(0, Math.round((100 - w.usedPercent) * 10) / 10)),
+        resetsAt: w.resetsAt === null ? null : new Date(w.resetsAt * 1000).toJSON(), // 表示不了的时刻给 null
+        regen: w.nextRegen !== null, // 逐步回补：没有整份重置的时刻
+        ...mark,
+      };
+    });
 }
 
-/** 一轮读数 → 订阅。没有数据源的车道不进来；没有缓存键的车道各自一格。格内按车道表顺序。 */
-export function projectSubscriptions({ lanes, readings, cacheKeys, laneBrands }) {
+/** 每行余额带 `stopped: true`（低于停用线，与 quotaState=exhausted 同一套判定）。 */
+function balancesOf(reading, rules) {
+  const flags = stoppedBalanceFlags(reading, rules);
+  return reading.balances.map(({ currency, total }, i) => ({
+    currency, total,
+    ...(flags[i] ? { stopped: true } : {}),
+  }));
+}
+
+/** 一轮读数 → 订阅。没有数据源的车道不进来；没有缓存键的车道各自一格。格内按车道表顺序。
+ *  quotaStates（车道 id → computeQuotaState 的结果，statesFor 的产物）给出每格的额度状态；
+ *  状态为 tight 且 quotaState.window 是订阅类判定窗口（resetsAt 在场）时，投影的对应窗口带
+ *  `behind: true`——页面在额度条与时间竖线之间画缺口。没给=null（旧调用面/防御——页面把
+ *  null 当不标黄、不标 behind）。 */
+export function projectSubscriptions({ lanes, readings, cacheKeys, laneBrands, quotaStates = null, rules = null }) {
   const groups = new Map();
   for (const { id } of lanes) {
     const reading = readings.get(id);
@@ -55,15 +94,74 @@ export function projectSubscriptions({ lanes, readings, cacheKeys, laneBrands })
   }
   const rank = ({ brand }) => (brand === null ? QUOTA_BRANDS.length : QUOTA_BRANDS.indexOf(brand));
   return [...groups.values()]
-    .map(({ lanes: ids, reading }) => ({
-      brand: laneBrands[ids[0]] ?? null,
-      lanes: ids,
-      status: reading.status,
-      observedAt: reading.observedAt, // 本格自己的读数时刻：额度用尽标记的过时判定按它，页面"读于"仍用全局 readAt
-      windows: windowsOf(reading),
-      balances: reading.balances.map(({ currency, total }) => ({ currency, total })),
-    }))
+    .map(({ lanes: ids, reading }) => {
+      const state = quotaStates === null ? null : quotaStates[ids[0]] ?? null;
+      const quotaState = state === null ? null : state.state;
+      const stateWindowIndex = state === null ? null : state.windowIndex ?? null;
+      return {
+        brand: laneBrands[ids[0]] ?? null,
+        lanes: ids,
+        status: reading.status,
+        quotaState, // 同格车道同一份读数 → 同一状态
+        observedAt: reading.observedAt, // 本格自己的读数时刻：额度用尽标记的过时判定按它，页面"读于"仍用全局 readAt
+        windows: windowsOf(reading, stateWindowIndex, quotaState === "tight"),
+        balances: balancesOf(reading, rules),
+      };
+    })
     .sort((a, b) => rank(a) - rank(b) || (a.lanes[0] < b.lanes[0] ? -1 : 1));
+}
+
+/** 注册表句柄 → routes.quota 的解析结果（没写、写坏或句柄不带 routes() 时=null=全缺省）。 */
+function quotaRulesOf(handle) {
+  let routes = null;
+  try {
+    routes = typeof handle?.routes === "function" ? handle.routes() : null;
+  } catch {
+    routes = null; // 句柄不会抛，防御注入对象
+  }
+  return routes?.routes?.quota ?? null;
+}
+
+/**
+ * 一轮读数 → 每条车道的额度状态词（同缓存键的车道同一份读数、同一状态）。滚动
+ * 恢复类的紧张标记按缓存键从路线状态文件读，变了就写回；只有真有滚动恢复类订阅
+ * 才碰那个文件。任何文件读写失败都不抛（读=当空、写=下次再试），不连累这一轮。
+ * 观察时刻（nowMs，算状态用）与锁时钟（clock，抢锁等待的 deadline 靠它推进——
+ * 必须是会走的时钟）分开传。
+ */
+async function statesFor({ lanes, readings, cacheKeys, rules, routeStatePath, nowMs, clock }) {
+  const groups = new Map(); // 组键（缓存键；无键车道各自一组）→ {cacheKey, reading, state, rolling, members}
+  const laneStates = {};
+  for (const { id } of lanes) {
+    const reading = readings.get(id);
+    if (!reading || reading.status === "no_source") continue; // 与订阅同一扇门：no_source 不进格
+    const key = cacheKeys.get(id) ?? null;
+    const groupKey = key ?? `lane:${id}`;
+    let group = groups.get(groupKey);
+    if (group === undefined) {
+      // 第一遍按没有上次标记算（紧张标记只影响滚动恢复类的中间段与结果词）。
+      const computed = computeQuotaState(reading, rules, nowMs, null);
+      group = { cacheKey: key, reading, result: computed, rolling: computed.rolling, members: [] };
+      groups.set(groupKey, group);
+    }
+    group.members.push(id);
+    laneStates[id] = group.result;
+  }
+  const rolling = [...groups.values()].filter((group) => group.rolling && typeof group.cacheKey === "string");
+  if (rolling.length === 0) return laneStates;
+  const file = readRouteState(routeStatePath);
+  const changes = {};
+  for (const group of rolling) {
+    const prior = file.regenTight[group.cacheKey] === true;
+    const recomputed = computeQuotaState(group.reading, rules, nowMs, prior ? true : null);
+    group.result = recomputed;
+    for (const id of group.members) laneStates[id] = group.result;
+    if (recomputed.tight !== prior) changes[group.cacheKey] = recomputed.tight;
+  }
+  if (Object.keys(changes).length > 0) {
+    try { await updateRegenTight(routeStatePath, changes, { now: clock }); } catch { /* 写不了下次再试 */ }
+  }
+  return laneStates;
 }
 
 /**
@@ -106,18 +204,29 @@ function lanesOf(handle, brandFor) {
 
 /**
  * @param {object} opts registryPath（每次读取前重新读）；其余都是测试缝（snapshotPath
- *   给快照 store 注入临时路径，测试绝不碰真实快照文件）
+ *   给快照 store 注入临时路径，routeStatePath 给路线状态文件注入临时路径——测试绝不
+ *   碰真实文件）
  * @returns {{ read(query?: {refresh?: boolean}): object, peek(): object, idle(): Promise<void>, close(): void }}
  *   read 立刻给手上的结果（需要时顺手起一轮）；peek 只给手上的结果、绝不起读取；
  *   idle 等在途的一轮；close 之后不再起新读取，在途的不等
  */
 export function createQuotaBoard({
   registryPath, readRegistryFn = readRegistry, brandFor = quotaBrandFor, collect = collectLaneQuota, now = Date.now,
-  snapshotPath,
+  snapshotPath, routeStatePath, lockClock = Date.now,
 }) {
   // 全机共用的快照 store：常规一轮不 force（别的进程 10 分钟内读过就用文件），手动
   // 刷新那轮 force；同轮里同键的读取由 store 在途合并。
   const store = createQuotaSnapshotStore({ path: snapshotPath, now });
+  // 路线状态文件（滚动恢复类的紧张标记）：路径可注入（测试缝，绝不碰真实路径）；
+  // 缺省 = 模块检出根下的生产路径（惰性解析）。
+  const fixedRouteStatePath = typeof routeStatePath === "string" && routeStatePath.length > 0
+    ? resolve(routeStatePath) : null;
+  let lazyRouteStatePath = null;
+  const routeStatePathOf = () => {
+    if (fixedRouteStatePath !== null) return fixedRouteStatePath;
+    if (lazyRouteStatePath === null) lazyRouteStatePath = defaultRouteStatePath();
+    return lazyRouteStatePath;
+  };
   let board = EMPTY_QUOTA_BOARD;
   let startedAt = -Infinity;
   let inflight = null;
@@ -126,13 +235,22 @@ export function createQuotaBoard({
   async function round(force) {
     const startedAtMs = now();
     try {
-      const { lanes, agents, laneBrands, hiddenLanes } = lanesOf(await readRegistryFn(registryPath), brandFor);
+      const handle = await readRegistryFn(registryPath);
+      const { lanes, agents, laneBrands, hiddenLanes } = lanesOf(handle, brandFor);
       board = { ...board, laneBrands, hiddenLanes }; // logo 不等额度读完
       const { readings, cacheKeys } = await collect({ lanes, agents }, { cache: store, now, force });
+      const rules = quotaRulesOf(handle);
+      const quotaStates = await statesFor({
+        lanes, readings, cacheKeys,
+        rules,
+        routeStatePath: routeStatePathOf(),
+        nowMs: startedAtMs,
+        clock: lockClock, // 抢锁的 deadline 靠它推进：now 是观察缝（测试注入冻住的函数），不能当锁时钟
+      });
       board = {
         laneBrands, hiddenLanes,
         readAt: readAtOf(readings, startedAtMs),
-        subscriptions: projectSubscriptions({ lanes, readings, cacheKeys, laneBrands }),
+        subscriptions: projectSubscriptions({ lanes, readings, cacheKeys, laneBrands, quotaStates, rules }),
       };
     } catch {
       // 这一轮没读成（多半是注册表正在被改写）：留着上次的结果和时间；照常轮询的从这一轮开始算 30 秒后再试，手动刷新随时可以。

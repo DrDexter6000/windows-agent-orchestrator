@@ -35,8 +35,11 @@ import { readRegistry, normalizeAgent, makeLaneFactsHandle } from "../registry.j
 import { getRegistryInventoryWithIssues } from "../application/registryInventory.js";
 import { laneEnableHint } from "../dispatchResolution.js";
 import { buildRecommendations, displayWidth, wrapDisplay as wrapLines } from "../application/onboarding.js";
-import { buildLanesView, peakNowAt, beijingNowLabel, HOLIDAYS_NOTE, QUOTA_POOL_NOTE } from "../application/lanesView.js";
+import { buildLanesView, routeLaneRows, peakNowAt, beijingNowLabel, HOLIDAYS_NOTE, QUOTA_POOL_NOTE } from "../application/lanesView.js";
 import { collectLaneQuota } from "../application/laneQuota.js";
+import { computeQuotaState } from "../application/quotaState.js";
+import { computeRoutePlan } from "../application/routePlan.js";
+import { defaultRouteStatePath, readRouteState, updateRegenTight } from "../application/routeState.js";
 import { noQuotaSource } from "../backends/quotaRead.js";
 // 本次请求的车道表（一次调用读一次；不再有配对判定）。
 import { lanesDocForCall } from "./shared.js";
@@ -246,6 +249,97 @@ function quotaValue(reading, peers, notWired) {
   return `${parts.join("；")}${shared}`;
 }
 
+// ── 本批新增：派工路线块（--quota 且注册表写了路线表时）─────────────────────
+// Owner 在私有注册表顶层写路线表（每个用途按什么顺序用哪些车道），WAO 结合额度
+// 状态、高峰、暂停、轮换算出"此刻每个用途该派谁"并给一行理由。计算归
+// application/routePlan.js（纯函数），这里只备车道行（lanesView.routeLaneRows）、
+// 备额度状态（quotaState.js）、读写路线状态文件（routeState.js——滚动恢复类的
+// 紧张标记跨轮沿用）和渲染。路线表写坏不报错退出：降级为"路线表有问题"一行加
+// issues，其余输出照旧；没写路线表时不输出这一块。
+
+/** 派工路线块的文本（最前面一块；在对照表之前）。 */
+function routePlanBlock(lanePlan) {
+  const names = Object.keys(lanePlan.purposes);
+  if (names.length === 0) {
+    // 整表降级（或表里没有任何合法用途）：一行说明 + issues。
+    return [
+      lanePlan.issues.length > 0 ? "派工路线（路线表有问题，只陈列不计算）:" : "派工路线（路线表没有可算的用途）:",
+      ...lanePlan.issues.map((issue) => `  - ${issue}`),
+    ];
+  }
+  const lines = ["派工路线:"];
+  for (const name of names) {
+    const plan = lanePlan.purposes[name];
+    lines.push(`  ${name} → ${plan.pick ?? "（无可用车道）"}  ${plan.reason}`);
+    if (plan.escalate.length > 0) {
+      const surplusNote = plan.escalateSurplus.length > 0 ? `（${plan.escalateSurplus.join("、")} 额度富余，可多用）` : "";
+      lines.push(`    可加用 ${plan.escalate.join("、")}${surplusNote}`);
+    }
+  }
+  // Owner 写给 Lead 的准则与路线表的解析提示（比如去掉了不认识的车道）随块列出。
+  if (Array.isArray(lanePlan.notes) && lanePlan.notes.length > 0) {
+    lines.push("  准则：");
+    for (const note of lanePlan.notes) lines.push(`    - ${note}`);
+  }
+  if (Array.isArray(lanePlan.issues) && lanePlan.issues.length > 0) {
+    lines.push("  路线表提示：");
+    for (const issue of lanePlan.issues) lines.push(`    - ${issue}`);
+  }
+  return lines;
+}
+
+/**
+ * --quota 时的派工路线：路线表、额度状态、车道行、轮换记录 → lanePlan（routePlan
+ * 的产物）。注册表没写路线表或整表降级（routes=null）时不算也不读路线状态文件
+ * ——降级说明随 lanePlan.issues 透出；只有没写（无 issue）才返回 null 不出块。
+ * 滚动恢复类的紧张标记按缓存键读写路线状态文件（路径可注入，缺省 = 本检出根下
+ * 的生产路径）。锁等待用会走的时钟（lockClock，config.lockClockFn 缝，缺省
+ * Date.now——nowMsFn 是"此刻"的观察缝，测试注入冻住的函数，不能当锁时钟）；
+ * 观察时刻（nowMs，算状态用）与它分开。全程不抛：路线表/状态文件的问题都落进 lanePlan 的 issues 或降级说明，
+ * 不连累 --quota 的其余输出。
+ */
+async function lanePlanOf({ laneHandle, view, quotaById, quotaCacheKeys, quotaObservedAt, nowMs, lockClock, routeStatePath }) {
+  let routesResult;
+  try {
+    routesResult = typeof laneHandle?.routes === "function" ? laneHandle.routes() : { routes: null, issues: [] };
+  } catch {
+    routesResult = { routes: null, issues: [] };
+  }
+  if (routesResult.routes === null && routesResult.issues.length === 0) return null; // 没写路线表：不出块、不碰路线状态文件
+  if (routesResult.routes === null) {
+    // 整表降级：不算路线、不读也不写路线状态文件，降级说明随 lanePlan.issues 透出。
+    return computeRoutePlan({ routes: null, routeIssues: routesResult.issues, laneRows: new Map(), rotation: {}, nowMs });
+  }
+  const stateDoc = readRouteState(routeStatePath);
+  // 每条车道的额度状态：同缓存键的车道共用一次计算（同一份额度）；滚动恢复类
+  // 的紧张标记按缓存键从路线状态文件取，标记变了写回。
+  const quotaStates = {};
+  const tightChanges = {};
+  const byGroup = new Map();
+  for (const row of [...view.lanes, ...view.registryLanes]) {
+    const reading = quotaReadingFor(quotaById, row.id, quotaObservedAt);
+    const cacheKey = quotaCacheKeys?.get(row.id) ?? null;
+    const groupKey = cacheKey ?? `lane:${row.id}`;
+    if (!byGroup.has(groupKey)) {
+      const prior = cacheKey !== null && stateDoc.regenTight[cacheKey] === true;
+      const computed = computeQuotaState(reading, routesResult.routes?.quota ?? null, nowMs, prior ? true : null);
+      byGroup.set(groupKey, computed);
+      if (computed.rolling && cacheKey !== null && computed.tight !== prior) tightChanges[cacheKey] = computed.tight;
+    }
+    quotaStates[row.id] = byGroup.get(groupKey);
+  }
+  if (Object.keys(tightChanges).length > 0) {
+    try { await updateRegenTight(routeStatePath, tightChanges, { now: lockClock }); } catch { /* 写不了不连累显示 */ }
+  }
+  return computeRoutePlan({
+    routes: routesResult.routes,
+    routeIssues: routesResult.issues,
+    laneRows: routeLaneRows({ view, quotaStates, nowMs }),
+    rotation: stateDoc.rotation,
+    nowMs,
+  });
+}
+
 // 153 批：细节只列例外（常态不占行）；evidence/source/sha256 是审计出处，
 // 收进 --evidence。行序与各行内容不变，只少掉"人人一样"的行。
 // 220 批：quota（只在 --quota 时给）= { reading, peers }——额度行放在车道块末尾。
@@ -431,14 +525,33 @@ export async function lanesCommand(args, config) {
   // 读数缺失时的兜底观测时间：与"此刻"用同一个时钟缝（同一命令一次观察）。
   const quotaObservedAt = quotaById ? new Date(nowMs).toISOString() : null;
 
+  // 派工路线（本批新增）：只在 --quota、车道表可用、且注册表写了路线表（或写坏了）
+  // 时算与显示；路线状态文件路径可注入（config.routeStatePath 测试缝——测试绝不碰
+  // 真实路径），缺省 = 本检出根下的生产路径。
+  const lanePlan = quotaById !== null && view.state === "ok"
+    ? await lanePlanOf({
+      laneHandle,
+      view,
+      quotaById,
+      quotaCacheKeys,
+      quotaObservedAt,
+      nowMs,
+      lockClock: config?.lockClockFn ?? Date.now,
+      routeStatePath: typeof config?.routeStatePath === "string" && config.routeStatePath.length > 0
+        ? config.routeStatePath
+        : defaultRouteStatePath(),
+    })
+    : null;
+
   if (options.json) {
     const payload = quotaById
       ? {
-          ...view,
-          lanes: view.lanes.map((row) => ({ ...row, quota: quotaReadingFor(quotaById, row.id, quotaObservedAt) })),
-          registryLanes: view.registryLanes.map((row) => ({ ...row, quota: quotaReadingFor(quotaById, row.id, quotaObservedAt) })),
-          registryPath,
-        }
+        ...view,
+        ...(lanePlan !== null ? { lanePlan } : {}),
+        lanes: view.lanes.map((row) => ({ ...row, quota: quotaReadingFor(quotaById, row.id, quotaObservedAt) })),
+        registryLanes: view.registryLanes.map((row) => ({ ...row, quota: quotaReadingFor(quotaById, row.id, quotaObservedAt) })),
+        registryPath,
+      }
       : { ...view, registryPath };
     console.log(JSON.stringify(payload, null, 2));
   } else {
@@ -447,6 +560,12 @@ export async function lanesCommand(args, config) {
     // 153 批：标题行说一次"只陈列、非推荐"与细节口径（细节只列例外、出处收进
     // --evidence）——表头各注记不再重复这层意思。
     out.push("wao lanes — 车道一屏参考（只读；事实陈列，非推荐；细节只列例外，出处加 --evidence）");
+    // 派工路线在最前面（对照表之前）：每个用途一行"用途 → 车道  理由"；没写
+    // 路线表时不输出这一块（lanePlan=null）。
+    if (lanePlan !== null) {
+      out.push("");
+      out.push(...routePlanBlock(lanePlan));
+    }
 
     // 0097 §5：开头先打一屏对照表（声明序，不排序），表后列成本档说明、共用
     // 额度与 Owner 规则，再接原有细节。车道表不可用时不渲染（对照无从对照）。

@@ -18,7 +18,7 @@
 // （画像文件加载与 v2 形状校验的钉在 test/application/laneProfile.test.js。）
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { buildLanesView } from "../../src/application/lanesView.js";
+import { buildLanesView, routeLaneRows } from "../../src/application/lanesView.js";
 import { makeLaneFactsHandle } from "../../src/registry.js";
 import { DIMENSION_LABELS } from "../../src/application/laneProfile.js";
 
@@ -297,4 +297,43 @@ test("buildLanesView：车道表残留 dispatchHold → lanes.json 观察进 iss
   assert.ok(view.issues.some((s) => s.includes("lanes.json 观察") && s.includes('lanePolicy["l1"].dispatchHold')),
     "残留给一条说清去处的观察");
   assert.equal(view.lanes[0].dispatchHold, null, "残留值不再被读取（不显示成有暂停）");
+});
+
+// ── 本批新增：routeLaneRows（派工路线的车道行准备）──────────────────────────
+
+const NOW_MS = Date.parse("2026-12-21T08:00:00.000Z");
+const peakedTrait = { ...validTrait, peak: { days: "weekdays", hours: ["14:00-18:00"], effect: "晚高峰拥挤" } };
+
+test("routeLaneRows：车道表行带族系/暂停/高峰（peakNowAt），私有车道行无高峰、族系按模型推断、缺额度状态兜成 untracked", () => {
+  const input = baseInputs();
+  input.traitsResult = { ...input.traitsResult, traits: { l1: peakedTrait } };
+  const view = buildLanesView(input);
+  const quota = { state: "tight", reason: "紧张", brief: "剩 5%", tight: true, rolling: false };
+  const rowsMap = routeLaneRows({
+    view,
+    quotaStates: { l1: quota, extra_seat: { state: "surplus", reason: "富余", brief: "剩 95%", tight: false, rolling: false } },
+    nowMs: NOW_MS,
+  });
+  // 车道表行：族系与视图行同源（laneFamilyLabelOfAxes）；l1 声明了 14:00–18:00，
+  // 北京时间 16:00 正在高峰内 → peak 带 state peak 与截止。
+  const l1 = rowsMap.get("l1");
+  assert.equal(l1.family, view.lanes[0].family);
+  assert.deepEqual([l1.peak.state, l1.peak.untilLocal], ["peak", "18:00"]);
+  assert.equal(l1.held, false);
+  assert.equal(l1.quota, quota, "注入的额度状态原样随行");
+  // 暂停说明来自视图行的 dispatchHold（这里 null）；私有车道行：无高峰声明=永不在高峰、
+  // 族系按它的模型推断、没有注入的额度状态兜成 untracked（当正常用）。
+  const extra = rowsMap.get("extra_seat");
+  assert.deepEqual([extra.peak, extra.held, extra.quota.state], [null, false, "surplus"]);
+  assert.ok(typeof extra.family === "string" && extra.family.length > 0, "私有车道族系按模型推断");
+  const l2 = rowsMap.get("l2");
+  assert.deepEqual([l2.peak, l2.quota.state], [null, "untracked"], "没声明高峰=不在高峰；没注入额度=untracked");
+});
+
+test("routeLaneRows：dispatchHold 非空 → held=true（暂停的车道 routePlan 视为不可用）", () => {
+  const view = { lanes: [{ id: "held-lane", family: "GLM", dispatchHold: "Owner 暂停一周", traits: null }], registryLanes: [] };
+  const rowsMap = routeLaneRows({ view, quotaStates: {}, nowMs: NOW_MS });
+  const row = rowsMap.get("held-lane");
+  assert.equal(row.held, true, "暂停说明在场 → held");
+  assert.deepEqual([row.peak, row.quota.state], [null, "untracked"]);
 });
