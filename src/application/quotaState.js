@@ -118,13 +118,12 @@ function exhaustedReasonOf(reading, rules) {
     if (balanceBelowStopLine(balance, rules)) {
       const stop = rules.balanceStopBelow;
       const direct = finiteOf(stop?.[balance.currency]);
-      const lineText = direct !== null
-        ? moneyWord({ currency: balance.currency, total: direct })
-        : `¥${trimNum(balance.total * rules.usdToCny)}`;
-      const balanceText = balance.currency === "USD" && direct === null
-        ? `${moneyWord(balance)} 折 ${lineText}`
-        : moneyWord(balance);
-      return `余额 ${balanceText}，低于停用线 ${lineText}，用尽`;
+      // 理由写真正触发的那条线：本币种的直接线按原币种写；否则是美元折人民币后低于
+      // CNY 线——余额写"折 ¥…"，停用线写 CNY 那条（与 balanceBelowStopLine 同一判定顺序）。
+      if (direct !== null && balance.total < direct) {
+        return `余额 ${moneyWord(balance)}，低于停用线 ${moneyWord({ currency: balance.currency, total: direct })}，用尽`;
+      }
+      return `余额 ${moneyWord(balance)} 折 ¥${trimNum(balance.total * rules.usdToCny)}，低于停用线 ¥${trimNum(finiteOf(stop?.CNY))}，用尽`;
     }
   }
   return null;

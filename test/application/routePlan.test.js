@@ -609,3 +609,26 @@ test("组格：组内富余优先", () => {
   assert.equal(plan.pick, "b", "组内能用的富余格排在前面");
   assert.match(plan.reason, /b 剩 95%，富余优先/);
 });
+
+test("rotate：理由与候选按本次轮换顺序——上一单不列作跳过，刚用过的排在后面；轮一圈回到上一单如实说", () => {
+  const routes = routesOf({ worker: route([["a"], ["b"], ["c"]], "rotate") });
+  const prevA = { worker: { lane: "a", runId: "r", at: NOW } };
+  // 上一单 a、a 紧张：轮换从 b 起，a 不在 b 之前，理由不写"a … 跳过"。
+  const tightA = computeRoutePlan({ routes, laneRows: rows({ a: { quota: quota("tight") }, b: {}, c: {} }), rotation: prevA, nowMs: NOW }).purposes.worker;
+  assert.equal(tightA.pick, "b");
+  assert.doesNotMatch(tightA.reason, /a .*跳过/);
+  assert.match(tightA.reason, /上一单 a，轮到下一格：b/);
+  // 上一单 a、c 富余：c 富余优先；候选按轮换顺序 c、b、a（刚用过的 a 在最后）。
+  const surplusC = computeRoutePlan({ routes, laneRows: rows({ a: {}, b: {}, c: { quota: quota("surplus", "剩 90%") } }), rotation: prevA, nowMs: NOW }).purposes.worker;
+  assert.equal(surplusC.pick, "c");
+  assert.deepEqual(surplusC.candidates, ["c", "b", "a"]);
+  // 两格、上一单 b、c 紧张：轮一圈回到 b，不说"轮到下一格"。
+  const wrap = computeRoutePlan({
+    routes: routesOf({ worker: route([["b"], ["c"]], "rotate") }),
+    laneRows: rows({ b: {}, c: { quota: quota("tight") } }),
+    rotation: { worker: { lane: "b", runId: "r", at: NOW } },
+    nowMs: NOW,
+  }).purposes.worker;
+  assert.equal(wrap.pick, "b");
+  assert.match(wrap.reason, /上一单 b，其余格紧张或不可用，仍取它/);
+});

@@ -92,10 +92,10 @@ function planPurpose(name, route, ctx, fallbackOf) {
   // 轮换池：从上一单的下一格开始转一圈（只有取不了第一格时才用），能用的格按
   // 轮换顺序，再把其中能用的富余格稳定地挪到最前（富余优先不被轮换甩走）。
   const start = prevIdx === -1 ? 0 : (prevIdx + 1) % orderIdxs.length;
-  const rotatedUsable = (orderIdxs.length > 0
-    ? [...orderIdxs.slice(start), ...orderIdxs.slice(0, start)]
-    : []
-  ).map((i) => cellRows[i]).filter((row) => row !== null);
+  const rotatedIdxs = orderIdxs.length > 0 ? [...orderIdxs.slice(start), ...orderIdxs.slice(0, start)] : [];
+  // 轮换顺序（富余格挪前）：pick 来自轮换池时，理由的"排在前面"与候选都按它展开。
+  const rotIdxs = [...rotatedIdxs.filter((i) => surplusIdxs.includes(i)), ...rotatedIdxs.filter((i) => !surplusIdxs.includes(i))];
+  const rotatedUsable = rotatedIdxs.map((i) => cellRows[i]).filter((row) => row !== null);
   const pool = [...rotatedUsable.filter((row) => surplus(row)), ...rotatedUsable.filter((row) => !surplus(row))];
 
   const inner = route.fallback != null && route.fallback !== name
@@ -104,11 +104,13 @@ function planPurpose(name, route, ctx, fallbackOf) {
   let pickRow = null;
   let pickWhy = null;
   let pickKind = null; // 内部渲染类别："head" / "rotation" / "tight-all" / "keep-own" / "nonexhausted"
+  let pickedFirstHead = false; // first 取了第一格（理由与候选按 scanIdxs；其余按轮换顺序 rotIdxs）
   if (scanIdxs.length > 0) {
     // first 的第一格与轮换记录无关：第一格能用且不紧张就取它（"按首选"只在这里写）。
     const head = cellRows[scanIdxs[0]];
     if (route.mode === "first" && usable(head) && !tight(head)) {
       pickRow = head;
+      pickedFirstHead = true;
       pickWhy = surplus(head) ? "富余优先" : "按首选";
       pickKind = "head";
     } else if (pool.length > 0) {
@@ -121,6 +123,9 @@ function planPurpose(name, route, ctx, fallbackOf) {
         pickKind = "head";
       } else if (pool.length === 1 && hasRecord && prevInRoute) {
         pickWhy = "只有这一格能用";
+        pickKind = "rotation";
+      } else if (hasRecord && prevInRoute && cells[prevIdx].includes(pickRow.id)) {
+        pickWhy = `上一单 ${prevLane}，其余格紧张或不可用，仍取它`;
         pickKind = "rotation";
       } else if (hasRecord && prevInRoute) {
         pickWhy = `上一单 ${prevLane}，轮到下一格`;
@@ -185,11 +190,13 @@ function planPurpose(name, route, ctx, fallbackOf) {
 
   // ── 候选：从 pick 开始按本次挑选顺序展开，不紧张的在前紧张的在后，再族系去重
   //    （未知族系不去重）取前 N——下一批多席会审按这个顺序取席。
+  // 挑选顺序：first 取了第一格按 scanIdxs（order 顺序），其余（轮换池里挑的）按轮换顺序。
+  const pickOrder = pickedFirstHead ? scanIdxs : rotIdxs;
   const candidates = [];
   if (pickRow !== null && adopted === null) {
-    const pickAt = Math.max(0, scanIdxs.findIndex((i) => cellRows[i] === pickRow));
-    const fromPick = scanIdxs.length > 0
-      ? [...scanIdxs.slice(pickAt), ...scanIdxs.slice(0, pickAt)]
+    const pickAt = Math.max(0, pickOrder.findIndex((i) => cellRows[i] === pickRow));
+    const fromPick = pickOrder.length > 0
+      ? [...pickOrder.slice(pickAt), ...pickOrder.slice(0, pickAt)]
       : [];
     const rest = fromPick.map((i) => cellRows[i]).filter((row) => row !== null && row !== pickRow);
     const seq = [pickRow, ...rest.filter((row) => !tight(row)), ...rest.filter((row) => tight(row))];
@@ -212,8 +219,8 @@ function planPurpose(name, route, ctx, fallbackOf) {
 
   // ── 理由：只说"为什么没取前面的格"——同一份挑选顺序里排在 pick 之前的格（含
   //    pick 所在组格里的其余车道）；pick 不是从挑选顺序里来的（兜底）就全列。
-  const pickPos = pickRow === null ? -1 : scanIdxs.findIndex((i) => cellRows[i] === pickRow);
-  const before = pickPos === -1 ? null : new Set(scanIdxs.slice(0, pickPos + 1).flatMap((i) => cells[i]));
+  const pickPos = pickRow === null ? -1 : pickOrder.findIndex((i) => cellRows[i] === pickRow);
+  const before = pickPos === -1 ? null : new Set(pickOrder.slice(0, pickPos + 1).flatMap((i) => cells[i]));
   const parts = skipped
     .filter(({ lane }) => before === null || before.has(lane))
     .map(({ lane, reason }) => `${lane} ${reason}，跳过`);

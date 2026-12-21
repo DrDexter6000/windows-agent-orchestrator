@@ -72,6 +72,11 @@ test("用尽：余额停用线——CNY 直比，美元按 usdToCny 折人民币
     "normal", "$3 折 ¥20.4 ≥ ¥10：USD 直比线之上且折算线也不触发 → 不用尽");
   assert.equal(stateOf(okReading({ windows: null, balances: [{ currency: "CNY", total: 5 }] }), { balanceStopBelow: { USD: 0.5 } }).state,
     "exhausted", "只写 USD 线时 CNY 仍按缺省 ¥10 判——¥5 用尽（按币种并集，不整块覆盖）");
+  // 理由写真正触发的那条线：折算触发写 CNY 线，直接线触发写本币种线。
+  assert.equal(usd(1.0).reason, "余额 $1 折 ¥6.8，低于停用线 ¥10，用尽");
+  assert.equal(usd(1.0, { balanceStopBelow: { USD: 0.5 } }).reason, "余额 $1 折 ¥6.8，低于停用线 ¥10，用尽",
+    "USD 直接线没触发、折算线触发：写 CNY 线，不写 $0.5");
+  assert.equal(usd(0.3, { balanceStopBelow: { USD: 0.5 } }).reason, "余额 $0.3，低于停用线 $0.5，用尽");
 });
 
 test("只有余额的读数没用尽算正常（余额类）", () => {
