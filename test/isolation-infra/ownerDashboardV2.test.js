@@ -1032,7 +1032,7 @@ test("P20 buildQuota (real chain): a lane's throttle mark rides the cell that ow
     snapLive("run_s", { laneId: "sol", agentId: "sol", startedAt: ago(MIN), lastEffectAt: ago(10_000) }),
   ] }));
   const quotaBody = { refreshing: false, readAt: ago(2 * HOUR), subscriptions: [
-    { brand: "kimi", lanes: ["kimi"], status: "ok", windows: [{ windowMins: 300, leftPercent: 50, resetsAt: null, regen: false }], balances: [] },
+    { brand: "kimi", lanes: ["kimi"], status: "ok", observedAt: ago(2 * HOUR), windows: [{ windowMins: 300, leftPercent: 50, resetsAt: null, regen: false }], balances: [] },
   ], laneBrands: { kimi: "kimi" } };
   const vm = workers.buildQuota({ quota: { body: quotaBody, refreshing: false }, overview: bodies.overview });
   assert.deepEqual(vm.cells.map((cell) => [cell.key, cell.title, cell.running, cell.marks.length]), [
@@ -1040,9 +1040,17 @@ test("P20 buildQuota (real chain): a lane's throttle mark rides the cell that ow
     ["lane:sol", "sol", 1, 0], // running, no subscription: a bare cell, last
   ]);
   assert.deepEqual(vm.cells[0].marks, [{ lane: "kimi", kind: "quota_exhausted", observedAtMs: GEN_MS - HOUR }]);
-  // A good read after that: the old "used up" is gone; a failed read leaves it standing.
-  const marksAfter = (status) => workers.buildQuota({ quota: { body: { ...quotaBody, readAt: GEN, subscriptions: [{ ...quotaBody.subscriptions[0], status }] } }, overview: bodies.overview }).cells[0].marks.length;
+  // A good read (this subscription's OWN fresh observation) after that: the old "used up" is gone; a
+  // failed read leaves it standing.
+  const marksAfter = (status) => workers.buildQuota({ quota: { body: { ...quotaBody, subscriptions: [{ ...quotaBody.subscriptions[0], status, observedAt: GEN }] } }, overview: bodies.overview }).cells[0].marks.length;
   assert.deepEqual([marksAfter("ok"), marksAfter("read_failed")], [0, 1]);
+  // The judgement is per subscription: a global readAt dragged back by another stale subscription
+  // no longer keeps this cell's mark standing (its own read is newer than the mark).
+  const dragged = workers.buildQuota({ quota: { body: { ...quotaBody, readAt: ago(3 * HOUR), subscriptions: [{ ...quotaBody.subscriptions[0], observedAt: GEN }] } }, overview: bodies.overview });
+  assert.equal(dragged.cells[0].marks.length, 0, "a stale OTHER cell cannot hold this cell's mark");
+  // No own reading time on the wire: nothing can prove the mark stale — it stays (conservative).
+  const unprovable = workers.buildQuota({ quota: { body: { ...quotaBody, subscriptions: [{ ...quotaBody.subscriptions[0], observedAt: undefined }] } }, overview: bodies.overview });
+  assert.equal(unprovable.cells[0].marks.length, 1, "no subscription reading time: the mark stays");
   // No quota answer at all: the cells come from the overview alone — the marked lane keeps its own bare
   // cell (the mark must stay visible), the running lane theirs.
   const bare = workers.buildQuota({ quota: null, overview: bodies.overview });

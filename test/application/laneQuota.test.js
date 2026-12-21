@@ -1,7 +1,8 @@
 // test/application/laneQuota.test.js
 //
 // 第 220 批（TD-408 第一刀）：车道额度的进程内缓存与读取服务
-// （src/application/laneQuota.js）。全部用注入的假读取器，不起任何子进程、不联网。
+// （src/application/laneQuota.js）。全部用注入的假读取器，不起任何子进程、不联网；
+// 缺省的快照 store 一律换注入临时路径的实例，绝不读写真实快照文件。
 //
 // 钉住的声称：
 //   - 同键并发只读一次（在途合并）；两条同作用域的车道拿到同一份读数；
@@ -9,7 +10,8 @@
 //     结果（缓存键不会和真正 spawn 的环境不同源）。不是车道名、也不是额度池名：
 //     不同 CODEX_HOME 分开读，换作用域就重读；只有缓存键相同的车道才算"读的是
 //     同一份"（cacheKeys 里给出）。
-//   - ok 读数缓存 5 分钟，但到最早的 resetsAt 提前失效；重置时刻已过的读数不缓存；
+//   - ok 读数缓存 10 分钟（全机快照的新鲜度），但到最早的 resetsAt 提前失效；
+//     重置时刻已过的读数不缓存；
 //   - 失败不缓存；并发失败的读也只试一次；
 //   - 没有读取器、未接线、条目无效的车道 → no_source，且不去问读取器；
 //   - 读取器抛错 / 给不出作用域 → read_failed，不上抛，不连累别的车道，闭集外的
@@ -17,6 +19,9 @@
 //   - 一次调用里各车道共用同一个环境解析器（用户环境桥按名字只读一次）。
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 
 import { collectLaneQuota, createQuotaCache, quotaCacheKey, QUOTA_CACHE_TTL_MS } from "../../src/application/laneQuota.js";
 import { noQuotaSource, quotaReadingFailed } from "../../src/backends/quotaRead.js";
@@ -194,8 +199,8 @@ test("collectLaneQuota：不同 CODEX_HOME 分开读——作用域取自生效�
 
 // ════ 服务：失效 ════
 
-test("collectLaneQuota：ok 读数缓存 5 分钟，但到最早的 resetsAt 提前失效", async () => {
-  assert.equal(QUOTA_CACHE_TTL_MS, 5 * 60_000);
+test("collectLaneQuota：ok 读数缓存 10 分钟，但到最早的 resetsAt 提前失效", async () => {
+  assert.equal(QUOTA_CACHE_TTL_MS, 10 * 60_000);
   const clock = makeClock();
   const resetsAtSec = (T0 + 60_000) / 1000; // 一分钟后重置，早于 5 分钟
   const { calls, readerFor } = recordingReaders(() => okContext("home-a"), () => okReading({ limits: [windowAt(resetsAtSec)] }));
@@ -211,7 +216,7 @@ test("collectLaneQuota：ok 读数缓存 5 分钟，但到最早的 resetsAt 提
   assert.equal(readCalls(calls).length, 2, "到 resetsAt 即失效，还没到 5 分钟也重读");
 });
 
-test("collectLaneQuota：没有 resetsAt（或很晚）的读数活满 5 分钟；重置时刻已过的读数根本不缓存", async () => {
+test("collectLaneQuota：没有 resetsAt（或很晚）的读数活满 10 分钟；重置时刻已过的读数根本不缓存", async () => {
   const clock = makeClock();
   let current = okReading();
   const { calls, readerFor } = recordingReaders(() => okContext("home-a"), () => current);
@@ -220,12 +225,12 @@ test("collectLaneQuota：没有 resetsAt（或很晚）的读数活满 5 分钟�
 
   current = okReading({ limits: [windowAt(null)] }); // 窗口没有重置时刻
   await collectLaneQuota(input, { readerFor, cache, now: clock.now });
-  clock.advance(5 * 60_000 - 1_000);
+  clock.advance(10 * 60_000 - 1_000);
   await collectLaneQuota(input, { readerFor, cache, now: clock.now });
-  assert.equal(readCalls(calls).length, 1, "差一秒到 5 分钟：仍复用");
+  assert.equal(readCalls(calls).length, 1, "差一秒到 10 分钟：仍复用");
   clock.advance(2_000);
   await collectLaneQuota(input, { readerFor, cache, now: clock.now });
-  assert.equal(readCalls(calls).length, 2, "满 5 分钟失效");
+  assert.equal(readCalls(calls).length, 2, "满 10 分钟失效");
 
   const fresh = createQuotaCache({ now: clock.now });
   current = okReading({ limits: [windowAt((clock.now() - 1_000) / 1000)] }); // resetsAt 已过
@@ -234,10 +239,10 @@ test("collectLaneQuota：没有 resetsAt（或很晚）的读数活满 5 分钟�
   assert.equal(readCalls(calls).length, 4, "重置时刻已过的读数不缓存：连续两次各读一次");
 });
 
-test("collectLaneQuota：多个窗口取最早的重置时刻；两个上限（5 分钟 / resetsAt）取先到的", async () => {
+test("collectLaneQuota：多个窗口取最早的重置时刻；两个上限（10 分钟 / resetsAt）取先到的", async () => {
   const clock = makeClock();
   const limits = [
-    windowAt((T0 + 40 * 60_000) / 1000), // 晚于 5 分钟
+    windowAt((T0 + 40 * 60_000) / 1000), // 晚于 10 分钟
     { limitId: "review", limitName: "Code Review", windows: [{ windowMins: 10080, usedPercent: 81, resetsAt: (T0 + 90_000) / 1000, nextRegen: null }] },
   ];
   const { calls, readerFor } = recordingReaders(() => okContext("home-a"), () => okReading({ limits }));
@@ -447,13 +452,22 @@ test("collectLaneQuota：一次调用里各车道共用同一个环境解析器�
   assert.deepEqual(asked, ["WAO_QUOTA_TEST_PROBE_NAME"], "自建的解析器用的是注入的 userEnvReader");
 });
 
-test("collectLaneQuota：不给缓存时用进程级缓存——两次调用只读一次", async () => {
-  // 进程级缓存是模块里的单例：这里用别处没用过的作用域名，避免与同文件其它用例串味。
-  const { calls, readerFor } = recordingReaders(() => okContext("home-process-singleton"));
+test("collectLaneQuota：不传 cache 走快照 store（overrides.snapshotPath 注入临时路径）——两次调用共一份文件，第二次不再读", async (t) => {
+  // 夹具目录建在仓库 scratch 槽（.wao/runs/，gitignore）下，用例结束即删；绝不碰真实快照文件。
+  // 不传 cache：走的是缺省分支（snapshotPath 只在这个分支生效）——把缺省改回进程内
+  // 缓存、或抽掉 snapshotPath 缝，这条都会红。
+  const base = join(dirname(fileURLToPath(import.meta.url)), "..", "..", ".wao", "runs");
+  mkdirSync(base, { recursive: true });
+  const dir = mkdtempSync(join(base, "lane-quota-store-test-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const clock = makeClock();
+  const { calls, readerFor } = recordingReaders(() => okContext("home-snapshot-store"));
   const input = { lanes: [lane("solo")], agents: { solo: agent("solo") } };
-  await collectLaneQuota(input, { readerFor, now: makeClock().now });
-  await collectLaneQuota(input, { readerFor, now: makeClock().now });
-  assert.equal(readCalls(calls).length, 1, "第二次调用命中进程级缓存");
+  const overrides = { readerFor, snapshotPath: join(dir, "snapshot.json"), now: clock.now };
+  await collectLaneQuota(input, overrides);
+  assert.equal(readCalls(calls).length, 1);
+  await collectLaneQuota(input, overrides);
+  assert.equal(readCalls(calls).length, 1, "第二次调用命中快照文件，不起读取器——缺省确实是快照 store");
 });
 
 test("collectLaneQuota：输入缺 lane/agents 字段时给空结果，不抛出", async () => {

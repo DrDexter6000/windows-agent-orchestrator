@@ -169,7 +169,7 @@ test("端到端：wao lanes --quota 读 codex 额度——sol、astra 只起一�
       assert.ok(!first.text.includes(sentinel), `文本输出不带 ${sentinel}`);
     }
 
-    // 第二次命令带 --json：读数在进程级缓存里（5 分钟内），不再起进程。
+    // 第二次命令带 --json：读数在注入的进程内缓存里（10 分钟内），不再起进程。
     const second = await runLanes(env, ["--quota", "--json"]);
     assert.equal(fakeLog(env).starts.length, 1, "缓存命中——第二次不再起子进程");
     const byId = Object.fromEntries(second.payload.lanes.map((r) => [r.id, r.quota]));

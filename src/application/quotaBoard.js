@@ -5,11 +5,16 @@
 // 就合并成一格订阅。
 //
 // 没有定时器：请求进来先用手上的结果应答；从没读过、或距上次读取**开始**满 10 分钟（手动刷新
-// 满 30 秒），就在后台起一次。没有页面开着就不读。应答只有下面投影挑出的字段，没有错误原文。
+// 满 30 秒），就在后台起一次。没有页面开着就不读。读数走全机共用的快照 store
+// （quotaSnapshot.js）：常规一轮不 force——10 分钟内别的进程真读过就直接用文件里的；
+// 手动刷新那一轮 force，跳过快照一定真读。应答只有下面投影挑出的字段，没有错误原文。
+// readAt 是本轮各订阅读数 observedAt 里最早的（读的是文件里的旧格时不虚报新鲜）；
+// 没有读数时记开始读的时刻。
 
 import { normalizeAgent, readRegistry } from "../registry.js";
 import { quotaBrandFor } from "../backends/factory.js";
-import { collectLaneQuota, createQuotaCache } from "./laneQuota.js";
+import { collectLaneQuota } from "./laneQuota.js";
+import { createQuotaSnapshotStore, QUOTA_SNAPSHOT_TTL_MS } from "./quotaSnapshot.js";
 
 /** 品牌闭集，也是订阅的排列顺序；页面 v2/brands.js 按这些键取 logo。 */
 export const QUOTA_BRANDS = Object.freeze([
@@ -22,7 +27,7 @@ export const EMPTY_QUOTA_BOARD = Object.freeze({
   hiddenLanes: Object.freeze([]),
 });
 
-export const QUOTA_BOARD_MIN_INTERVAL_MS = 10 * 60_000;
+export const QUOTA_BOARD_MIN_INTERVAL_MS = QUOTA_SNAPSHOT_TTL_MS;
 export const QUOTA_BOARD_REFRESH_MIN_INTERVAL_MS = 30_000;
 
 /** 主额度项（没有名字的那一项；都有名字取第一项）的窗口，短的在前、长度未知的在最后。 */
@@ -54,10 +59,26 @@ export function projectSubscriptions({ lanes, readings, cacheKeys, laneBrands })
       brand: laneBrands[ids[0]] ?? null,
       lanes: ids,
       status: reading.status,
+      observedAt: reading.observedAt, // 本格自己的读数时刻：额度用尽标记的过时判定按它，页面"读于"仍用全局 readAt
       windows: windowsOf(reading),
       balances: reading.balances.map(({ currency, total }) => ({ currency, total })),
     }))
     .sort((a, b) => rank(a) - rank(b) || (a.lanes[0] < b.lanes[0] ? -1 : 1));
+}
+
+/**
+ * 本轮的 readAt：各订阅读数 observedAt 里最早的——常规一轮吃到快照里的旧格时，页面
+ * 的"读于"不比数据实际观察到的时刻新。没有读数（全 no_source / 没有可读车道）记
+ * 开始读的时刻。只统计进订阅的读数（no_source 不进订阅）。
+ */
+function readAtOf(readings, startedAtMs) {
+  const observed = [];
+  for (const reading of readings?.values() ?? []) {
+    if (!reading || reading.status === "no_source") continue;
+    const ms = Date.parse(reading.observedAt);
+    if (Number.isFinite(ms)) observed.push(ms);
+  }
+  return new Date(observed.length > 0 ? Math.min(...observed) : startedAtMs).toISOString();
 }
 
 /** 注册表句柄 → 要读的车道、它们的条目，以及名册里每条车道的品牌（认不出 = null；停用、暂停、藏起的也算：历史里还有它们）。 */
@@ -84,28 +105,35 @@ function lanesOf(handle, brandFor) {
 }
 
 /**
- * @param {object} opts registryPath（每次读取前重新读）；其余都是测试缝
+ * @param {object} opts registryPath（每次读取前重新读）；其余都是测试缝（snapshotPath
+ *   给快照 store 注入临时路径，测试绝不碰真实快照文件）
  * @returns {{ read(query?: {refresh?: boolean}): object, peek(): object, idle(): Promise<void>, close(): void }}
  *   read 立刻给手上的结果（需要时顺手起一轮）；peek 只给手上的结果、绝不起读取；
  *   idle 等在途的一轮；close 之后不再起新读取，在途的不等
  */
 export function createQuotaBoard({
   registryPath, readRegistryFn = readRegistry, brandFor = quotaBrandFor, collect = collectLaneQuota, now = Date.now,
+  snapshotPath,
 }) {
-  // laneQuota 自带的 5 分钟缓存会挡住手动刷新：用自己的一份，只留同一轮里的合并。
-  const cache = createQuotaCache({ ttlMs: 0, now });
+  // 全机共用的快照 store：常规一轮不 force（别的进程 10 分钟内读过就用文件），手动
+  // 刷新那轮 force；同轮里同键的读取由 store 在途合并。
+  const store = createQuotaSnapshotStore({ path: snapshotPath, now });
   let board = EMPTY_QUOTA_BOARD;
   let startedAt = -Infinity;
   let inflight = null;
   let closed = false;
 
-  async function round() {
-    const readAt = new Date(startedAt).toISOString(); // 开始读的时刻：读的途中新出现的"额度用尽"不算旧
+  async function round(force) {
+    const startedAtMs = now();
     try {
       const { lanes, agents, laneBrands, hiddenLanes } = lanesOf(await readRegistryFn(registryPath), brandFor);
       board = { ...board, laneBrands, hiddenLanes }; // logo 不等额度读完
-      const { readings, cacheKeys } = await collect({ lanes, agents }, { cache, now });
-      board = { laneBrands, hiddenLanes, readAt, subscriptions: projectSubscriptions({ lanes, readings, cacheKeys, laneBrands }) };
+      const { readings, cacheKeys } = await collect({ lanes, agents }, { cache: store, now, force });
+      board = {
+        laneBrands, hiddenLanes,
+        readAt: readAtOf(readings, startedAtMs),
+        subscriptions: projectSubscriptions({ lanes, readings, cacheKeys, laneBrands }),
+      };
     } catch {
       // 这一轮没读成（多半是注册表正在被改写）：留着上次的结果和时间；照常轮询的从这一轮开始算 30 秒后再试，手动刷新随时可以。
       startedAt += QUOTA_BOARD_REFRESH_MIN_INTERVAL_MS - QUOTA_BOARD_MIN_INTERVAL_MS;
@@ -117,7 +145,7 @@ export function createQuotaBoard({
       const wait = refresh ? QUOTA_BOARD_REFRESH_MIN_INTERVAL_MS : QUOTA_BOARD_MIN_INTERVAL_MS;
       if (!closed && inflight === null && now() - startedAt >= wait) {
         startedAt = now();
-        inflight = round().finally(() => { inflight = null; });
+        inflight = round(refresh === true).finally(() => { inflight = null; });
       }
       return { ...board, refreshing: inflight !== null };
     },

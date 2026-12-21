@@ -2,12 +2,15 @@
 //
 // 看板额度服务：注册表句柄、品牌、额度读取、时钟全部注入——不起子进程、不联网、不读环境变量。
 // 读数用 quotaRead.js 的真实构造器拼；品牌一条构造真后端实例（构造没有副作用）。
+// 走快照 store 的用例给它注入仓库 scratch 槽（.wao/runs/，gitignore）下的临时路径，
+// 绝不读写真实快照文件。
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 
 import {
   createQuotaBoard,
@@ -21,6 +24,7 @@ import { AntigravityCliBackend, antigravityQuotaGroup } from "../../src/backends
 import { quotaBrandFor } from "../../src/backends/factory.js";
 import { noQuotaSource, quotaReadingFailed, quotaReadingOk, quotaWindow as w } from "../../src/backends/quotaRead.js";
 
+const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
 const T0 = Date.parse("2026-12-13T13:00:00.000Z");
 const RESET_MS = Date.parse("2026-12-13T15:30:00.000Z");
 const iso = (ms) => new Date(ms).toISOString();
@@ -30,8 +34,8 @@ function makeClock(startMs = T0) {
   return { now: () => now, advance: (ms) => { now += ms; } };
 }
 
-const okReading = ({ limits, windows = [w(300, 26)], balances = [] } = {}) => quotaReadingOk(
-  { limits: limits ?? [{ limitId: null, limitName: null, windows }], balances }, iso(T0), "fake-source",
+const okReading = ({ limits, windows = [w(300, 26)], balances = [], observedAt = iso(T0) } = {}) => quotaReadingOk(
+  { limits: limits ?? [{ limitId: null, limitName: null, windows }], balances }, observedAt, "fake-source",
 );
 const failed = quotaReadingFailed("http_error", iso(T0), "fake-source");
 
@@ -41,8 +45,9 @@ const handleOf = (entries, holds = {}, rows = [], hidden = []) => ({
   lanesDoc: { lanes: rows },
 });
 
-/** byLane：车道 id → [读数, 缓存键]。calls 记每一轮读了哪些车道；gate 让一轮停在读取中。 */
-function makeBoard({ entries = [["sonnet", entry()]], holds, rows, hidden, byLane = {}, brands = {}, readRegistryFn, clock = makeClock(), gate } = {}) {
+/** byLane：车道 id → [读数, 缓存键]（读数也可以是 () => reading 的工厂——要按时钟
+ *  盖 observedAt 的用例用）。calls 记每一轮读了哪些车道；gate 让一轮停在读取中。 */
+function makeBoard({ entries = [["sonnet", entry()]], holds, rows, hidden, byLane = {}, brands = {}, readRegistryFn, clock = makeClock(), gate, snapshotPath } = {}) {
   const calls = [];
   const board = createQuotaBoard({
     registryPath: "D:/wao-quota-board/agents.json",
@@ -54,11 +59,12 @@ function makeBoard({ entries = [["sonnet", entry()]], holds, rows, hidden, byLan
       await gate;
       const listed = lanes.filter(({ id }) => byLane[id]);
       return {
-        readings: new Map(listed.map(({ id }) => [id, byLane[id][0]])),
+        readings: new Map(listed.map(({ id }) => [id, typeof byLane[id][0] === "function" ? byLane[id][0]() : byLane[id][0]])),
         cacheKeys: new Map(listed.filter(({ id }) => byLane[id][1]).map(({ id }) => [id, byLane[id][1]])),
       };
     },
     now: clock.now,
+    snapshotPath,
   });
   return { board, calls };
 }
@@ -146,6 +152,7 @@ test("hideOnDashboard：被藏的车道不读额度、不出卡片；logo 仍在
   assert.deepEqual(answer.hiddenLanes, ["alpha", "quiet"], "被藏车道 id 随应答给出（排序）");
   assert.deepEqual(answer.subscriptions, [{
     brand: "claude", lanes: ["sonnet"], status: "ok",
+    observedAt: iso(T0),
     windows: [{ windowMins: 300, leftPercent: 74, resetsAt: null, regen: false }],
     balances: [],
   }]);
@@ -181,11 +188,12 @@ test("刷新门：普通请求满 10 分钟才起一轮（按上次读取开始�
   assert.equal(board.read().refreshing, false, "刚读完的请求不再读");
 });
 
-test("一轮没读成：留着上次的订阅和时间，30 秒后普通请求就再试；时间记的是开始读的时刻", async () => {
+test("一轮没读成：留着上次的订阅和 readAt，30 秒后普通请求就再试；readAt 是本轮读数的观察时刻", async () => {
   const clock = makeClock();
   let broken = false;
+  let observedAt = iso(T0); // 读数盖的时刻由用例控制：readAt 跟它走，不跟时钟走
   const { board } = makeBoard({
-    clock, byLane: { sonnet: [okReading(), "K"] },
+    clock, byLane: { sonnet: [() => okReading({ observedAt }), "K"] },
     readRegistryFn: async () => {
       clock.advance(5000); // 读取要花时间
       if (broken) throw new Error("half-written");
@@ -197,6 +205,7 @@ test("一轮没读成：留着上次的订阅和时间，30 秒后普通请求�
   const good = board.read();
   assert.deepEqual([good.readAt, good.subscriptions.length], [iso(T0), 1]);
   broken = true;
+  observedAt = iso(T0 + QUOTA_BOARD_MIN_INTERVAL_MS + 30_000);
   clock.advance(QUOTA_BOARD_MIN_INTERVAL_MS);
   board.read();
   await board.idle();
@@ -205,7 +214,7 @@ test("一轮没读成：留着上次的订阅和时间，30 秒后普通请求�
   clock.advance(QUOTA_BOARD_REFRESH_MIN_INTERVAL_MS);
   assert.equal(board.read().refreshing, true);
   await board.idle();
-  assert.notEqual(board.read().readAt, good.readAt);
+  assert.notEqual(board.read().readAt, good.readAt, "重试成功：readAt 换成本轮读数的观察时刻");
 });
 
 test("刷新门：refresh=1 满 30 秒就起（普通请求 30 秒仍不读）", async () => {
@@ -241,7 +250,13 @@ test("一轮在途：先给手上的结果，logo 不等额度；后来的请求
   assert.deepEqual([after.refreshing, after.subscriptions.length, calls.length], [false, 1, 1]);
 });
 
-test("ttl 0 的看板缓存：手动刷新真的重读（5 分钟缓存挡不住 refresh=1）；同作用域的车道一轮只读一次", async () => {
+test("快照 store：常规一轮吃文件（10 分钟内别的进程写过就不真读）；手动刷新 force 真读；readAt 不虚报新鲜", async (t) => {
+  // 快照路径注入仓库 scratch 槽下的独占目录（gitignore），用例结束即删；绝不碰真实快照文件。
+  const base = join(ROOT, ".wao", "runs");
+  mkdirSync(base, { recursive: true });
+  const dir = mkdtempSync(join(base, "quota-board-store-test-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const snapshotPath = join(dir, "snapshot.json");
   const clock = makeClock();
   let readCalls = 0;
   const readerFor = () => ({
@@ -249,32 +264,74 @@ test("ttl 0 的看板缓存：手动刷新真的重读（5 分钟缓存挡不住
     contextOf: async () => ({ ok: true, scopeKey: "scope:shared" }),
     read: async () => {
       readCalls += 1;
-      return okReading({ windows: [w(300, 26)] });
+      return okReading({ observedAt: iso(clock.now()) });
     },
   });
-  // 真实 collectLaneQuota：读取器注入、缓存用看板自己那份（ttlMs 0）。
-  const collect = (input, overrides) => collectLaneQuota(input, { ...overrides, readerFor });
-  const board = createQuotaBoard({
+  // 真实 collectLaneQuota：读取器注入，快照 store 用看板注入的临时路径。
+  const make = () => createQuotaBoard({
     registryPath: "x",
     readRegistryFn: async () => handleOf([["a1", entry()], ["a2", entry()]]),
     brandFor: () => "claude",
-    collect,
+    collect: (input, overrides) => collectLaneQuota(input, { ...overrides, readerFor }),
     now: clock.now,
+    snapshotPath,
   });
-  board.read();
-  await board.idle();
-  assert.equal(readCalls, 1, "同一作用域的两条车道合并成一次读取");
+  const first = make();
+  first.read();
+  await first.idle();
+  assert.equal(readCalls, 1, "首轮：快照文件空，真读一次（同作用域的两条车道合并）");
+  assert.equal(first.read().readAt, iso(T0), "readAt 是读数的观察时刻");
+
+  // 另一个"进程"（新的看板 + 新的 store 实例）：常规一轮不 force，直接用文件里的格。
   clock.advance(QUOTA_BOARD_REFRESH_MIN_INTERVAL_MS + 1);
-  board.read({ refresh: true });
-  await board.idle();
-  assert.equal(readCalls, 2, "ttl 0：上一轮的读数不缓存，手动刷新真读了一次");
-  const answer = board.read();
+  const second = make();
+  second.read();
+  await second.idle();
+  const answer = second.read();
+  assert.equal(readCalls, 1, "常规一轮不 force：吃到别的进程写的快照格，不真读");
   assert.deepEqual(answer.subscriptions, [{
     brand: "claude", lanes: ["a1", "a2"], status: "ok",
+    observedAt: iso(T0),
     windows: [{ windowMins: 300, leftPercent: 74, resetsAt: null, regen: false }],
     balances: [],
   }], "两条车道同键同读数 → 合并成一格订阅");
+  assert.equal(answer.readAt, iso(T0), "readAt 不虚报：还是那份读数真正被观察到的时刻");
   assert.deepEqual(answer.laneBrands, { a1: "claude", a2: "claude" });
+
+  // 手动刷新：force 跳过快照，一定真读。
+  clock.advance(QUOTA_BOARD_REFRESH_MIN_INTERVAL_MS + 1);
+  second.read({ refresh: true });
+  await second.idle();
+  assert.equal(readCalls, 2, "手动刷新那一轮 force：真读了一次");
+  assert.equal(second.read().readAt, iso(clock.now()), "刷新后 readAt 换成新读数的观察时刻");
+});
+
+test("readAt：本轮各订阅读数里最早的 observedAt；没有读数（全 no_source）记开始读的时刻", async () => {
+  const { answer } = await settled({
+    entries: [["sonnet", entry()], ["opus", entry()], ["quiet", entry()]],
+    byLane: {
+      sonnet: [okReading({ observedAt: iso(T0 + 120_000) }), "K1"],
+      opus: [okReading({ observedAt: iso(T0 + 60_000) }), "K2"],
+      quiet: [noQuotaSource(iso(T0))],
+    },
+  });
+  assert.equal(answer.readAt, iso(T0 + 60_000), "取订阅读数里最早的 observedAt（no_source 不进订阅、不参与）");
+  const none = await settled({ byLane: { quiet: [noQuotaSource(iso(T0))] }, entries: [["quiet", entry()]] });
+  assert.equal(none.answer.readAt, iso(T0), "没有订阅读数：退回开始读的时刻");
+});
+
+test("订阅带自己的读数时刻 observedAt（额度用尽标记的过时判定按它，页面'读于'仍用全局 readAt）", async () => {
+  const { answer } = await settled({
+    entries: [["sonnet", entry()], ["opus", entry()]],
+    byLane: {
+      sonnet: [okReading({ observedAt: iso(T0 + 120_000) }), "K1"],
+      opus: [okReading({ observedAt: iso(T0 + 60_000) }), "K2"],
+    },
+  });
+  assert.deepEqual(answer.subscriptions.map((s) => [s.lanes, s.observedAt]),
+    [[["opus"], iso(T0 + 60_000)], [["sonnet"], iso(T0 + 120_000)]],
+    "每格带自己的 observedAt，不互相拖拽（格序按品牌、再按首条车道）");
+  assert.equal(answer.readAt, iso(T0 + 60_000), "全局 readAt 仍是各订阅里最早的");
 });
 
 test("peek：只给手上的结果，任何时机都不起一轮——从来没读过时是空表", async () => {
