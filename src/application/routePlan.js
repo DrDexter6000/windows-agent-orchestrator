@@ -96,7 +96,7 @@ function planPurpose(name, route, ctx, fallbackOf) {
     ? [...orderIdxs.slice(start), ...orderIdxs.slice(0, start)]
     : []
   ).map((i) => cellRows[i]).filter((row) => row !== null);
-  const pool = [...rotatedUsable.filter((row) => surplus(row)), ...rotatedUsable];
+  const pool = [...rotatedUsable.filter((row) => surplus(row)), ...rotatedUsable.filter((row) => !surplus(row))];
 
   const inner = route.fallback != null && route.fallback !== name
     ? fallbackOf(route.fallback)
