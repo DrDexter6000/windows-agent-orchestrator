@@ -45,9 +45,12 @@ import {
   loadConsultRecordWithFallback,
   generateConsultId,
   isValidConsultId,
+  CONSULT_SEAT_CONTRACT_TEXT,
 } from "../../src/application/consultService.js";
 // 决定 0096：CLI consult 的 nextStep 模板（480 上限与超长回退在这里钉住）。
 import { buildNextStep } from "../../src/application/runNextStep.js";
+// 第 344 批：采纳提醒原文唯一一份——命令输出断言引用常量。
+import { REVIEW_ADOPTION_ADVISORY } from "../../src/application/roleContract.js";
 // 208 批：规则行只剩一行指针（条数 + 全文去向）——夹具与断言共用同一固定句。
 import { RULES_HINT } from "../../src/application/laneRules.js";
 
@@ -597,9 +600,9 @@ test("FLOW-4: 视角片段原样拼接在该席 prompt 尾部（共享内核=bri
     assert.ok(c.prompt.startsWith(briefText), "brief 逐字节内核在前");
     assert.ok(!c.prompt.includes("创建或修改文件"), "文件边界由只读合同管，席位边界不再重复");
   }
-  // 第 155 批（TD-385）：固定合同末尾带审查口径（以全局为重、边缘情形标【边缘】）。
-  // 第 329 批：再接测试范围句（只跑定向测试、门禁归 Lead）；第 330 批修复方向句写清怎么改与要避开的坑。
-  assert.ok(calls[0].prompt.endsWith("每条必改用一句修复方向写清改哪里、怎么改、为什么（不写代码）；已知坑和不推荐的做法一并写明（没有就不写）；根子在结构上时点明并给结构层面的改法，不只堵症状。只跑回答问题需要的定向测试；除非任务书要求，不跑项目的全量测试，合并门禁归 Lead。"), "无视角席：合同在尾部");
+  // 第 344 批：固定合同 = 席位专属句 + REVIEW_FINDING_RULES + 测试范围句
+  // （口径原文唯一一份；断言引用常量，不再钉抄本）。
+  assert.ok(calls[0].prompt.endsWith(CONSULT_SEAT_CONTRACT_TEXT), "无视角席：合同在尾部");
   assert.ok(calls[1].prompt.includes(`\n\n${perspective}\n\n${CONTRACT_MARK}`), "视角片段原样拼接在 brief 与合同之间");
 });
 
@@ -639,8 +642,9 @@ test("FLOW-4b（决定 0128 声明即合同）：有 fields 时每席提示词�
     writeFileFn: async () => {},
     mkdirFn: async () => {},
   }));
-  // 第 155 批（TD-385）：固定句末尾加了审查口径；第 329 批再接测试范围句、第 330 批修复方向句写清怎么改与要避开的坑，逐字节钉新全文。
-  const noFieldsPrompt = `${briefText}\n\n---\n【会审席边界（固定合同，席位级）】你只负责逐问给出意见。禁止实现方案、派发或召集其他 agent。任务书中的后续阶段是评审对象，不是执行授权。不得代 Lead 作验收、排期或开阶段决定；缺证据时报告缺口。以全局为重：先报影响正确性、数据安全、可用性和既定约定的问题；边缘或概率极小的情形可以提，但须在该条开头标注【边缘】，并写明触发条件与可能性。每条必改用一句修复方向写清改哪里、怎么改、为什么（不写代码）；已知坑和不推荐的做法一并写明（没有就不写）；根子在结构上时点明并给结构层面的改法，不只堵症状。只跑回答问题需要的定向测试；除非任务书要求，不跑项目的全量测试，合并门禁归 Lead。`;
+  // 第 155 批（TD-385）起固定句带审查口径；第 344 批起整段固定合同引用常量
+  //（口径原文唯一一份），逐字节钉"标记 + 常量全文"。
+  const noFieldsPrompt = `${briefText}\n\n---\n【会审席边界（固定合同，席位级）】${CONSULT_SEAT_CONTRACT_TEXT}`;
   for (const c of bare.calls) {
     assert.ok(!c.prompt.includes(FORMAT_MARK), "无 fields：不出现格式段");
     assert.equal(c.prompt, noFieldsPrompt, "无 fields：prompt 与旧构造逐字节相同");
@@ -1780,9 +1784,11 @@ test("CLI-6: consult show --seat --out 把该席完整最终文本（>4000 字�
       console.log = origLog;
     }
     assert.equal(readFileSync(outFile, "utf8"), longText, "文件=该席完整最终文本（零截断）");
-    assert.equal(lines.length, 1, "stdout 恰一行");
+    // 第 344 批：命令输出在写出行后带一行采纳提醒（文件不混入；旧记录现算第 1 轮）。
+    assert.equal(lines.length, 2, "stdout 恰两行（写出行 + 采纳提醒）");
     assert.ok(lines[0].includes(`): ${longText.length} chars written to `), "stdout 报字符数");
     assert.ok(lines[0].includes(outFile), "stdout 报文件路径");
+    assert.equal(lines[1], REVIEW_ADOPTION_ADVISORY, "第二行是采纳提醒");
     // --seat 给了不存在的席位 → 抛错并点名现有席位。
     await assert.rejects(
       () => consultCommand(["show", consultId, "--seat", "ghost", "--cwd", dir, "--run-dir", runDir], {}),
@@ -2034,16 +2040,18 @@ test("TD-283: 会审席位目标是带 dispatchHold 的车道 → 每席一行�
   }));
   assert.equal(calls.length, 2, "两席都照常派发（advisory 不拦截）");
   assert.equal(result.seats.filter((s) => s.runState === "completed").length, 2, "派发照常完成");
-  // 第 156 批顺序钉：规则指针在先（开始时一次），每席 hold 行 + 车道事实行随后。
-  assert.equal(advisories.length, 3, "规则指针 1 行 + 带说明席位的 hold/事实各一行；其余席位零行");
-  assert.deepEqual(advisories.slice(0, 1), [
+  // 第 156 批顺序钉：采纳提醒（第 344 批起每轮都带，第 1 轮在前）→ 规则指针（开始时一次），
+  // 每席 hold 行 + 车道事实行随后。
+  assert.equal(advisories.length, 4, "采纳提醒 1 行 + 规则指针 1 行 + 带说明席位的 hold/事实各一行；其余席位零行");
+  assert.equal(advisories[0], REVIEW_ADOPTION_ADVISORY, "第一行是采纳提醒（第 1 轮只有这句）");
+  assert.deepEqual(advisories.slice(1, 2), [
     `Owner 规则 2 条；${RULES_HINT}`,
   ], "规则只一行指针（208 批起不再逐条打印）");
-  assert.ok(advisories[1].startsWith(`[wao] advisory: lane ${heldLane.id} dispatchHold=`), "advisory 行形制同资源计数行");
+  assert.ok(advisories[2].startsWith(`[wao] advisory: lane ${heldLane.id} dispatchHold=`), "advisory 行形制同资源计数行");
   // 暂停映射只从句柄取（车道事实句柄与服务的合成同源）。
-  assert.ok(advisories[1].includes(laneDispatchHold(makeLaneFactsHandle(lanesDoc, { personal: heldPersonal }), heldLane.id)), "夹具说明原文入行");
-  assert.ok(advisories[1].includes("照常进行"), "文案明示派发照常进行");
-  assert.equal(advisories[2], `所选车道事实（只陈列，不是推荐）：${heldLane.id} · 夹具`, "席位车道事实行紧跟 hold 行");
+  assert.ok(advisories[2].includes(laneDispatchHold(makeLaneFactsHandle(lanesDoc, { personal: heldPersonal }), heldLane.id)), "夹具说明原文入行");
+  assert.ok(advisories[2].includes("照常进行"), "文案明示派发照常进行");
+  assert.equal(advisories[3], `所选车道事实（只陈列，不是推荐）：${heldLane.id} · 夹具`, "席位车道事实行紧跟 hold 行");
 });
 
 // ── 275 批收口：registryAttempt 是内部契约（缺了具名拒绝）；读取结果恒带实际用的表 ──
@@ -2107,9 +2115,11 @@ test("第 266 批：注册表坏 JSON + 真实车道表 → laneRules 与提示�
     assert.equal(result.laneRules?.now?.peaks?.length, expectedRules.now.peaks.length, "高峰快照行数与 main 同");
     // "此刻"取服务那次的快照：两次读时钟可能跨分钟，规则部分仍由合成器独立核对。
     const expectedLines = renderLaneRulesLines({ ...expectedRules, now: result.laneRules.now });
-    assert.equal(advisories.length, expectedLines.length, "提示行数与 main 同");
-    assert.equal(advisories[0], expectedLines[0], "规则不可用行同 main");
-    assert.equal(advisories[1], expectedLines[1], "此刻行同 main");
+    // 第 344 批：采纳提醒在最前（第 1 轮），其后才是规则行。
+    assert.equal(advisories.length, expectedLines.length + 1, "提示行数 = 采纳提醒 1 行 + 规则行（与 main 同）");
+    assert.equal(advisories[0], REVIEW_ADOPTION_ADVISORY, "第一行是采纳提醒");
+    assert.equal(advisories[1], expectedLines[0], "规则不可用行同 main");
+    assert.equal(advisories[2], expectedLines[1], "此刻行同 main");
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -3043,11 +3053,12 @@ test("SETTLE-7: --out-dir 为每个席位写完整终稿（目录不存在就建
     } finally {
       console.log = origLog;
     }
-    assert.equal(lines.length, 2, "每席恰一行");
+    assert.equal(lines.length, 3, "每席一行 + 采纳提醒一行（第 344 批）");
     assert.equal(readFileSync(join(outDir, "seat_a.md"), "utf8"), longText, "文件=该席完整终稿（零截断）");
     assert.equal(readFileSync(join(outDir, "seat_none.md"), "utf8"), "", "无终稿席位写空文件");
     assert.ok(lines[0].includes(`): ${longText.length} chars written to ${join(outDir, "seat_a.md")}`), "行格式同 --seat --out（字符数 + 路径）");
     assert.ok(lines[1].includes("seat_none (no run · dispatch_failed): 0 chars written to"), "无 run 席位照实报行");
+    assert.equal(lines[2], REVIEW_ADOPTION_ADVISORY, "最后一行是采纳提醒（写出的文件不混入）");
     // 互斥：与 --seat、与 --out 同用都拒；缺目录路径值也拒。
     await assert.rejects(
       () => consultCommand(["show", consultId, "--seat", "seat_a", "--out-dir", outDir, "--cwd", dir, "--run-dir", runDir], {}),

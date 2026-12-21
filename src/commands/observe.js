@@ -528,6 +528,8 @@ export async function collectCommand(args, config) {
     outReport = payload.compactStatus === "empty"
       ? `${COLLECT_FINAL_EMPTY_MARKER} (empty file written to ${target})`
       : `final message: ${text.length} chars written to ${target}`;
+    // 第 344 批：写出的文件只有最终回答原文；采纳提醒只进命令输出。
+    if (raw.roleAdvisory) console.log(raw.roleAdvisory);
   }
   // Projection succeeded → safe to commit the audit.
   if (typeof raw.commitAppend === "function") {
@@ -558,7 +560,14 @@ export async function collectCommand(args, config) {
     } else {
       console.log(COLLECT_FINAL_TOO_LARGE_MARKER);
     }
+    // 第 344 批续修：--final 的 stdout 是脚本直接取答复的原文——采纳提醒改走
+    // stderr（写文件的分支仍走命令输出 stdout，文件里只有原文）。
+    if (raw.roleAdvisory) console.error(raw.roleAdvisory);
     return;
   }
-  console.log(JSON.stringify(payload, null, 2));
+  console.log(JSON.stringify(
+    // 第 344 批：auditor 角色运行的 json 信封带 roleAdvisory（其他运行键缺席）。
+    { ...payload, ...(raw.roleAdvisory ? { roleAdvisory: raw.roleAdvisory } : {}) },
+    null, 2,
+  ));
 }

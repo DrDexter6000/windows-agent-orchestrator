@@ -1,7 +1,7 @@
 // src/application/consultRound.js
 //
-// 第 155 批（台账 TD-385）：会审轮次。同一个审查对象的会审从第 2 轮起每轮提醒 Lead
-// （Owner 2026-12-02：起点由第 3 轮提前到第 2 轮，原话加上"这是建议、不是要求停止"），
+// 第 155 批（台账 TD-385）：会审轮次。每一轮的提醒 Lead（第 344 批起含第 1 轮：
+// 采纳提醒；第 2 轮起再接轮数句——Owner 2026-12-02：起点由第 3 轮提前到第 2 轮），
 // 只提醒——不阻止、不改任何结果。
 //
 // 轮次怎么算（本文件是唯一定义处）：
@@ -30,17 +30,25 @@ import { join, resolve } from "node:path";
 import { readTranscript } from "../transcript.js";
 import { resolveTranscriptPath } from "../projectBuckets.js";
 import { declaredLineageRoot } from "./lineageSupersession.js";
+// 第 344 批：采纳提醒的原文只有一份（roleContract.js，shared 层）——本文件只负责把它与轮次
+// 句组合成每轮的 roundAdvisory。旧的 CONSULT_ROUND_ADVISORY（第 2 轮起才有的独立
+// 常量）并进这个组合，不再单独存在。
+import { REVIEW_ADOPTION_ADVISORY } from "./roleContract.js";
 
-/** Owner 给定的提醒原文（一字不改）。 */
-export const CONSULT_ROUND_ADVISORY = "本次是第 2 轮或之后的会审。提醒：1、考虑继续会审的必要性、经济性和ROI；2、这是建议，并非强制要求停止会审，请独立思考和客观判断。";
+/** 第 2 轮起接在采纳提醒后面的轮数句（第 344 批，Lead 拟，概括 Owner 12-02 的轮数提醒；原话里的 ROI、独立思考已含在采纳提醒里，不重复；N = 本场轮次）。 */
+const ROUND_SENTENCE = (round) => `这是第 ${round} 轮会审：继续会审是否必要、经济，请一并掂量；这是建议，不是叫停。`;
 
-const ADVISORY_FROM_ROUND = 2;
+/** 每一轮的提醒：采纳提醒（第 1 轮起）+ 第 2 轮起的轮数句（单行，直接拼接）。 */
+function roundAdvisoryText(round) {
+  return round >= 2 ? `${REVIEW_ADOPTION_ADVISORY}${ROUND_SENTENCE(round)}` : REVIEW_ADOPTION_ADVISORY;
+}
+
 const CONSULT_RECORD_FILE_RE = /^consult_[A-Za-z0-9_-]+\.json$/;
 
-/** 第 2 轮起带 {round, roundAdvisory}；第 1 轮什么都不带（输出与改前逐字节相同）。 */
+/** 每一轮都带 {round, roundAdvisory}：第 1 轮只有采纳提醒，第 2 轮起再接轮数句。 */
 export function consultRoundFacts(round) {
-  return Number.isInteger(round) && round >= ADVISORY_FROM_ROUND
-    ? { round, roundAdvisory: CONSULT_ROUND_ADVISORY }
+  return Number.isInteger(round) && round >= 1
+    ? { round, roundAdvisory: roundAdvisoryText(round) }
     : {};
 }
 

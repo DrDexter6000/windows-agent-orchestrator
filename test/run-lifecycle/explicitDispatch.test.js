@@ -13,6 +13,9 @@ import { join, resolve } from "node:path";
 import { execSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { loadLanesConfig } from "../../src/dispatchResolution.js";
+// 第 344 批续修：角色钉的 sha 与写入端同一来源（loadRoleContract 展开后的正文），
+// 不再按角色文件原始字节算——带占位行的角色两值不同。
+import { loadRoleContract, roleContractSha256 } from "../../src/application/roleContract.js";
 
 const REPO_ROOT = resolve(import.meta.dirname, "../..");
 const ROLES_DIR = join(REPO_ROOT, "config", "roles");
@@ -91,11 +94,16 @@ test("EXPL-1: explicit 派发——角色=角色库文件（非接线席位默�
     assert.equal(started.wiringAgent, undefined, "W4d：过渡接线字段退役（envelope agentId=车道键）");
     assert.equal(started.lanesSha256, "ab".repeat(32));
     assert.equal(started.sessionReuseDecision, "fresh_identity_transition", "R3 裁定⑥：有界 fresh 原因");
-    // 角色钉住指向角色库目标帽（P1 机制承载 W2 的角色生效）；sha256 现算真实文件
+    // 角色钉住指向角色库目标帽（P1 机制承载 W2 的角色生效）；sha256 与写入端同一来源
+    //（loadRoleContract 展开后的正文）。
+    const researcherExpandedSha = roleContractSha256(loadRoleContract("config/roles/researcher.md"));
     assert.deepEqual(started.rolePin, {
       systemPrompt: "config/roles/researcher.md",
-      sha256: sha(researcherMd),
+      sha256: researcherExpandedSha,
     });
+    // researcher.md 带占位行：展开后的 sha ≠ 原始文件字节 sha，且恰为派发记录的值。
+    assert.notEqual(researcherExpandedSha, sha(researcherMd), "展开后 sha 不等于原始文件 sha");
+    assert.equal(researcherExpandedSha, started.rolePin.sha256, "等于派发时记下的 rolePin.sha256");
     assert.match(capture.task.roleContract, /# Role: Researcher/, "worker 收到目标帽正文");
     assert.ok(!capture.task.roleContract.includes("# Role: Coder"), "接线席位默认帽未被注入");
   } finally {
@@ -129,7 +137,7 @@ test("EXPL-2（W4d）：alias=执行——角色=别名表 roleId 经库加载�
     assert.equal(started.roleId, "tester");
     assert.equal(started.wiringAgent, undefined, "W4d：过渡字段全面退役");
     assert.equal(started.sessionReuseDecision, undefined, "alias 无 fresh 注记");
-    assert.deepEqual(started.rolePin, { systemPrompt: "config/roles/tester.md", sha256: sha(testerMd) },
+    assert.deepEqual(started.rolePin, { systemPrompt: "config/roles/tester.md", sha256: roleContractSha256(loadRoleContract("config/roles/tester.md")) },
       "alias 角色钉=别名表角色经库加载（W4d 别名执行化）");
     assert.match(capture.task.roleContract, /# Role: Tester/);
     assert.match(capture.task.roleContract, /lane=test-lane role=tester/, "alias 也用结构化身份头（W4d）");
@@ -452,7 +460,7 @@ test("HDR-3（TD-328）：别名 run 的 resume 用结构化身份头（不含 a
     writeFileSync(join(dir, "runs", `${runId}.jsonl`),
       aliasResumeBaseEvents(dir, runId, {
         resolvedFrom: "alias", laneId: "test-lane", roleId: "tester",
-        rolePin: { systemPrompt: "config/roles/tester.md", sha256: sha(testerMd) },
+        rolePin: { systemPrompt: "config/roles/tester.md", sha256: roleContractSha256(loadRoleContract("config/roles/tester.md")) },
       }) + "\n", "utf8");
     // 别名派发的注册表条目=车道键、无 systemPrompt（W4d；角色事实只来自钉）
     const registryPath = join(dir, "agents.json");
@@ -485,7 +493,7 @@ test("HDR-4（TD-328）：别名 run 钉住片段非法 → identity_pin_invalid
     writeFileSync(transcriptPath,
       aliasResumeBaseEvents(dir, runId, {
         resolvedFrom: "alias", laneId: "../evil", roleId: "tester",
-        rolePin: { systemPrompt: "config/roles/tester.md", sha256: sha(testerMd) },
+        rolePin: { systemPrompt: "config/roles/tester.md", sha256: roleContractSha256(loadRoleContract("config/roles/tester.md")) },
       }) + "\n", "utf8");
     const bytesBefore = readFileSync(transcriptPath, "utf8");
     const registryPath = join(dir, "agents.json");

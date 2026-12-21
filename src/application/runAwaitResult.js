@@ -110,6 +110,9 @@ import {
   SAFE_ISOLATION_VIOLATION_CODES,
 } from "./runDelivery.js";
 import { PACKAGING_FAILURE_CODES } from "../deliveryFailureCodes.js";
+// 第 344 批：单人审计（角色=auditor 的运行）在 Lead 取结果的出口附采纳提醒——
+// 纯判定与原文在 roleContract.js（shared 层）；终态返回路径把它随同一份快照带给调用面。
+import { reviewAdoptionAdvisoryForEvents } from "./roleContract.js";
 
 // waitMs is a single composition budget. 0 = pure point-in-time (read once,
 // return immediately). 决定 0095：MCP 调用面的缺省改为 45000（已观测最紧的
@@ -665,6 +668,9 @@ export async function runAwaitResult(input) {
       // 批 119：收口判定（决定 0095 的同一 SSOT）——终态而交付仍未收口时 MCP
       // 适配层据此给出 run_delivery 等待下钻。只供下钻选择，不进 wire。
       deliverySettlementPending: determineRunSettlement(events, runId).status === "unsettled",
+      // 第 344 批：auditor 角色运行的采纳提醒（同一快照的纯事实投影；非 auditor
+      // → null）。只供调用面附在结果出口，不进 wire。
+      roleAdvisory: reviewAdoptionAdvisoryForEvents(events, runId),
       observation,
       termination,
     };
@@ -846,6 +852,8 @@ export async function runAwaitResult(input) {
         isolationFailureReason: projectIsolationFailureReason(currentEvents, runId, currentState),
         // 批 119：同上（收口判定 SSOT；只供下钻选择，不进 wire）。
         deliverySettlementPending: determineRunSettlement(currentEvents, runId).status === "unsettled",
+        // 第 344 批：同上——auditor 角色运行的采纳提醒（同一快照的纯事实投影）。
+        roleAdvisory: reviewAdoptionAdvisoryForEvents(currentEvents, runId),
         observation,
         termination,
       };
