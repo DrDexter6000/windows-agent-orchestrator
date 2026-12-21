@@ -54,10 +54,18 @@ test("R9: familyLabel 展示标签闭集；未知 token 一律未知族系", () 
   assert.equal(familyLabel("glm"), "GLM");
   assert.equal(familyLabel("deepseek"), "DeepSeek");
   assert.equal(familyLabel("gpt"), "GPT");
+  assert.equal(familyLabel("minimax"), "MiniMax");
   assert.equal(modelFamilyOf({ modelId: "codex-mini-latest" }), "gpt", "codex 系型号归 GPT 族系");
   assert.equal(familyLabel("codex"), UNKNOWN_FAMILY, "codex 不再是独立族系 token（决定 0090）");
   assert.equal(familyLabel("no-such-family"), UNKNOWN_FAMILY);
   assert.equal(familyLabel(undefined), UNKNOWN_FAMILY);
+});
+
+test("2026-12-21: MiniMax 族系——modelId 首段直接命中（MiniMax-M4 一类），不需要 backend 兜底", () => {
+  assert.equal(modelFamilyOf({ modelId: "MiniMax-M4" }), "minimax", "大小写归一 + 首段命中");
+  assert.equal(modelFamilyOf({ modelId: "minimax-m2.5" }), "minimax", "同族不同档归同族系");
+  assert.equal(modelFamilyOf({ backend: "minimax-code" }), UNKNOWN_FAMILY,
+    "backend 兜底表不列 minimax-code：modelId 命中不了就诚实未知（不猜）");
 });
 
 test("R9: 车道表九车道的族系事实（doc↔config 对账锚；模板退役后以 config/lanes.json 为准）", () => {

@@ -20,7 +20,7 @@ export const UNKNOWN_FAMILY = "未知族系";
 
 /** 已知族系 token 闭集（首段命中即归属；纯展示词表，非路由契约）。 */
 const KNOWN_FAMILIES = Object.freeze([
-  "deepseek", "glm", "kimi", "claude", "gpt", "gemini", "qwen", "llama", "mistral", "codex",
+  "deepseek", "glm", "kimi", "claude", "gpt", "gemini", "qwen", "llama", "mistral", "codex", "minimax",
 ]);
 
 /** 无 model 块时的 backend → 族系兜底表（可推断 provider 族系的 backend 才列）。
@@ -48,6 +48,7 @@ const FAMILY_LABELS = Object.freeze({
   qwen: "Qwen",
   llama: "Llama",
   mistral: "Mistral",
+  minimax: "MiniMax",
 });
 
 /**

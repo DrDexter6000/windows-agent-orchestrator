@@ -17,10 +17,12 @@
 //     变量按子进程实际收到的值取，所以缓存键不可能和真正 spawn 的环境不同源。
 //     不按车道名、也不按额度池名——读的是同一份的车道自然只读一次。
 //   - 同键并发合并成一次读取（在途的 Promise 共用）。
-//   - ok 读数缓存 5 分钟，但到读数里最早的重置或恢复时刻提前失效；时刻已过的读数
-//     不缓存。
-//   - 失败与无数据源不缓存。
-//   - 模块级单例 processQuotaCache 供命令层缺省使用；测试可注入独立的缓存。
+//   - ok 读数存全机共用的快照文件（quotaSnapshot.js）：CLI、各宿主的 MCP 服务与
+//     看板是独立进程，同键 10 分钟内只有第一个进程真读，其余进程读文件；到读数里
+//     最早的重置或恢复时刻提前失效，真读失败给文件里的旧值。时刻已过的读数不缓存。
+//   - 失败与无数据源不写快照。
+//   - 模块级单例 defaultQuotaStore 供命令层缺省使用；测试可注入独立的缓存或
+//     带临时路径的快照 store（overrides.cache）。
 //
 // 本模块的上层契约：从不因为读额度而抛出——每条车道都拿到 quotaRead.js 闭集
 // 形状的读数，命令层的其余输出与退出码不受影响。
@@ -28,9 +30,10 @@
 import { quotaReaderFor } from "../backends/factory.js";
 import { earliestQuotaResetMs, isQuotaReading, noQuotaSource, quotaReadingFailed } from "../backends/quotaRead.js";
 import { createEnvResolver } from "./credentialReadiness.js";
+import { createQuotaSnapshotStore, QUOTA_SNAPSHOT_TTL_MS } from "./quotaSnapshot.js";
 
-/** ok 读数的缓存上限；最早的 resetsAt 更早时以它为准。 */
-export const QUOTA_CACHE_TTL_MS = 5 * 60_000;
+/** ok 读数的缓存上限（全机快照的新鲜度，与看板常规一轮间隔共用同一常量）；最早的 resetsAt 更早时以它为准。 */
+export const QUOTA_CACHE_TTL_MS = QUOTA_SNAPSHOT_TTL_MS;
 
 /** 缓存键：来源与作用域都进键。 */
 export function quotaCacheKey({ source, scopeKey }) {
@@ -82,7 +85,8 @@ export function createQuotaCache({ ttlMs = QUOTA_CACHE_TTL_MS, now = () => Date.
   };
 }
 
-const processQuotaCache = createQuotaCache();
+/** 缺省缓存：全机共用的快照 store（不传 cache 的调用方都经它跨进程共享读数）。 */
+const defaultQuotaStore = createQuotaSnapshotStore();
 
 const isoNow = (now) => new Date(now()).toISOString();
 
@@ -92,7 +96,7 @@ const isoNow = (now) => new Date(now()).toISOString();
  * @returns {Promise<{ reading: object, cacheKey: string|null }>} cacheKey=null 表示
  *   没有可读的作用域（未起进程），这条车道也就不与任何车道共用读数。
  */
-async function readLane(agent, reader, { cache, resolver, now, timeoutMs }) {
+async function readLane(agent, reader, { cache, resolver, now, timeoutMs, force }) {
   const source = typeof reader.source === "string" ? reader.source : null;
   let context;
   try {
@@ -107,12 +111,13 @@ async function readLane(agent, reader, { cache, resolver, now, timeoutMs }) {
   }
   const cacheKey = quotaCacheKey({ source, scopeKey: context.scopeKey });
   try {
+    // force=true（看板的手动刷新那轮）：跳过快照里的新鲜格，一定真读。
     const reading = await cache.read(cacheKey, async () => {
       // 同一次调用的上下文（同一份 env/cwd/作用域）交给读取器：不再二次构建环境。
       const produced = await reader.read(agent, { resolver, timeoutMs, now, context });
       // 读数形状在这里收口：闭集外的读数按读失败处理（也就不进缓存），上层只认闭集形状。
       return isQuotaReading(produced) ? produced : quotaReadingFailed("unexpected_shape", isoNow(now), source);
-    });
+    }, { force });
     return { reading, cacheKey };
   } catch {
     return { reading: quotaReadingFailed("unexpected_shape", isoNow(now), source), cacheKey };
@@ -127,7 +132,10 @@ async function readLane(agent, reader, { cache, resolver, now, timeoutMs }) {
  * @param {object[]} input.lanes    buildLanesView().lanes（只用 id 与 wiring）
  * @param {Object<string, object>} [input.agents] 生效条目（normalize 后），按车道 id 取
  * @param {EnvResolver} [input.resolver] 本次调用的环境解析器（用户环境桥按名字只读一次）
- * @param {object} [overrides] 测试缝：{ readerFor, cache, now, timeoutMs, userEnvReader }
+ * @param {object} [overrides] 测试缝：{ readerFor, cache, snapshotPath, now, timeoutMs,
+ *   userEnvReader }；snapshotPath 只在不传 cache 时生效——缺省走快照 store 但注入临时
+ *   路径（测试绝不读写真实快照文件）；force=true 跳过缓存/快照里的新鲜格强制真读
+ *   （看板的手动刷新用；普通 createQuotaCache 忽略它——只有快照 store 认）
  * @returns {Promise<{ readings: Map<string, object>, cacheKeys: Map<string, string> }>}
  *   readings：车道 id → 读数（quotaRead.js 闭集形状）；cacheKeys：车道 id → 读取时
  *   用的缓存键（没有可读作用域的车道不在其中）——命令层据此判定"读的是同一份"。
@@ -135,8 +143,12 @@ async function readLane(agent, reader, { cache, resolver, now, timeoutMs }) {
 export async function collectLaneQuota({ lanes, agents, resolver } = {}, overrides = {}) {
   const seams = overrides ?? {};
   const readerFor = seams.readerFor ?? quotaReaderFor;
-  const cache = seams.cache ?? processQuotaCache;
   const now = seams.now ?? Date.now;
+  // 缺省走全机共用的快照 store；snapshotPath 是它的测试缝（只在不传 cache 时生效，
+  // 测试用它注入临时路径，钉住"缺省确实是快照 store"）。store 与读取服务共用同一时钟缝。
+  const cache = seams.cache ?? (typeof seams.snapshotPath === "string" && seams.snapshotPath.length > 0
+    ? createQuotaSnapshotStore({ path: seams.snapshotPath, now })
+    : defaultQuotaStore);
   const envResolver = resolver ?? createEnvResolver(seams.userEnvReader);
   const readings = new Map();
   const cacheKeys = new Map();
@@ -159,7 +171,7 @@ export async function collectLaneQuota({ lanes, agents, resolver } = {}, overrid
       readings.set(id, noQuotaSource(isoNow(now)));
       continue;
     }
-    inFlight.push(readLane(agent, reader, { cache, resolver: envResolver, now, timeoutMs: seams.timeoutMs })
+    inFlight.push(readLane(agent, reader, { cache, resolver: envResolver, now, timeoutMs: seams.timeoutMs, force: seams.force === true })
       .then(({ reading, cacheKey }) => {
         readings.set(id, reading);
         if (typeof cacheKey === "string") cacheKeys.set(id, cacheKey);

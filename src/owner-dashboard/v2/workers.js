@@ -1554,7 +1554,7 @@ export function parseQuota(body) {
         return typeof balance.currency === "string" && balance.currency !== "" ? [{ currency: balance.currency, total: balance.total }] : [];
       })
       : [];
-    subscriptions.push({ brand, lanes, ok, windows, balances, title: brand !== null ? BRANDS[brand].name : lanes[0] });
+    subscriptions.push({ brand, lanes, ok, windows, balances, title: brand !== null ? BRANDS[brand].name : lanes[0], observedAtMs: msOf(raw.observedAt) });
   }
   const laneBrands = {};
   for (const [lane, brand] of Object.entries(body.laneBrands !== null && typeof body.laneBrands === "object" ? body.laneBrands : {})) {
@@ -1599,10 +1599,12 @@ export function buildQuota({ quota, overview }) {
       ok: sub.ok,
       windows: sub.windows,
       balances: sub.balances,
-      // "Quota used up" seen before the last good read is history: what the read says now stands.
+      // "Quota used up" seen before THIS subscription's own good read is history: what the read says
+      // now stands. The judgement is per subscription (the global readAt is the earliest across all
+      // of them — one stale cell must not keep another cell's mark standing).
       marks: sub.lanes.flatMap((lane) => {
         const mark = markByLane.get(lane);
-        const outdated = mark?.kind === "quota_exhausted" && sub.ok && parsed.readAtMs !== null && mark.observedAtMs !== null && mark.observedAtMs < parsed.readAtMs;
+        const outdated = mark?.kind === "quota_exhausted" && sub.ok && sub.observedAtMs !== null && mark.observedAtMs !== null && mark.observedAtMs < sub.observedAtMs;
         return mark === undefined || outdated ? [] : [{ lane, ...mark }];
       }),
     };

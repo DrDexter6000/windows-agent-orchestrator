@@ -14,6 +14,7 @@
       "application/runnerStderr.test.js",
       "application/lanesView.test.js",
       "application/laneQuota.test.js",
+      "application/quotaSnapshot.test.js",
       "application/quotaBoard.test.js",
       "application/laneProfile.test.js",
       "application/laneFactsLine.test.js",
