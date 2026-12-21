@@ -1,0 +1,304 @@
+// src/application/routePlan.js
+//
+// 派工路线的计算（本批新增；两轮续修按 Lead 评审对齐任务书）：路线表（注册表
+// routes 的解析结果）× 车道行 × 轮换记录 × 此刻 → 每个用途此刻该派谁、一行理由、
+// 按顺序排好的轮换候选。
+//
+// 纯函数：不读文件、不读时钟（此刻由参数给）、不导入 laneProfile.js/modelFamily.js
+// ——车道行由调用方准备好（lanesView 的 routeLaneRows）：族系已推断、高峰已判定、
+// 额度状态已算好，本模块只做挑选与理由组装。
+//
+// 规则（Owner 定，任务书原话为准）：
+//   - 能用 = 没暂停、此刻不在高峰（没声明高峰的车道永远不在高峰）、不是 exhausted；
+//   - first：第一格（富余重排后的第一格，见下）"能用且不紧张"就取它；否则在全部
+//     能用的格之间轮换——从轮换记录里上一单的下一格开始，紧张的格也留在池里，
+//     但不紧张的优先；第一格在高峰时不固定落到第二格（轮换会换格）；
+//   - rotate：从上一单的下一格开始，取第一条能用且不紧张的；都紧张时取第一条
+//     能用的；富余格优先（先按原 order 算轮换顺序，再把其中能用的富余格稳定地
+//     挪到最前，理由如实写"富余优先"）；
+//   - 组格：组内取第一条能用的（同样不紧张优先）；
+//   - fallback（任务书："本路线全部候选都不能用或都紧张时，改按那条路线算"）：
+//     全部能用格都紧张且写了 fallback → 算 fallback 路线，它给出真能用且不紧张
+//     的 pick 才采用（两边都紧张就保留本路线的紧张 pick——同样紧张时优先本路线，
+//     Lead 口径）；本路线没有可用 pick（含格被清空的空路线）且 fallback 给出
+//     **真能用**的 pick 才采用——它自己兜底出来的不可用车道不压过本路线，本路线
+//     自己兜底（取第一条没用尽、也没暂停的；高峰可以）；
+//   - 候选：从 pick 开始（pick 非 null 时 candidates[0] 恒为 pick），按本次挑选
+//     顺序展开、不紧张的在前紧张的在后，再做族系去重（未知族系不去重）与条数
+//     上限，供下一批多席会审按序取席；
+//   - firm 只看挑选用到的车道（本路线 order 的车道 + fallback 实际采用的那条
+//     路线），不看 escalate——escalate 只是列出来；escalateSurplus 只收能用且
+//     富余的（暂停/高峰中的不收）；unknown 才算额度未知（untracked=没有来源是
+//     事实，不影响）；本路线一格都没有时 firm=false；
+//   - 理由只说"为什么没取前面的格"：挑选顺序里排在 pick 之前的格（加 pick 所在
+//     组格的其余车道）才进 reason；pick 是兜底来的就全列。skipped 字段仍是全量。
+
+import { ROUTE_PURPOSES } from "../registry.js";
+
+const isPlainObject = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
+const held = (row) => row?.held === true;
+const inPeak = (row) => row?.peak != null && row.peak.state === "peak";
+const exhausted = (row) => row?.quota?.state === "exhausted";
+
+/** 能用 = 没暂停、此刻不在高峰、不是 exhausted（车道行缺失=不能用）。 */
+const usable = (row) => row != null && !held(row) && !inPeak(row) && !exhausted(row);
+const tight = (row) => row?.quota?.state === "tight";
+const surplus = (row) => row?.quota?.state === "surplus";
+
+/** 高峰的一句原因："高峰至北京 18:00（UTC 10:00）"（untilLocal 与 UTC 同源 peakNowAt）。 */
+function peakCause(peak) {
+  const at = Date.parse(peak?.until ?? "");
+  const p = (n) => String(n).padStart(2, "0");
+  const utc = Number.isFinite(at) ? `（UTC ${p(new Date(at).getUTCHours())}:${p(new Date(at).getUTCMinutes())}）` : "";
+  return `高峰至北京 ${peak.untilLocal}${utc}`;
+}
+
+/** 一条不可用车道的原因词。 */
+function causeOf(row) {
+  if (row == null) return "不在本机车道行";
+  if (held(row)) return "暂停";
+  if (inPeak(row)) return peakCause(row.peak);
+  if (exhausted(row)) return "额度用尽";
+  return "不可用";
+}
+
+/** 组格的代表：组内富余优先，再取第一条能用的（不紧张优先）；整组不能用=null。 */
+function cellRowOf(ids, rowOf) {
+  const candidates = ids.map(rowOf).filter(usable);
+  const ordered = [...candidates.filter((row) => surplus(row)), ...candidates];
+  return ordered.find((row) => !tight(row)) ?? ordered[0] ?? null;
+}
+
+/**
+ * 一个用途的路线计算（fallback 由 fallbackOf 递归给出，本函数决定采不采用）。
+ * @param {string} name 用途
+ * @param {object} route 解析后的路线 {order, mode, escalate, fallback}
+ * @param {object} ctx {rowOf, rotation, candidateCap}
+ * @param {(name: string) => object|null} fallbackOf 目标用途的结果（resolve 递归）
+ */
+function planPurpose(name, route, ctx, fallbackOf) {
+  const { rowOf, rotation, candidateCap } = ctx;
+  const cells = Array.isArray(route.order) ? route.order : [];
+  const cellRows = cells.map((ids) => cellRowOf(ids, rowOf));
+  const orderIdxs = [...cells.keys()];
+  const prevLane = rotation?.[name]?.lane ?? null;
+  const hasRecord = prevLane != null;
+  const prevIdx = orderIdxs.findIndex((i) => cells[i].includes(prevLane));
+  const prevInRoute = prevIdx !== -1;
+  // 挑选顺序只算这一份（pick、理由的"排在前面"、候选三处共用，每格恰好一次）：
+  // order 顺序里能用的富余格稳定地挪到最前（富余优先），其余格保持 order 顺序。
+  const surplusIdxs = orderIdxs.filter((i) => cellRows[i] !== null && surplus(cellRows[i]));
+  const scanIdxs = [...surplusIdxs, ...orderIdxs.filter((i) => !surplusIdxs.includes(i))];
+  // 轮换池：从上一单的下一格开始转一圈（只有取不了第一格时才用），能用的格按
+  // 轮换顺序，再把其中能用的富余格稳定地挪到最前（富余优先不被轮换甩走）。
+  const start = prevIdx === -1 ? 0 : (prevIdx + 1) % orderIdxs.length;
+  const rotatedUsable = (orderIdxs.length > 0
+    ? [...orderIdxs.slice(start), ...orderIdxs.slice(0, start)]
+    : []
+  ).map((i) => cellRows[i]).filter((row) => row !== null);
+  const pool = [...rotatedUsable.filter((row) => surplus(row)), ...rotatedUsable];
+
+  const inner = route.fallback != null && route.fallback !== name
+    ? fallbackOf(route.fallback)
+    : null;
+  let pickRow = null;
+  let pickWhy = null;
+  let pickKind = null; // 内部渲染类别："head" / "rotation" / "tight-all" / "keep-own" / "nonexhausted"
+  if (scanIdxs.length > 0) {
+    // first 的第一格与轮换记录无关：第一格能用且不紧张就取它（"按首选"只在这里写）。
+    const head = cellRows[scanIdxs[0]];
+    if (route.mode === "first" && usable(head) && !tight(head)) {
+      pickRow = head;
+      pickWhy = surplus(head) ? "富余优先" : "按首选";
+      pickKind = "head";
+    } else if (pool.length > 0) {
+      pickRow = pool.find((row) => !tight(row)) ?? pool[0];
+      if (pool.every((row) => tight(row))) {
+        pickWhy = "候选都紧张，取第一条能用的";
+        pickKind = "tight-all";
+      } else if (surplus(pickRow) && pickRow === pool[0]) {
+        pickWhy = "富余优先";
+        pickKind = "head";
+      } else if (pool.length === 1 && hasRecord && prevInRoute) {
+        pickWhy = "只有这一格能用";
+        pickKind = "rotation";
+      } else if (hasRecord && prevInRoute) {
+        pickWhy = `上一单 ${prevLane}，轮到下一格`;
+        pickKind = "rotation";
+      } else if (hasRecord) {
+        pickWhy = `上一单 ${prevLane} 不在本路线，从头开始`;
+        pickKind = "rotation";
+      } else {
+        pickWhy = "轮换（暂无上一单记录），按顺序";
+        pickKind = "rotation";
+      }
+    }
+  }
+
+  // ── fallback（任务书："全部候选都不能用或都紧张时，改按那条路线算"）：
+  //    只有它给出**真能用**的 pick 才压过本路线；它自己兜底出来的不可用车道不采
+  //    用，本路线自己兜底。
+  let adopted = null; // {inner, head} —— head 进理由（"本路线候选都紧张"/"本路线全部不可用"/"本路线没有可用格"）
+  if (pickRow !== null && pool.length > 0 && pool.every((row) => tight(row)) && inner !== null) {
+    const fbRow = inner.pick === null ? null : rowOf(inner.pick);
+    if (fbRow != null && usable(fbRow) && !tight(fbRow)) adopted = { inner, head: "本路线候选都紧张" };
+    else {
+      pickWhy = `候选都紧张，${route.fallback} 路线也没有不紧张的 pick，保留本路线的`;
+      pickKind = "keep-own";
+    }
+  } else if (pickRow === null && inner !== null && inner.pick !== null) {
+    const fbRow = rowOf(inner.pick);
+    if (fbRow != null && usable(fbRow)) {
+      adopted = { inner, head: cells.length > 0 ? "本路线全部不可用" : "本路线没有可用格" };
+    }
+  }
+  // 没有可用 pick（没有 fallback，或 fallback 也没给出能用的 pick）：本路线
+  // "取第一条没用尽、也没暂停的"兜底（高峰可以，暂停不行）。
+  if (pickRow === null && cells.length > 0) {
+    const nonExhausted = cells.flat().map(rowOf)
+      .find((row) => row != null && !exhausted(row) && !held(row)) ?? null;
+    if (nonExhausted !== null) {
+      pickRow = nonExhausted;
+      pickWhy = "全部不可用（高峰/暂停），取没用尽的";
+      pickKind = "nonexhausted";
+    }
+  }
+
+  // ── skipped：没被选中且不能用的车道带原因；能用但紧张、最终没被选中的也进
+  //    skipped（原因写"紧张（<quota.reason>）"）。最终 pick（fallback 采用时是
+  //    它的 pick）不算 skipped。skipped 是全量；reason 只取排在前面的格。
+  const effectivePickId = adopted !== null ? adopted.inner.pick : pickRow?.id ?? null;
+  const skipped = [];
+  for (const ids of cells) {
+    for (const id of ids) {
+      if (effectivePickId !== null && id === effectivePickId) continue;
+      const row = rowOf(id);
+      if (!usable(row)) skipped.push({ lane: id, reason: causeOf(row) });
+      else if (tight(row)) skipped.push({ lane: id, reason: `紧张（${row.quota?.reason ?? "紧张"}）` });
+    }
+  }
+
+  const escalateIds = Array.isArray(route.escalate) ? route.escalate : [];
+  const escalateRows = escalateIds.map(rowOf);
+  const escalate = escalateIds.filter((_, i) => escalateRows[i] != null);
+  const escalateSurplus = escalateIds.filter((_, i) => escalateRows[i] != null && surplus(escalateRows[i]) && usable(escalateRows[i]));
+
+  // ── 候选：从 pick 开始按本次挑选顺序展开，不紧张的在前紧张的在后，再族系去重
+  //    （未知族系不去重）取前 N——下一批多席会审按这个顺序取席。
+  const candidates = [];
+  if (pickRow !== null && adopted === null) {
+    const pickAt = Math.max(0, scanIdxs.findIndex((i) => cellRows[i] === pickRow));
+    const fromPick = scanIdxs.length > 0
+      ? [...scanIdxs.slice(pickAt), ...scanIdxs.slice(0, pickAt)]
+      : [];
+    const rest = fromPick.map((i) => cellRows[i]).filter((row) => row !== null && row !== pickRow);
+    const seq = [pickRow, ...rest.filter((row) => !tight(row)), ...rest.filter((row) => tight(row))];
+    const seenFamilies = new Set();
+    for (const row of seq) {
+      if (row.family != null && seenFamilies.has(row.family)) continue;
+      if (row.family != null) seenFamilies.add(row.family);
+      candidates.push(row.id);
+      if (candidates.length >= candidateCap) break;
+    }
+  }
+
+  // ── firm 只看挑选用到的车道（本路线 order 的车道；fallback 采用时连它的 order）。
+  const consulted = [...new Set(cells.flat())];
+  const firmOwn = cells.length > 0 && consulted.every((id) => {
+    const row = rowOf(id);
+    return row != null && row.quota != null && row.quota.state !== "unknown";
+  });
+  const firm = adopted !== null ? firmOwn && adopted.inner.firm : firmOwn;
+
+  // ── 理由：只说"为什么没取前面的格"——同一份挑选顺序里排在 pick 之前的格（含
+  //    pick 所在组格里的其余车道）；pick 不是从挑选顺序里来的（兜底）就全列。
+  const pickPos = pickRow === null ? -1 : scanIdxs.findIndex((i) => cellRows[i] === pickRow);
+  const before = pickPos === -1 ? null : new Set(scanIdxs.slice(0, pickPos + 1).flatMap((i) => cells[i]));
+  const parts = skipped
+    .filter(({ lane }) => before === null || before.has(lane))
+    .map(({ lane, reason }) => `${lane} ${reason}，跳过`);
+
+  if (adopted !== null) {
+    return {
+      pick: adopted.inner.pick,
+      candidates: adopted.inner.candidates,
+      reason: `${parts.length > 0 ? `${parts.join("；")}；` : ""}${adopted.head}，按 ${route.fallback} 路线（${adopted.inner.reason}）`,
+      skipped,
+      escalate,
+      escalateSurplus,
+      firm,
+    };
+  }
+
+  const brief = pickRow === null ? "" : pickRow.quota?.brief ?? "";
+  const briefText = brief !== "" ? `${pickRow.id} ${brief}` : pickRow?.id ?? "";
+  const partsPrefix = parts.length > 0 ? `${parts.join("；")}；` : "";
+  let reason;
+  if (pickRow === null) {
+    // 三种无 pick 的情况措辞分清：车道行缺失 / 全部不可用（暂停或高峰）/ 全部用尽。
+    const cause = cells.length === 0
+      ? "路线没有可用格"
+      : cells.flat().some((id) => rowOf(id) == null)
+        ? "路线的车道不在本机车道行"
+        : cells.flat().map(rowOf).every((row) => row != null && exhausted(row))
+          ? "全部用尽"
+          : "全部不可用（暂停或高峰）";
+    reason = inner !== null
+      ? `${cause}，${route.fallback} 路线也没有可用的 pick`
+      : `${cause}，无可用车道`;
+  } else if (pickKind === "head") {
+    reason = `${partsPrefix}${briefText}，${pickWhy}`;
+  } else if (pickKind === "nonexhausted") {
+    const fbNote = inner !== null ? `${route.fallback} 路线也没有可用的 pick；` : "";
+    reason = `${partsPrefix}${fbNote}${pickWhy} ${briefText}`;
+  } else if (pickKind === "keep-own") {
+    reason = `${partsPrefix}${pickWhy} ${briefText}`;
+  } else {
+    reason = `${partsPrefix}${pickWhy}：${briefText}`;
+  }
+
+  return { pick: pickRow === null ? null : pickRow.id, candidates, reason, skipped, escalate, escalateSurplus, firm };
+}
+
+/**
+ * 派工路线的计算。
+ * @param {object} input
+ * @param {object|null} input.routes 注册表 routes 的解析结果（null=没写或整表降级——
+ *   此时只回 issues，不算任何用途）
+ * @param {object[]} [input.routeIssues] 路线表的解析 issue（降级说明随输出透出）
+ * @param {Map<string, object>|object} input.laneRows 车道行（routeLaneRows 的产物：
+ *   { id, family, held, peak, quota }，quota=computeQuotaState 的结果）
+ * @param {object} [input.rotation] 轮换记录（routeState 文件的 rotation：用途 → {lane, runId, at}）
+ * @param {number} input.nowMs 此刻（纯函数：时钟由参数给）
+ * @param {number} [input.candidateCap] 候选条数上限（下一批多席会审的席数；缺省 3）
+ * @returns {{purposes: object, notes: object[], issues: object[]}}
+ *   purposes：用途 → { pick, candidates, reason, skipped, escalate, escalateSurplus, firm }
+ *   （只含路线表写了的用途，按用途闭集顺序）；notes=路线表的 notes；issues=路线表的
+ *   解析 issue（routeIssues 原样透出）。
+ */
+export function computeRoutePlan({ routes = null, routeIssues = [], laneRows, rotation = {}, nowMs, candidateCap = 3 } = {}) {
+  const purposes = {};
+  const notes = Array.isArray(routes?.notes) ? [...routes.notes] : [];
+  const issues = Array.isArray(routeIssues) ? [...routeIssues] : [];
+  if (!isPlainObject(routes) || !isPlainObject(routes.purposes)) {
+    return { purposes, notes, issues };
+  }
+  const rowsById = laneRows instanceof Map ? laneRows : new Map(Object.entries(isPlainObject(laneRows) ? laneRows : {}));
+  const rowOf = (id) => rowsById.get(id) ?? null;
+  // fallback 的解析已保证不成环；这里仍按深度防御（链上用途至多闭集大小）。
+  const cache = new Map();
+  const resolve = (name, depth = 0) => {
+    if (cache.has(name)) return cache.get(name);
+    if (depth > ROUTE_PURPOSES.length) return null;
+    const route = routes.purposes[name];
+    if (route == null) return null;
+    const result = planPurpose(name, route, { rowOf, rotation, candidateCap }, (fbName) => resolve(fbName, depth + 1));
+    cache.set(name, result);
+    return result;
+  };
+  for (const name of ROUTE_PURPOSES) {
+    if (routes.purposes[name] == null) continue;
+    purposes[name] = resolve(name);
+  }
+  return { purposes, notes, issues };
+}

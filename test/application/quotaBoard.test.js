@@ -7,7 +7,7 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -46,12 +46,13 @@ const handleOf = (entries, holds = {}, rows = [], hidden = []) => ({
 });
 
 /** byLane：车道 id → [读数, 缓存键]（读数也可以是 () => reading 的工厂——要按时钟
- *  盖 observedAt 的用例用）。calls 记每一轮读了哪些车道；gate 让一轮停在读取中。 */
-function makeBoard({ entries = [["sonnet", entry()]], holds, rows, hidden, byLane = {}, brands = {}, readRegistryFn, clock = makeClock(), gate, snapshotPath } = {}) {
+ *  盖 observedAt 的用例用）。calls 记每一轮读了哪些车道；gate 让一轮停在读取中。
+ *  handle：整只注册表句柄的覆盖（带 routes() 的用例用）。 */
+function makeBoard({ entries = [["sonnet", entry()]], holds, rows, hidden, byLane = {}, brands = {}, readRegistryFn, clock = makeClock(), gate, snapshotPath, routeStatePath, handle: handleOver } = {}) {
   const calls = [];
   const board = createQuotaBoard({
     registryPath: "D:/wao-quota-board/agents.json",
-    readRegistryFn: readRegistryFn ?? (async () => handleOf(entries, holds, rows, hidden)),
+    readRegistryFn: readRegistryFn ?? (async () => handleOver ?? handleOf(entries, holds, rows, hidden)),
     brandFor: (agent) => brands[agent.id] ?? null,
     collect: async ({ lanes, agents }) => {
       calls.push(lanes.map(({ id }) => id));
@@ -65,6 +66,7 @@ function makeBoard({ entries = [["sonnet", entry()]], holds, rows, hidden, byLan
     },
     now: clock.now,
     snapshotPath,
+    routeStatePath,
   });
   return { board, calls };
 }
@@ -152,10 +154,11 @@ test("hideOnDashboard：被藏的车道不读额度、不出卡片；logo 仍在
   assert.deepEqual(answer.hiddenLanes, ["alpha", "quiet"], "被藏车道 id 随应答给出（排序）");
   assert.deepEqual(answer.subscriptions, [{
     brand: "claude", lanes: ["sonnet"], status: "ok",
+    quotaState: "tight", // 服务端算的状态词（窗口无重置无恢复：剩余 < 一天的量 → 紧张）
     observedAt: iso(T0),
-    windows: [{ windowMins: 300, leftPercent: 74, resetsAt: null, regen: false }],
+    windows: [{ windowMins: 300, leftPercent: 74, resetsAt: null, regen: false, low: true }],
     balances: [],
-  }]);
+  }], "\"其余\"类紧张：判定窗口带 low（页面只把百分比变橙）");
   assert.equal(answer.laneBrands.quiet, "glm", "被藏的车道 logo 仍在名册里");
 });
 
@@ -291,10 +294,11 @@ test("快照 store：常规一轮吃文件（10 分钟内别的进程写过就�
   assert.equal(readCalls, 1, "常规一轮不 force：吃到别的进程写的快照格，不真读");
   assert.deepEqual(answer.subscriptions, [{
     brand: "claude", lanes: ["a1", "a2"], status: "ok",
+    quotaState: "tight", // 服务端算的状态词（窗口无重置无恢复：剩余 < 一天的量 → 紧张）
     observedAt: iso(T0),
-    windows: [{ windowMins: 300, leftPercent: 74, resetsAt: null, regen: false }],
+    windows: [{ windowMins: 300, leftPercent: 74, resetsAt: null, regen: false, low: true }],
     balances: [],
-  }], "两条车道同键同读数 → 合并成一格订阅");
+  }], "两条车道同键同读数 → 合并成一格订阅；其余类紧张的判定窗口带 low");
   assert.equal(answer.readAt, iso(T0), "readAt 不虚报：还是那份读数真正被观察到的时刻");
   assert.deepEqual(answer.laneBrands, { a1: "claude", a2: "claude" });
 
@@ -386,4 +390,174 @@ test("antigravity 两个额度组：真后端的作用域键不同 → 看板分
     ["antigravity", ["carbon", "neon"], 90],
     ["antigravity", ["sonnet-agy", "opus-agy"], 20],
   ]);
+});
+
+// ══ 本批新增：订阅的额度状态（quotaState）与服务端路线状态文件的紧张标记 ══
+
+const REGEN_SEC = Math.floor((T0 + 3600_000) / 1000);
+/** 滚动恢复类读数：周窗口没有重置时刻、带 nextRegen。 */
+const regenReading = (used) => okReading({ windows: [w(10080, used, null, { percent: 5, at: REGEN_SEC })] });
+
+test("quotaState：每个订阅带服务端算的状态词；read_failed=unknown；no_source 不进订阅", async () => {
+  const { answer } = await settled({
+    entries: [["sonnet", entry()], ["opus", entry()], ["kimi", entry()]],
+    byLane: {
+      sonnet: [okReading({ windows: [w(10080, 10, T0 + 3.5 * 86_400_000)] }), "K1"], // 剩 90、比值 >1 但离重置远 → normal
+      opus: [failed, "K2"],
+      kimi: [regenReading(85), "K3"], // 剩 15 ≤ 20 → tight
+    },
+    brands: { sonnet: "claude", opus: "claude", kimi: "kimi" },
+  });
+  assert.deepEqual(answer.subscriptions.map((s) => [s.brand, s.status, s.quotaState]), [
+    ["claude", "read_failed", "unknown"],
+    ["claude", "ok", "normal"],
+    ["kimi", "ok", "tight"],
+  ]);
+});
+
+test("quotaState：routes.quota 的规则从注册表句柄进来（没写/routes() 抛错用缺省）", async () => {
+  const rulesHandle = {
+    ...handleOf([["sonnet", entry()]]),
+    routes: () => ({ routes: { purposes: {}, quota: { watchBelowPct: 10 }, notes: [] }, issues: [] }),
+  };
+  // 剩 35、比值 0.7 < 1：缺省线 42.9 → tight；句柄的 10 线 → normal。
+  const reading = okReading({ windows: [w(10080, 65, T0 + 3.5 * 86_400_000)] });
+  const withRules = await settled({ byLane: { sonnet: [reading, "K"] }, handle: rulesHandle });
+  assert.equal(withRules.answer.subscriptions[0].quotaState, "normal", "routes.quota 覆盖缺省线");
+  const withoutRules = await settled({ byLane: { sonnet: [reading, "K"] } });
+  assert.equal(withoutRules.answer.subscriptions[0].quotaState, "tight", "没写 routes.quota 用缺省");
+  // routes() 抛错不连累这一轮（防御注入对象）。
+  const throwing = { ...handleOf([["sonnet", entry()]]), routes: () => { throw new Error("bad handle"); } };
+  const defensive = await settled({ byLane: { sonnet: [reading, "K"] }, handle: throwing });
+  assert.equal(defensive.answer.subscriptions[0].quotaState, "tight", "routes() 抛错=缺省规则");
+});
+
+test("滚动恢复的紧张标记读写路线状态文件：变了才写、下一轮沿用、解除删键", async (t) => {
+  // 路线状态路径注入仓库 scratch 槽下的独占目录（gitignore），用例结束即删；绝不碰真实文件。
+  const base = join(ROOT, ".wao", "runs");
+  mkdirSync(base, { recursive: true });
+  const dir = mkdtempSync(join(base, "quota-board-route-state-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const routeStatePath = join(dir, "route-state.json");
+  let used = 85; // 剩 15 ≤ 20 → 紧张
+  const first = makeBoard({ byLane: { sonnet: [() => regenReading(used), "K-regen"] }, routeStatePath });
+  first.board.read();
+  await first.board.idle();
+  assert.equal(first.board.read().subscriptions[0].quotaState, "tight");
+  const saved = JSON.parse(readFileSync(routeStatePath, "utf8"));
+  assert.deepEqual(saved, { version: 1, rotation: {}, regenTight: { "K-regen": true } }, "标记随缓存键落盘");
+  const fileBefore = readFileSync(routeStatePath, "utf8");
+  // 恢复到中间段（剩 30，介于 20–40）：沿用落盘的紧张标记 → 还是 tight；标记没变不写盘。
+  used = 70;
+  const second = makeBoard({ byLane: { sonnet: [() => regenReading(used), "K-regen"] }, routeStatePath });
+  second.board.read();
+  await second.board.idle();
+  assert.equal(second.board.read().subscriptions[0].quotaState, "tight", "中间段沿用落盘的紧张标记");
+  assert.equal(readFileSync(routeStatePath, "utf8"), fileBefore, "沿用不写盘");
+  // 恢复到 ≥40：解除并删键。
+  used = 50;
+  const third = makeBoard({ byLane: { sonnet: [() => regenReading(used), "K-regen"] }, routeStatePath });
+  third.board.read();
+  await third.board.idle();
+  assert.equal(third.board.read().subscriptions[0].quotaState, "normal");
+  assert.deepEqual(JSON.parse(readFileSync(routeStatePath, "utf8")).regenTight, {}, "解除即删键");
+});
+
+test("没有滚动恢复类订阅时不碰路线状态文件（路径上文件始终不存在）", async (t) => {
+  const base = join(ROOT, ".wao", "runs");
+  mkdirSync(base, { recursive: true });
+  const dir = mkdtempSync(join(base, "quota-board-route-state-skip-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const routeStatePath = join(dir, "route-state.json");
+  const { board } = makeBoard({
+    byLane: { sonnet: [okReading({ windows: [w(10080, 10, T0 + 3.5 * 86_400_000)] }), "K"] },
+    routeStatePath,
+  });
+  board.read();
+  await board.idle();
+  assert.equal(existsSync(routeStatePath), false, "订阅类路线不读写路线状态文件");
+});
+
+test("quotaState 成员传播：多条车道共用同一个滚动恢复缓存键 → 合并格带上状态词；另一键的格各带各的", async (t) => {
+  const { answer } = await settled({
+    entries: [["a1", entry()], ["a2", entry()], ["b1", entry()]],
+    byLane: {
+      a1: [regenReading(85), "K-shared"], // 同键合并一格；滚动恢复 tight
+      a2: [regenReading(85), "K-shared"],
+      b1: [regenReading(85), "K-other"], // 另一格同样 tight
+    },
+    brands: { a1: "claude", a2: "claude", b1: "codex" },
+  });
+  assert.deepEqual(answer.subscriptions.map((s) => [s.lanes, s.quotaState]), [
+    [["a1", "a2"], "tight"], // 合并格：状态词代表共用份额度的全部成员（statesFor 对 members 逐条赋值）
+    [["b1"], "tight"],
+  ]);
+});
+
+// ── 续修第三轮：tight 的订阅只有判定窗口带 behind；其余窗口/状态不带 ──────────
+
+const toSec = (ms) => Math.floor(ms / 1000); // 读数窗口的 resetsAt 单位是 Unix 秒
+const DAY = 86_400_000;
+
+test("behind/used/low/stopped：tight 按下标标 behind 或 low；used 按原始 ≥100%；余额按停用线", async () => {
+  const { answer } = await settled({
+    entries: [["tightLane", entry()], ["normalLane", entry()], ["rollingLane", entry()], ["shortLane", entry()], ["edgeLane", entry()], ["usedLane", entry()]],
+    byLane: {
+      // tight：判定窗口是周窗口（重置+长度齐的最长）——behind 标在 10080 上（按下标，
+      // 投影排序后 300min 在前也不串位）。
+      tightLane: [okReading({ windows: [w(300, 95, T0 + 2 * 3600_000), w(10080, 60, T0 + 3.5 * DAY)] }), "K1"],
+      // normal：无任何标记。
+      normalLane: [okReading({ windows: [w(300, 20, T0 + 2 * 3600_000), w(10080, 10, T0 + 6.9 * DAY)] }), "K2"],
+      // 滚动恢复类 tight：判定窗口 resetsAt=null、nextRegen 在场 → behind/low 都不带。
+      rollingLane: [okReading({ windows: [w(10080, 85, null, { percent: 5, at: toSec(T0 + 3600_000) })] }), "K3"],
+      // tight 且判定窗口恰是 5 小时（没有更长的重置窗口）——behind 标在 300 上。
+      shortLane: [okReading({ windows: [w(300, 95, T0 + 3600_000)] }), "K4"],
+      // 99.6%：原始 <100 → 不带 used；余额低于停用线（¥5 < 缺省 ¥10）→ 余额带 stopped。
+      edgeLane: [okReading({ windows: [w(10080, 99.6, T0 + 3.5 * DAY)], balances: [{ currency: "CNY", total: 5 }] }), "K5"],
+      // 窗口用到 100% → exhausted 且该窗口带 used（与 tight 的 behind 互斥：exhausted 判在 tight 前）。
+      usedLane: [okReading({ windows: [w(300, 100, T0 + 2 * 3600_000)] }), "K6"],
+    },
+    brands: { tightLane: "claude", normalLane: "claude", rollingLane: "kimi", shortLane: "codex", edgeLane: "deepseek", usedLane: "codex" },
+  });
+  const byLane = Object.fromEntries(answer.subscriptions.map((s) => [s.lanes[0], s]));
+  assert.deepEqual(byLane.tightLane.quotaState, "tight");
+  assert.deepEqual(byLane.tightLane.windows.map((w) => [w.windowMins, w.behind ?? null, w.used ?? null]), [
+    [300, null, null], [10080, true, null],
+  ], "behind 按下标标在判定窗口（10080）；300min 未到 100% 不带 used");
+  assert.deepEqual(byLane.usedLane.quotaState, "exhausted");
+  assert.deepEqual(byLane.usedLane.windows.map((w) => [w.windowMins, w.used ?? null, w.behind ?? null]), [
+    [300, true, null],
+  ], "窗口用到 100% 带 used；exhausted 不标 behind");
+  assert.deepEqual(byLane.normalLane.quotaState, "normal");
+  assert.ok(byLane.normalLane.windows.every((w) => w.behind === undefined && w.used === undefined && w.low === undefined), "normal 无任何标记");
+  assert.deepEqual(byLane.rollingLane.quotaState, "tight");
+  assert.ok(byLane.rollingLane.windows.every((w) => w.behind === undefined && w.low === undefined), "滚动恢复类紧张两个标记都不带（页面按 regen+tight 整条画橙）");
+  assert.deepEqual(byLane.shortLane.windows.map((w) => [w.windowMins, w.behind ?? null]), [[300, true]],
+    "判定窗口恰是 5 小时窗口时由它带——按下标，不按长度");
+  assert.deepEqual(byLane.edgeLane.quotaState, "exhausted", "余额低于停用线 → exhausted");
+  assert.deepEqual(byLane.edgeLane.windows.map((w) => [w.windowMins, w.used ?? null]), [[10080, null]],
+    "99.6% 不带 used（原始数 <100，取整后的剩余不参与）");
+  assert.deepEqual(byLane.edgeLane.balances, [{ currency: "CNY", total: 5, stopped: true }], "余额行带 stopped");
+});
+
+test("锁时钟：冻住的观察时钟下，路线状态锁被占且未过期 → 一轮读取在上限内返回且不写盘（lockClock 参数）", async (t) => {
+  // 路线状态路径注入仓库 scratch 槽下的独占目录（gitignore），用例结束即删。
+  const base = join(ROOT, ".wao", "runs");
+  mkdirSync(base, { recursive: true });
+  const dir = mkdtempSync(join(base, "quota-board-lock-clock-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const routeStatePath = join(dir, "route-state.json");
+  // 活锁：别人刚盖戳、未过期。观察时钟冻住在 T0——锁时钟用真实 Date.now（缺省）。
+  const lockPath = join(dir, "route-state.lock");
+  writeFileSync(lockPath, JSON.stringify({ holder: "someone-else", at: Date.now() }));
+  const clock = makeClock();
+  const { board } = makeBoard({ byLane: { sonnet: [() => regenReading(85), "K-regen"] }, routeStatePath, clock });
+  const started = Date.now();
+  board.read();
+  await board.idle();
+  const elapsed = Date.now() - started;
+  assert.ok(elapsed < 10_000, `一轮读取在上限内返回（实际 ${elapsed}ms；锁时钟错用冻住的 now 会挂死）`);
+  assert.equal(board.read().subscriptions[0].quotaState, "tight", "状态照常算（第一遍无标记也判紧张）");
+  assert.equal(existsSync(routeStatePath), false, "没拿到锁：不写盘");
+  assert.deepEqual(JSON.parse(readFileSync(lockPath, "utf8")), { holder: "someone-else", at: JSON.parse(readFileSync(lockPath, "utf8")).at }, "别人的锁原样保留");
 });

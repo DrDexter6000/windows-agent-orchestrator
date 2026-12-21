@@ -1523,6 +1523,15 @@ const representativeEndMs = (entry) => (entry.kind === "card" ? entry.card.termi
 
 const knownBrand = (brand) => typeof brand === "string" && Object.hasOwn(BRANDS, brand);
 
+/**
+ * The subscription's quota state, served by the server (application/quotaState.js owns the words:
+ * surplus/normal/tight/exhausted/unknown/untracked). The page never imports src/application — it
+ * only knows the words: tight and exhausted light the cell, every other word (or a missing field
+ * from an older server) stays neutral.
+ */
+const QUOTA_STATES = new Set(["surplus", "normal", "tight", "exhausted", "unknown", "untracked"]);
+const quotaStateOf = (value) => (typeof value === "string" && QUOTA_STATES.has(value) ? value : null);
+
 /** A window's left percent, clamped into 0..100; null when the answer carries no usable number. */
 const leftPercentOf = (value) => (Number.isFinite(value) ? Math.min(100, Math.max(0, Math.round(value))) : null);
 
@@ -1541,20 +1550,21 @@ export function parseQuota(body) {
     const brand = knownBrand(raw.brand) ? raw.brand : null;
     if (lanes.length === 0 && brand === null) continue;
     const ok = raw.status === "ok";
+    const quotaState = quotaStateOf(raw.quotaState);
     const windows = ok
       ? (Array.isArray(raw.windows) ? raw.windows : []).flatMap((win) => {
         if (win === null || typeof win !== "object") return [];
         const left = leftPercentOf(win.leftPercent);
-        return left === null ? [] : [{ mins: Number.isFinite(win.windowMins) && win.windowMins > 0 ? win.windowMins : null, left, resetMs: msOf(win.resetsAt), regen: win.regen === true }];
+        return left === null ? [] : [{ mins: Number.isFinite(win.windowMins) && win.windowMins > 0 ? win.windowMins : null, left, resetMs: msOf(win.resetsAt), regen: win.regen === true, behind: win.behind === true, low: win.low === true, used: win.used === true }];
       })
       : [];
     const balances = ok
       ? (Array.isArray(raw.balances) ? raw.balances : []).flatMap((balance) => {
         if (balance === null || typeof balance !== "object" || !Number.isFinite(balance.total)) return [];
-        return typeof balance.currency === "string" && balance.currency !== "" ? [{ currency: balance.currency, total: balance.total }] : [];
+        return typeof balance.currency === "string" && balance.currency !== "" ? [{ currency: balance.currency, total: balance.total, stopped: balance.stopped === true }] : [];
       })
       : [];
-    subscriptions.push({ brand, lanes, ok, windows, balances, title: brand !== null ? BRANDS[brand].name : lanes[0], observedAtMs: msOf(raw.observedAt) });
+    subscriptions.push({ brand, lanes, ok, quotaState, windows, balances, title: brand !== null ? BRANDS[brand].name : lanes[0], observedAtMs: msOf(raw.observedAt) });
   }
   const laneBrands = {};
   for (const [lane, brand] of Object.entries(body.laneBrands !== null && typeof body.laneBrands === "object" ? body.laneBrands : {})) {
@@ -1597,6 +1607,9 @@ export function buildQuota({ quota, overview }) {
       runningByLane: runningBySub,
       running: sub.lanes.reduce((sum, lane) => sum + runningBySub[lane], 0),
       ok: sub.ok,
+      // The server's own quota-state word for this subscription; tight/exhausted light the cell
+      // (the page's old 20%-left and ¥5-DeepSeek lines are gone — the server owns the rule now).
+      quotaState: sub.quotaState ?? null,
       windows: sub.windows,
       balances: sub.balances,
       // "Quota used up" seen before THIS subscription's own good read is history: what the read says
@@ -1620,6 +1633,7 @@ export function buildQuota({ quota, overview }) {
       runningByLane: { [lane]: running },
       running,
       ok: true,
+      quotaState: null, // no subscription behind it — no served state word, never lit
       windows: [],
       balances: [],
       marks: markByLane.has(lane) ? [{ lane, ...markByLane.get(lane) }] : [],

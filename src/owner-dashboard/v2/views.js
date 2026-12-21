@@ -925,9 +925,6 @@ const HOUR_MS = 3_600_000;
 /** The money word: ¥ / $ for the two named currencies, the code itself for every other. */
 const moneyWord = ({ currency, total }) => (currency === "CNY" ? "¥" : currency === "USD" ? "$" : `${currency} `) + total.toFixed(2);
 
-/** A DeepSeek yuan balance under ¥5 is the warning colour (the Owner's own rule for the page). */
-const lowBalance = (cell, balance) => cell.brand === "deepseek" && balance.currency === "CNY" && balance.total < 5;
-
 /** How much of a window's TIME is left, in percent; null when it has no reset moment to count to. */
 function qTimeLeft(win, refMs) {
   if (win.regen || win.resetMs === null || win.mins === null) return null;
@@ -955,35 +952,78 @@ function qResetWords(win, lang, refMs) {
   return t(lang, "q.reset.at", { t: `${t(lang, `wd.${new Date(win.resetMs).getDay()}`)} ${formatClock(win.resetMs)}` });
 }
 
-/** One window row: the icon (300 min the clock, a week the calendar, any other length its duration in words, an unknown one nothing),
- *  the reset words, the percent — and, at 20% or less, all of it in the warning colour. */
-function qWindowNode(win, lang, refMs) {
+/** "Running ahead of the refill": the hours the quota can sit untouched before TIME catches up with it —
+ *  (time-left% − quota-left%) / 100 × window hours, rounded, at least 1h; past 99h written in days. */
+function qLagNode(win, timeLeft, lang) {
+  if (win.mins === null) return null; // 判定窗口长度服务端必有；防御：算不出就不写数字
+  const hours = ((timeLeft - win.left) / 100) * (win.mins / 60);
+  const text = hours > 99
+    ? t(lang, "q.lag.days", { n: Math.max(1, Math.round(hours / 24)) })
+    : t(lang, "q.lag.hours", { n: Math.max(1, Math.round(hours)) });
+  return h("span", { class: "lag", text, title: t(lang, "q.lag.title") });
+}
+
+/** One window row: the icon (300 min the clock, a week the calendar, any other length its duration in words, an
+ *  unknown one nothing), the reset words, the percent, the bar. The warning colour lives on the BAR, never on the
+ *  border: a subscription window running behind the refill gets an orange gap between its fill and the time tick
+ *  (plus the "ahead" figure); a rolling-refill window in the tight state turns all orange (no tick, no figure);
+ *  a window used to 100% turns its percent orange. Everything else stays neutral. */
+function qWindowNode(win, lang, refMs, quotaState = null) {
   const lead = win.mins === 300 ? windowIconNode("hours5", t(lang, "q.legend.hours5"))
     : win.mins === 10080 ? windowIconNode("week", t(lang, "q.legend.week"))
       : win.mins === null ? null : formatDuration(lang, win.mins * 60_000);
+  const timeLeft = qTimeLeft(win, refMs);
+  // 只认服务端的标记：behind（订阅类紧张，画缺口与"超前"数字，图形三缺一就不画）、
+  // low / used（只把百分比变橙）、rolling-tight（整条变橙）。页面不反推阈值。
+  const behind = win.behind === true && timeLeft !== null && timeLeft > win.left;
+  const rollingTight = win.regen === true && quotaState === "tight";
+  const classes = ["q-w"];
+  if (behind) classes.push("behind");
+  if (rollingTight) classes.push("rolling-tight");
+  if (win.used === true) classes.push("used");
+  if (win.low === true) classes.push("low");
+  let bar;
+  if (behind) {
+    // The orange gap between the fill (quota left) and the tick (time left); the tick stays on top of it.
+    bar = h("div", { class: "q-bar", "aria-hidden": "true" }, h("u"), h("u", { class: "gap" }), h("i", { class: "q-tick" }));
+    bar.children[0].style.width = `${win.left}%`;
+    bar.children[1].style.left = `${win.left}%`;
+    bar.children[1].style.width = `${timeLeft - win.left}%`;
+    bar.children[2].style.left = `${timeLeft}%`;
+  } else {
+    bar = qBarNode(win.left, timeLeft);
+  }
+  const barRow = behind
+    ? h("div", { class: "barrow" }, bar, qLagNode(win, timeLeft, lang))
+    : bar;
   return h(
     "div",
-    { class: `q-w${lowWindow(win) ? " low" : ""}` },
+    { class: classes.join(" ") },
     h("span", {}, lead, qResetWords(win, lang, refMs)),
     h("strong", { text: `${win.left}%` }),
-    qBarNode(win.left, qTimeLeft(win, refMs)),
+    barRow,
   );
 }
 
-/** A window this empty is the warning colour. */
-const lowWindow = (win) => win.left <= 20;
+/** The served quota state that lights the cell: tight or exhausted (the server owns the rule — the page's
+ *  old 20%-left and ¥5-DeepSeek lines are gone). */
+const stateWantsLook = (cell) => cell.quotaState === "tight" || cell.quotaState === "exhausted";
 
-/** Something in the cell's numbers wants a look: unreadable, marked, or nearly used up. The folded head counts these. */
-const wantsLook = (cell) => !cell.ok || cell.marks.length > 0 || cell.windows.some(lowWindow) || cell.balances.some((balance) => lowBalance(cell, balance));
+/** Something in the cell wants a look: unreadable, marked, or the served state says tight/exhausted. The folded head counts these. */
+const wantsLook = (cell) => !cell.ok || cell.marks.length > 0 || stateWantsLook(cell);
 
 /** What a cell shows only while section 01 is open: its windows, its balances, its marks. */
 function quotaBodyNode(cell, lang, refMs) {
   const body = [];
   if (!cell.ok) body.push(h("p", { class: "q-none", text: t(lang, "q.read.failed") }));
   else {
-    for (const win of cell.windows) body.push(qWindowNode(win, lang, refMs));
+    for (const win of cell.windows) body.push(qWindowNode(win, lang, refMs, cell.quotaState ?? null));
+    // 只认服务端给每行余额的 stopped 标记（低于停用线）：词变"停用"、金额变橙。
     for (const balance of cell.balances) {
-      body.push(h("div", { class: `q-money${lowBalance(cell, balance) ? " low" : ""}` }, h("span", { text: t(lang, "q.money") }), h("strong", { text: moneyWord(balance) })));
+      const stopped = balance.stopped === true;
+      body.push(h("div", { class: `q-money${stopped ? " stop" : ""}` },
+        h("span", { text: stopped ? t(lang, "q.money.stop") : t(lang, "q.money") }),
+        h("strong", { text: moneyWord(balance) })));
     }
   }
   // A throttle / quota mark of one of the cell's lanes: one line in the warning colour, inside its cell.
@@ -993,7 +1033,9 @@ function quotaBodyNode(cell, lang, refMs) {
   return h("div", { class: "q-b" }, body);
 }
 
-/** One subscription cell: a button (aria-pressed) the Owner picks to see only its tasks. */
+/** One subscription cell: a button (aria-pressed) the Owner picks to see only its tasks. The border never
+ *  speaks about quota: gold edge means work running, picked is gold edge plus tint — the quota signal lives
+ *  on the bars inside (see qWindowNode / the balance stop row). */
 function quotaCellNode(cell, lang, refMs, picked, open, actions) {
   // The lanes line, on every cell alike; running lanes carry the accent.
   const lanesLine = h(

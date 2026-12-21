@@ -57,9 +57,11 @@ import { earliestQuotaResetMs, isQuotaReading } from "../backends/quotaRead.js";
 import { removeFileWhen } from "./dashboardFiles.js";
 
 export const QUOTA_SNAPSHOT_VERSION = 1;
-/** 全机只定义这一处的 10 分钟：快照新鲜度、laneQuota 的缓存上限、看板的常规一轮间隔共用它。 */
+/** 全机只定义这一处的 10 分钟：快照文件的新鲜度缺省、看板的常规一轮间隔共用它；
+ *  Lead 侧（wao lanes/派工路线）的新鲜线是 30 分钟（laneQuota.QUOTA_LEAD_FRESHNESS_MS，
+ *  它的缺省 store 建的时候显式传入）。 */
 export const QUOTA_SNAPSHOT_TTL_MS = 10 * 60_000;
-/** 锁的有界等待与过期上限。 */
+/** 锁的有界等待与过期上限（快照与路线状态两个文件共用同一套）。 */
 export const QUOTA_SNAPSHOT_LOCK_WAIT_MS = 2_000;
 export const QUOTA_SNAPSHOT_LOCK_STALE_MS = 30_000;
 /** 真读失败时旧格兜底的年龄上限：更旧（或不可解析）的旧格不再兜底，免得被永远当新值。 */
@@ -95,6 +97,90 @@ const isLockShape = (value) => value !== null && typeof value === "object" && !A
 
 /** 接管谓词：内容缺失（含读不出）、不合形状、或时刻已超上限，都算可接管。 */
 const lockTakeable = (value, now, staleMs) => !isLockShape(value) || now() - value.at > staleMs;
+
+/**
+ * 锁文件内容里的持有者 id（不在/读不出/异形=null）。写盘前的"还是不是我的锁"
+ * 核对用它；路线状态文件（routeState.js）与快照共用同一套锁纪律。
+ */
+export function lockHolderOf(lockPath, readFileFn = (file) => readFileSync(file, "utf8")) {
+  let doc;
+  try {
+    doc = JSON.parse(readFileFn(lockPath));
+  } catch {
+    return null; // 不在或读不出：不是自己的锁
+  }
+  return isLockShape(doc) ? doc.holder : null;
+}
+
+/**
+ * 独占创建锁（内容先写唯一临时文件再 linkSync 发布——dashboardFiles 的 launch.lock
+ * 同款，读者永远看不到半写的锁；发布后临时名用后即删）；被占就核对过期/坏锁接管，
+ * 预算内拿不到返回 null。首轮运行快照目录还不存在：抢锁之前先建（建不了按没拿到
+ * 锁处理）。快照与路线状态两个文件的写入口共用本实现。
+ * @param {string} lockPath 锁文件绝对路径
+ * @param {object} [opts] now/lockWaitMs/lockStaleMs/sleepFn（测试缝；缺省同快照 store 常量）
+ * @returns {Promise<{path: string, holder: string}|null>}
+ */
+export async function acquireExclusiveFileLock(lockPath, opts = {}) {
+  const now = opts.now ?? Date.now;
+  const lockWaitMs = opts.lockWaitMs ?? QUOTA_SNAPSHOT_LOCK_WAIT_MS;
+  const lockStaleMs = opts.lockStaleMs ?? QUOTA_SNAPSHOT_LOCK_STALE_MS;
+  const sleepFn = opts.sleepFn ?? ((ms) => new Promise((done) => setTimeout(done, ms)));
+  const lockHolder = `${process.pid}-${randomBytes(4).toString("hex")}`; // 本次抢锁的持有者 id，核对与解锁都按它
+  try {
+    mkdirSync(dirname(lockPath), { recursive: true });
+  } catch {
+    return null;
+  }
+  const deadline = now() + lockWaitMs;
+  for (;;) {
+    const tmp = `${lockPath}.new-${process.pid}-${randomBytes(6).toString("hex")}`;
+    try {
+      writeFileSync(tmp, JSON.stringify({ holder: lockHolder, at: now() }), { flag: "wx" });
+    } catch {
+      return null; // 临时文件写不出（目录不可写等）：按没拿到锁处理
+    }
+    let acquired = false;
+    try {
+      linkSync(tmp, lockPath); // 目标已存在 → EEXIST；发布即完整
+      acquired = true;
+    } catch (error) {
+      if (error?.code !== "EEXIST") {
+        try { unlinkSync(tmp); } catch { /* 已不在 */ }
+        return null;
+      }
+    }
+    try { unlinkSync(tmp); } catch { /* link 成功后 tmp 是同一 inode 的另一个名字 */ }
+    if (acquired) return { path: lockPath, holder: lockHolder };
+    // 被占：过期/坏锁（持有者崩溃留下的异形内容）就按内容核对接管；否则等一小拍再试。
+    if (await removeFileWhen(lockPath, (value) => lockTakeable(value, now, lockStaleMs))) continue;
+    if (now() >= deadline) return null;
+    await sleepFn(LOCK_POLL_MS);
+  }
+}
+
+/**
+ * 解锁：只删写着自己持有者 id 的那把（内容核对的移除）——持锁超时被别人接管换新
+ * 后，迟到的解锁不动别人的新锁。removeFileWhen 内部全同步，调用即完成核对与删除。
+ */
+export function releaseExclusiveFileLock(lock) {
+  return removeFileWhen(lock.path, (value) => isLockShape(value) && value.holder === lock.holder);
+}
+
+/**
+ * 独占文件锁的组合体（抢锁 → fn → finally 解锁）：路线状态文件（routeState.js）
+ * 用它；快照 store 自己用 acquire/release 两半（写回要在"抢到锁"与"核对"之间
+ * 保留原来的 await 边界）。拿到锁调 fn 并返回其结果；有界等待内抢不到返回 null。
+ */
+export async function withExclusiveFileLock(lockPath, opts = {}, fn) {
+  const lock = await acquireExclusiveFileLock(lockPath, opts);
+  if (lock === null) return null;
+  try {
+    return await fn(lock);
+  } finally {
+    releaseExclusiveFileLock(lock);
+  }
+}
 
 /**
  * 全机共用的额度快照 store。文件路径与时钟可注入（测试缝：path / now / sleepFn /
@@ -224,7 +310,7 @@ export function createQuotaSnapshotStore({
   // ── 落盘（持锁；真读永远不发生在锁内） ──
 
   async function commit(key, produced) {
-    const lock = await acquireLock();
+    const lock = await acquireExclusiveFileLock(lockPathOf(), { now, lockWaitMs, lockStaleMs, sleepFn });
     if (lock === null) return produced; // 有界等待仍抢不到：不写，照样返回本次读数
     try {
       const file = readDoc(); // 加锁后重读文件：期间别的进程可能已写了新的格
@@ -234,7 +320,7 @@ export function createQuotaSnapshotStore({
       const existingAt = observedMsOf(existing);
       if (existing !== null && !suspectAt(existingAt) && existingAt > observedMsOf(produced)) return existing;
       // 写盘前核对锁还是不是自己的：持锁期间被接管就放弃（接管落在核对之后的窄窗口是已知局限）。
-      if (readLockHolder(lock.path) !== lock.holder) return produced;
+      if (lockHolderOf(lock.path) !== lock.holder) return produced;
       const cells = {}; // 剔除文件里原有的坏格：合法的格保留，坏格不随写回繁殖
       for (const [cellKey, value] of Object.entries(doc.cells)) if (isOkReading(value)) cells[cellKey] = value;
       cells[key] = produced;
@@ -243,64 +329,8 @@ export function createQuotaSnapshotStore({
     } catch {
       return produced; // 落盘失败不连累读取：本次读数照常给出，下次再试写
     } finally {
-      releaseLock(lock);
+      releaseExclusiveFileLock(lock);
     }
-  }
-
-  function readLockHolder(lockPath) {
-    let doc;
-    try {
-      doc = JSON.parse(readFileSync(lockPath, "utf8"));
-    } catch {
-      return null; // 不在或读不出：不是自己的锁
-    }
-    return isLockShape(doc) ? doc.holder : null;
-  }
-
-  /**
-   * 独占创建锁（内容先写唯一临时文件再 linkSync 发布——dashboardFiles 的 launch.lock
-   * 同款，读者永远看不到半写的锁；发布后临时名用后即删）；被占就核对过期/坏锁接管，
-   * 预算内拿不到返回 null。首轮运行快照目录还不存在：抢锁之前先建（建不了按没拿到锁处理）。
-   */
-  async function acquireLock() {
-    const lockPath = lockPathOf();
-    const lockHolder = `${process.pid}-${randomBytes(4).toString("hex")}`; // 本次抢锁的持有者 id，核对与解锁都按它
-    try {
-      mkdirSync(dirname(lockPath), { recursive: true });
-    } catch {
-      return null;
-    }
-    const deadline = now() + lockWaitMs;
-    for (;;) {
-      const tmp = `${lockPath}.new-${process.pid}-${randomBytes(6).toString("hex")}`;
-      try {
-        writeFileSync(tmp, JSON.stringify({ holder: lockHolder, at: now() }), { flag: "wx" });
-      } catch {
-        return null; // 临时文件写不出（目录不可写等）：按没拿到锁处理
-      }
-      let acquired = false;
-      try {
-        linkSync(tmp, lockPath); // 目标已存在 → EEXIST；发布即完整
-        acquired = true;
-      } catch (error) {
-        if (error?.code !== "EEXIST") {
-          try { unlinkSync(tmp); } catch { /* 已不在 */ }
-          return null;
-        }
-      }
-      try { unlinkSync(tmp); } catch { /* link 成功后 tmp 是同一 inode 的另一个名字 */ }
-      if (acquired) { return { path: lockPath, holder: lockHolder }; }
-      // 被占：过期/坏锁（持有者崩溃留下的异形内容）就按内容核对接管；否则等一小拍再试。
-      if (await removeFileWhen(lockPath, (value) => lockTakeable(value, now, lockStaleMs))) continue;
-      if (now() >= deadline) return null;
-      await sleepFn(LOCK_POLL_MS);
-    }
-  }
-
-  function releaseLock(lock) {
-    // 只删写着自己持有者 id 的那把（内容核对的移除）：持锁超时被别人接管换新后，
-    // 迟到的解锁不动别人的新锁。removeFileWhen 内部全同步，调用即完成核对与删除。
-    return removeFileWhen(lock.path, (value) => isLockShape(value) && value.holder === lock.holder);
   }
 
   return { read, path: pathOf };

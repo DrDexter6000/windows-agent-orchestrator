@@ -23,7 +23,8 @@ import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { collectLaneQuota, createQuotaCache, quotaCacheKey, QUOTA_CACHE_TTL_MS } from "../../src/application/laneQuota.js";
+import { collectLaneQuota, createQuotaCache, LEAD_QUOTA_STORE_OPTIONS, leadStoreOptions, quotaCacheKey, QUOTA_CACHE_TTL_MS, QUOTA_LEAD_FRESHNESS_MS } from "../../src/application/laneQuota.js";
+import { QUOTA_SNAPSHOT_TTL_MS } from "../../src/application/quotaSnapshot.js";
 import { noQuotaSource, quotaReadingFailed } from "../../src/backends/quotaRead.js";
 import { quotaScopeKey } from "../../src/backends/codexQuota.js";
 import { buildChildEnv } from "../../src/backends/processBackend.js";
@@ -468,6 +469,42 @@ test("collectLaneQuota：不传 cache 走快照 store（overrides.snapshotPath �
   assert.equal(readCalls(calls).length, 1);
   await collectLaneQuota(input, overrides);
   assert.equal(readCalls(calls).length, 1, "第二次调用命中快照文件，不起读取器——缺省确实是快照 store");
+});
+
+test("Lead 侧新鲜线 30 分钟：快照格 10–30 分钟之间直接用，不重复真读；过 30 分钟才重读（看板的 10 分钟线不变）", async (t) => {
+  // snapshotPath 缝与缺省 store 同一个建法（leadStoreOptions）——缝的行为就是缺省的行为。
+  const base = join(dirname(fileURLToPath(import.meta.url)), "..", "..", ".wao", "runs");
+  mkdirSync(base, { recursive: true });
+  const dir = mkdtempSync(join(base, "lane-quota-lead-freshness-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const clock = makeClock();
+  const { calls, readerFor } = recordingReaders(() => okContext("home-lead-freshness"));
+  const input = { lanes: [lane("solo")], agents: { solo: agent("solo") } };
+  const overrides = { readerFor, snapshotPath: join(dir, "snapshot.json"), now: clock.now };
+  assert.equal(QUOTA_LEAD_FRESHNESS_MS, 30 * 60_000, "Lead 侧新鲜线是 30 分钟");
+  assert.notEqual(QUOTA_LEAD_FRESHNESS_MS, QUOTA_SNAPSHOT_TTL_MS, "看板的 10 分钟线（快照文件缺省）保持不变");
+  await collectLaneQuota(input, overrides);
+  assert.equal(readCalls(calls).length, 1);
+  clock.advance(QUOTA_SNAPSHOT_TTL_MS + 1); // 10 分钟过一点：旧 10 分钟线该重读，Lead 侧 30 分钟线直接用
+  await collectLaneQuota(input, overrides);
+  assert.equal(readCalls(calls).length, 1, "10 分钟后不重读（30 分钟新鲜线）");
+  clock.advance((QUOTA_LEAD_FRESHNESS_MS - 1) - (QUOTA_SNAPSHOT_TTL_MS + 1)); // 距读数观察时刻恰差 1 毫秒不到 30 分钟
+  await collectLaneQuota(input, overrides);
+  assert.equal(readCalls(calls).length, 1, "差 1 毫秒不到 30 分钟仍不重读");
+  clock.advance(1);
+  await collectLaneQuota(input, overrides);
+  assert.equal(readCalls(calls).length, 2, "满 30 分钟重读一次");
+});
+
+test("Lead 侧缺省 store 的构造参数可断言：leadStoreOptions() 带 30 分钟新鲜线，path/now 缝透传", () => {
+  assert.equal(LEAD_QUOTA_STORE_OPTIONS.ttlMs, QUOTA_LEAD_FRESHNESS_MS, "缺省 store 确实用 leadStoreOptions() 构造（同一冻结对象）");
+  assert.deepEqual(leadStoreOptions(), { ttlMs: QUOTA_LEAD_FRESHNESS_MS }, "缺省只带新鲜线（路径惰性解析）");
+  const clock = () => 1;
+  const opts = leadStoreOptions({ path: "D:/x/snapshot.json", now: clock });
+  assert.equal(opts.ttlMs, QUOTA_LEAD_FRESHNESS_MS);
+  assert.equal(opts.path, "D:/x/snapshot.json", "path 原样透传");
+  assert.equal(opts.now, clock, "now 时钟原样透传（同一引用）");
+  assert.equal(leadStoreOptions({ path: "D:/x" }).ttlMs, 30 * 60_000, "缺省 store 的新鲜线就是 30 分钟（不碰真实路径即可断言）");
 });
 
 test("collectLaneQuota：输入缺 lane/agents 字段时给空结果，不抛出", async () => {

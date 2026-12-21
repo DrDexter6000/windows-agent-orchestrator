@@ -1933,7 +1933,8 @@ button.seat:hover { background: var(--accent-soft); }
 }
 
 .q:hover { border-color: var(--mute); }
-/* At work: the gold edge. Picked: the gold edge and a tint. */
+/* At work: the gold edge. Picked: the gold edge and a tint. The border NEVER speaks about quota —
+ * the quota signal lives on the bars (see the .q-w rules below). */
 .q.q-busy { border-color: var(--accent); }
 .q[aria-pressed="true"] { border-color: var(--accent); background: linear-gradient(var(--accent-soft), var(--accent-soft)), var(--surf); }
 
@@ -1978,13 +1979,27 @@ button.seat:hover { background: var(--accent-soft); }
 /* The time left until the reset: a gold tick through the bar, set off from the fill by a thin gap. */
 .q-tick { display: inline-block; width: 2px; height: 11px; background: var(--accent); }
 .q-bar .q-tick { position: absolute; top: -3px; width: 4px; margin-left: -2px; border: solid var(--surf); border-width: 0 1px; }
-.q-w.low strong { color: var(--warn); }
-.q-w.low .q-bar u { background: var(--warn); opacity: 1; }
 
-/* A money row: the word, the amount in large figures; a DeepSeek yuan balance under ¥5 in the warning colour. */
+/* A money row: the word, the amount in large figures. Below the stop line the word turns
+ * "Stopped" and both go warning-orange (the server's quotaState=exhausted, no window at 100%). */
 .q-money { display: flex; align-items: baseline; justify-content: space-between; font-size: 12px; color: var(--mute); }
 .q-money strong { font-size: 20px; line-height: 26px; font-weight: 600; color: var(--fg); font-variant-numeric: tabular-nums; }
-.q-money.low strong { color: var(--warn); }
+.q-money.stop strong, .q-money.stop span { color: var(--warn); }
+
+/* Quota tightness is painted on the BAR, not the border:
+ *  - behind the refill (tight, subscription window): the stretch of bar between the fill and the
+ *    time tick goes warning-orange, the tick stays visible on top of it, the percent turns orange
+ *    and the row's right end carries the "ahead" figure;
+ *  - rolling-refill tight: the whole fill goes orange (no tick, no figure);
+ *  - a window at 100%: just its percent. */
+.q-bar .gap { position: absolute; top: 0; height: 100%; background: var(--warn); opacity: 1; }
+.q-w.behind strong { color: var(--warn); }
+.q-w.rolling-tight strong { color: var(--warn); }
+.q-w.rolling-tight .q-bar u { background: var(--warn); opacity: 1; }
+.q-w.used strong, .q-w.low strong { color: var(--warn); }
+.barrow { grid-column: 1 / -1; display: flex; align-items: center; gap: 7px; }
+.barrow .q-bar { flex: 1; }
+.lag { flex: none; font-size: 11px; line-height: 12px; color: var(--warn); font-weight: 600; }
 
 /* Unreadable quota / a lane's throttle mark: one small line inside its cell. */
 .q-none { margin: 0; font-size: 12px; line-height: 16px; color: var(--mute); }
