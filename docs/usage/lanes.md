@@ -118,7 +118,7 @@ read_when: 配置一条车道、写 Owner 的个人设定、kimi / deepseek / mi
 
 ## minimax 车道的一次性启用
 
-minimax 车道驱动 MiniMax 官方 CLI「MiniMax Code」（npm 包 `@minimax-ai/code`）。MiniMax CLI 从车道数据目录认证，WAO 不把 key 传给它、也不写进数据目录——下面是一次性动作，**全部在同一个 PowerShell 窗口里做完**（`setx` 不改变当前窗口；`set-minimax-key` 只认当前窗口的变量，key 会写进 `MINIMAX_DATA_DIR` 那个目录）：
+minimax 车道驱动 MiniMax 官方 CLI「MiniMax Code」（npm 包 `@minimax-ai/code`）。MiniMax CLI 从车道数据目录认证，WAO 不把 key 传给它、也不写进数据目录——下面是一次性动作，**全部在同一个 PowerShell 窗口里做完**（`wao key set` 不改变当前窗口；`set-minimax-key` 只认当前窗口的变量，key 会写进 `MINIMAX_DATA_DIR` 那个目录）：
 
 1. 用**以后派发时用的那个 node** 装包：`npm i -g @minimax-ai/code`（Node 22.19+ 或 24–26）。包里的原生模块按这个 node 的 ABI 编译——换一个 node 起 `cli.js` 会报 `NODE_MODULE_VERSION` 不匹配。
 2. 在同一个窗口设好数据目录与区域（值与写进注册表覆盖的完全一致），并建目录：
@@ -127,7 +127,7 @@ minimax 车道驱动 MiniMax 官方 CLI「MiniMax Code」（npm 包 `@minimax-ai
    $env:MCODE_REGION = "cn"
    New-Item -ItemType Directory -Force $env:MINIMAX_DATA_DIR | Out-Null
    ```
-3. 先把 key 存进**用户级**环境变量：`setx MINIMAX_API_KEY "<key>"`（或用系统设置的「环境变量」界面）。这一步对已经打开的窗口不生效，所以下一步是从用户级环境变量读 key，不是从当前窗口读。
+3. 先把 key 存进**用户级**环境变量：`npm run cli -- wao key set MINIMAX_API_KEY`（输入不回显）。这一步对已经打开的窗口不生效，所以下一步是从用户级环境变量读 key，不是从当前窗口读。
 4. 把 key 从用户级环境变量读进当前窗口（不回显），再用同一个 node 记进车道数据目录：
    ```powershell
    $env:MINIMAX_API_KEY = [Environment]::GetEnvironmentVariable('MINIMAX_API_KEY','User')
@@ -150,7 +150,7 @@ minimax 车道驱动 MiniMax 官方 CLI「MiniMax Code」（npm 包 `@minimax-ai
          user-codex: { enabled: false }
          user-agents: { enabled: false }
    ```
-7. `npm run cli -- registry validate`，再看 `wao lanes` 是否就绪。`wao lanes` 的就绪只看 PATH 上有没有 `mcode` 与 `MINIMAX_API_KEY` 在不在；数据目录由 onboarding 与 `wao doctor` 查。只 `setx` 这个变量不会让 MiniMax 认证成功，key 要按第 4 步记进数据目录。
+7. `npm run cli -- registry validate`，再看 `wao lanes` 是否就绪。`wao lanes` 的就绪只看 PATH 上有没有 `mcode` 与 `MINIMAX_API_KEY` 在不在；数据目录由 onboarding 与 `wao doctor` 查。只存这个变量不会让 MiniMax 认证成功，key 要按第 4 步记进数据目录。
 
 权限档位固定 `--permission smart`：工作目录外的写入被运行时自己的权限门拒绝（`full` 会放行树外写入，WAO 不用）。这不是 OS 级沙箱——交付运行时 WAO 仍按上报的写入与写入意图做事后越界判定。
 
@@ -185,7 +185,7 @@ pwsh -File scripts/kimi-serve.ps1 -KimiHome <主目录> -Port 58628 -WorkspaceDi
 
 - 是什么、从哪来：`kimi web` serve 的持久 Bearer token，由上游 serve 签发，**持久化在 `<kimi 主目录>/server.token`**。文件内的值就是活体凭据（用它调 `/api/v1/meta` 得 200 可验证），跨启动与优雅 shutdown 均不变。headless 获取配方就是读这个文件：重定向或无 TTY 的启动**不打印** token，上游 `--help` 里的 "printed at startup" 只适用于交互式控制台启动。
 - `rotate-token` 子命令生成新持久 token，旧 token **立即失效**。token 按主目录隔离（`KIMI_CODE_HOME` 分家后两家互不相通）；轮换影响同一主目录内的全部 serve，轮换前先想清楚。
-- 怎么注入：Windows User 作用域（`setx KIMI_WEB_TOKEN <值>`）。WAO 派发链读 env 有 HKCU 回退，**不需要新开终端**；需要新终端（或用 `[Environment]::GetEnvironmentVariable(...,'User')` 读取）的只有直接读进程 env 的第三方工具。值不回显；registry 只声明名（`tokenEnv: "KIMI_WEB_TOKEN"`）。Git Bash 下的引号纪律见 `docs/certification-runbook.md` 代跑取证段。
+- 怎么注入：Windows User 作用域（`npm run cli -- wao key set KIMI_WEB_TOKEN`）。WAO 派发链读 env 有 HKCU 回退，**不需要新开终端**；需要新终端（或用 `[Environment]::GetEnvironmentVariable(...,'User')` 读取）的只有直接读进程 env 的第三方工具。值不回显；registry 只声明名（`tokenEnv: "KIMI_WEB_TOKEN"`）。Git Bash 下的引号纪律见 `docs/certification-runbook.md` 代跑取证段。
 - WAO 的边界：WAO 从 registry 的 `tokenEnv` 指定的环境变量读取 Bearer 凭据，不负责令牌发放。声明了 `kimiHome` 的车道不读它，直接读主目录的 `server.token`。
 
 ### 进程荚与维护命令

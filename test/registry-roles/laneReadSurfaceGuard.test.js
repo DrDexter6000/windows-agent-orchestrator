@@ -75,6 +75,11 @@ const ALLOWED = Object.freeze([
     reason: "CLI lanes 入口：只读展示面自己读一次（第 264 批只读面）",
   },
   {
+    path: "src/commands/key.js",
+    counts: { handleRead: 2 },
+    reason: "CLI key 入口：只读注册表里声明的 env 名，用于提醒拼写",
+  },
+  {
     path: "src/commands/lifecycle.js",
     counts: { handleRead: 8 },
     reason: "CLI retry / resume 入口：各自合成一次句柄（RunManager 不再读盘）",

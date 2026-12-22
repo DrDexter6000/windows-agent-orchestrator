@@ -91,6 +91,7 @@ Project state (.wao/) — wao-namespace subcommands; write them bare (wao doctor
   wao handoff write --from R --to R --summary S [--artifacts a,b] [--cwd DIR]
   wao handoff read <role> [--format json] [--cwd DIR]   # 最新一份写给该角色的 handoff
   wao doctor [--cwd DIR] [--registry FILE] [--format json] [--warn-as-error] [--strict]   # 环境体检（车道/凭据/工具链）
+  wao key set <变量名>   # Windows 用户级保存 API key/令牌：只接受交互终端，输入不回显，值不进命令行或子进程参数；已有值默认不覆盖
   wao onboarding [--agent <id>] [--apply] [--endorse-worker <id>] [--host <id>] [--json] [--registry FILE]  # 在本机启用车道：--apply 写 config/agents.json 的 laneOverrides，只写核实过的本机值；--host 给该宿主的注册指引；不带 --agent = 预览出口
   wao accept --run <runId> (--show | --decision <accepted|rejected> --reason <text>) [--evidence-digest <sha256hex>] [--evidence-summary <text>] [--run-dir DIR]  # 验收落盘（只对终态 run）；--show 只读列出既有记录
   wao sweep-claude-config [--apply]  # 清扫 claude-code OAuth 临时配置目录（默认 dry-run，--apply 才删）

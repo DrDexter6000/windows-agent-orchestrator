@@ -227,3 +227,39 @@ test("TD-256 doctor：5b User 作用域臂修复——承重 env 经 userEnvRead
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+
+test("TD-256 doctor：承重 env 未就绪时用 key set 指引，不提供带值的 setx 示例", async () => {
+  const root = mkdtempSync(join(tmpdir(), "wao-td256-5b-missing-"));
+  const LB = "ZCODE_BUILTIN_PROVIDER_CONFIG_FILE";
+  const previous = Object.getOwnPropertyDescriptor(process.env, LB);
+  delete process.env[LB];
+  try {
+    const zcodeBinary = join(root, "zcode.cjs");
+    writeFileSync(zcodeBinary, "/* dummy */", "utf8");
+    writeFileSync(
+      join(root, "agents.json"),
+      JSON.stringify({
+        agents: {
+          lb_missing: { backend: "zcode", cwd: root, binary: zcodeBinary, model: { id: "bigmodel-api/GLM-5.3" } },
+        },
+      }),
+      "utf8",
+    );
+    const checks = await doctorChecks(root, {
+      userEnvReader: async () => undefined,
+      scopedEnvReader: async () => ({ status: "absent" }),
+    });
+    const check = checks.find((c) => c.name === `env_lb_missing_${LB}`);
+    assert.ok(check, "承重 env 未就绪条目在场");
+    assert.equal(
+      check.fix,
+      `在注册表 env 块声明它，或在 WAO 目录运行 npm run cli -- wao key set ${LB}`,
+    );
+    assert.ok(!check.fix.includes("setx"));
+  } finally {
+    if (previous === undefined) delete process.env[LB];
+    else process.env[LB] = previous.value;
+    rmSync(root, { recursive: true, force: true });
+  }
+});

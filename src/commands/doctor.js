@@ -515,13 +515,13 @@ export async function waoDoctorCommand(args, config) {
           detail: `User 作用域已设置——派发时由凭据桥从 User 作用域注入，当前进程未继承不影响派发；只有直接读进程环境变量的第三方工具才需要新开终端`,
         });
       } else {
-        // 会审修复批：setx 落 Windows User 作用域，而 WAO 派发经凭据桥直接读取该
-        // 作用域——设置后重跑 doctor 即可确认，不必重启终端。
+        // key set 写 Windows User 作用域，WAO 派发经凭据桥直接读取该作用域——
+        // 设置后重跑 doctor 即可确认，不必重启终端；值只在用户终端里交互输入。
         pushCheck(checks, {
           name: `key_${name}`,
           pass: false,
-          detail: `未设置（对应上游会 401）；run: setx ${name} "<key>"——setx 写入 Windows User 作用域；WAO 派发经凭据桥直接读取，设置后重跑 doctor 即可确认，不必重启终端`,
-          fix: `setx ${name} "<key>"（setx 写入 Windows User 作用域；WAO 派发经凭据桥直接读取，设置后重跑 doctor 即可确认，不必重启终端）`,
+          detail: `未设置（对应上游会 401）；run: 在 WAO 目录运行 npm run cli -- wao key set ${name}——交互输入不回显，值不进命令行；写入 Windows User 作用域后 WAO 派发经凭据桥直接读取，设置后重跑 doctor 即可确认，不必重启终端`,
+          fix: `在 WAO 目录运行 npm run cli -- wao key set ${name}（交互输入不回显，值不进命令行；写入 Windows User 作用域；WAO 派发经凭据桥直接读取，设置后重跑 doctor 即可确认，不必重启终端）`,
         });
       }
     }
@@ -672,7 +672,7 @@ export async function waoDoctorCommand(args, config) {
         } else {
           pushCheck(checks, { name: label, pass: false, level: "warn",
             detail: `承重 env 未就绪（${declared.name}；子进程继承集合/条目 env 里解析不到真实文件——spawn 期可能即死）`,
-            fix: `在注册表 env 块声明它，或 setx ${declared.name} "<值>"` });
+            fix: `在注册表 env 块声明它，或在 WAO 目录运行 npm run cli -- wao key set ${declared.name}` });
         }
       }
     }
@@ -730,7 +730,7 @@ export async function waoDoctorCommand(args, config) {
           ? `claude-code native worker（${nativeClaudeWorkers.join(",")}）走凭据拷贝模式：与 OAuth 续期令牌轮换互斥——副本内续期会让 ~/.claude 原登录失效，建议迁移长期令牌`
           : `claude-code native worker（${nativeClaudeWorkers.join(",")}）走长期令牌模式（CLAUDE_CODE_OAUTH_TOKEN 已解析，来源 ${token.source === "user_env" ? "Windows 用户环境" : "进程环境"}；隔离目录保持空，不拷贝凭据）`,
         ...(token.source === "missing"
-          ? { fix: "claude setup-token 生成长期令牌，然后 setx CLAUDE_CODE_OAUTH_TOKEN \"<token>\"（详见 docs/troubleshooting.md §7.13）" }
+          ? { fix: "claude setup-token 生成长期令牌，然后在 WAO 目录运行 npm run cli -- wao key set CLAUDE_CODE_OAUTH_TOKEN（值交互输入且不回显；详见 docs/troubleshooting.md §7.13）" }
           : {}),
       });
     }

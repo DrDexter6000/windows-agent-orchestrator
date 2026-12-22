@@ -2,7 +2,7 @@
 //
 // TD-98 阶段 2d：wao command family 从 cli.js 拆出（行为不变，纯搬迁）。
 //
-// 命令族：wao init | decision | handoff | stage | doctor |
+// 命令族：wao init | decision | handoff | stage | doctor | key |
 //         onboarding | sweep-claude-config | accept | lanes
 //
 // 依赖：
@@ -27,6 +27,7 @@ import { writeHandoff, readHandoff } from "../waoHandoff.js";
 import { sweepClaudeOauthDirs } from "../application/oauthDirSweep.js";
 import { parseOptions, resolveTargetCwd } from "./shared.js";
 import { waoDoctorCommand } from "./doctor.js";
+import { waoKeyCommand } from "./key.js";
 import { onboardingCommand } from "./onboarding.js";
 // 0064：车道画像只读查询面（application/lanesView.js 纯投影 + 本命令薄渲染）。
 import { lanesCommand } from "./lanes.js";
@@ -442,7 +443,7 @@ async function waoSweepClaudeConfigCommand(args) {
 // 正式子命令与下方 dispatch 同步；ask 等退役墓碑不进入本集合。
 // 0064：+lanes（车道画像只读查询面）。
 export const WAO_SUBCOMMANDS = [
-  "init", "decision", "handoff", "stage", "doctor", "onboarding",
+  "init", "decision", "handoff", "stage", "doctor", "key", "onboarding",
   "sweep-claude-config", "accept", "lanes",
 ];
 
@@ -469,6 +470,10 @@ export async function waoCommand(args, config) {
   }
   if (sub === "doctor") {
     await waoDoctorCommand(tail, config);
+    return;
+  }
+  if (sub === "key") {
+    await waoKeyCommand(tail, config);
     return;
   }
   if (sub === "onboarding") {

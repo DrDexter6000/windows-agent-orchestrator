@@ -97,10 +97,10 @@ provider 故障可能在三层：认证 / 白名单 / 模型行为。kimi-web �
 - **kimi-web 服务端故障**：终态 `failed`、最后一条 `run.error`（`phase: wait`，字符串 `error`）恰为 `kimi turn failed (…, error: provider.api_error: …)`（或只有码）时归 `provider_disconnect`；401/429 或产出证据先判。`run_activity` 的 `kind` 是 `"error"`（看板 `ERR`）。
 - **antigravity-cli 被 harness 拒绝权限**：终态 `failed` 且最后一条 `run.error` 以 `antigravity-cli: headless mode auto-denied the action and ended the turn` 开头时归 `permission_denied`，写出被拒动作（有原话时带目标）；这是 harness 拦截，写入步骤的 DONE 不代表写成。
 
-### 1.5 派发报 `credential missing: <ENV>`，但变量明明已 setx
+### 1.5 派发报 `credential missing: <ENV>`，但变量明明已设置
 
 - **症状**：派发秒报 typed 错误 `credential missing: OPENROUTER_API_KEY`（registry 条目声明了 `credentialEnv`）；转录零写入、零 fork。PowerShell 查 User 作用域明明有值。
-- **判读**：凭据解析顺序是 process.env → Windows Current-User registry（`HKCU\Environment`）→ missing，两个源都找不到才报。每次派发现读注册表、无跨次缓存：setx 之后不用重启宿主，下一次派发即生效；解析到的值由控制面注入 worker 子进程 env（值只进子进程 env 与脱敏器，不进 argv/日志/转录）。仍会报 missing 的情形：值只写在 Machine 作用域（解析不读它），或声明的 env 名与实际设置的名字不一致。
+- **判读**：凭据解析顺序是 process.env → Windows Current-User registry（`HKCU\Environment`）→ missing，两个源都找不到才报。每次派发现读注册表、无跨次缓存：设置之后不用重启宿主，下一次派发即生效；解析到的值由控制面注入 worker 子进程 env（值只进子进程 env 与脱敏器，不进 argv/日志/转录）。仍会报 missing 的情形：值只写在 Machine 作用域（解析不读它），或声明的 env 名与实际设置的名字不一致。
 - **验证**：
   ```
   # 双作用域查值（以 PowerShell 为准；Git Bash 下 reg query 的 /v 可能被
@@ -327,7 +327,7 @@ git -C <worktreeRoot> diff HEAD --output="$env:TEMP\<runId>-wip.patch"
 - **判读**（advisory，非门禁——doctor 不自动阻断任何派发，verdict 行自带"（advisory，非门禁）"标注）：
   - `HEALTHY`：无 FAIL 无 WARN，可直接继续
   - `DEGRADED（N warn）`：仅 WARN（如 .wao 未 init、registry cwd 指向不存在的目录），可直接继续
-  - `BROKEN（N fail[, M warn]）`：有 FAIL——按每条 FAIL 的 `run:` 提示处理（装 CLI / `setx` 配 key / `wao init`），处理后由你（Lead/owner）裁定是否继续
+  - `BROKEN（N fail[, M warn]）`：有 FAIL——按每条 FAIL 的 `run:` 提示处理（装 CLI / `wao key set` 配 key / `wao init`），处理后由你（Lead/owner）裁定是否继续
 
 ### 7.7 worker 输出/证据为空但 run "completed"（证据链断链，高危）
 
@@ -372,7 +372,7 @@ git -C <worktreeRoot> diff HEAD --output="$env:TEMP\<runId>-wip.patch"
 - **症状**：native 车道启动即 `OAuth session expired and could not be refreshed`，重新登录只管几小时；`~/.claude/.credentials.json` 周期性被清空。
 - **根因**：CLI 在副本内续期后，新 refresh token 只落副本随目录销毁，原件留下已作废旧令牌——下次拷贝续期失败、CLI 清空登录。
 - **修复**：`CLAUDE_CODE_OAUTH_TOKEN` 可解析（进程 env 或 Windows 用户环境，无需重启服务器）时目录保持空、不拷贝凭据、认证走 env（CLI 2.1.289 实测空配置目录认此变量）。缺席回退旧拷贝路径（轮换缺陷仍在）。空值视为缺席（若 CLI 把空串当已设置是可见 401，非静默毁登录）。token 值不进 argv/转录（名字经 inheritedNames 进脱敏器）。
-- **迁移（Owner 一次性）**：`claude setup-token` 生成长期令牌 → `setx CLAUDE_CODE_OAUTH_TOKEN "<token>"`；`wao doctor` 的 `claude_oauth_token_mode` 显示"长期令牌模式"即生效；迁移后跑一次全量 `npm test` 复验。迁移前勿派 native run——副本内续期会作废当前登录。
+- **迁移（Owner 一次性）**：`claude setup-token` 生成长期令牌 → `wao key set CLAUDE_CODE_OAUTH_TOKEN`；`wao doctor` 的 `claude_oauth_token_mode` 显示"长期令牌模式"即生效；迁移后跑一次全量 `npm test` 复验。迁移前勿派 native run——副本内续期会作废当前登录。
 - **残留清理**：run 终态会删除本 run 创建的临时目录；进程崩溃等残留由 `npm run cli -- wao sweep-claude-config` 清扫（先不带 `--apply` 看清单）。
 
 ### 7.14 启动期退出：进程起来不久就退出，worker 一件事都没做
