@@ -2369,9 +2369,9 @@ test("route nextStep: unsure 照派 → nextStep 含路线提示行、≤上限�
 });
 
 test("route nextStep: unchecked 照派 → nextStep 含「路线不可用，未核对」且 ≤上限", async () => {
-  // worker 自己的 escalate 形状不合法 → 当前用途 unchecked 照派。
+  // worker 自己的结构坏（mode 非法）→ 当前用途作废 → unchecked 照派。
   const h = await makeRouteNextStepClient({
-    routes: { worker: { order: [["glm_a"]], mode: "first", escalate: "not-an-array" } },
+    routes: { worker: { order: [["glm_a"]], mode: "最快" } },
   });
   try {
     const res = await h.client.callTool({
@@ -2412,7 +2412,7 @@ test("route nextStep: 接近上限时只丢路线提示、回执其余不变", a
   const longId = "run_" + "x".repeat(106);
   assert.equal(longId.length, 110);
   const h = await makeRouteNextStepClient({
-    routes: { worker: { order: [["glm_a"]], mode: "first", escalate: "not-an-array" } },
+    routes: { worker: { order: [["glm_a"]], mode: "最快" } },
     runId: longId,
   });
   try {

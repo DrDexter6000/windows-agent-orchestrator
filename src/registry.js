@@ -891,11 +891,12 @@ function laneOverrideKeyHomeText(key) {
  * @param {Set<string>|null} [routeLaneIds] 路线表的车道归属判定集（车道表 ∪ 私有
  *   车道；null=不做归属判定）；缺席时与 laneIds 同值
  * @returns {{lanePolicy:object, routes:object|null,
- *   routesIssues:string[], routesInfos:string[], issues:string[], infos:string[],
- *   retiredInfos:string[]}}
+ *   routesIssues:string[], routesInfos:string[], routesMeta:object,
+ *   issues:string[], infos:string[], retiredInfos:string[]}}
  *   lanePolicy：条目只带通过校验的生效值（读取面/暂停映射直接取用，不再二次校验）。
- *   routes/routesIssues/routesInfos：派工路线表的解析结果（routesFromDoc）——独立
- *   通道，不进 laneProfiles 的观察面。
+ *   routes/routesIssues/routesInfos/routesMeta：派工路线表的解析结果（routesFromDoc）
+ *   ——独立通道，不进 laneProfiles 的观察面；routesMeta 是内部结构化结果
+ *   （issue 的 {purpose, field, structural} 与被作废的用途集合）。
  *   issues+infos：读取面合并当观察；`registry validate` 分别进 issues 与 infos。
  *   retiredInfos：已退役旧键的 validate 提示（每类一行；读取面不显示、不报错）。
  */
@@ -959,6 +960,7 @@ function personalFromDoc(doc, laneIds = null, routeLaneIds = laneIds) {
     routes: routes.routes,
     routesIssues: routes.issues,
     routesInfos: routes.infos,
+    routesMeta: routes.meta,
     issues,
     infos,
     retiredInfos,
@@ -971,6 +973,7 @@ function personalUnreadable() {
   return {
     lanePolicy: {},
     routes: null, routesIssues: [], routesInfos: [],
+    routesMeta: { issues: [], invalidPurposes: [] },
     issues: ["私有注册表读不出：lanePolicy 个人设定不可用"], infos: [], retiredInfos: [],
   };
 }
@@ -1004,13 +1007,22 @@ function readPersonalLanePolicy(filePath) {
 //   }
 // 用途闭集（没写的用途不算）；order 的一格是车道 id 或一组车道 id（组内取第一条能用的）；
 // mode 必填且只认 first/rotate；escalate/fallback/quota/notes 可选。fallback 指向本表里
-// 写了的另一个用途，不许成环。坏法分两档：
-//   - 结构坏（routes 不是对象 / 条目不是对象 / mode 非法 / order 为空或格形不对 /
-//     fallback 成环或指向不存在的用途）：整张路线表降级为"只陈列"（routes=null，附 issues）；
-//   - 单个车道 id 不在车道表、也不在注册表私有车道里：只把它从该路线里去掉并记一条
-//     issue，路线其余部分照常。
+// 写了的另一个用途，不许成环。坏法分三档：
+//   - 顶层不是对象（routes 不是对象）：整张路线表降级为"只陈列"（routes=null，附 issues）；
+//   - 单个用途结构坏（条目不是对象 / mode 非法 / order 为空或格形不对 / fallback 非法
+//     或 fallback 成环）：只作废该用途（成环只作废环上的用途），该用途按未给处理
+//     （不在 routes.purposes 里），其余用途照常；别的用途 fallback 指向已作废用途时
+//     只切断那条 fallback 边（按没写 fallback 生效，保留自己的 order/escalate），
+//     不连累该用途本人；
+//   - 单个车道 id 不在车道表、也不在注册表私有车道里、escalate 形状不合法、组格里有
+//     空串：非结构 issue——只从该路线去掉该项并记一条 issue，该用途其余部分照常。
 // quota 的坏字段逐个降级落回缺省（缺省公式住 application/quotaState.js）——quota 不参与
 // 结构判定。quota/notes 的缺省与上限常量住这里，消费面（routePlan/quotaState）不另抄。
+// issues 的文字照旧给 wao lanes / registry validate 显示；另返回 meta 内部结构：
+//   { issues: [{ purpose: string|null, field: string|null, structural: boolean, message }],
+//     invalidPurposes: string[] }
+// purpose=null 表示顶层 routes/notes/quota；lanePlan 与 routeCheck 只看结构化字段，
+// 不解析中文文案。
 
 /** 派工路线的用途闭集（没写的用途不算；路线计算按这个顺序输出）。 */
 export const ROUTE_PURPOSES = Object.freeze([
@@ -1030,15 +1042,14 @@ const ROUTE_QUOTA_KEYS = Object.freeze(["watchBelowPct", "regen", "balanceStopBe
 const ROUTE_REGEN_KEYS = Object.freeze(["tightAtPct", "clearAtPct", "surplusAbovePct"]);
 
 /** routes.quota 的解析：坏字段逐个降级落回缺省（缺省在 application/quotaState.js），不参与结构判定；
- *  认不得的子键进 infos（不生效，口径同 lanePolicy）。 */
-function routeQuotaFromDoc(value) {
+ *  认不得的子键进 infos（不生效，口径同 lanePolicy）。顶层 issue 的 purpose=null、field="quota"。 */
+function routeQuotaFromDoc(value, addIssue) {
   const config = {};
-  const issues = [];
   const infos = [];
-  if (value === undefined) return { config, issues, infos };
+  if (value === undefined) return { config, infos };
   if (!isPlainObjectValue(value)) {
-    issues.push(`routes.quota 必须是对象（{${ROUTE_QUOTA_KEYS.join(", ")}}），按全缺省处理`);
-    return { config, issues, infos };
+    addIssue(null, "quota", false, `routes.quota 必须是对象（{${ROUTE_QUOTA_KEYS.join(", ")}}），按全缺省处理`);
+    return { config, infos };
   }
   for (const key of Object.keys(value)) {
     if (!ROUTE_QUOTA_KEYS.includes(key)) infos.push(`routes.quota.${escapeControlChars(key)} 是未知键（只认 ${ROUTE_QUOTA_KEYS.join("/")}），不生效`);
@@ -1046,7 +1057,7 @@ function routeQuotaFromDoc(value) {
   if (value.watchBelowPct !== undefined) {
     const pct = quotaPctOf(value.watchBelowPct);
     if (pct !== null) config.watchBelowPct = pct;
-    else issues.push("routes.quota.watchBelowPct 不合法（0–100 的数），按缺省处理");
+    else addIssue(null, "quota", false, "routes.quota.watchBelowPct 不合法（0–100 的数），按缺省处理");
   }
   if (value.regen !== undefined) {
     if (isPlainObjectValue(value.regen)) {
@@ -1058,10 +1069,10 @@ function routeQuotaFromDoc(value) {
         if (value.regen[key] === undefined) continue;
         const pct = quotaPctOf(value.regen[key]);
         if (pct !== null) regen[key] = pct;
-        else issues.push(`routes.quota.regen.${key} 不合法（0–100 的数），按缺省处理`);
+        else addIssue(null, "quota", false, `routes.quota.regen.${key} 不合法（0–100 的数），按缺省处理`);
       }
       if (Object.keys(regen).length > 0) config.regen = regen;
-    } else issues.push("routes.quota.regen 必须是对象（{" + ROUTE_REGEN_KEYS.join(", ") + "}），按缺省处理");
+    } else addIssue(null, "quota", false, "routes.quota.regen 必须是对象（{" + ROUTE_REGEN_KEYS.join(", ") + "}），按缺省处理");
   }
   if (value.balanceStopBelow !== undefined) {
     if (isPlainObjectValue(value.balanceStopBelow)) {
@@ -1069,29 +1080,29 @@ function routeQuotaFromDoc(value) {
       for (const [currency, threshold] of Object.entries(value.balanceStopBelow)) {
         const pos = quotaPosOf(threshold);
         if (currency.length > 0 && pos !== null) stop[currency] = pos;
-        else issues.push(`routes.quota.balanceStopBelow["${escapeControlChars(currency)}"] 不合法（非空币种键 + 大于 0 的数），该条按缺省处理`);
+        else addIssue(null, "quota", false, `routes.quota.balanceStopBelow["${escapeControlChars(currency)}"] 不合法（非空币种键 + 大于 0 的数），该条按缺省处理`);
       }
       if (Object.keys(stop).length > 0) config.balanceStopBelow = stop;
-    } else issues.push("routes.quota.balanceStopBelow 必须是对象（键=币种，值=大于 0 的数），按缺省处理");
+    } else addIssue(null, "quota", false, "routes.quota.balanceStopBelow 必须是对象（键=币种，值=大于 0 的数），按缺省处理");
   }
   if (value.usdToCny !== undefined) {
     const rate = quotaPosOf(value.usdToCny);
     if (rate !== null) config.usdToCny = rate;
-    else issues.push("routes.quota.usdToCny 不合法（大于 0 的数），按缺省处理");
+    else addIssue(null, "quota", false, "routes.quota.usdToCny 不合法（大于 0 的数），按缺省处理");
   }
-  return { config, issues, infos };
+  return { config, infos };
 }
 
 /** 路线表的一格：车道 id 或车道 id 数组（组）。返回 [ids]（去掉不在车道集里的 id），
- *  格形不对给 { bad: true }。 */
-function routeCellOf(cell, where, laneIds, issues) {
+ *  格形不对给 { bad: true }。issue 经 addIssue(field, structural, message) 记。 */
+function routeCellOf(cell, where, field, laneIds, addIssue) {
   if (typeof cell === "string") {
     if (cell.length === 0) {
-      issues.push(`${where} 的格不能是空字符串`);
+      addIssue(field, true, `${where} 的格不能是空字符串，该用途按未给处理`);
       return { bad: true };
     }
     if (laneIds !== null && !laneIds.has(cell)) {
-      issues.push(`${where} 的车道 "${escapeControlChars(cell)}" 不在车道表也不在注册表私有车道，去掉`);
+      addIssue(field, false, `${where} 的车道 "${escapeControlChars(cell)}" 不在车道表也不在注册表私有车道，去掉`);
       return { ids: [] };
     }
     return { ids: [cell] };
@@ -1099,18 +1110,18 @@ function routeCellOf(cell, where, laneIds, issues) {
   if (Array.isArray(cell) && cell.length > 0 && cell.every((id) => typeof id === "string")) {
     const ids = cell.filter((id) => {
       if (id.length === 0) {
-        issues.push(`${where} 的格里有空字符串车道 id`);
+        addIssue(field, false, `${where} 的格里有空字符串车道 id`);
         return false;
       }
       if (laneIds !== null && !laneIds.has(id)) {
-        issues.push(`${where} 的车道 "${escapeControlChars(id)}" 不在车道表也不在注册表私有车道，去掉`);
+        addIssue(field, false, `${where} 的车道 "${escapeControlChars(id)}" 不在车道表也不在注册表私有车道，去掉`);
         return false;
       }
       return true;
     });
     return { ids };
   }
-  issues.push(`${where} 的格必须是车道 id 或车道 id 数组`);
+  addIssue(field, true, `${where} 的格必须是车道 id 或车道 id 数组，该用途按未给处理`);
   return { bad: true };
 }
 
@@ -1120,32 +1131,47 @@ function routeCellOf(cell, where, laneIds, issues) {
  * @param {object} [opts]
  * @param {Set<string>|null} [opts.laneIds] 合法车道 id 集（车道表 ∪ 注册表私有车道）；
  *   null=做不了归属判定（降级句柄的宽松读取），只查结构不查车道归属
- * @returns {{routes: object|null, issues: string[], infos: string[]}}
- *   routes：null=没写或整表降级（"读不出/写坏"与"没写"都走 null，靠 issues 区分）；
- *   非 null 时 = { purposes: { <用途>: { order: string[][], mode, escalate: string[], fallback: string|null } },
- *   quota: object, notes: string[] }——order 的格只带合法车道 id（可被清空）。
+ * @returns {{routes: object|null, issues: string[], infos: string[], meta: object}}
+ *   routes：null=没写或顶层 routes 不是对象（"读不出/写坏"与"没写"都走 null，靠
+ *   issues/meta 区分）；非 null 时 = { purposes: { <用途>: { order: string[][], mode,
+ *   escalate: string[], fallback: string|null } }, quota: object, notes: string[] }
+ *   ——仅含有效用途（结构坏/成环的用途按未给处理、不在场；fallback 指向已作废用途
+ *   只切断那条 fallback 边、用途本身保留），order 的格
+ *   只带合法车道 id（可被清空）。
+ *   meta：内部结构化结果（不改变公共输出形状）：
+ *     issues: [{ purpose: string|null, field: string|null, structural: boolean, message }]
+ *       purpose=null 表示顶层 routes/notes/quota；structural=true 表示会作废所属用途
+ *       （或整表）；message 与 issues 里的文字同一条。
+ *     invalidPurposes: string[] —— 按未给处理的用途（结构坏、环上用途）。
  */
 export function routesFromDoc(value, { laneIds = null } = {}) {
   const issues = [];
   const infos = [];
-  if (value === undefined) return { routes: null, issues, infos };
+  const issueMeta = [];
+  const addIssue = (purpose, field, structural, message) => {
+    issues.push(message);
+    issueMeta.push({ purpose, field, structural, message });
+  };
+  const emptyMeta = () => ({ issues: [...issueMeta], invalidPurposes: [] });
+  if (value === undefined) return { routes: null, issues, infos, meta: emptyMeta() };
   if (!isPlainObjectValue(value)) {
-    issues.push(`routes（私有注册表顶层）必须是对象（键=用途 ${ROUTE_PURPOSES.join("/")}，另有 quota 与 notes），整张按未给处理`);
-    return { routes: null, issues, infos };
+    addIssue(null, "routes", true,
+      `routes（私有注册表顶层）必须是对象（键=用途 ${ROUTE_PURPOSES.join("/")}，另有 quota 与 notes），整张按未给处理`);
+    return { routes: null, issues, infos, meta: emptyMeta() };
   }
-  const quota = routeQuotaFromDoc(value.quota);
-  issues.push(...quota.issues);
+  const quota = routeQuotaFromDoc(value.quota, addIssue);
   infos.push(...quota.infos);
   let notes = [];
   if (value.notes !== undefined) {
     const ok = Array.isArray(value.notes) && value.notes.length <= ROUTE_NOTES_MAX
       && value.notes.every((n) => isStr(n, 1, ROUTE_NOTE_MAX_CHARS) && !traitHasControlChars(n));
     if (ok) notes = [...value.notes];
-    else issues.push(`routes.notes 不合法（须为至多 ${ROUTE_NOTES_MAX} 条、每条 1–${ROUTE_NOTE_MAX_CHARS} 字且无控制字符的字符串数组），按未给处理`);
+    else addIssue(null, "notes", false,
+      `routes.notes 不合法（须为至多 ${ROUTE_NOTES_MAX} 条、每条 1–${ROUTE_NOTE_MAX_CHARS} 字且无控制字符的字符串数组），按未给处理`);
   }
   const purposes = {};
   const fallbacks = new Map();
-  let structuralBad = false;
+  const invalidPurposes = new Set();
   for (const [key, entry] of Object.entries(value)) {
     if (key === "quota" || key === "notes") continue;
     if (!ROUTE_PURPOSES.includes(key)) {
@@ -1153,9 +1179,10 @@ export function routesFromDoc(value, { laneIds = null } = {}) {
       continue;
     }
     const where = `routes["${key}"]`;
+    const addPurposeIssue = (field, structural, message) => addIssue(key, field, structural, message);
     if (!isPlainObjectValue(entry)) {
-      issues.push(`${where} 必须是对象（{order, mode, …}），整张路线表按未给处理`);
-      structuralBad = true;
+      addPurposeIssue("entry", true, `${where} 必须是对象（{order, mode, …}），该用途按未给处理`);
+      invalidPurposes.add(key);
       continue;
     }
     for (const subKey of Object.keys(entry)) {
@@ -1164,56 +1191,90 @@ export function routesFromDoc(value, { laneIds = null } = {}) {
       }
     }
     if (!ROUTE_MODES.includes(entry.mode)) {
-      issues.push(`${where}.mode 不合法（只认 ${ROUTE_MODES.join("/")}），整张路线表按未给处理`);
-      structuralBad = true;
+      addPurposeIssue("mode", true, `${where}.mode 不合法（只认 ${ROUTE_MODES.join("/")}），该用途按未给处理`);
+      invalidPurposes.add(key);
       continue;
     }
     if (!Array.isArray(entry.order) || entry.order.length === 0) {
-      issues.push(`${where}.order 不能为空（至少一格），整张路线表按未给处理`);
-      structuralBad = true;
+      addPurposeIssue("order", true, `${where}.order 不能为空（至少一格），该用途按未给处理`);
+      invalidPurposes.add(key);
       continue;
     }
     const order = [];
+    let orderBad = false;
     for (const cell of entry.order) {
-      const parsed = routeCellOf(cell, where, laneIds, issues);
-      if (parsed.bad) { structuralBad = true; break; }
+      const parsed = routeCellOf(cell, where, "order", laneIds,
+        (field, structural, message) => addPurposeIssue(field, structural, message));
+      if (parsed.bad) { orderBad = true; break; }
       if (parsed.ids.length > 0) order.push(parsed.ids); // 全组不认识：格清空（不算结构坏）
+    }
+    if (orderBad) {
+      invalidPurposes.add(key);
+      continue;
     }
     let escalate = [];
     if (entry.escalate !== undefined) {
       if (!Array.isArray(entry.escalate) || !entry.escalate.every((id) => typeof id === "string" && id.length > 0)) {
-        issues.push(`${where}.escalate 不合法（须为非空字符串数组），去掉`);
+        addPurposeIssue("escalate", false, `${where}.escalate 不合法（须为非空字符串数组），去掉`);
       } else {
-        escalate = entry.escalate.flatMap((id) => routeCellOf(id, `${where}.escalate`, laneIds, issues).ids ?? []);
+        escalate = entry.escalate.flatMap((id) => routeCellOf(id, `${where}.escalate`, "escalate", laneIds,
+          (field, structural, message) => addPurposeIssue(field, structural, message)).ids ?? []);
       }
     }
     if (entry.fallback !== undefined
       && (typeof entry.fallback !== "string" || !ROUTE_PURPOSES.includes(entry.fallback)
         || !Object.prototype.hasOwnProperty.call(value, entry.fallback))) {
-      issues.push(`${where}.fallback 不合法（须为路线表里写了的另一个用途），整张路线表按未给处理`);
-      structuralBad = true;
+      addPurposeIssue("fallback", true, `${where}.fallback 不合法（须为路线表里写了的另一个用途），该用途按未给处理`);
+      invalidPurposes.add(key);
       continue;
     }
     if (entry.fallback !== undefined) fallbacks.set(key, entry.fallback);
     purposes[key] = { order, mode: entry.mode, escalate, fallback: entry.fallback ?? null };
   }
-  // fallback 成环（含指向自己）：整张降级。闭集至多 5 个用途，沿链走一圈必见重复。
+  // fallback 成环（含指向自己）：只作废环上的用途。闭集至多 5 个用途，沿链走
+  // 一圈必见重复；每个环恰报一条 issue。
+  const reportedCycles = new Set();
   for (const start of fallbacks.keys()) {
-    const seen = new Set();
+    const path = [];
+    const index = new Map();
     let at = start;
-    while (fallbacks.has(at) && !seen.has(at)) {
-      seen.add(at);
+    while (fallbacks.has(at) && !index.has(at)) {
+      index.set(at, path.length);
+      path.push(at);
       at = fallbacks.get(at);
     }
-    if (seen.has(at)) {
-      const chain = [...seen];
-      issues.push(`routes 的 fallback 成环（${chain.slice(chain.indexOf(at)).join(" → ")} → ${at}），整张路线表按未给处理`);
-      structuralBad = true;
-      break;
+    if (index.has(at)) {
+      const cycle = path.slice(index.get(at));
+      const key = [...cycle].sort().join("\u0000");
+      if (!reportedCycles.has(key)) {
+        reportedCycles.add(key);
+        for (const node of cycle) invalidPurposes.add(node);
+        addIssue(cycle[0], "fallback", true,
+          `routes 的 fallback 成环（${[...cycle, cycle[0]].join(" → ")}），环上用途按未给处理`);
+      }
     }
   }
-  if (structuralBad) return { routes: null, issues, infos };
-  return { routes: { purposes, quota: quota.config, notes }, issues, infos };
+  // fallback 指向已作废用途（结构坏或在环上）：只切断那条 fallback 边——该用途按
+  // "没写 fallback"生效（保留自己的 order/escalate），不整用途作废。
+  for (const [key, route] of Object.entries(purposes)) {
+    if (invalidPurposes.has(key)) continue;
+    const target = route.fallback;
+    if (target !== null && invalidPurposes.has(target)) {
+      route.fallback = null;
+      addIssue(key, "fallback", false,
+        `routes["${key}"].fallback 指向的用途已作废，去掉 fallback（原指向 "${target}"）`);
+    }
+  }
+  for (const key of invalidPurposes) delete purposes[key];
+  return {
+    routes: { purposes, quota: quota.config, notes },
+    issues,
+    infos,
+    meta: {
+      issues: issueMeta,
+      invalidPurposes: ROUTE_PURPOSES.filter((purpose) => invalidPurposes.has(purpose)),
+    },
+  };
 }
 
 // ===== TD-388：生效条目键清单（写了 WAO 不读的键 → validate INFO） =====
@@ -2077,15 +2138,25 @@ function attachLaneFacts(handle, lanesDoc, overrides, options, personal = null) 
     laneUsages() {
       return lanesUsable ? Object.fromEntries(usagesById) : {};
     },
-    // 派工路线表（私有注册表顶层 routes 的解析结果）：{ routes | null, issues }。
-    // routes=null=没写（issues 空）或整表降级（issues 说明原因——降级后读取面只
-    // 陈列不算路线）；非 null = { purposes, quota, notes }（purposes 的 order 只带
-    // 合法车道 id）。两个句柄（注册表句柄与降级句柄）都有；对象注入缝（无注册表
-    // 概念）给 { routes: null, issues: [] }。
+    // 派工路线表（私有注册表顶层 routes 的解析结果）：{ routes | null, issues, meta }。
+    // routes=null=没写（issues 空）或顶层 routes 不是对象（issues 说明原因——降级
+    // 后读取面只陈列不算路线）；非 null = { purposes, quota, notes }（purposes 只
+    // 含有效用途，order 只带合法车道 id；写坏的单个用途不在场）。meta 是内部结构化
+    // 结果（仅内部消费；公共输出形状不带它）：{ issues: [{purpose, field, structural,
+    // message}], invalidPurposes: string[] }，purpose=null 表示顶层 routes/notes/quota。
+    // 两个句柄（注册表句柄与降级句柄）都有；对象注入缝（无注册表概念）给
+    // { routes: null, issues: [], meta: { issues: [], invalidPurposes: [] } }。
     routes() {
       return {
         routes: isPlainObjectValue(personal?.routes) ? personal.routes : null,
         issues: [...(personal?.routesIssues ?? [])],
+        meta: {
+          issues: (Array.isArray(personal?.routesMeta?.issues) ? personal.routesMeta.issues : [])
+            .map((issue) => ({ ...issue })),
+          invalidPurposes: [...(Array.isArray(personal?.routesMeta?.invalidPurposes)
+            ? personal.routesMeta.invalidPurposes
+            : [])],
+        },
       };
     },
   });

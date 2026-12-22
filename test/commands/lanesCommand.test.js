@@ -27,6 +27,7 @@ import { displayWidth } from "../../src/application/onboarding.js";
 import { loadLanesConfig } from "../../src/dispatchResolution.js";
 import { makeLaneFactsHandle, readRegistry, validateRegistryBlocks } from "../../src/registry.js";
 import { createQuotaCache } from "../../src/application/laneQuota.js";
+import { LANE_PLAN_ISSUES_MAX } from "../../src/application/routePlan.js";
 import { noQuotaSource, quotaReadingFailed } from "../../src/backends/quotaRead.js";
 
 function cleanupDir(dir) {
@@ -1432,14 +1433,15 @@ test("349 wao lanes 一屏：会审两用途列多席候选（candidates，含�
   } finally { cleanupDir(env2.dir); }
 });
 
-test("349 修：一屏多席依次与会审席位核对同一资格——首格暂停 + fallback 借车道不列会被拒的车道；加码另标", async () => {
+test("351：一屏多席依次认实际采纳链——首格暂停 + fallback 借车道时首选与多席都含借来的车道；加码另标", async () => {
   const env = makeRoutesEnv({
     "plan-review": { order: [["sol"]], mode: "rotate", escalate: ["other"], fallback: "worker" },
     worker: { order: [["astra"], ["other"]], mode: "first", escalate: [] },
   });
   try {
-    // 首格 sol 暂停 → plan-review 按 fallback 借 worker 路线（pick=astra）；astra 不在
-    // plan-review 自己的 order∪escalate 里，会审核对会拒，不能出现在多席候选里。
+    // 首格 sol 暂停 → plan-review 按 fallback 借 worker 路线（pick=astra，采纳链
+    // [plan-review, worker]）；会审允许集=链上各用途 order 格成员 ∪ 本用途 escalate
+    // → astra 在允许集里（与一屏首选一致，照派不会被拒）；other 仍标加码要理由。
     const agentsPath = join(env.dir, "agents.json");
     const doc = JSON.parse(readFileSync(agentsPath, "utf8"));
     doc.lanePolicy.sol.dispatchHold = "夹具：暂停";
@@ -1448,19 +1450,72 @@ test("349 修：一屏多席依次与会审席位核对同一资格——首格�
     const rows = routeRowsOf(run.lines);
     const planLine = rows.find((r) => r.startsWith("方案会审 plan-review"));
     assert.ok(planLine, "方案会审行在场");
+    assert.match(planLine, /→ astra/, "一屏首选是 fallback 借来的 astra");
     const seatsMatch = planLine.match(/多席依次：([^；]*)/);
     assert.ok(seatsMatch, `多席依次在场：${planLine}`);
     const seats = seatsMatch[1];
-    assert.equal(seats, "other（加码，要理由）", "只留本用途 order∪escalate 里未暂停的席位；加码另标要理由");
-    assert.ok(!seats.includes("astra"), "fallback 借来的 astra 不列（照提示派会被会审拒）");
+    assert.equal(seats, "astra、other（加码，要理由）", "链上各用途 order 格成员 ∪ 本用途 escalate（加码另标）");
+    assert.ok(seats.includes("astra"), "fallback 借来的 astra 在允许集里（照提示派不会被会审拒）");
     assert.ok(!seats.includes("sol"), "被暂停的首格不列");
-    // lanePlan 数据形状不变：用途对象仍恰七键（不因显示层过滤改数据）。
+    // lanePlan 数据形状不变：公共输出用途对象仍恰七键、顶层仍三键（内部派生字段不泄漏）。
     const json = await runLanes(env.dir, env.traitsResult, ["--json"], { routeStatePath: env.routeStatePath });
+    assert.deepEqual(
+      Object.keys(json.payload.lanePlan).sort(),
+      ["issues", "notes", "purposes"],
+      "公共 lanePlan 顶层仍只有三键",
+    );
     assert.deepEqual(
       Object.keys(json.payload.lanePlan.purposes["plan-review"]).sort(),
       ["candidates", "escalate", "escalateSurplus", "firm", "pick", "reason", "skipped"],
       "lanePlan 形状不变",
     );
+    assert.equal(json.payload.lanePlan.purposes["plan-review"].pick, "astra", "一屏首选与数据同源");
+  } finally { cleanupDir(env.dir); }
+});
+
+test("351 修：一屏「同组备用」取实际采纳格（fallback 借来的格也照实列）", async () => {
+  const env = makeRoutesEnv({
+    "plan-review": { order: [["sol"]], mode: "rotate", fallback: "worker" },
+    worker: { order: [["astra", "other"]], mode: "first" },
+  });
+  try {
+    const agentsPath = join(env.dir, "agents.json");
+    const doc = JSON.parse(readFileSync(agentsPath, "utf8"));
+    doc.lanePolicy.sol.dispatchHold = "夹具：暂停";
+    writeFileSync(agentsPath, JSON.stringify(doc), "utf8");
+    const run = await runLanes(env.dir, env.traitsResult, [], { routeStatePath: env.routeStatePath });
+    const rows = routeRowsOf(run.lines);
+    const planLine = rows.find((r) => r.startsWith("方案会审 plan-review"));
+    assert.ok(planLine, "方案会审行在场");
+    assert.match(planLine, /→ astra/, "首选是 fallback 借来的 astra");
+    assert.ok(planLine.includes("同组备用 other"), `同组备用取实际采纳格（借来的 worker 格）：${planLine}`);
+  } finally { cleanupDir(env.dir); }
+});
+
+test("351 修：公共 lanePlan.issues 有界汇总（wao lanes --json 同一汇总；有效用途照常；validate 仍全量）", async () => {
+  const ghosts = Array.from({ length: 13 }, (_, i) => `ghost-${i + 1}`);
+  const env = makeRoutesEnv({
+    worker: { order: [["sol", "astra"], ghosts], mode: "first", fallback: "delivery-review" },
+    "plan-review": { order: [["sol"]], mode: "rotate", fallback: "delivery-review" },
+    "delivery-review": { order: [["sol"]], mode: "最快" },
+    "frontend-design": { order: [["sol"]], mode: "first", fallback: "delivery-review" },
+    image: { order: [["sol"]], mode: "first", fallback: "delivery-review" },
+  });
+  try {
+    const json = await runLanes(env.dir, env.traitsResult, ["--json"], { routeStatePath: env.routeStatePath });
+    const plan = json.payload.lanePlan;
+    assert.ok(plan.purposes.worker, "健康用途照常给出");
+    assert.equal(plan.purposes.worker.pick, "sol", "健康用途照常选出首选");
+    assert.equal(plan.issues.length, LANE_PLAN_ISSUES_MAX + 1, "前 N 条 + 一条汇总");
+    const rest = 13 + 1 + 4 - LANE_PLAN_ISSUES_MAX; // 13 个未知车道 + 1 结构坏 + 4 条去掉 fallback
+    assert.equal(plan.issues.at(-1), `另有 ${rest} 条，见 \`wao registry validate\``, "末尾汇总指向 validate");
+    const run = await runLanes(env.dir, env.traitsResult, [], { routeStatePath: env.routeStatePath });
+    assert.ok(run.text.includes(`另有 ${rest} 条，见 \`wao registry validate\``), "一屏提示同一汇总");
+    // 完整诊断仍由 registry validate 给。
+    const doc = JSON.parse(readFileSync(join(env.dir, "agents.json"), "utf8"));
+    const full = validateRegistryBlocks(doc, lanesDocOf(env.dir));
+    assert.ok(full.issues.length > LANE_PLAN_ISSUES_MAX + 1, "validate 给完整诊断");
+    assert.ok(full.issues.some((i) => i.includes("ghost-13")), "被汇总掉的尾部诊断仍在 validate");
   } finally { cleanupDir(env.dir); }
 });
 
@@ -1582,44 +1637,121 @@ test("routes 解析：合法路线表挂在句柄上（私有车道算合法车�
   } finally { cleanupDir(dir); }
 });
 
-test("routes 解析：没写 = { routes: null, issues: [] }；只有未知用途键 = 表在场但 purposes 空", async () => {
+test("routes 解析：没写 = { routes: null, issues: [], meta 空 }；只有未知用途键 = 表在场但 purposes 空", async () => {
   const absent = await registryWithRoutes(undefined);
   try {
-    assert.deepEqual(absent.registry.routes(), { routes: null, issues: [] });
+    assert.deepEqual(absent.registry.routes(), {
+      routes: null, issues: [], meta: { issues: [], invalidPurposes: [] },
+    });
   } finally { cleanupDir(absent.dir); }
   const unknownPurpose = await registryWithRoutes({ bogus: { order: ["lane-a"], mode: "first" } });
   try {
-    const { routes, issues } = unknownPurpose.registry.routes();
+    const { routes, issues, meta } = unknownPurpose.registry.routes();
     assert.deepEqual([routes.purposes, issues], [{}, []], "未知用途键不进 purposes（lanePlan 面报'没有可算的用途'）");
+    assert.deepEqual(meta, { issues: [], invalidPurposes: [] }, "未知用途只进 infos，不进结构化 issue");
   } finally { cleanupDir(unknownPurpose.dir); }
 });
 
-test("routes 解析：结构坏整表降级（mode 非法 / order 为空 / 格形不对 / fallback 指向不存在的用途 / 成环 / routes 不是对象）", async () => {
-  for (const [routes, fragment] of [
-    [{ worker: { order: ["lane-a"], mode: "最快" } }, "mode 不合法"],
-    [{ worker: { order: [], mode: "first" } }, "order 不能为空"],
-    [{ worker: { order: [42], mode: "first" } }, "格必须是车道 id"],
-    [{ worker: { order: ["lane-a"], mode: "first", fallback: "nope" } }, "fallback 不合法"],
-    [{ worker: { order: ["lane-a"], mode: "first", fallback: "worker" } }, "fallback 成环"],
+test("routes 解析：单个用途结构坏只作废该用途（其余照常）；只有 routes 不是对象才整表降级", async () => {
+  // 顶层 routes 不是对象 → 整张按未给（routes=null）。
+  {
+    const { registry, dir } = await registryWithRoutes("不是对象");
+    try {
+      const { routes: table, issues, meta } = registry.routes();
+      assert.equal(table, null, "routes 不是对象 → 整表降级");
+      assert.ok(issues.some((i) => i.includes("必须是对象") && i.includes("整张按未给处理")));
+      assert.deepEqual(meta.invalidPurposes, [], "顶层坏没有用途级作废");
+      assert.ok(meta.issues.some((i) => i.purpose === null && i.field === "routes" && i.structural === true));
+    } finally { cleanupDir(dir); }
+  }
+  // 单个用途结构坏：只作废该用途（按未给处理），无关用途照常生效；文字说明"该用途按未给处理"。
+  for (const [routes, fragment, invalid] of [
+    [{ worker: { order: ["lane-a"], mode: "最快" },
+       "plan-review": { order: ["lane-a"], mode: "rotate" } }, "mode 不合法", ["worker"]],
+    [{ worker: { order: [], mode: "first" },
+       "plan-review": { order: ["lane-a"], mode: "rotate" } }, "order 不能为空", ["worker"]],
+    [{ worker: { order: [42], mode: "first" },
+       "plan-review": { order: ["lane-a"], mode: "rotate" } }, "格必须是车道 id", ["worker"]],
+    [{ worker: { order: ["lane-a"], mode: "first", fallback: "nope" },
+       "plan-review": { order: ["lane-a"], mode: "rotate" } }, "fallback 不合法", ["worker"]],
     [{ worker: { order: ["lane-a"], mode: "first", fallback: "image" },
-       image: { order: ["lane-a"], mode: "first", fallback: "worker" } }, "fallback 成环"],
-    ["不是对象", "必须是对象"],
+       image: { order: ["lane-a"], mode: "first", fallback: "worker" },
+       "plan-review": { order: ["lane-a"], mode: "rotate" } }, "fallback 成环", ["worker", "image"]],
   ]) {
     const { registry, dir } = await registryWithRoutes(routes);
     try {
-      const { routes: table, issues } = registry.routes();
-      assert.equal(table, null, `${fragment}: 整表降级`);
+      const { routes: table, issues, meta } = registry.routes();
+      assert.notEqual(table, null, `${fragment}: 单用途坏不整表降级`);
+      assert.equal(table.purposes.worker, undefined, `${fragment}: 坏用途按未给处理（不在场）`);
+      if (invalid.includes("image")) {
+        assert.equal(table.purposes.image, undefined, `${fragment}: 环上用途按未给处理`);
+      }
+      assert.deepEqual(table.purposes["plan-review"]?.order, [["lane-a"]], `${fragment}: 无关用途照常生效`);
       assert.ok(issues.some((i) => i.includes(fragment)), `${fragment}: issue 点名原因（实际：${JSON.stringify(issues)}）`);
+      assert.ok(issues.some((i) => i.includes("按未给处理") && !i.includes("整张路线表")), `${fragment}: 说清该用途按未给处理`);
+      assert.ok(!issues.some((i) => i.includes("整张路线表")), `${fragment}: 不再说整张路线表`);
+      assert.deepEqual(meta.invalidPurposes, invalid, `${fragment}: 结构化作废集合`);
+      assert.ok(meta.issues.some((i) => i.purpose === "worker" && i.structural === true),
+        `${fragment}: 结构化 issue 带 purpose/field/structural`);
     } finally { cleanupDir(dir); }
   }
-  // escalate 坏形状：只去掉 escalate（逐字段降级），路线其余部分照常。
+  // fallback 指向已作废用途：只切断那条 fallback 边（保留自身 order/escalate），不连累该用途。
+  {
+    const { registry, dir } = await registryWithRoutes({
+      worker: { order: ["lane-a"], mode: "first", escalate: ["priv1"], fallback: "plan-review" },
+      "plan-review": { order: ["lane-a"], mode: "最快" },
+      image: { order: ["lane-a"], mode: "first" },
+    });
+    try {
+      const { routes, issues, meta } = registry.routes();
+      assert.deepEqual(Object.keys(routes.purposes), ["worker", "image"], "plan-review 坏；worker 保留自身路线；image 照常");
+      assert.equal(routes.purposes.worker.fallback, null, "只切断 fallback 边（按没写 fallback 生效）");
+      assert.deepEqual(routes.purposes.worker.order, [["lane-a"]], "自身 order 保留");
+      assert.deepEqual(routes.purposes.worker.escalate, ["priv1"], "自身 escalate 保留");
+      assert.deepEqual(meta.invalidPurposes, ["plan-review"], "只有结构坏的用途被作废");
+      assert.ok(issues.some((i) => i.includes('routes["worker"].fallback 指向的用途已作废，去掉 fallback')
+        && i.includes('原指向 "plan-review"')), `去掉 fallback 的 issue：${JSON.stringify(issues)}`);
+      assert.ok(meta.issues.some((i) => i.purpose === "worker" && i.field === "fallback" && i.structural === false),
+        "切 fallback 边是非结构 issue（不整用途降级）");
+    } finally { cleanupDir(dir); }
+  }
+  // fallback 成环只作废环上用途：环外依赖者只切 fallback 边、保留自身路线；无关用途照常。
+  {
+    const { registry, dir } = await registryWithRoutes({
+      worker: { order: ["lane-a"], mode: "first", fallback: "image" },
+      image: { order: ["lane-a"], mode: "first", fallback: "worker" },
+      "frontend-design": { order: ["lane-a"], mode: "first", fallback: "worker" },
+      "plan-review": { order: ["lane-a"], mode: "rotate" },
+    });
+    try {
+      const { routes, issues, meta } = registry.routes();
+      assert.deepEqual(Object.keys(routes.purposes), ["frontend-design", "plan-review"],
+        "环上用途作废；环外依赖者保留自身路线；无关用途照常");
+      assert.equal(routes.purposes["frontend-design"].fallback, null, "环外依赖者 fallback 边被切断");
+      assert.deepEqual(routes.purposes["frontend-design"].order, [["lane-a"]], "自身 order 保留");
+      assert.deepEqual(meta.invalidPurposes, ["worker", "image"], "作废集合只有环上用途");
+      assert.ok(issues.some((i) => i.includes("fallback 成环") && i.includes("环上用途按未给处理")));
+      assert.ok(meta.issues.some((i) => i.purpose === "frontend-design" && i.field === "fallback" && i.structural === false));
+    } finally { cleanupDir(dir); }
+  }
+  // escalate 坏形状：只去掉 escalate（非结构 issue），路线其余部分照常、不作废用途。
   const escalateBad = await registryWithRoutes({ worker: { order: ["lane-a"], escalate: "lane-a", mode: "first" } });
   try {
-    const { routes, issues } = escalateBad.registry.routes();
+    const { routes, issues, meta } = escalateBad.registry.routes();
     assert.notEqual(routes, null, "escalate 坏形状不是结构坏");
     assert.deepEqual(routes.purposes.worker.escalate, [], "escalate 去掉");
     assert.ok(issues.some((i) => i.includes("escalate 不合法")));
+    assert.deepEqual(meta.invalidPurposes, [], "非结构 issue 不作废用途");
+    assert.ok(meta.issues.some((i) => i.purpose === "worker" && i.field === "escalate" && i.structural === false));
   } finally { cleanupDir(escalateBad.dir); }
+
+  // registry validate 的同一条文字说明：该用途按未给处理（不是整张路线表）。
+  {
+    const bad = { laneOverrides: { "lane-a": {} }, routes: { worker: { order: ["lane-a"], mode: "最快" } } };
+    const v = validateRegistryBlocks(bad, ROUTES_LANES_DOC);
+    assert.ok(v.issues.some((i) => i.includes("mode 不合法") && i.includes("该用途按未给处理")));
+    assert.ok(!v.issues.some((i) => i.includes("整张路线表")));
+  }
 });
 
 test("routes 解析：单个未知车道 id 只从该路线去掉并记 issue，其余照常；escalate 同口径", async () => {
@@ -1651,9 +1783,11 @@ test("routes 解析：降级句柄（注册表读不出时的宽松读取）也�
     assert.notEqual(routes, null, "降级句柄解析 routes（宽松读取）");
     assert.deepEqual(routes.purposes.worker.order, [["ghost-lane"]], "没有可靠的表就不做车道归属判定（unknown 留给计算面兜底）");
     assert.deepEqual(issues, []);
-    // 对象注入缝（无注册表概念）：routes=null、issues 空。
+    // 对象注入缝（无注册表概念）：routes=null、issues 空、meta 空。
     const bare = makeLaneFactsHandle(ROUTES_LANES_DOC);
-    assert.deepEqual(bare.routes(), { routes: null, issues: [] });
+    assert.deepEqual(bare.routes(), {
+      routes: null, issues: [], meta: { issues: [], invalidPurposes: [] },
+    });
   } finally { cleanupDir(dir); }
 });
 

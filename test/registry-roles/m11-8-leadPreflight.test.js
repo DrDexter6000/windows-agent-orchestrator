@@ -1933,6 +1933,7 @@ for (const [label, workerContextFn, observed] of [
 // 注入 peekFn/routeStatePath——绝不碰真实快照与路线状态文件。
 
 import { computeLanePlan } from "../../src/application/lanePlan.js";
+import { LANE_PLAN_ISSUES_MAX } from "../../src/application/routePlan.js";
 
 const PLAN_LANES_DOC = {
   ok: true, path: "fixture", sha256: "ab".repeat(32), issues: [], rolesHint: [],
@@ -2143,6 +2144,61 @@ test("344 续修二/三 MCP 入口：路线表夹具的非空 lanePlan 过 LANE_
     assert.equal(parsed.lanePlan.purposes.worker.pick, "sol", "rotate 无记录 → 第一格");
     assert.equal(parsed.lanePlan.purposes.worker.firm, true, "contextOf null → no_source → untracked：结论照算，firm=true（续修三口径）");
     assert.equal(existsSync(join(dir, "route-state.json")), false, "路线状态走注入路径（本机真实文件未读，临时夹具未写）");
+  } finally { cleanupDir(dir); }
+});
+
+test("351 修 MCP 入口：超量诊断有界汇总后预检仍有健康用途的路线（不把整段 lanePlan 挤成 null）", async () => {
+  const { registerLeadPreflight, LANE_PLAN_OUTPUT } = await import("../../src/mcp/tools/lead_preflight.js");
+  const dir = mkdtempSync(join(tmpdir(), "wao-m118-laneplan-many-"));
+  try {
+    const ghosts = Array.from({ length: 13 }, (_, i) => `ghost-${i + 1}`);
+    const regPath = join(dir, "agents.json");
+    writeFileSync(regPath, JSON.stringify({
+      laneOverrides: {
+        sol: { binary: "C:/wao-test-zcode/zcode.cjs", cwd: "." },
+        astra: { binary: "C:/wao-test-zcode/zcode.cjs", cwd: "." },
+      },
+      routes: {
+        worker: { order: [["sol", "astra"], ghosts], mode: "first", fallback: "delivery-review" },
+        "plan-review": { order: [["sol"]], mode: "rotate", fallback: "delivery-review" },
+        "delivery-review": { order: [["sol"]], mode: "最快" },
+        "frontend-design": { order: [["sol"]], mode: "first", fallback: "delivery-review" },
+        image: { order: [["sol"]], mode: "first", fallback: "delivery-review" },
+      },
+    }), "utf8");
+    const lanesDoc = {
+      ok: true, path: "fixture", sha256: "ab".repeat(32), issues: [], rolesHint: [],
+      lanes: [
+        { id: "sol", backend: "zcode", model: { id: "p1/m1" }, reasoning: { effort: "max" }, aliases: {} },
+        { id: "astra", backend: "zcode", model: { id: "p1/m2" }, reasoning: { effort: "max" }, aliases: {} },
+      ],
+    };
+    const handlers = {};
+    registerLeadPreflight({
+      register: (name, spec, handler) => { handlers[name] = handler; },
+      registryPath: regPath,
+      runDir: join(dir, "runs"),
+      resolveWorkspaceBinding: async () => ({ bound: true, source: "server_config", root: dir, gitHead: "a".repeat(40), dirty: false }),
+      resolveUserEnv: noopReader,
+      serverLanesDoc: () => lanesDoc,
+      laneProfilesFn: async () => null,
+      workerContextFn: () => null,
+      getRegistryInventoryFn: async () => ({ agents: [], issues: [], issuesTruncated: false }),
+      listRunsFn: async () => ({ runs: [], matchedCount: 0, unresolvedCount: 0 }),
+      routeStatePath: join(dir, "route-state.json"),
+      quotaSnapshotPath: join(dir, "snapshot.json"),
+    });
+    const res = await handlers.lead_preflight({});
+    assert.ok(!res.isError, "回包合法");
+    const parsed = res.structuredContent;
+    assert.ok(parsed.lanePlan, "超量诊断不让整段 lanePlan 变 null");
+    assert.ok(parsed.lanePlan.purposes.worker, "健康用途的路线仍在");
+    assert.equal(parsed.lanePlan.purposes.worker.pick, "sol", "健康用途照常给出首选");
+    assert.equal(parsed.lanePlan.issues.length, LANE_PLAN_ISSUES_MAX + 1, "前 N 条 + 一条汇总");
+    const rest = 13 + 1 + 4 - LANE_PLAN_ISSUES_MAX;
+    assert.equal(parsed.lanePlan.issues.at(-1), `另有 ${rest} 条，见 \`wao registry validate\``, "末尾汇总指向 validate");
+    assert.equal(LANE_PLAN_OUTPUT.safeParse(parsed.lanePlan).success, true, "汇总后仍过 wire output schema");
+    assert.ok(!parsed.observations.includes("lane plan failed output validation — use wao lanes"), "没被校验降级");
   } finally { cleanupDir(dir); }
 });
 

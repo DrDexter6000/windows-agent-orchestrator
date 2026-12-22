@@ -45,9 +45,11 @@ export function quotaReadingFor(quotaById, laneId, observedAtIso) {
  * @returns {Promise<{plan: object|null, quotaStates: Object<string, object>}>}
  *   plan = computeRoutePlan 的产物（purposes/notes/issues，没写路线表=null）；
  *   quotaStates = 车道 id → computeQuotaState 的结果。
- * 内部缝：`routesResult` 传入已读到的 `{routes, issues}`（routeCheck/preflightLanePlan
- * 复用同一次 handle.routes() 读取）；`includeAdoptedCells` 透传 computeRoutePlan 的
- * 内部选项（routeCheck 取实际采纳的格；公共调用不传、输出形状不变）。
+ * 内部缝：`routesResult` 传入已读到的 `{routes, issues, meta}`（routeCheck/
+ * preflightLanePlan 复用同一次 handle.routes() 读取；meta 是解析器的内部结构化
+ * 结果，routeCheck 直接消费，本模块只原样带下去、不解析中文文案）；
+ * `includeAdoptedCells` 透传 computeRoutePlan 的内部选项（routeCheck/一屏取实际
+ * 采纳的格与采纳链；公共调用不传、输出形状不变）。
  */
 export async function computeLanePlan({
   laneHandle, view, quotaById, quotaCacheKeys, quotaObservedAt, nowMs, lockClock, routeStatePath, persist = true,
@@ -140,7 +142,7 @@ function quotaStatesOnly({ view, quotaById, quotaCacheKeys, quotaObservedAt, now
  * @param {string} [input.snapshotPath] 快照文件路径（测试缝，透传 peek）
  * @param {Function} [input.userEnvReader] 用户环境按名字只读一次的读器（在这里建一次
  *   env 解析器、整段复用）
- * @param {object} [input.routesResult] 已读到的 `{routes, issues}`（内部复用缝：
+ * @param {object} [input.routesResult] 已读到的 `{routes, issues, meta}`（内部复用缝：
  *   routeCheck 只读一次 handle.routes()，把结果带下来；不传仍现读）
  * @param {boolean} [input.includeAdoptedCells] 透传 computeRoutePlan 的内部选项
  *   （routeCheck 用；公共调用不传、输出形状不变）

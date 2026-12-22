@@ -44,6 +44,7 @@ import {
   recordRouteRotation,
   WORKER_ROUTE_PURPOSES,
   LANE_OFF_ROUTE_CODE,
+  ROUTE_PRUNED_LINE,
 } from "../../application/routeCheck.js";
 // why 的边界脱敏链（与 CLI run / Owner 看板同一条精确脱敏）。
 import { createSecretRedactor } from "../../secretRedaction.js";
@@ -156,9 +157,10 @@ export function dispatchRouteOffText(error) {
     : "the route has no usable pick right now";
   // 与 CLI 同口径：escalate 车道不论 firm 都要理由。
   const escalateNote = error.inEscalate === true ? "（在路线的 escalate 里，同样要理由）" : "";
+  const prunedNote = error.pruned === true ? `。${ROUTE_PRUNED_LINE}` : "";
   return `run_dispatch refused: ${LANE_OFF_ROUTE_CODE}. The ${error.purpose} route expects `
     + `${expectedText} right now (${error.reason ?? "route reason unavailable"}). `
-    + `To insist on ${error.lane}, pass why: "<your reason>".${escalateNote}`;
+    + `To insist on ${error.lane}, pass why: "<your reason>".${escalateNote}${prunedNote}`;
 }
 
 // M12-6 (FR-03): fixed, actionable error when a supplied workspace/head
