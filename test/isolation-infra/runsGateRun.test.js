@@ -12,6 +12,11 @@ import {
   createVerificationGate,
 } from "../../src/verificationGate.js";
 
+// The canonical suite runs every file while holding the gate and passes HELD=1 down; this file tests the gate
+// itself, so it starts from a machine where nobody holds it and the kill switch is off (each case sets what it needs).
+delete process.env[VERIFICATION_GATE_HELD_ENV];
+delete process.env[VERIFICATION_GATE_OFF_ENV];
+
 const immediate = () => new Promise((resolve) => setImmediate(resolve));
 const neverSleep = () => new Promise(() => {});
 
