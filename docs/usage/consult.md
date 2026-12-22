@@ -34,7 +34,7 @@ npm run cli -- consult run brief.md --seats a,b --perspective a=persp-a.md --per
 # 闭集结论字段（声明即合同，见下文"结论字段"）
 npm run cli -- consult run brief.md --seats a,b --fields Q1=PASS,PASS_WITH_NOTES,FIX_FIRST
 
-# 黄牌核查：被审 run 的作者是否在席位清单（advisory，不拦截）
+# 交付会审（席位核对与作者黄牌见下文）
 npm run cli -- consult run brief.md --seats a,b --reviewed-run <runId>
 
 # 下一轮：接上一场会审。方案会审没有被审 run，靠它串起同一对象的多轮（各席续接自己的会话，见下文）
@@ -115,7 +115,7 @@ npm run cli -- consult show <consultId> --out-dir final/
 
 ### 名字与车道规则
 
-结果与 MCP 回执带 `label`（`[席位A+席位B] <任务书标题>`，随组记录保存）；开始时 stderr 打一行规则指针（条数与全文去向）、此刻各额度池高峰与每席一行车道事实，MCP 创建回执带 `laneRules`（回执超过 8 KiB 时去掉其中的此刻高峰快照并给原因；这是让回执贴近 8 KiB 目标的唯一降级手段，题目极多时回执仍可能超出），CLI `--format json` 结果也带。
+结果与 MCP 回执带 `label`（`[席位A+席位B] <任务书标题>`，随组记录保存）；`laneRules` 同[派发](dispatch.md)（MCP 回执超过 8 KiB 时先去掉高峰快照），stderr 另打每席一行车道事实。派席位前按同一路线核对：有 `--reviewed-run` 按交付审查、否则按方案会审；席位被暂停、不在该用途路线里，或交付审查时与作者或彼此同族系（族系未知不拦），没带 `--why`（MCP `why`）就整场拒派 `lane_off_route`；结果带 `route`。
 
 ## 场景 4e：审计席测试协议（WAO_ALLOW_NESTED_DISPATCH 命令级授权）
 
@@ -146,14 +146,14 @@ npm run cli -- wao stage --cwd <目标项目>
 ```
 
 - 跳过理由闭集（SSOT：`src/waoStage.js` 的 `PANEL_SKIP_REASONS`）：`no_reviewer_available` / `low_risk_small_task` / `time_critical` / `owner_direct`。细节差异（如 provider 临时不可用）进 `--note`，不扩闭集。
-- 组席与替补由 Lead 决定：副审席不可用、超时或无 verdict 时可换另一条车道，不阻断 dispatch；仅项目权威明令必审时停为 governance block，不得称 WAO control-plane failure。Lead 先自审方案和结果，意见不替代 Lead 裁定；必改口径见「审查口径与轮次」。
+- 组席与替补由 Lead 决定：副审席不可用、超时或无 verdict 时按路线换车道，不阻断 dispatch；仅项目权威明令必审时停为 governance block，不得称 WAO control-plane failure。Lead 先自审方案和结果，意见不替代 Lead 裁定；必改口径见「审查口径与轮次」。
 - 其余 stage（1/3/5/6）带 panel 参数 fail-fast（panel 字段只在方案（2）/交付物验收（4）登记）；同一 stage 允许多条记录，返工/窄复核照常再登记。
 - 席位不声明角色，对抗性是派生事实：带 `--reviewed-run <runId>` 登记时，按当时的 registry 车道配置 × 被审 run 的 `run.started` 钉住作者——审者车道与作者车道不同 = 对抗前提成立；同车道 = 回避违反，大声提示（advisory，不阻断）。`--reviewed-run` 可给多个 runId（共同作者），只要有一位作者与某席同车道就报回避违反，其他作者缺证据不抹掉它；作者不可读或缺 `run.started` 时如实输出 unknown，不折叠成"无违反"。
 - stage 2/4 落盘成功且无 panel 字段时，JSON 输出加性字段 `panelAdvisory`（未记录会审提示；exit 0 不变——非门禁）；stage 4 成功输出固定复述红线："评审意见是证据不是验收；`run_delivery_decide` 只由 Lead 调用"。panel 记录写进 STAGE 正文 frontmatter 与 `pipeline/map.md` 索引行第 5 列（无 panel 的旧行照常解析）。
 - 会审就绪提示有两张面，数据源不同：
   - `wao onboarding` 的分级块：没有私有 `config/agents.json` 时按车道表（默认接线 + 当前环境探测，标题标"车道表"）；有且可读（或刚被 `--apply` 写入）时按本机注册表（生效条目 + 同一探测，标题标"本机注册表"，附指向 `wao doctor` 的一行）；读不出就退回车道表并注明，不阻塞主流程。
   - `wao doctor` 的 `panel_readiness` 检查恒为已配置面（你的 `config/agents.json` + doctor 既有探测，无效条目不计）：探测候选 ≤1 或已知族系不足两族时打印 INFO，三席且跨族才静默；registry 缺位按"未配置（跳过）"INFO；不计 DEGRADED、不改退出码。
-- 分级：候选 = 全部有效行（任何车道都可任副审）；tier 按 ready 候选计数（探测口径，不声称已配齐）：三席（≥2）/ 两席（恰 1）/ 零候选；它只陈述能组几席，不是建议席数。已知族系不足两族时仍判三席，但附跨族系提示（doctor 不静默）。带 `dispatchHold` 的车道不算候选，连同暂停说明单列一行。`login_based` / `unknown` / `key_only_*` 不计入可用但如实展示（如"登录态未验证"）；族系是推断标签，展示专用、非契约。
+- 分级：候选 = 全部有效行；tier 按 ready 候选计数（探测口径，不声称已配齐）：三席（≥2）/ 两席（恰 1）/ 零候选；它只陈述能组几席，不是建议席数，族系不足两族照判三席。带 `dispatchHold` 的车道不算候选，连同暂停说明单列一行。`login_based` / `unknown` / `key_only_*` 不计入可用但如实展示（如"登录态未验证"）；族系是推断标签，只有派席位时的路线核对据它拦。
 
 ## MCP `run_consult`（多席只读会审）
 

@@ -615,7 +615,10 @@ const RED_23_WIRE = 75492;
 // run_delivery 的 outputSchema 均在 stripped/stripped-wire 载荷内）；描述零改动：
 // wire 89791→90088（实测；scripts/measure-mcp-surface.mjs fullWire=90122，差 34B 为
 // JSON-RPC 封套；Owner 硬顶 94532 内）；desc 11324 / hostVisible 23090 上限内不变。
-const FROZEN_17_WIRE_CEILING = 91773;
+// 第 346 批（Lead 按实测重冻；additive）：run_dispatch 入参增 purpose/why、run_consult
+// 入参增 why，两者出参增 route（routeCheck 核对合同的子 schema）：wire 91773→92843
+//（实测 +1070；Owner 硬顶 94532 内）。
+const FROZEN_17_WIRE_CEILING = 92843;
 // 第 344 批（本批任务书授权按实测重冻；additive）：lead_preflight 出参增可选
 // lanePlan（派工路线——purposes 闭集 5 键可选、candidates≤8、skipped≤32、notes≤5、
 // issues≤16；LANE_PLAN_OUTPUT 子 schema 与 `wao lanes --json` 的 lanePlan 同形），
@@ -1024,8 +1027,13 @@ test("M12-10-H: deterministic 17-tool wire at or below the frozen ceiling", asyn
 // （LANE_PLAN_OUTPUT 子 schema 在 stripped 载荷内），SHA 如实翻新：
 // d0fdb45f...→0c4f5222dee21879671c5d98f8bc076e07e53e1ae04ea3b15e23c7a018883f14
 //（描述与 inputSchema 零改动）。
+// 第 346 批（本批任务书授权重冻；additive）：run_dispatch 入参增 purpose/why、
+// 出参增 route，run_consult 入参增 why、出参增 route（routeCheck 核对合同），
+// 子 schema 均在 stripped 载荷内，SHA 如实翻新：
+// 0c4f5222...→06ae4d0b078db9b5f3f8d866f85e1ad5f8e16c3ef69eef1a1931f3b9138d7d48。
+// 两条冻结帽由 Lead 按实测重冻（wire 92843 / hostVisible 23270，见各自常量旁注）。
 const DESC_STRIPPED_CONTRACT_SHA =
-  "0c4f5222dee21879671c5d98f8bc076e07e53e1ae04ea3b15e23c7a018883f14";
+  "06ae4d0b078db9b5f3f8d866f85e1ad5f8e16c3ef69eef1a1931f3b9138d7d48";
 // 第 222 批（本批任务书授权重冻；additive）：lead_preflight 的 lanes 出参加固定
 // 说明 quotaPoolNote（字符串，上界=laneProfile QUOTA_POOL_NOTE 常量长度）——
 // outputSchema 在 stripped 载荷内，SHA 如实翻新；描述与 inputSchema 零改动
@@ -1234,7 +1242,9 @@ const FROZEN_17_DESC_CEILING = 11327;
 // 收紧：23183→23064（实测；无独立硬顶，在 wire 硬顶内）。
 // 第 323 批（本批任务书授权按实测重冻）：run_dispatch 入参 inputs 进 hostVisible（23064→23125）；
 // 审查收口压短 run_dispatch 的 image/inputs 描述后按实测收紧：23125→23093（在 wire 硬顶内）。
-const FROZEN_17_HOSTVISIBLE_CEILING = 23093;
+// 第 346 批（Lead 按实测重冻）：run_dispatch 入参 purpose/why 与 run_consult 入参 why
+// 进 hostVisible：23093→23270（实测 +177；在 wire 硬顶内）。
+const FROZEN_17_HOSTVISIBLE_CEILING = 23270;
 // 第 87 批（TD-343，Owner 2026-11-08 批准重冻）：lead_preflight 描述补 open item
 // 行：23270→23426（实测；hostVisible 无独立硬顶，在 wire 硬顶 94532 内）。
 // 0096（2026-10-30，Owner 批准的批次）：run_consult 的 nextStep 输出字段与描述句

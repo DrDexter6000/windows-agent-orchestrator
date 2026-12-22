@@ -47,9 +47,11 @@ export const RUN_DISPATCH_CONTRACT_CHECK_INPUT_KEYS = Object.freeze([
 ]);
 
 // run_dispatch input schema properties：预检的 13 键 + 第 141b 批（决定 0131 §5）
-// 的可选 taskType（闭集只有 "image"）+ 第 323 批的可选 inputs（只读运行的参考文件）。
+// 的可选 taskType（闭集只有 "image"）+ 第 323 批的可选 inputs（只读运行的参考文件）
+// + 第 346 批的可选 purpose（派发用途闭集 worker|frontend-design|image）与
+// why（偏离路线的坚持理由——路线核对拒派 lane_off_route 的豁免）。
 export const RUN_DISPATCH_INPUT_KEYS = Object.freeze([
-  ...RUN_DISPATCH_CONTRACT_CHECK_INPUT_KEYS, "inputs", "taskType",
+  ...RUN_DISPATCH_CONTRACT_CHECK_INPUT_KEYS, "inputs", "taskType", "purpose", "why",
 ].sort());
 
 // run_delivery (point-in-time) output: 24 top-level keys (M11-1A-01 /

@@ -1876,3 +1876,133 @@ test("第 163 批 MRC-L2: 创建回执带 targetSha + 每席 resumeOff；读取�
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+// =====================================================================
+// 第 346 批：会审席位路线核对——run_consult 入口钉。
+// （席位核对本体在 routeCheck 单测与 routeGateConsult 集成钉；这里钉 wire 面：
+//  why 入参穿线、拒派具名文案、route 回执字段。runConsultFn 缝替换核对面，
+//  嵌套派发门显式豁免——零真实向下派发。）
+// =====================================================================
+process.env.WAO_ALLOW_NESTED_DISPATCH = "1";
+
+test("route gate: run_consult threads why to the service; a LaneOffRouteError refusal names the code, the expected seats, and the why escape", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "wao-mrc-route-"));
+  try {
+    const registryPath = makeRegistry(dir);
+    const runDir = join(dir, "runs");
+    const consultsDir = join(dir, "consults");
+    makeGitRepo(dir);
+    mkdirSync(runDir, { recursive: true });
+    mkdirSync(consultsDir, { recursive: true });
+    const seen = [];
+    const before = await buildConsultClient({
+      dir, registryPath, runDir, consultsDir,
+      runConsultFn: async (input) => {
+        seen.push(input);
+        const err = new Error("stub refusal");
+        err.name = "LaneOffRouteError";
+        err.reasonCode = "lane_off_route";
+        err.purpose = "delivery-review";
+        err.expected = ["rev_1", "rev_2"];
+        err.seats = ["exp_z 不在 delivery-review 路线的 order/escalate 里"];
+        throw err;
+      },
+    });
+    try {
+      const { res } = await callConsult(before.client, { brief: BRIEF, seats: ["seat_a"], waitMs: 0, expectedWorkspaceRoot: dir, why: "用户指定" });
+      assert.equal(res.isError, true);
+      const text = errText(res);
+      assert.ok(text.includes("lane_off_route"), "具名码在场");
+      assert.ok(text.includes("rev_1"), "路线期望席位在场");
+      assert.ok(text.includes("pass why"), "why 出路在场");
+      assert.ok(!text.includes("用户指定"), "why 入参原文不回显");
+      assert.equal(before.dispatchCalls.length, 0, "拒派零席位");
+      assert.equal(seen[0]?.routeWhy, "用户指定", "why 穿线服务（routeWhy）");
+      assert.ok(typeof seen[0]?.routeStatePath === "string", "路线状态路径穿线服务");
+    } finally {
+      await before.client.close();
+      await before.server.close();
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("route gate: a service result carrying the route fact projects it onto the receipt (\"ok\" string and fact object)", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "wao-mrc-route2-"));
+  try {
+    const registryPath = makeRegistry(dir);
+    const runDir = join(dir, "runs");
+    const consultsDir = join(dir, "consults");
+    makeGitRepo(dir);
+    const makeResult = (routeValue) => ({
+      ...receiptFixture([receiptSeat("seat_a", { runId: "run_consult_stub_seat_a", runState: "completed", finalText: "Q1: 采纳" })]),
+      laneRules: { ruleCount: 0, rulesHint: "x", now: null },
+      ...(routeValue !== undefined ? { route: routeValue } : {}),
+    });
+    const ok = await buildConsultClient({
+      dir, registryPath, runDir, consultsDir,
+      runConsultFn: async () => makeResult("ok"),
+    });
+    try {
+      const { res } = await callConsult(ok.client, { brief: BRIEF, seats: ["seat_a"], waitMs: 0, expectedWorkspaceRoot: dir });
+      assert.equal(res.isError, undefined);
+      const parsed = JSON.parse(res.content.find((b) => b.type === "text").text);
+      assert.equal(parsed.route, "ok", "符合路线回执只带 \"ok\"");
+    } finally {
+      await ok.client.close();
+      await ok.server.close();
+    }
+    const off = await buildConsultClient({
+      dir, registryPath, runDir, consultsDir,
+      runConsultFn: async () => makeResult({ verdict: "off_route_why", purpose: "delivery-review", expected: ["rev_1"], why: "用户指定" }),
+    });
+    try {
+      const { res } = await callConsult(off.client, { brief: BRIEF, seats: ["seat_a"], waitMs: 0, expectedWorkspaceRoot: dir });
+      assert.equal(res.isError, undefined);
+      const parsed = JSON.parse(res.content.find((b) => b.type === "text").text);
+      assert.deepEqual(parsed.route, { verdict: "off_route_why", purpose: "delivery-review", expected: ["rev_1"], why: "用户指定" });
+    } finally {
+      await off.client.close();
+      await off.server.close();
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("route gate: consult route notes ride the nextStep suffix channel (capped, receipt schema unchanged)", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "wao-mrc-route3-"));
+  try {
+    const registryPath = makeRegistry(dir);
+    const runDir = join(dir, "runs");
+    const consultsDir = join(dir, "consults");
+    makeGitRepo(dir);
+    // 未终态席位 → 回执带 nextStep → routeNotes 追加在末尾（帽内）。
+    const result = {
+      ...receiptFixture([receiptSeat("seat_a", { runId: "run_consult_stub_seat_a", runState: "pending", finalText: "" })]),
+      laneRules: { ruleCount: 0, rulesHint: "x", now: null },
+      route: { verdict: "unsure", purpose: "delivery-review", expected: ["rev_1", "rev_2"] },
+      routeNotes: ["族系未知，未核对"],
+    };
+    const before = await buildConsultClient({
+      dir, registryPath, runDir, consultsDir,
+      runConsultFn: async () => result,
+    });
+    try {
+      const { res } = await callConsult(before.client, { brief: BRIEF, seats: ["seat_a"], waitMs: 0, expectedWorkspaceRoot: dir });
+      assert.equal(res.isError, undefined);
+      const parsed = JSON.parse(res.content.find((b) => b.type === "text").text);
+      assert.equal(parsed.route.verdict, "unsure");
+      assert.ok(typeof parsed.nextStep === "string" && parsed.nextStep.includes("族系未知，未核对"),
+        "提示行经既有 nextStep 通道带回（MCP 面可见没核全）");
+      assert.ok(parsed.nextStep.length <= 480, "nextStep 帽不动");
+      assert.equal(Object.keys(parsed).includes("routeNotes"), false, "不改 output schema（无新字段）");
+    } finally {
+      await before.client.close();
+      await before.server.close();
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

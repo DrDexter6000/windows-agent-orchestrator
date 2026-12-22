@@ -21,7 +21,7 @@
 // 以 detached 形状持有续跑 worker（修复 TD-148 姊妹脸 (a)：CLI 进程被 ref'd 子管道
 // 吊住静默挂起），runner 驱动续跑到自然终态。
 
-import { RunManager, ResumeClaimConflictError, ReadOnlyWorktreeRequiredError } from "./runManager.js";
+import { RunManager, ResumeClaimConflictError, ReadOnlyWorktreeRequiredError, normalizeRouteFact } from "./runManager.js";
 import { backendFor } from "./backends/factory.js";
 import { getWaoCliPath } from "./waoCliPath.js";
 import { readRegistry } from "./registry.js";
@@ -439,6 +439,9 @@ export async function runBackground(opts = {}) {
       ...(opts.tags !== undefined && opts.tags !== null ? { tags: opts.tags } : {}),
       // 决定 0131 §5：任务类型原样交给 start（闭集的校验与落盘都在那里，SSOT）。
       ...(opts.taskType !== undefined && opts.taskType !== null ? { taskType: opts.taskType } : {}),
+      // 第 346 批：路线核对事实交给 start（形状门已在 parseRouteFactJson 过——
+      // 形状不对是 null = 不写键；absent = 没做过核对，字节不变）。
+      ...(opts.routeFact !== undefined && opts.routeFact !== null ? { routeFact: opts.routeFact } : {}),
       ...(opts.delivery ? { delivery: opts.delivery } : {}),
       // M11-11C: thread the resolved reuse routing (opaque {mode, opaqueUuid,
       // turn}) to RunManager. The capability check + argv compilation happen
@@ -485,7 +488,7 @@ export async function runBackground(opts = {}) {
         : {}),
     });
   } catch (error) {
-    await writeStartupFailureTranscript({ runDir, runId, agentId, prompt, error, transcriptDir, tags: opts.tags, taskType: opts.taskType });
+    await writeStartupFailureTranscript({ runDir, runId, agentId, prompt, error, transcriptDir, tags: opts.tags, taskType: opts.taskType, routeFact: opts.routeFact });
     // P2′：入口起拍的心跳在此路径必须回收（失败也是终态——owner 不再存活）。
     clearInterval(heartbeatTimer);
     clearOwner(runDir, runId);
@@ -676,7 +679,7 @@ export async function runResumeBackground(opts = {}) {
   };
 }
 
-async function writeStartupFailureTranscript({ runDir, runId, agentId, prompt, error, transcriptDir = null, tags = undefined, taskType = null }) {
+async function writeStartupFailureTranscript({ runDir, runId, agentId, prompt, error, transcriptDir = null, tags = undefined, taskType = null, routeFact = null }) {
   const transcriptPath = runnerTranscriptPath(runDir, transcriptDir, runId);
   let events = [];
   try {
@@ -702,9 +705,13 @@ async function writeStartupFailureTranscript({ runDir, runId, agentId, prompt, e
       // 标签形状坏（start 可能正是因此失败的）：合成的那条不带类型，收口照常完成。
       taskTypeToPersist = null;
     }
+    // 第 346 批：兜底写入点带同一个 route 键，落盘前再过一次形状门（形状
+    // 不对丢整个键，绝不失败）；null/absent 都不写，字节不变。
+    const routeFactValue = normalizeRouteFact(routeFact);
     await transcript.append("run.started", {
       backend: "backgroundRunner",
       ...(taskTypeToPersist !== null ? { taskType: taskTypeToPersist } : {}),
+      ...(routeFactValue ? { route: routeFactValue } : {}),
     });
   }
   if (!events.some((event) => event.type === "run.state_change")) {
@@ -965,6 +972,10 @@ export async function runMain(argv = process.argv.slice(2), { stdin = process.st
     // 决定 0131 §5：任务类型（值旗标，dispatchRun 的 --task-type）。缺席 = undefined，
     // 普通派发字节不变；RunManager.start 负责闭集复核与落盘。
     taskType: opts["task-type"],
+    // 第 346 批：路线核对事实（--route-fact <JSON>，dispatchRun 的 routeFact）。
+    // undefined = 没做过核对（字节不变）；null = 形状不对（丢键照常跑）；
+    // 对象 = 归一后的 {purpose, verdict, expected, why?}。
+    routeFact: parseRouteFactJson(opts["route-fact"]),
     // M11-11C: opaque reuse routing threaded from dispatchRun. A malformed
     // internal envelope fails closed: requested reuse must never silently turn
     // into a fresh conversation.
@@ -1057,6 +1068,21 @@ function parseInputsJson(raw) {
     throw new Error("inputs: invalid internal inputs list");
   }
   return parsed;
+}
+
+// 第 346 批：路线核对事实（--route-fact <JSON>）——缺席 = undefined（不写键）；
+// 形状不对（坏 JSON / 不过 normalizeRouteFact 形状门）= null（丢掉整个键）。
+// 与 sessionReuse 路由的"坏了就拒"不同：核对事实的降级纪律高于事实完整性，
+// 绝不让运行失败（Owner 裁决，runDispatch 入口同一条门）。
+function parseRouteFactJson(raw) {
+  if (!raw) return undefined;
+  let parsed;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return null;
+  }
+  return normalizeRouteFact(parsed);
 }
 
 

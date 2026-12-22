@@ -38,7 +38,7 @@ import { openRunnerStderrFd, runnerStderrPath } from "./runnerStderr.js";
 // 重启 MCP 服务而死）；spawnFn 注入 / WAO_RUNNER_LAUNCH=spawn / 非 Windows 走
 // 本进程 spawn。同层 application import。
 import { launchRunner, runnerLaunchFailureText } from "./runnerLaunch.js";
-import { assertExistingDispatchCwd, assertValidModelOverride, assertValidReasoningOverride, resolvePredictedDispatchCwd } from "../runManager.js";
+import { assertExistingDispatchCwd, assertValidModelOverride, assertValidReasoningOverride, resolvePredictedDispatchCwd, normalizeRouteFact } from "../runManager.js";
 // 参考文件（派发输入）的校验与具名拒绝码：家在 core，这里下向 import、转出给 CLI/MCP 边界。
 import { resolveDispatchInputs } from "../run/dispatchInputs.js";
 export { DispatchInputsError, DISPATCH_INPUT_REFUSAL_CODES } from "../run/dispatchInputs.js";
@@ -64,6 +64,10 @@ import { requireCommandsExitCodeWarning } from "../scorecard.js";
 // here to keep this module's established typed-error import surface stable
 // (callers and tests import the dispatch typed errors from runDispatch.js).
 export { DispatchCwdNotFoundError } from "../runManager.js";
+// 第 346 批（派工路线核对）：run.started.route 事实的形状 SSOT（core 家在
+// runManager.js）经同一条下向转出通道给 CLI/MCP——与 MODEL_OVERRIDE 的 hosting
+// 先例同款。边界用 VERDICTS 派生 wire enum，用 normalizeRouteFact 做形状门。
+export { ROUTE_FACT_VERDICTS, ROUTE_FACT_PURPOSE_MAX, ROUTE_FACT_WHY_MAX, ROUTE_FACT_EXPECTED_MAX, ROUTE_FACT_LANE_MAX, normalizeRouteFact } from "../runManager.js";
 // R10-A: re-export the per-dispatch model override SSOT (shape constants +
 // validator) from its core home (src/run/dispatchInputs.js, re-exported through
 // runManager.js), keeping
@@ -529,6 +533,12 @@ export async function dispatchRun({
   // 闭集 SSOT = transcript.js 的 OWNER_TASK_TYPES（且不是 "untyped"）；null /
   // undefined = 不传（argv 与事件字节不变）。
   taskType = null,
+  // 第 346 批（派工路线核对）：派发入口核对路线后的结果事实（{purpose, verdict,
+  // expected, why?}——构造与脱敏都在入口的 routeCheck）。这里只做形状门
+  // （normalizeRouteFact——形状不对静默丢掉，绝不失败运行）并以 --route-fact
+  // <有界 JSON> 交给 runner，由 RunManager.start 固化进 run.started.route。
+  // null/undefined = 不传（argv 与事件字节不变）。
+  routeFact = null,
   // R10-A: per-dispatch model override (--model <modelId> on the CLI, `model`
   // on MCP run_dispatch) — ONE dispatch only, never persisted to the registry.
   // Validated against the core SSOT (assertValidModelOverride) BEFORE any
@@ -630,6 +640,9 @@ export async function dispatchRun({
       + "(task_type_invalid) — omit it, or pass one of the closed-set values.",
     );
   }
+  // 第 346 批：routeFact 的形状门（core SSOT）——与上面几道不同，形状不对**不
+  // 拒派**：核对事实的降级纪律高于事实完整性，丢掉整个键照常派发（Owner 裁决）。
+  const routeFactNormalized = normalizeRouteFact(routeFact);
 
   // M10-pre closeout: validate explicit waitTimeout BEFORE any transcript write or fork.
   // The explicit value comes from CLI --wait-timeout or a trusted internal caller.
@@ -1206,6 +1219,12 @@ export async function dispatchRun({
     // parseSimpleFlags 原样还原这一对；缺席 = argv 不变。
     if (isPersistableOwnerTaskType(taskType)) {
       runnerArgs.push("--task-type", taskType);
+    }
+    // 第 346 批：核对事实交给 runner（--route-fact <有界 JSON>；JSON 首字符 "{"
+    // 不会以 "--" 开头，parseSimpleFlags 原样还原这一对）。已在上方过形状门，
+    // 这里只带归一后的值；缺席 = argv 不变。
+    if (routeFactNormalized) {
+      runnerArgs.push("--route-fact", JSON.stringify(routeFactNormalized));
     }
     // M12-6 (P1-A): thread the server-proven frozen HEAD to the detached runner so
     // RunManager.start can revalidate/pin the base. Server-side argv only (never

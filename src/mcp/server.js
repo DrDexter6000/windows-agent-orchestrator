@@ -191,6 +191,12 @@ export function createWaoMcpServer({
   // 第 156 批：可注入的 laneRules 构造（测试缝，同 laneFactsLineFn 模式；缺省=
   // buildLaneRules——单一构造，任何失败自降级 {rules:null,...}，受理回执照常）。
   laneRulesFn,
+  // 第 346 批：派工路线核对缝（缺省=routeCheck 真实核对）与路线状态文件路径
+  // （缺省生产路径；测试一律注入临时路径，绝不碰真实文件）。额度借读缝同
+  // leadPreflight 的 laneQuotaPeekFn（缺省=真实快照借读）。
+  checkDispatchRouteFn,
+  routeStatePath,
+  laneQuotaPeekFn,
   // 第 147 批修正一：分支帽提示的只读采样 + 展示后记账（拆开，派发被拒不吞提示）。
   // 工厂缺省不采样（测试直接构造时绝不写真实 %LOCALAPPDATA%）；生产入口
   // src/mcp/stdio.js 注入真实 sampleDispatchResourceAdvisory。
@@ -592,6 +598,9 @@ export function createWaoMcpServer({
     runConsultFn,
     laneFactsLineFn,
     laneRulesFn,
+    checkDispatchRouteFn,
+    routeStatePath,
+    laneQuotaPeekFn,
     dispatchResourceAdvisorySampleFn,
     dispatchResourceAdvisoryCommitFn,
     continueRunFn,
