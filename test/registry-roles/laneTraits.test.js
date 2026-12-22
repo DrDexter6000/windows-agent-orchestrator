@@ -187,13 +187,16 @@ export function literalOffenders(files) {
 }
 
 /** 导入边扫描（纯函数）：解析相对 import 边，违规引用目标 = 违规。
- *  允许边（0087 §5；0097 修订；156 批再修；229 批 per-tool 拆分追新面）：
- *  laneProfile ← lanesView/leadPreflight/laneFactsLine/laneRules；
+ *  允许边（0087 §5；0097 修订；156 批再修；229 批 per-tool 拆分追新面；344 批
+ *  lanePlan 追两面）：laneProfile ← lanesView/leadPreflight/laneFactsLine/laneRules；
  *  laneFactsLine ← commands/run.js、mcp/server.js、mcp/tools/run_dispatch.js、
  *  application/consultService.js（会审每席一行车道事实）；laneRules（156 批：
  *  laneRules 字段单一构造）← commands/run.js、mcp/server.js、
  *  mcp/tools/run_dispatch.js、mcp/tools/shared.js（LANE_RULES_OUTPUT 回执 schema）、
- *  application/consultService.js；lanesView ← commands/lanes.js；lanes ←
+ *  application/consultService.js；lanesView ← commands/lanes.js、
+ *  application/lanePlan.js（344 批：routeLaneRows 与预检路径的视图自备都归
+ *  lanePlan.js）；lanePlan（344 批：派工路线的共用
+ *  计算）← commands/lanes.js、application/leadPreflight.js；lanes ←
  *  commands/wao.js；leadPreflight ← mcp/server.js、mcp/tools/lead_preflight.js、
  *  mcp/tools/shared.js（聚合器这一跳同守——第 229 批起 MCP 面拆到 tools/，
  *  server.js 处理函数与拆出的 schema 文件是同一"adapter 面"的边）。 */
@@ -202,7 +205,8 @@ export function importEdgeOffenders(files) {
     "src/application/laneProfile.js": new Set(["src/application/lanesView.js", "src/application/leadPreflight.js", "src/application/laneFactsLine.js", "src/application/laneRules.js"]),
     "src/application/laneFactsLine.js": new Set(["src/commands/run.js", "src/mcp/server.js", "src/mcp/tools/run_dispatch.js", "src/application/consultService.js"]),
     "src/application/laneRules.js": new Set(["src/commands/run.js", "src/mcp/server.js", "src/mcp/tools/run_dispatch.js", "src/mcp/tools/shared.js", "src/application/consultService.js"]),
-    "src/application/lanesView.js": new Set(["src/commands/lanes.js"]),
+    "src/application/lanesView.js": new Set(["src/commands/lanes.js", "src/application/lanePlan.js"]),
+    "src/application/lanePlan.js": new Set(["src/commands/lanes.js", "src/application/leadPreflight.js"]),
     "src/commands/lanes.js": new Set(["src/commands/wao.js"]),
     "src/application/leadPreflight.js": new Set(["src/mcp/server.js", "src/mcp/tools/lead_preflight.js", "src/mcp/tools/shared.js"]),
   };
@@ -330,7 +334,11 @@ test("0087 隔离钉反例（夹具合成清单——不触 src/）：白名单�
     { path: "src/mcp/tools/run_dispatch.js", content: "import { laneFactsLine } from '../../application/laneFactsLine.js';\nimport { degradedLaneRules } from '../../application/laneRules.js';" },
     { path: "src/mcp/tools/shared.js", content: "import { OWNER_RULES_CAP } from '../../application/leadPreflight.js';\nimport { RULES_HINT } from '../../application/laneRules.js';" },
     { path: "src/application/consultService.js", content: "import { laneFactsLine } from './laneFactsLine.js';\nimport { buildLaneRules } from './laneRules.js';" },
-    { path: "src/commands/lanes.js", content: "import { buildLanesView } from '../application/lanesView.js';" },
+    { path: "src/commands/lanes.js", content: "import { computeLanePlan } from '../application/lanePlan.js';\nimport { buildLanesView } from '../application/lanesView.js';" },
+    // 344 批：lanePlan（派工路线的共用计算）被命令层与预检聚合器引用；它自己取
+    // lanesView 的 routeLaneRows/buildLanesView（合法边全套的合成镜像）。
+    { path: "src/application/lanePlan.js", content: "import { routeLaneRows, buildLanesView } from './lanesView.js';" },
+    { path: "src/application/leadPreflight.js", content: "import { preflightLanePlan } from './lanePlan.js';" },
     { path: "src/commands/wao.js", content: "import { lanesCommand } from './lanes.js';" },
     // 反例 1：白名单外文件出现画像文件名字面量。
     { path: "src/runManager.js", content: "// reads config/lane-traits.json\nexport const x = 1;" },

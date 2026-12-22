@@ -30,6 +30,7 @@ import { getRegistryInventoryWithIssues } from "../../src/application/registryIn
 import { laneFactsLine } from "../../src/application/laneFactsLine.js";
 import { buildLaneRules, renderLaneRulesLines } from "../../src/application/laneRules.js";
 import { projectLaneProfiles } from "../../src/application/laneProfile.js";
+import { createQuotaCache } from "../../src/application/laneQuota.js";
 import { lanesDocFromRaw } from "../../src/dispatchResolution.js";
 import { registryFromDoc, readLaneTraits } from "../../src/registry.js";
 
@@ -45,6 +46,16 @@ const CLOCK = Date.UTC(2026, 10, 26, 15, 0) - 8 * 60 * 60 * 1000;
 
 const readJson = (abs) => JSON.parse(readFileSync(abs, "utf8"));
 const toPosix = (p) => p.split("\\").join("/");
+
+// 344 批：额度缺省就读——快照跑法注入零读取器缝（全部 no_source、不问真实能力、
+// 不读用户环境、不碰真实快照文件），no_source 的 observedAt 用同一固定时钟，快照
+// 不随真实时间漂移。
+const noReaderQuotaSeam = () => ({
+  cache: createQuotaCache(),
+  userEnvReader: async () => undefined,
+  readerFor: () => null,
+  now: () => CLOCK,
+});
 
 /** 快照里的绝对路径归一：工作树根 → <repo>、夹具目录 → <fixtures>（两种分隔符都归一），
  *  命中路径的串统一成正斜杠——快照不随工作树位置/平台分隔符变化。 */
@@ -103,6 +114,7 @@ async function buildSnapshot() {
     loadLanesConfigFn: () => lanesDoc,
     readLaneTraitsFn: () => traitsResult,
     nowMsFn: () => CLOCK,
+    laneQuota: noReaderQuotaSeam(),
   };
   const lanesTextLines = await captureConsole(() => lanesCommand(["--registry", REGISTRY_PATH, "--run-dir", FIXTURE_ROOT], lanesConfig));
   let lanesJsonCaptured = null;
@@ -182,6 +194,7 @@ async function buildSnapshot() {
       loadLanesConfigFn: () => loadDoc,
       readLaneTraitsFn: () => traitsResult,
       nowMsFn: () => CLOCK,
+      laneQuota: noReaderQuotaSeam(),
     };
     const textLines = await captureConsole(() => lanesCommand(["--registry", registryPathArg, "--run-dir", FIXTURE_ROOT], config));
     let json = null;
@@ -221,6 +234,8 @@ async function buildSnapshot() {
       workers: preflight.workers,
       lanes: preflight.lanes,
       now: preflight.now,
+      // 344 批：派工路线（夹具注册表没写 routes → null；worker 上下文之外恒带键）。
+      lanePlan: preflight.lanePlan,
       observations: preflight.observations,
       warnings: preflight.warnings,
       registryIssues: preflight.registryIssues,
@@ -275,6 +290,8 @@ test("预检 lanes 默认投影：句柄车道视图 + 合法 ownerRules + 名�
   assert.deepEqual(result.lanes.ownerRules, ["夹具规则一：非高峰优先派低价车道", "夹具规则二：越级要写理由"],
     "合法 ownerRules 走完整投影");
   assert.equal(result.now.beijing, "周四 15:00", "固定时钟的北京时间标签");
+  // 344 批：夹具注册表没写 routes → lanePlan=null（键在场，"没写"不是失败）。
+  assert.equal(result.lanePlan, null, "没写路线表 → lanePlan=null（默认投影同口径）");
   const pausedWorker = result.workers.find((w) => w.id === "paused");
   assert.equal(pausedWorker.dispatchHold, "夹具：暂停派发（Owner 原话）", "启用的暂停车道进名册且带暂停说明");
   assert.equal(handle.laneById("paused").dispatchHold, pausedWorker.dispatchHold,

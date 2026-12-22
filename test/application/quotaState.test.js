@@ -243,3 +243,15 @@ test("computeQuotaState 带出判定窗口在主额度项窗口列表里的下�
   assert.equal(stateOf(quotaReadingFailed("http_error", iso(T0), "fake-source")).windowIndex, null);
   assert.equal(stateOf(noQuotaSource(iso(T0))).windowIndex, null);
 });
+
+// ── 344 续修三：snapshot_miss（借读路径）的理由不写"读取失败" ─────────────────
+
+test("344 续修三：snapshot_miss → 「快照里没有新鲜读数（未真读），状态未知」；真读失败照旧写「读取失败」", () => {
+  const miss = quotaReadingFailed("snapshot_miss", iso(T0), "fake-source");
+  const s = computeQuotaState(miss, null, T0, null);
+  assert.equal(s.state, "unknown", "额度未知");
+  assert.equal(s.reason, "快照里没有新鲜读数（未真读），状态未知", "精确匹配：不出现「读取失败」");
+  assert.ok(!s.reason.includes("读取失败"), "文案不含「读取失败」");
+  const timedOut = computeQuotaState(quotaReadingFailed("timeout", iso(T0), "fake-source"), null, T0, null);
+  assert.equal(timedOut.reason, "额度读取失败（timeout），状态未知", "真读超时仍写读取失败（对照组）");
+});

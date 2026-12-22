@@ -49,6 +49,9 @@ import {
 } from "../../application/leadPreflight.js";
 import { RUN_STATES } from "../../transcript.js";
 import { proveCallWorkspaceRoot } from "./shared.js";
+// 344 批：lanePlan（派工路线）出参的闭集与上限——用途闭集、notes 条数与单条字数
+// 都从 registry.js 的 SSOT 常量派生（与 wao lanes 的 lanePlan 同一来源，不复制清单）。
+import { ROUTE_PURPOSES, ROUTE_NOTES_MAX, ROUTE_NOTE_MAX_CHARS } from "../../registry.js";
 import { createRunSummaryCache } from "../../application/runSummaryCache.js";
 import { readServerBuildFacts } from "../../application/serverBuildFacts.js";
 import { CERTIFICATION_REASON_CODES } from "../../application/certificationReasons.js";
@@ -371,6 +374,35 @@ export const LANES_PROJECTION_OUTPUT = z.object({
   detail: z.string().min(1).max(LANE_DETAIL_POINTER.length),
 }).strict();
 
+// 344 批：lanePlan（派工路线）——与 `wao lanes --json` 的 lanePlan 同形、同源
+// （application/lanePlan.js 的同一个函数；这里只给 wire 形状）。purposes 的键是
+// 用途闭集（ROUTE_PURPOSES；路线表写了哪个用途哪个键在场），值 = 每个用途此刻
+// 该派谁（pick）+ 候选顺序（candidates，≤3 席供会审按序取席）+ 一行理由（reason，
+// 含"为什么没取前面的格"与额度短语）+ skipped（全量不可用/紧张车道与原因）+
+// escalate/escalateSurplus（可加用与其中额度富余的）+ firm（额度是否全部已知
+// ——额度未知时 false）。lanePlan=null = worker 上下文 / 注册表没写路线表 /
+// 读不出（观察行区分，绝不把读不出说成没写）。
+const LANE_PLAN_PURPOSE_OUTPUT = z.object({
+  pick: z.string().min(1).max(64).nullable(),
+  candidates: z.array(z.string().min(1).max(64)).max(8),
+  reason: z.string().min(1).max(1024),
+  skipped: z.array(z.object({
+    lane: z.string().min(1).max(64),
+    reason: z.string().min(1).max(256),
+  }).strict()).max(32),
+  escalate: z.array(z.string().min(1).max(64)).max(16),
+  escalateSurplus: z.array(z.string().min(1).max(64)).max(16),
+  firm: z.boolean(),
+}).strict();
+export const LANE_PLAN_OUTPUT = z.object({
+  purposes: z.object(Object.fromEntries(ROUTE_PURPOSES.map((p) => [
+    p,
+    LANE_PLAN_PURPOSE_OUTPUT.optional(),
+  ]))).strict(),
+  notes: z.array(z.string().min(1).max(ROUTE_NOTE_MAX_CHARS)).max(ROUTE_NOTES_MAX),
+  issues: z.array(z.string().min(1).max(512)).max(16),
+}).strict();
+
 export const LEAD_PREFLIGHT_OUTPUT = z.object({
   // 键序：lanes 第一、ownerRules 在 lanes 内第一、costTierScale 第二、rows 紧跟
   // ——Owner 的选车道规则与车道行排在回包最前（序列化以 {"lanes":{"ownerRules":
@@ -456,6 +488,9 @@ export const LEAD_PREFLIGHT_OUTPUT = z.object({
     beijing: z.string().min(1).max(16),
     holidaysRecognized: z.literal(false),
   }).strict().nullable(),
+  // 344 批：派工路线（与 wao lanes --json 的 lanePlan 同形同源）。子校验独立沉降：
+  // 形状违约 → null + 一条观察，绝不连累预检其余各节（同 lanes 的纪律）。
+  lanePlan: LANE_PLAN_OUTPUT.nullable(),
   observations: z.array(z.string().max(512)).max(64),
   warnings: z.array(z.string().max(512)).max(64),
   manualChecks: z.array(z.string().max(512)).max(32),
@@ -506,6 +541,13 @@ export function registerLeadPreflight(ctx) {
     runnerGoneDeps,
     laneProfilesFn,
     workerContextFn,
+    // 344 续修二：lanePlan 段的整段注入缝（server.js 不传——生产走聚合器默认路径；
+    // 工具级测试经 registerLeadPreflight 的 ctx 回放，钉子校验的降级行为）。
+    lanePlanFn,
+    // 344 续修三：路线状态文件与快照文件的路径缝（同 laneProfilesFn 的模式——生产
+    // 不传走聚合器缺省；测试注入临时夹具，绝不读本机真实文件）。
+    routeStatePath,
+    quotaSnapshotPath,
     getRegistryInventoryFn,
     getCertificationEvidenceFn,
     listRunsFn,
@@ -656,6 +698,12 @@ export function registerLeadPreflight(ctx) {
           // aggregator; tests replay synthetic projections/contexts).
           ...(typeof laneProfilesFn === "function" ? { laneProfilesFn } : {}),
           ...(typeof workerContextFn === "function" ? { workerContextFn } : {}),
+          // 344 续修二：lanePlan 段的整段注入缝（与 laneProfilesFn 同一模式；生产
+          // 缺省走聚合器的默认路径，测试经这里回放畸形 lanePlan 钉子校验的降级）。
+          ...(typeof lanePlanFn === "function" ? { lanePlanFn } : {}),
+          // 344 续修三：路线状态/快照文件路径缝（ctx 不传 = 聚合器缺省 = 生产路径）。
+          ...(typeof routeStatePath === "string" && routeStatePath.length > 0 ? { routeStatePath } : {}),
+          ...(typeof quotaSnapshotPath === "string" && quotaSnapshotPath.length > 0 ? { quotaSnapshotPath } : {}),
           listRunsFn: (workspaceBinding && workspaceBinding.bound)
             ? (args) => listRunsService({ ...args, knownAgentIds, readSummaryFn: cachedRunFactsReader })
             : undefined,
@@ -687,6 +735,16 @@ export function registerLeadPreflight(ctx) {
             }
           }
         }
+        // 344 批：lanePlan 同一纪律——子校验不过置 null + 一条观察，绝不连累其余节。
+        if (payload && payload.lanePlan != null) {
+          const lanePlanCheck = LANE_PLAN_OUTPUT.safeParse(payload.lanePlan);
+          if (!lanePlanCheck.success) {
+            payload.lanePlan = null;
+            if (Array.isArray(payload.observations) && payload.observations.length < 64) {
+              payload.observations.push("lane plan failed output validation — use wao lanes");
+            }
+          }
+        }
         // 决定 0129：请求了详情 ⇒ 证据行必在（读已成功；parse 的闭集校验兜底）。
         if (certEvidence != null) {
           payload.certificationEvidence = certEvidence;
@@ -712,7 +770,9 @@ export function registerLeadPreflight(ctx) {
           unresolvedRunCount: null,
           // 0087: no lane profiles derivable on aggregate failure.
           // 152 批：now 与 lanes 同源——聚合失败同样 null（不单独读时钟）。
+          // 344 批：lanePlan 同口径——聚合失败 null（键在场，绝不缺席伪装成没写）。
           now: null,
+          lanePlan: null,
           observations: [],
           warnings: ["lead_preflight could not aggregate — retry this call; sections settle independently"],
           manualChecks: [

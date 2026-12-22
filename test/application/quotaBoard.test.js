@@ -18,6 +18,8 @@ import {
   projectSubscriptions,
   QUOTA_BOARD_MIN_INTERVAL_MS,
   QUOTA_BOARD_REFRESH_MIN_INTERVAL_MS,
+  QUOTA_BRANDS,
+  QUOTA_BRAND_LABELS,
 } from "../../src/application/quotaBoard.js";
 import { collectLaneQuota, createQuotaCache } from "../../src/application/laneQuota.js";
 import { AntigravityCliBackend, antigravityQuotaGroup } from "../../src/backends/antigravityCli.js";
@@ -560,4 +562,14 @@ test("锁时钟：冻住的观察时钟下，路线状态锁被占且未过期 �
   assert.equal(board.read().subscriptions[0].quotaState, "tight", "状态照常算（第一遍无标记也判紧张）");
   assert.equal(existsSync(routeStatePath), false, "没拿到锁：不写盘");
   assert.deepEqual(JSON.parse(readFileSync(lockPath, "utf8")), { holder: "someone-else", at: JSON.parse(readFileSync(lockPath, "utf8")).at }, "别人的锁原样保留");
+});
+
+// ── 344 批续修：品牌显示名表（一屏额度表的唯一出处；命令层不另写一份）────────
+
+test("QUOTA_BRAND_LABELS：键与 QUOTA_BRANDS 同一闭集，显示名一一对应", () => {
+  assert.deepEqual(Object.keys(QUOTA_BRAND_LABELS), [...QUOTA_BRANDS], "键集与品牌闭集全等（顺序也一致）");
+  assert.deepEqual(QUOTA_BRAND_LABELS, {
+    claude: "Claude", codex: "Codex", deepseek: "DeepSeek", synthetic: "Synthetic",
+    glm: "GLM", kimi: "Kimi", antigravity: "Antigravity", minimax: "MiniMax",
+  }, "显示名逐字钉住（文案一改测试即红）");
 });

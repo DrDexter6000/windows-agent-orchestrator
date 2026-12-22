@@ -306,6 +306,10 @@ const FLAG_MODULE_EXTRA_SOURCES = {
 // 程序内部设置、不来自命令行的 options 键（读取点在代码里，但不是 CLI 旗标）。
 // 每项一句理由；新增同类键必须在此登记，否则守卫红。
 const PROGRAMMATIC_OPTION_KEYS = {
+  "src/commands/lanes.js": {
+    // 344 批：位置参数 <车道>（wao lanes <车道> 的详情查询目标），非命令行旗标。
+    laneId: "位置参数 <车道>（详情查询目标），非旗标",
+  },
   "src/commands/run.js": {
     scorecardRulesSource: "loadScorecardRules 写入的来源注记（--scorecard-rules-file/--scorecard-rules 二选一标记），非命令行旗标",
     resolvedRoleId: "runCommand 解析 explicit/alias 派发后写回 options 的角色 id（传给后台 runner），非命令行旗标",

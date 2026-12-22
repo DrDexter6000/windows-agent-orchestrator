@@ -615,7 +615,15 @@ const RED_23_WIRE = 75492;
 // run_delivery 的 outputSchema 均在 stripped/stripped-wire 载荷内）；描述零改动：
 // wire 89791→90088（实测；scripts/measure-mcp-surface.mjs fullWire=90122，差 34B 为
 // JSON-RPC 封套；Owner 硬顶 94532 内）；desc 11324 / hostVisible 23090 上限内不变。
-const FROZEN_17_WIRE_CEILING = 90088;
+const FROZEN_17_WIRE_CEILING = 91773;
+// 第 344 批（本批任务书授权按实测重冻；additive）：lead_preflight 出参增可选
+// lanePlan（派工路线——purposes 闭集 5 键可选、candidates≤8、skipped≤32、notes≤5、
+// issues≤16；LANE_PLAN_OUTPUT 子 schema 与 `wao lanes --json` 的 lanePlan 同形），
+// 与 lanes 同一口径的子校验（违约置 null + 一条观察）与聚合失败 fallback（null）：
+// wire 90088→91773（实测 +1685；Owner 硬顶 94532 内）。描述与 inputSchema 零改动
+//（desc 11327 / hostVisible 23093 冻结线未动；scripts/measure-mcp-surface.mjs 同
+// 口径 fullWire 91807，差 34B 为 JSON-RPC 响应整行 vs JSON.stringify({tools}) 的
+// 封套差）。
 // 第 87 批（TD-343，Owner 2026-11-08 批准重冻）：lead_preflight 描述补 open item
 // 行：93212→93324（实测；Owner 硬顶 94532 内）。inputSchema/outputSchema 零改动。
 // （scripts/measure-mcp-surface.mjs 的 fullWire=93358 与本测量的口径差是
@@ -1012,8 +1020,12 @@ test("M12-10-H: deterministic 17-tool wire at or below the frozen ceiling", asyn
 // 第 331a 批：run_delivery 出参 workerQuestion 与 readiness/diagnosis enums 增
 // worker_question 成员（outputSchema 在 stripped 载荷内），SHA 如实翻新：
 // 8e98084f...→d0fdb45f60b8df59cb105786c15dd255d5ef2fcd142928e5754d4dda2549d6c7。
+// 第 344 批（本批任务书授权重冻；additive）：lead_preflight 出参增 lanePlan
+// （LANE_PLAN_OUTPUT 子 schema 在 stripped 载荷内），SHA 如实翻新：
+// d0fdb45f...→0c4f5222dee21879671c5d98f8bc076e07e53e1ae04ea3b15e23c7a018883f14
+//（描述与 inputSchema 零改动）。
 const DESC_STRIPPED_CONTRACT_SHA =
-  "d0fdb45f60b8df59cb105786c15dd255d5ef2fcd142928e5754d4dda2549d6c7";
+  "0c4f5222dee21879671c5d98f8bc076e07e53e1ae04ea3b15e23c7a018883f14";
 // 第 222 批（本批任务书授权重冻；additive）：lead_preflight 的 lanes 出参加固定
 // 说明 quotaPoolNote（字符串，上界=laneProfile QUOTA_POOL_NOTE 常量长度）——
 // outputSchema 在 stripped 载荷内，SHA 如实翻新；描述与 inputSchema 零改动

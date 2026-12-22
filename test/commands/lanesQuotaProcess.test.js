@@ -134,6 +134,7 @@ function fakeLog(env) {
 }
 
 const quotaLineOf = (text, laneId) => {
+  // 344 批起额度行住在详情视图（wao lanes <车道>）——按车道标题行切块。
   const block = text.split(`lane ${laneId} — `)[1]?.split("\nlane ")[0] ?? "";
   const lines = block.split("\n");
   const at = lines.findIndex((l) => l === "  额度:" || l.startsWith("  额度: "));
@@ -144,10 +145,10 @@ const quotaLineOf = (text, laneId) => {
   return segs.join("");
 };
 
-test("端到端：wao lanes --quota 读 codex 额度——sol、astra 只起一次假 app-server，两条都显示并注明共用", async () => {
+test("端到端：wao lanes（缺省即读额度）读 codex 额度——sol、astra 只起一次假 app-server，详情视图都显示并注明共用", async () => {
   const env = makeEnv();
   try {
-    const first = await runLanes(env, ["--quota"]);
+    await runLanes(env, []);
     const { starts, requests } = fakeLog(env);
     assert.equal(starts.length, 1, "sol、astra 共用一份额度：假 app-server 只被拉起一次");
     assert.deepEqual(starts[0].argv, ["app-server"], "车道入口之后恰一个 app-server 子命令");
@@ -157,21 +158,25 @@ test("端到端：wao lanes --quota 读 codex 额度——sol、astra 只起一�
     assert.deepEqual(requests[2], { id: 2, method: "account/rateLimits/read", params: { excludeResetCreditDetails: true } });
     assert.ok(!requests.some((r) => /consume/.test(JSON.stringify(r))), "请求序列里从未出现 consume");
 
-    const sol = quotaLineOf(first.text, "sol");
-    const astra = quotaLineOf(first.text, "astra");
+    const first = await runLanes(env, []);
+    assert.equal(fakeLog(env).starts.length, 1, "一屏与详情复用同一份读数，不再起进程");
+    const sol = quotaLineOf(await runLanes(env, ["sol"]).then((r) => r.text), "sol");
+    const astra = quotaLineOf(await runLanes(env, ["astra"]).then((r) => r.text), "astra");
     assert.match(sol, /^读于 \d{4}-\d{2}-\d{2} \d{2}:\d{2}；Codex: 5 小时 已用 37%（重置 \d{4}-\d{2}-\d{2} \d{2}:\d{2} UTC[+-]\d{2}:\d{2}），每周 已用 81%（重置 \d{4}-\d{2}-\d{2} \d{2}:\d{2} UTC[+-]\d{2}:\d{2}）/);
     assert.ok(sol.includes("；Code Review: 窗口长度未知 已用 0%（重置时间未知）"), "每个额度项都列出");
     assert.ok(sol.includes("；重置券 2 张；可正常用量: 是"), "重置券与可正常用量");
     assert.ok(sol.endsWith("；与 astra 共用") && astra.endsWith("；与 sol 共用"), "两条都注明共用");
     assert.equal(sol.replace(/；与 astra 共用$/, ""), astra.replace(/；与 sol 共用$/, ""), "两条显示同样的额度内容");
-    assert.equal(quotaLineOf(first.text, "other"), "无数据源", "非 codex 车道无数据源");
-    for (const sentinel of ["acct-FAKE_ACCOUNT_SENTINEL", "FAKE_UPSELL_SENTINEL", "accountId", "rateLimitUpsell"]) {
-      assert.ok(!first.text.includes(sentinel), `文本输出不带 ${sentinel}`);
+    assert.equal(quotaLineOf(await runLanes(env, ["other"]).then((r) => r.text), "other"), "无数据源", "非 codex 车道无数据源");
+    for (const text of [first.text, sol, astra]) {
+      for (const sentinel of ["acct-FAKE_ACCOUNT_SENTINEL", "FAKE_UPSELL_SENTINEL", "accountId", "rateLimitUpsell"]) {
+        assert.ok(!text.includes(sentinel), `文本输出不带 ${sentinel}`);
+      }
     }
 
-    // 第二次命令带 --json：读数在注入的进程内缓存里（10 分钟内），不再起进程。
-    const second = await runLanes(env, ["--quota", "--json"]);
-    assert.equal(fakeLog(env).starts.length, 1, "缓存命中——第二次不再起子进程");
+    // --json：读数在注入的进程内缓存里（10 分钟内），不再起进程。
+    const second = await runLanes(env, ["--json"]);
+    assert.equal(fakeLog(env).starts.length, 1, "缓存命中——不再起子进程");
     const byId = Object.fromEntries(second.payload.lanes.map((r) => [r.id, r.quota]));
     assert.equal(byId.sol.status, "ok");
     assert.deepEqual(byId.astra, byId.sol, "共用额度池的两条车道是同一份读数");
@@ -193,7 +198,7 @@ test("端到端：两条 codex 车道的 CODEX_HOME 不同 → 分开读，各�
     laneEnv: (id, dir) => ({ CODEX_HOME: join(dir, id === "sol" ? "home-a" : "home-b") }),
   });
   try {
-    const { text } = await runLanes(env, ["--quota"]);
+    const { text } = await runLanes(env, ["sol"]);
     const { starts } = fakeLog(env);
     assert.equal(starts.length, 2, "两个登录作用域各读一次");
     assert.deepEqual(
@@ -201,8 +206,7 @@ test("端到端：两条 codex 车道的 CODEX_HOME 不同 → 分开读，各�
       [join(env.dir, "home-a"), join(env.dir, "home-b")].sort(),
       "每次读取的子进程用的是各自车道的 CODEX_HOME",
     );
-    assert.ok(!quotaLineOf(text, "sol").includes("共用") && !quotaLineOf(text, "astra").includes("共用"),
-      "读的是两份：不标共用（画像里同一个额度池也不标）");
+    assert.ok(!quotaLineOf(text, "sol").includes("共用"), "读的是两份：sol 详情不标共用（画像里同一个额度池也不标）");
   } finally { cleanupDir(env.dir); }
 });
 
@@ -218,24 +222,23 @@ test("端到端：相对路径 CODEX_HOME + 两条车道 cwd 不同 → 各按�
     },
   });
   try {
-    const { text } = await runLanes(env, ["--quota"]);
+    const { text } = await runLanes(env, ["sol"]);
     const { starts } = fakeLog(env);
     assert.equal(starts.length, 2, "同一条相对路径落在两个车道目录上：两个作用域，各读一次");
     assert.deepEqual(starts.map((s) => s.cwd).sort(), [laneCwds.sol, laneCwds.astra].sort(),
       "子进程 cwd = 车道 cwd（缓存键按它解析相对路径）");
     for (const start of starts) assert.equal(start.codexHome, "codex-home", "子进程收到的仍是那条相对路径");
-    assert.ok(!quotaLineOf(text, "sol").includes("共用") && !quotaLineOf(text, "astra").includes("共用"),
-      "各读各的：不标共用");
+    assert.ok(!quotaLineOf(text, "sol").includes("共用"), "各读各的：不标共用");
   } finally { cleanupDir(env.dir); }
 });
 
 test("端到端：车道 env 带凭据形状的键 → 读取失败（credential_rejected），不起子进程；别的车道照常", async () => {
   const env = makeEnv({ laneEnv: (id) => (id === "sol" ? { OPENAI_API_KEY: "test-secret-value" } : {}) });
   try {
-    const { text, exitCode } = await runLanes(env, ["--quota"]);
+    const { text, exitCode } = await runLanes(env, ["sol"]);
     assert.equal(quotaLineOf(text, "sol"), "读取失败（credential_rejected）",
       "与派发同一道检查；没起读取进程，也就没有缓存键——不标共用");
-    assert.match(quotaLineOf(text, "astra"), /^读于 \d{4}-\d{2}-\d{2} \d{2}:\d{2}/, "另一条车道照常读到");
+    assert.match(quotaLineOf(await runLanes(env, ["astra"]).then((r) => r.text), "astra"), /^读于 \d{4}-\d{2}-\d{2} \d{2}:\d{2}/, "另一条车道照常读到");
     assert.equal(fakeLog(env).starts.length, 1, "只有 astra 起了子进程");
     assert.ok(!text.includes("test-secret-value"), "凭据值不外泄");
     assert.equal(exitCode, undefined, "读失败不改退出码");
@@ -245,22 +248,16 @@ test("端到端：车道 env 带凭据形状的键 → 读取失败（credential
 test("端到端：读失败（JSON-RPC 错误）→ 两条都写读取失败（原因码），只试一次，退出码不变、原文不外泄", async () => {
   const env = makeEnv({ mode: "rpc_error" });
   try {
-    const { text, exitCode } = await runLanes(env, ["--quota"]);
-    assert.equal(quotaLineOf(text, "sol"), "读取失败（rpc_error）；与 astra 共用");
-    assert.equal(quotaLineOf(text, "astra"), "读取失败（rpc_error）；与 sol 共用");
-    assert.equal(fakeLog(env).starts.length, 1, "并发失败只试一次");
+    const { text, exitCode } = await runLanes(env, ["sol"]);
+    assert.equal(quotaLineOf(text, "sol"), "读取失败（rpc_error）；与 astra 共用", "详情视图读失败写原因码与共用注记（读取时有缓存键）");
+    assert.equal(quotaLineOf(await runLanes(env, ["astra"]).then((r) => r.text), "astra"), "读取失败（rpc_error）；与 sol 共用");
+    assert.equal(fakeLog(env).starts.length, 2, "同一条命令内并发只试一次（失败不缓存——第二次命令重查再试一次）");
     assert.ok(!text.includes("FAKE_RAW_ERROR_TEXT"), "错误原文不进输出");
     assert.equal(exitCode, undefined, "读失败不改退出码");
   } finally { cleanupDir(env.dir); }
 });
 
-test("端到端：不带 --quota、或 codex 车道未接线 → 不起任何子进程", async () => {
-  const env = makeEnv();
-  try {
-    await runLanes(env, []);
-    assert.equal(existsSync(env.logPath), false, "不带 --quota 不起进程");
-  } finally { cleanupDir(env.dir); }
-
+test("端到端：codex 车道未接线 → 不起任何子进程（缺省读额度也不读未接线车道）", async () => {
   const unwired = makeEnv({ wired: [] });
   try {
     const asJson = await runLanes(unwired, ["--quota", "--json"]);
@@ -270,28 +267,27 @@ test("端到端：不带 --quota、或 codex 车道未接线 → 不起任何子
         ["status", "reasonCode", "limits", "resetCredits", "ordinaryUsageAllowed", "balances", "observedAt", "source"]);
     }
     assert.ok(asJson.payload.lanes.every((row) => row.quota.status === "no_source"));
-    const asText = await runLanes(unwired, ["--quota"]);
+    const asText = await runLanes(unwired, ["sol"]);
     assert.equal(quotaLineOf(asText.text, "sol"), "无数据源（车道未启用或条目无效，不读）",
       "未接线 = 没有读数、没有缓存键，也不标共用");
     assert.equal(existsSync(unwired.logPath), false);
   } finally { cleanupDir(unwired.dir); }
 });
 
-test("端到端：注册表自包含条目（私有车道）也走真实工厂读额度——与同登录的车道共用一次读取，文本节与 --json 都如实标注", async () => {
+test("端到端：注册表自包含条目（私有车道）也走真实工厂读额度——与同登录的车道共用一次读取，详情视图与 --json 都如实标注", async () => {
   const env = makeEnv({ privateAgent: true });
   try {
-    const first = await runLanes(env, ["--quota"]);
+    await runLanes(env, ["sol"]);
     // solo 与 sol、astra 同一个假 app-server 入口、同一个默认登录作用域：共用一份读数。
     assert.equal(fakeLog(env).starts.length, 1, "私有车道与车道共用同一份登录：仍只起一次假 app-server");
-    const sectionAt = first.text.split("\n").findIndex((l) => l === "本机私有车道（注册表 agents，不在车道表，没有画像）:");
-    assert.ok(sectionAt > 0, "私有车道节在场");
-    const sectionLines = first.text.split("\n").slice(sectionAt);
-    assert.equal(sectionLines[1], "  solo — codex · m-fake · provider null · effort null", "身份行（自包含条目无车道表四轴，model.id 如实）");
-    assert.match(sectionLines[2], /^    认证: 无匹配记录；就绪: /, "认证/就绪行");
-    assert.match(sectionLines[3], /^    额度: 读于 \d{4}-\d{2}-\d{2} \d{2}:\d{2}；.+；与 sol、astra 共用$/,
+    const soloText = await runLanes(env, ["solo"]).then((r) => r.text);
+    assert.match(soloText, /^wao lanes solo — 车道详情/m, "详情标题");
+    assert.ok(soloText.includes("  solo — codex · m-fake · provider null · effort null"), "身份行（自包含条目无车道表四轴，model.id 如实）");
+    assert.match(soloText, /^    认证: 无匹配记录；就绪: /m, "认证/就绪行");
+    assert.match(soloText, /^    额度: 读于 \d{4}-\d{2}-\d{2} \d{2}:\d{2}；.+；与 sol、astra 共用$/m,
       "额度行与车道同一份读数，并注明与谁共用");
 
-    const second = await runLanes(env, ["--quota", "--json"]);
+    const second = await runLanes(env, ["--json"]);
     assert.deepEqual(second.payload.registryLanes.map((r) => r.id), ["solo"]);
     const soloQuota = second.payload.registryLanes[0].quota;
     assert.equal(soloQuota.status, "ok");

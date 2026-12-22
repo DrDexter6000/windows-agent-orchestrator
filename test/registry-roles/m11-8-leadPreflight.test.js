@@ -16,7 +16,7 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync, writeFileSync, mkdirSync, readdirSync, existsSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync, mkdirSync, readdirSync, readFileSync, existsSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, basename } from "node:path";
@@ -1937,5 +1937,253 @@ for (const [label, workerContextFn, observed] of [
       assert.ok("certification" in w && "credentialAvailability" in w, "其余字段照常");
       assert.ok(!text.includes("满额夹具用途一句"), "整段回包文本里找不到那句用途");
     } finally { await client.close(); await server.close(); }
+  } finally { cleanupDir(dir); }
+});
+
+// ===== 344 批：lanePlan（派工路线）——与 wao lanes --json 同源同计算 =====
+//
+// 聚合器经 application/lanePlan.js 的 preflightLanePlan（命令层走同一个
+// computeLanePlan）。额度只借快照：读不出按未知（firm=false），预检照常。测试
+// 注入 peekFn/routeStatePath——绝不碰真实快照与路线状态文件。
+
+import { computeLanePlan } from "../../src/application/lanePlan.js";
+
+const PLAN_LANES_DOC = {
+  ok: true, path: "fixture", sha256: "ab".repeat(32), issues: [], rolesHint: [],
+  lanes: [
+    { id: "sol", backend: "codex", model: { id: "gpt-sol" }, reasoning: { effort: "high" }, aliases: {} },
+    { id: "astra", backend: "codex", model: { id: "gpt-astra" }, reasoning: { effort: "medium" }, aliases: {} },
+  ],
+};
+const PLAN_NOW = Date.UTC(2026, 11, 22, 8, 0);
+const planReading = () => ({
+  status: "ok", reasonCode: null,
+  limits: [{ limitId: "codex", limitName: "Codex", windows: [
+    { windowMins: 10080, usedPercent: 10, resetsAt: PLAN_NOW / 1000 + 86_400 * 3, nextRegen: null },
+  ] }],
+  resetCredits: null, ordinaryUsageAllowed: null, balances: [],
+  observedAt: "2026-12-22T08:00:00.000Z", source: "codex-app-server",
+});
+
+/** 路线表夹具：sol/astra 接线 + routes（worker rotate）；同一份给命令与聚合器。 */
+function makePlanEnv(dir, routes) {
+  const registryPath = join(dir, "agents.json");
+  writeFileSync(registryPath, JSON.stringify({
+    laneOverrides: { sol: { cwd: "." }, astra: { cwd: "." } },
+    ...(routes !== undefined ? { routes } : {}),
+  }), "utf8");
+  return registryPath;
+}
+
+test("344 lanePlan 在场且同源：聚合器 lanePlan 与同一个 computeLanePlan 的产物逐字段相等", async () => {
+  const { registryFromDoc } = await import("../../src/registry.js");
+  const { buildLanesView } = await import("../../src/application/lanesView.js");
+  const dir = mkdtempSync(join(tmpdir(), "wao-m118-laneplan-"));
+  try {
+    const registryPath = makePlanEnv(dir, { worker: { order: ["sol", "astra"], mode: "rotate" } });
+    const handle = registryFromDoc(JSON.parse(readFileSync(registryPath, "utf8")), PLAN_LANES_DOC, {});
+    const routeStatePath = join(dir, "route-state.json");
+    const result = await aggregateLeadPreflight({
+      workspaceBinding: { bound: true, source: "call_target", root: dir, gitHead: "a".repeat(40), dirty: false },
+      registryPath, runDir: join(dir, "runs"),
+      userEnvReader: noopReader,
+      getRegistryInventoryFn: async () => ({ agents: [], issues: [], issuesTruncated: false }),
+      lanesMergeDoc: PLAN_LANES_DOC,
+      registryAttempt: { registry: handle, error: null, laneFacts: handle, lanesDoc: PLAN_LANES_DOC },
+      laneProfilesFn: async () => null, // lanes 节不是本测的点；lanePlan 独立沉降
+      nowMsFn: () => PLAN_NOW,
+      listRunsFn: async () => ({ runs: [], matchedCount: 0, unresolvedCount: 0 }),
+      workerContextFn: () => null,
+      // 额度借读缝：给已知读数（与命令面 computeLanePlan 的输入对齐）。
+      laneQuotaPeekFn: async () => ({
+        readings: new Map([["sol", planReading()], ["astra", planReading()]]),
+        cacheKeys: new Map([["sol", "k-plan"], ["astra", "k-plan"]]),
+      }),
+      routeStatePath,
+      openItemsFn: async () => [],
+      consultFailuresFn: async () => [],
+      countProjectBucketsFn: async () => 0,
+      gateStatusFn: async () => ({ free: true }),
+      openFailuresFn: async () => null,
+    });
+    assert.ok(result.lanePlan, "聚合器 lanePlan 在场");
+    assert.equal(result.lanePlan.purposes.worker.pick, "sol", "rotate 无记录 → 第一格 sol");
+    assert.equal(result.lanePlan.purposes.worker.firm, true, "读数已知 → firm");
+    assert.equal(existsSync(routeStatePath), false, "预检面不写路线状态文件（persist=false）");
+
+    // 同源证明：同一份输入直接调命令层用的公共函数 computeLanePlan，lanePlan
+    // 逐字段相等（同一个函数，不另写）。
+    const view = buildLanesView({
+      handle, lanesDoc: PLAN_LANES_DOC,
+      inventory: { agents: [], issues: [], issuesTruncated: false },
+      registryAgents: {
+        sol: { id: "sol", backend: "codex", model: { id: "gpt-sol" }, reasoning: { effort: "high" } },
+        astra: { id: "astra", backend: "codex", model: { id: "gpt-astra" }, reasoning: { effort: "medium" } },
+      },
+      readyRows: [], registryError: null,
+    });
+    const commandPlan = await computeLanePlan({
+      laneHandle: handle, view,
+      quotaById: new Map([["sol", planReading()], ["astra", planReading()]]),
+      quotaCacheKeys: new Map([["sol", "k-plan"], ["astra", "k-plan"]]),
+      quotaObservedAt: "2026-12-22T08:00:00.000Z",
+      nowMs: PLAN_NOW, routeStatePath,
+    });
+    assert.deepEqual(result.lanePlan, commandPlan.plan, "同一个函数、同一份输入 → 逐字段相等");
+  } finally { cleanupDir(dir); }
+});
+
+test("344 lanePlan：额度读不出 → 预检照常、firm=false；路线表没写 → null；worker 上下文 → null", async () => {
+  const { registryFromDoc } = await import("../../src/registry.js");
+  const dir = mkdtempSync(join(tmpdir(), "wao-m118-laneplan2-"));
+  try {
+    const registryPath = makePlanEnv(dir, { worker: { order: ["sol", "astra"], mode: "rotate" } });
+    const handle = registryFromDoc(JSON.parse(readFileSync(registryPath, "utf8")), PLAN_LANES_DOC, {});
+    const base = {
+      workspaceBinding: { bound: true, source: "call_target", root: dir, gitHead: "a".repeat(40), dirty: false },
+      registryPath, runDir: join(dir, "runs"),
+      userEnvReader: noopReader,
+      getRegistryInventoryFn: async () => ({ agents: [], issues: [], issuesTruncated: false }),
+      lanesMergeDoc: PLAN_LANES_DOC,
+      registryAttempt: { registry: handle, error: null, laneFacts: handle, lanesDoc: PLAN_LANES_DOC },
+      laneProfilesFn: async () => null,
+      nowMsFn: () => PLAN_NOW,
+      listRunsFn: async () => ({ runs: [], matchedCount: 0, unresolvedCount: 0 }),
+      workerContextFn: () => null,
+      routeStatePath: join(dir, "route-state.json"),
+      openItemsFn: async () => [],
+      consultFailuresFn: async () => [],
+      countProjectBucketsFn: async () => 0,
+      gateStatusFn: async () => ({ free: true }),
+      openFailuresFn: async () => null,
+    };
+    // 读不出（快照空 → read_failed/snapshot_miss）→ 预检照常给 lanePlan、firm=false。
+    const failedReadings = () => new Map([
+      ["sol", { status: "read_failed", reasonCode: "snapshot_miss", limits: [], resetCredits: null, ordinaryUsageAllowed: null, balances: [], observedAt: "2026-12-22T08:00:00.000Z", source: "codex-app-server" }],
+      ["astra", { status: "read_failed", reasonCode: "snapshot_miss", limits: [], resetCredits: null, ordinaryUsageAllowed: null, balances: [], observedAt: "2026-12-22T08:00:00.000Z", source: "codex-app-server" }],
+    ]);
+    const failed = await aggregateLeadPreflight({
+      ...base,
+      laneQuotaPeekFn: async () => ({ readings: failedReadings(), cacheKeys: new Map([["sol", "k"], ["astra", "k"]]) }),
+    });
+    assert.ok(failed.lanePlan, "额度读不出：预检照常给 lanePlan");
+    assert.equal(failed.lanePlan.purposes.worker.firm, false, "额度未知 → firm=false");
+    assert.equal(failed.lanePlan.purposes.worker.pick, "sol", "unknown 不算紧张/不可用 → 挑选照常");
+    assert.ok(!failed.warnings.some((w) => /lane plan/i.test(w)), "额度读不出不是警告（advisory 降级）");
+
+    // 路线表没写 → lanePlan=null（键在场，不是失败）。
+    const noRoutesDir = mkdtempSync(join(tmpdir(), "wao-m118-laneplan3-"));
+    try {
+      const reg2 = makePlanEnv(noRoutesDir, undefined);
+      const handle2 = registryFromDoc(JSON.parse(readFileSync(reg2, "utf8")), PLAN_LANES_DOC, {});
+      const noRoutes = await aggregateLeadPreflight({
+        ...base,
+        registryPath: reg2,
+        registryAttempt: { registry: handle2, error: null, laneFacts: handle2, lanesDoc: PLAN_LANES_DOC },
+        laneQuotaPeekFn: async () => ({ readings: new Map(), cacheKeys: new Map() }),
+        routeStatePath: join(noRoutesDir, "route-state.json"),
+      });
+      assert.equal(noRoutes.lanePlan, null, "没写路线表 → lanePlan=null（不是失败）");
+      assert.ok(!noRoutes.observations.some((o) => /lane plan/i.test(o)), "没写路线表不加观察行");
+
+      // worker 上下文 → lanePlan=null（与 lanes 同一门）。
+      const workerCtx = await aggregateLeadPreflight({
+        ...base,
+        workerContextFn: () => ({ reason: "env-marker", detail: "fixture" }),
+        laneQuotaPeekFn: async () => { throw new Error("worker 上下文不该借读额度"); },
+      });
+      assert.equal(workerCtx.lanePlan, null, "worker 上下文 → lanePlan=null");
+      assert.equal(workerCtx.lanes, null, "lanes 同口径");
+      assert.ok(workerCtx.observations.includes("lane profiles are not shown in a worker context"), "既有观察行在场");
+    } finally { cleanupDir(noRoutesDir); }
+  } finally { cleanupDir(dir); }
+});
+
+
+// ── 344 续修二：MCP 入口的 lanePlan——非空过 LANE_PLAN_OUTPUT 校验；校验失败置
+// null + 一条观察（子校验独立沉降，绝不连累其余各节）。 ──────────────────────────
+
+test("344 续修二/三 MCP 入口：路线表夹具的非空 lanePlan 过 LANE_PLAN_OUTPUT 校验（工具入口，路径缝注入临时夹具）", async () => {
+  const { registerLeadPreflight, LANE_PLAN_OUTPUT } = await import("../../src/mcp/tools/lead_preflight.js");
+  const dir = mkdtempSync(join(tmpdir(), "wao-m118-laneplan-mcp-"));
+  try {
+    // zcode 车道（非 bigmodel 模型）→ 额度借读的 contextOf 给 null：无数据源
+    // （no_source → untracked，结论照算）、无缓存键，不碰快照文件；路线表照算。
+    // routeStatePath/quotaSnapshotPath 注入临时夹具（344 续修三）——绝不读本机
+    // 真实路线状态/快照文件（本机有状态文件时 pick 会漂）。
+    const regPath = join(dir, "agents.json");
+    writeFileSync(regPath, JSON.stringify({
+      laneOverrides: {
+        sol: { binary: "C:/wao-test-zcode/zcode.cjs", cwd: "." },
+        astra: { binary: "C:/wao-test-zcode/zcode.cjs", cwd: "." },
+      },
+      routes: { worker: { order: ["sol", "astra"], mode: "rotate" } },
+    }), "utf8");
+    const lanesDoc = {
+      ok: true, path: "fixture", sha256: "ab".repeat(32), issues: [], rolesHint: [],
+      lanes: [
+        { id: "sol", backend: "zcode", model: { id: "p1/m1" }, reasoning: { effort: "max" }, aliases: {} },
+        { id: "astra", backend: "zcode", model: { id: "p1/m2" }, reasoning: { effort: "max" }, aliases: {} },
+      ],
+    };
+    const handlers = {};
+    registerLeadPreflight({
+      register: (name, spec, handler) => { handlers[name] = handler; },
+      registryPath: regPath,
+      runDir: join(dir, "runs"),
+      resolveWorkspaceBinding: async () => ({ bound: true, source: "server_config", root: dir, gitHead: "a".repeat(40), dirty: false }),
+      resolveUserEnv: noopReader,
+      serverLanesDoc: () => lanesDoc,
+      laneProfilesFn: async () => null,
+      workerContextFn: () => null,
+      getRegistryInventoryFn: async () => ({ agents: [], issues: [], issuesTruncated: false }),
+      listRunsFn: async () => ({ runs: [], matchedCount: 0, unresolvedCount: 0 }),
+      routeStatePath: join(dir, "route-state.json"),
+      quotaSnapshotPath: join(dir, "snapshot.json"),
+    });
+    const res = await handlers.lead_preflight({});
+    assert.ok(!res.isError, "回包合法");
+    const parsed = res.structuredContent;
+    assert.ok(parsed.lanePlan, "MCP 工具入口的 lanePlan 在场（路线表写了）");
+    const check = LANE_PLAN_OUTPUT.safeParse(parsed.lanePlan);
+    assert.equal(check.success, true, `非空 lanePlan 过 LANE_PLAN_OUTPUT 校验（实际：${JSON.stringify(check.error?.issues?.slice(0, 3))}）`);
+    assert.equal(parsed.lanePlan.purposes.worker.pick, "sol", "rotate 无记录 → 第一格");
+    assert.equal(parsed.lanePlan.purposes.worker.firm, true, "contextOf null → no_source → untracked：结论照算，firm=true（续修三口径）");
+    assert.equal(existsSync(join(dir, "route-state.json")), false, "路线状态走注入路径（本机真实文件未读，临时夹具未写）");
+  } finally { cleanupDir(dir); }
+});
+
+test("344 续修二 MCP 入口：lanePlan 校验失败 → 置 null + 一条观察（registerLeadPreflight 回放）", async () => {
+  const { registerLeadPreflight, LANE_PLAN_OUTPUT } = await import("../../src/mcp/tools/lead_preflight.js");
+  const dir = mkdtempSync(join(tmpdir(), "wao-m118-laneplan-bad-"));
+  try {
+    const regPath = join(dir, "agents.json");
+    writeFileSync(regPath, JSON.stringify({ laneOverrides: { w: { cwd: "." } } }), "utf8");
+    const lanesDoc = {
+      ok: true, path: "fixture", sha256: "ab".repeat(32), issues: [], rolesHint: [],
+      lanes: [{ id: "w", backend: "zcode", model: { id: "p1/m1" }, reasoning: { effort: "max" }, aliases: {} }],
+    };
+    const handlers = {};
+    registerLeadPreflight({
+      register: (name, spec, handler) => { handlers[name] = handler; },
+      registryPath: regPath,
+      runDir: join(dir, "runs"),
+      resolveWorkspaceBinding: async () => ({ bound: true, source: "server_config", root: dir, gitHead: "a".repeat(40), dirty: false }),
+      resolveUserEnv: noopReader,
+      serverLanesDoc: () => lanesDoc,
+      laneProfilesFn: async () => null,
+      workerContextFn: () => null,
+      getRegistryInventoryFn: async () => ({ agents: [], issues: [], issuesTruncated: false }),
+      listRunsFn: async () => ({ runs: [], matchedCount: 0, unresolvedCount: 0 }),
+      // 畸形 lanePlan（pick 不是 string）——聚合器原样透传，子校验在工具层兜底。
+      lanePlanFn: async () => ({ purposes: { worker: { pick: 42, candidates: [], reason: "x", skipped: [], escalate: [], escalateSurplus: [], firm: true } }, notes: [], issues: [] }),
+    });
+    const res = await handlers.lead_preflight({});
+    assert.ok(!res.isError, "子校验失败不连累整次调用");
+    const parsed = res.structuredContent;
+    assert.equal(parsed.lanePlan, null, "校验失败 → lanePlan 置 null");
+    assert.ok(parsed.observations.includes("lane plan failed output validation — use wao lanes"), "一条观察说明降级");
+    // 反证：畸形对象确实过不了校验（钉住子校验不是摆设）。
+    assert.equal(LANE_PLAN_OUTPUT.safeParse({ purposes: { worker: { pick: 42 } }, notes: [], issues: [] }).success, false);
   } finally { cleanupDir(dir); }
 });

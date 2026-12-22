@@ -195,7 +195,9 @@ export async function withExclusiveFileLock(lockPath, opts = {}, fn) {
  * @param {(ms: number) => Promise<void>} [opts.sleepFn] 抢锁重试间的等待（测试注入）
  * @param {(file: string) => string} [opts.readFileFn] 读快照文件内容的缝（测试注入读错误）
  * @param {string} [opts.packageRoot] 模块检出根的覆盖（测试注入）
- * @returns {{ read(key: string, load: () => Promise<object>, opts?: {force?: boolean}): Promise<object>, path(): string }}
+ * @returns {{ read(key: string, load: () => Promise<object>, opts?: {force?: boolean}): Promise<object>, peek(key: string): object|null, peekAll(keys: string[]): Map<string, object|null>, path(): string }}
+ *   read 立刻给手上的结果（需要时顺手起一轮）；peek/peekAll 只给快照里的新鲜读数
+ *   （没有=null），绝不调 load、不落盘——peekAll 整轮恰读一次文件；path 给快照文件路径。
  */
 export function createQuotaSnapshotStore({
   path, now = Date.now, ttlMs = QUOTA_SNAPSHOT_TTL_MS,
@@ -254,6 +256,29 @@ export function createQuotaSnapshotStore({
   }
 
   // ── 文件读取（无锁；单文件原子发布，读到的要么完整要么不存在） ──
+
+  /** 只看不读：快照文件里这格的新鲜读数（没有=null）。绝不调 load、不落盘、不兜底
+   *  旧格——"只借快照、绝不真读"的读者（预检的 lanePlan）用它；新鲜度判定与 read
+   *  的免读路径同一份 freshCellFrom。 */
+  function peek(key) {
+    const file = readDoc();
+    return file.state === "ok" ? freshCellFrom(file.doc, key) : null;
+  }
+
+  /** 只看不读的批量形（344 续修二：整轮只读一次文件）：一批缓存键 → 各自的新鲜
+   *  读数（没有=null）。与 peek 同一纪律（绝不调 load、不落盘、不兜底旧格），
+   *  文件恰读一次——预检一轮 N 条车道不再重读 N 次。空键清单直接返回（键全空
+   *  = 没有任何一格可借），不读文件。 */
+  function peekAll(keys) {
+    const out = new Map();
+    if (!Array.isArray(keys) || keys.length === 0) {
+      for (const key of Array.isArray(keys) ? keys : []) out.set(key, null);
+      return out;
+    }
+    const file = readDoc();
+    for (const key of keys) out.set(key, file.state === "ok" ? freshCellFrom(file.doc, key) : null);
+    return out;
+  }
 
   /** 三态：empty = 不存在或内容坏（当空，写回可整体替换）；ok；unreadable = 暂时读不出（放弃写回）。 */
   function readDoc() {
@@ -333,5 +358,5 @@ export function createQuotaSnapshotStore({
     }
   }
 
-  return { read, path: pathOf };
+  return { read, peek, peekAll, path: pathOf };
 }
