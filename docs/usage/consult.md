@@ -66,7 +66,7 @@ npm run cli -- consult show <consultId> --out-dir final/
 
 ### 审查口径与轮次
 
-固定会审合同（原文是 `src/application/consultService.js` 的 `CONSULT_SEAT_CONTRACT_TEXT`）要求以全局为重、边缘问题标【边缘】，必改写清改哪里、怎么改、为什么与要避开的坑，只跑定向测试。方案会审与交付会审最好不共用同一席的同一会话：参与定方案的会话再审交付，独立性会打折扣。首轮任务书写明必改口径：必改（用上面那组结论字段时即 `FIX_FIRST`）只给不修就不能合入的问题——正确性、安全、数据——并附现实触发场景；外观、措辞、单处排版这类记备注（`PASS_WITH_NOTES`）。一席判必改不自动等于拦下：修不修、照哪种改法修、再审与否（轮数没有上限）由 Lead 按必要性和 ROI 判断，倾向治根；先治标时在任务书或台账写明理由。轮次由 WAO 算（只在 `src/application/consultRound.js`）：交付会审按被审 run 所在谱系计（被审转录读不出时记 `roundMayBeLow`），`--follows`（MCP `follows`）声明"这是那一场的下一轮"，两者取大。第 2 轮起每轮，开始时、结果与 MCP 回执带一句轮数提醒和 `round`，请 Lead 掂量，不改结论与退出码；原文出口（`consult show --seat` / `--out-dir`、按席分页）不带。
+席位怎么报问题只有一份：`src/application/roleContract.js` 的 `REVIEW_FINDING_RULES`，会审固定合同与 auditor、researcher 角色合同都引用它。方案会审与交付会审最好不共用同一席的同一会话：参与定方案的会话再审交付，独立性会打折扣。用上面那组结论字段时，`FIX_FIRST` 对应有【阻塞】项。一席判必改不自动等于拦下：修不修、怎么修、再审与否（轮数没有上限）由 Lead 定，倾向治根；先治标时在任务书或台账写明理由。轮次由 WAO 算（只在 `src/application/consultRound.js`）：交付会审按被审 run 所在谱系计（被审转录读不出时记 `roundMayBeLow`），`--follows`（MCP `follows`）声明"这是那一场的下一轮"，两者取大。每轮的开始、结果与 MCP 回执都带 `round` 和一句采纳提醒（`REVIEW_ADOPTION_ADVISORY`，第 2 轮起再接轮数句），不改结论与退出码；`consult show` 的提醒只进命令输出（不带 `--out` 的 `--seat` 走 stderr），写出的席位原文不带。auditor 角色运行的取结果出口也带。
 
 ### 等待
 
