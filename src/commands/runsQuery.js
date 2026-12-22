@@ -5,9 +5,10 @@
 // buildDashboard/parseDuration/runsDashboardCommand/runsGateCommand 由 runs.js
 // re-export 保持原导出面。
 
+import { spawn } from "node:child_process";
 import { mkdir, readdir, rename, rm, stat, unlink } from "node:fs/promises";
 import { existsSync } from "node:fs";
-import { basename, dirname, join, resolve } from "node:path";
+import { basename, dirname, extname, join, resolve } from "node:path";
 import { readTranscript, findState, findFirstBound, findLatest, listTranscriptFiles } from "../transcript.js";
 import { resolveTranscriptPath, listTranscriptsDeep } from "../projectBuckets.js";
 import {
@@ -23,15 +24,18 @@ import { getRunDiagnosis } from "../application/runDiagnosis.js";
 import { getWaoStateDir } from "../waoDir.js";
 import { summarizeStages } from "../waoStage.js";
 import { runnerStderrPath } from "../application/runnerStderr.js";
-// R23-F/B Round B (TD-130): `runs gate` 出口——同机验证串行化闸的只读查询与
-// 人工破锁。commands → core 下向边（与 runs delivery → runDeliveryReverify 同向）。
+// R23-F/B Round B (TD-130): `runs gate` 出口——同机验证串行化闸的只读查询、
+// 人工破锁与宿主命令执行。commands → core 下向边（与 runs delivery → runDeliveryReverify 同向）。
 import {
+  VERIFICATION_GATE_HELD_ENV,
   VERIFICATION_GATE_OFF_ENV,
   createVerificationGate,
   gateDisabled,
   gateEngaged,
 } from "../verificationGate.js";
 import { verificationLeasePath } from "../machineGatePaths.js";
+import { compileInvocation, hasExecutableExtension, resolveBinaryOnPath } from "../backends/processBackend.js";
+import { killProcessTree } from "../application/runStop.js";
 // 第 145a 批：`runs dashboard --web` 的退役文案（与 `wao ask` 同一个墓碑写法）。
 import { RUNS_DASHBOARD_WEB_RETIRED_MESSAGE } from "../cliHelp.js";
 import { parseOptions, resolveTargetCwd } from "./shared.js";
@@ -43,10 +47,95 @@ import { pruneBlockedRunIdsForRunDir } from "../application/openFailures.js";
 
 // R23-F/B Round B (TD-130): strict flag set for `runs gate`（runs wait 同纪律：
 // 未知 flag 拒绝，typo 不能静默产生错误输出）。
-const RUNS_GATE_KNOWN_FLAGS = new Set(["--format", "--release"]);
+const RUNS_GATE_KNOWN_FLAGS = new Set(["--format", "--release", "--run"]);
+const RUNS_GATE_RUN_USAGE = "runs gate --run requires -- <command> [args...]";
+
+function hostCommandIdentity(command) {
+  const commandName = basename(command.replace(/\\/g, "/"))
+    .replace(/[^A-Za-z0-9._-]/g, "_")
+    .slice(0, 128) || "unknown";
+  return { owner: "host-command", agentId: commandName };
+}
+
+async function prepareHostCommand(command, deps) {
+  let binary = command[0];
+  if (process.platform === "win32" && !/[\\/]/.test(binary) && !hasExecutableExtension(binary)) {
+    binary = await resolveBinaryOnPath(binary);
+    if (binary === command[0]) throw new Error(`host command not found: ${command[0]}`);
+  }
+  if (process.platform === "win32" && [".cmd", ".bat"].includes(extname(binary).toLowerCase())) {
+    const unsafe = command.slice(1).some((arg) => /["%^&|<>!\r\n]/.test(arg) || arg.endsWith("\\"));
+    if (unsafe) {
+      const error = new Error("runs gate --run: 这些字符经 cmd.exe 无法原样传递；把命令写进脚本文件，或直接调用 node/python 等 .exe");
+      error.code = "WAO_RUNS_GATE_USAGE";
+      throw error;
+    }
+  }
+  const compile = deps.compileInvocation ?? compileInvocation;
+  return compile({ binary, builtArgs: command.slice(1), platform: process.platform });
+}
+
+async function runHostCommand(compiled, handle, deps) {
+  let child;
+  let childFinished = false;
+  let interruptedSignal = null;
+  const terminate = (signal) => {
+    interruptedSignal ??= signal;
+    if (childFinished || !child) return;
+    try {
+      if (process.platform === "win32") (deps.killProcessTree ?? killProcessTree)(child.pid);
+      else child.kill(signal);
+    } catch { /* child already exited */ }
+  };
+  const onSigint = () => terminate("SIGINT");
+  const onSigterm = () => terminate("SIGTERM");
+  process.on("SIGINT", onSigint);
+  process.on("SIGTERM", onSigterm);
+  try {
+    const spawnFn = deps.spawn ?? spawn;
+    child = spawnFn(compiled.binary, compiled.args, {
+      cwd: process.cwd(),
+      env: { ...process.env, ...(handle ? { [VERIFICATION_GATE_HELD_ENV]: "1" } : {}) },
+      stdio: "inherit",
+      windowsHide: true,
+      windowsVerbatimArguments: compiled.windowsVerbatimArguments,
+    });
+    const result = await new Promise((resolve) => {
+      let settled = false;
+      const finish = (value) => {
+        if (settled) return;
+        settled = true;
+        childFinished = true;
+        resolve(value);
+      };
+      child.once("error", (error) => finish({ error }));
+      child.once("close", (code, signal) => finish({ code, signal }));
+    });
+    if (result.error) {
+      console.error(`runs gate --run: failed to start host command: ${result.error.message}`);
+      process.exitCode = 1;
+      return;
+    }
+    if (interruptedSignal) process.exitCode = interruptedSignal === "SIGINT" ? 130 : 143;
+    else if (typeof result.code === "number") process.exitCode = result.code;
+    else if (result.signal === "SIGINT") process.exitCode = 130;
+    else if (result.signal === "SIGTERM") process.exitCode = 143;
+    else process.exitCode = 1;
+  } catch (error) {
+    console.error(`runs gate --run: failed to start host command: ${error?.message ?? String(error)}`);
+    process.exitCode = 1;
+  } finally {
+    try {
+      if (handle) await handle.release();
+    } finally {
+      process.off("SIGINT", onSigint);
+      process.off("SIGTERM", onSigterm);
+    }
+  }
+}
 
 /**
- * R23-F/B Round B (TD-130): `runs gate [--format json|text] [--release]`
+ * R23-F/B Round B (TD-130): `runs gate [--format json|text] [--release] | --run -- <命令> [参数…]`
  *
  * 同机验证串行化闸（verification lease）的运维出口：
  *   - 默认只读查询：free / held（持有者身份齐备）/ corrupt 三态 + kill switch
@@ -54,28 +143,34 @@ const RUNS_GATE_KNOWN_FLAGS = new Set(["--format", "--release"]);
  *   - `--release`：人工玻璃破断（breakLock）。文档化的手动场景是"确认没有验证
  *     在跑但租约残留"（如进程被强杀后 STALE_MS 内的等待窗口想立刻清掉）。
  *     破除失败 fail-closed 非零退出；本就无锁是正常结果、如实告知。
+ *   - `--run -- <命令> [参数…]`：持同一租约运行宿主命令，结束后释放并透传退出码。
  *
  * 闸本体是机器级的（verificationLeasePath()），与 --run-dir 无关。
  *
  * @param {string[]} args — everything after `runs gate`
  * @param {object} config — unused here (machine-global scope); kept for signature parity
- * @param {object} [deps] — { createGate } injection for testing
+ * @param {object} [deps] — { createGate, spawn, compileInvocation, killProcessTree } injection for testing
  */
 export async function runsGateCommand(args, config, deps = {}) {
+  const separatorIndex = args.indexOf("--");
+  const gateArgs = separatorIndex === -1 ? args : args.slice(0, separatorIndex);
+  const command = separatorIndex === -1 ? [] : args.slice(separatorIndex + 1);
   const flags = {};
   const positionals = [];
   let release = false;
-  for (let i = 0; i < args.length; i += 1) {
-    const a = args[i];
+  let run = false;
+  for (let i = 0; i < gateArgs.length; i += 1) {
+    const a = gateArgs[i];
     if (a.startsWith("--")) {
       if (!RUNS_GATE_KNOWN_FLAGS.has(a)) throw new Error(`unknown flag for runs gate: ${a}`);
-      if (a === "--release") {
-        if (release) throw new Error(`${a} specified multiple times`);
-        release = true;
+      if (a === "--release" || a === "--run") {
+        if (a === "--release" ? release : run) throw new Error(`${a} specified multiple times`);
+        if (a === "--release") release = true;
+        else run = true;
         continue;
       }
       if (flags[a] !== undefined) throw new Error(`${a} specified multiple times`);
-      const v = args[i + 1];
+      const v = gateArgs[i + 1];
       if (v === undefined || v.startsWith("--")) throw new Error(`${a} requires a value`);
       if (v.trim().length === 0) throw new Error(`${a} must be non-empty`);
       flags[a] = v;
@@ -84,7 +179,9 @@ export async function runsGateCommand(args, config, deps = {}) {
       positionals.push(a);
     }
   }
-  if (positionals.length > 0) {
+  if (run && release) throw new Error("--run and --release are mutually exclusive");
+  if (run && command.length === 0) throw new Error(RUNS_GATE_RUN_USAGE);
+  if (positionals.length > 0 || (!run && separatorIndex !== -1)) {
     throw new Error("runs gate takes no positional arguments");
   }
   if (flags["--format"] !== undefined && flags["--format"] !== "json" && flags["--format"] !== "text") {
@@ -96,9 +193,30 @@ export async function runsGateCommand(args, config, deps = {}) {
   // （kill switch 关闭或处于 HELD 继承环境）。
   const engaged = gateEngaged();
   const createGate = deps.createGate
-    ?? (() => createVerificationGate({ identity: { owner: "cli/runs-gate" } }));
-  const gate = createGate();
+    ?? ((identity = { owner: "cli/runs-gate" }) => createVerificationGate({ identity }));
 
+  if (run) {
+    if (flags["--format"] !== undefined) throw new Error("--run and --format are mutually exclusive");
+    let compiled;
+    try {
+      compiled = await prepareHostCommand(command, deps);
+    } catch (error) {
+      if (error?.code === "WAO_RUNS_GATE_USAGE") throw error;
+      console.error(`runs gate --run: failed to start host command: ${error?.message ?? String(error)}`);
+      process.exitCode = 1;
+      return;
+    }
+    if (!engaged) {
+      await runHostCommand(compiled, null, deps);
+      return;
+    }
+    const gate = createGate(hostCommandIdentity(command[0]));
+    const handle = await gate.acquire();
+    await runHostCommand(compiled, handle, deps);
+    return;
+  }
+
+  const gate = createGate();
   if (release) {
     const result = await gate.breakLock();
     if (result.hadLock && !result.released) {

@@ -79,6 +79,7 @@ export const MAX_HOLD_MS = 130 * 60_000;
  */
 export const KNOWN_GATE_LEASE_OWNERS = Object.freeze([
   "cli/runs-gate",                            // src/commands/runsQuery.js `runs gate`
+  "host-command",                             // src/commands/runsQuery.js `runs gate --run`
   "RunManager._verifyDeliveryResult",         // src/run/run.js delivery verification
   "runVerifyCommit",                          // src/application/runVerifyCommit.js
   "runDeliveryRepackage",                     // src/application/runDeliveryRepackage.js
