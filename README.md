@@ -99,6 +99,35 @@ written reason. Why mixing models helps: [OpenRouter
 Fusion](https://openrouter.ai/blog/announcements/fusion-beats-frontier),
 [Mixture-of-Agents](https://arxiv.org/abs/2406.04692).
 
+![Sample data: the quota cards on the lanes page. Kimi's weekly quota is in surplus, marked in quiet green; Claude is being used faster than time passes, marked with an orange gap and "ahead"](docs/assets/quota-cards-en.webp)
+
+<sub>(Just a sketch here; the dashboard is covered in full under "A dashboard that lives in your host".)</sub>
+
+### Tide Routing: more work at high tide, less as it ebbs
+
+Each kind of work (coding, frontend and design, images, plan review, delivery review) has a route you
+write: a standing rotation pool plus an escalation pool for hard cases. Before work goes out, WAO reads
+every subscription's quota right now and orders lanes by tide:
+
+- **Surplus** (at the average pace it would still have more than a day's worth left at reset): goes
+  first, and surplus lanes in the escalation pool join the rotation, so subscription quota does not
+  expire unused.
+- **Normal**: rotates along the route.
+- **Tight**: moves back so other providers take the work.
+- **Peak hours, held, exhausted**: skipped; if the whole route is unusable, your fallback route takes over.
+
+```mermaid
+flowchart LR
+  T["A task"] --> R["Its route<br/>rotation + escalation pools"]
+  R --> Q{"Tide right now"}
+  Q -- "surplus" --> F["First<br/>surplus escalation lanes join"]
+  Q -- "normal" --> N["Rotate along the route"]
+  Q -- "tight" --> S["Move back"]
+  Q -- "peak / held / exhausted" --> X["Skip<br/>none left: fallback route"]
+  F & N & S --> P["wao lanes<br/>who to send + why"]
+  P --> L["Lead dispatches<br/>off-route needs a reason"]
+```
+
 ### Work comes back with a receipt
 
 A delivery task runs in its own git worktree and comes back as a commit, along with the
@@ -138,7 +167,8 @@ the work stands on the right. Switch hosts and the dashboard stays the same.
 
 The home page is your lanes: how much quota each subscription has left, and which lanes are at
 work. The tick on a quota bar is the time left until it resets; a bar that ends short of its tick
-is being used up too fast. The Projects page has one row per project. Open a row to see how far
+is being used up too fast; one that would still have more than a day's worth left at reset at the
+average pace is marked "Surplus" in quiet green. The Projects page has one row per project. Open a row to see how far
 along each task is; orange means it is waiting for your Lead. The History page adds up the past day,
 week or month, token usage included.
 
