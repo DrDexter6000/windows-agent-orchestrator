@@ -58,7 +58,24 @@ import { deliveryContinuableHint } from "../application/runContinue.js";
 import { createLineageSupersession, declaredLineageRoot, supersessionCandidateGate } from "../application/lineageSupersession.js";
 // b243：打包失败码的闭集投影（与交付读面/MCP 同一份 allowlist——终行不回显原始码）。
 import { safeProjectPackagingCode } from "../deliveryFailureCodes.js";
+// 第 344 批：单人审计（角色=auditor 的运行）收口输出的采纳提醒——判定与原文的
+// 家在 application/roleContract.js（shared 层）；命令面只读一次 run.started 事实并附一行（只提醒）。
+import { reviewAdoptionAdvisoryForEvents } from "../application/roleContract.js";
 import { deriveSupersededByRunId } from "./runsShared.js";
+
+/**
+ * 第 344 批：一场运行的采纳提醒（runs wait 的终态出口用）。角色事实在 run.started，
+ * 等待器/服务不回传它——这里读一次转录只为这一事实；转录读不出就没有提醒
+ * （advisory 不制造失败）。
+ */
+async function auditorAdvisoryFor({ runId, runDir, readTranscriptFn }) {
+  try {
+    const events = await (readTranscriptFn ?? readTranscript)(resolveTranscriptPath(runDir, runId));
+    return reviewAdoptionAdvisoryForEvents(events, runId);
+  } catch {
+    return null;
+  }
+}
 
 // TD-109: strict flag set for `runs wait`. Unknown flags are rejected so a
 // typo'd flag cannot silently produce wrong output (same discipline as
@@ -299,7 +316,11 @@ export async function runsWaitCommand(args, config, deps = {}) {
       runId: result.runId,
       workerQuestion: result.workerQuestion === true,
     });
-    console.log(JSON.stringify({ ...result, semanticNotes, nextStep }, null, 2));
+    // 第 344 批：auditor 角色运行的终态出口带采纳提醒（其他运行键缺席）。
+    const roleAdvisory = result.terminal === true
+      ? await auditorAdvisoryFor({ runId, runDir, readTranscriptFn: deps.readTranscriptFn })
+      : null;
+    console.log(JSON.stringify({ ...result, semanticNotes, nextStep, ...(roleAdvisory ? { roleAdvisory } : {}) }, null, 2));
     return;
   }
   console.log(`Run: ${result.runId} (${result.state})`);
@@ -320,6 +341,11 @@ export async function runsWaitCommand(args, config, deps = {}) {
     runId: result.runId,
     workerQuestion: result.workerQuestion === true,
   })}`);
+  // 第 344 批：auditor 角色运行的终态出口在末尾附一行采纳提醒（非终态不加）。
+  if (result.terminal === true) {
+    const roleAdvisory = await auditorAdvisoryFor({ runId, runDir, readTranscriptFn: deps.readTranscriptFn });
+    if (roleAdvisory) console.log(roleAdvisory);
+  }
 }
 
 // 决定 0095/0096：`runs wait --until-settled` 的轮询参数（间隔 15 秒、不可信轮
@@ -532,6 +558,8 @@ async function runsWaitUntilSettledCommand({
     rendered.lines.push(`Re-arm: ${rearmCommand}`);
     rendered.json.rearmCommand = rearmCommand;
   }
+  // 第 344 批续修：采纳提醒在 renderSettledOutcome 共用出口逐支附加（含收口/冲突/
+  // 验证者不在/runner 不在/不可信），此处不再重复。
   if (asJson) console.log(JSON.stringify(rendered.json, null, 2));
   else for (const line of rendered.lines) console.log(line);
   if (rendered.exitCode !== 0) process.exitCode = rendered.exitCode;
@@ -706,7 +734,7 @@ function packagingFactsOf(events, runId) {
  * 行后多一行 Completion 事实（worker 零产出、交付不携带新工作）；同一次收口里
  * delivery_continuable 的 nextStep 改说空完成事实，不再建议续接同一会话。
  */
-async function renderSettledOutcome({ outcome, runId, runDir, deps = {} }) {
+async function renderSettledOutcomeForKind({ outcome, runId, runDir, deps = {} }) {
   if (outcome.kind === "settled") {
     const s = outcome.settlement;
     // 决定 0112：delivery_settled、未采纳、且同一份快照判定为可续谱系成员时，
@@ -936,6 +964,24 @@ async function renderSettledOutcome({ outcome, runId, runDir, deps = {} }) {
   }
   // 闭集之外的 kind 是接线错误：响亮失败，不静默无输出。
   throw new Error(`renderSettledOutcome: unknown outcome kind: ${JSON.stringify(outcome.kind)}`);
+}
+
+/**
+ * 第 344 批续修：单目标与多目标共用的终态渲染出口——每一支终态终行（收口/冲突/
+ * 验证者不在/runner 不在/不可信）末尾附采纳提醒；非终态出口（attention 保持等待、
+ * SIGINT 中断）不附。判定用等待器已经拿到的同一份 outcome.events（纯事实投影，
+ * 不再读转录）；非 auditor 不加。JSON 逐项带自己的 roleAdvisory 键，文本逐行附加。
+ */
+async function renderSettledOutcome({ outcome, runId, runDir, deps = {} }) {
+  const rendered = await renderSettledOutcomeForKind({ outcome, runId, runDir, deps });
+  const roleAdvisory = outcome.kind !== "attention"
+    ? reviewAdoptionAdvisoryForEvents(outcome.events, runId)
+    : null;
+  if (roleAdvisory) {
+    rendered.lines.push(roleAdvisory);
+    rendered.json.roleAdvisory = roleAdvisory;
+  }
+  return rendered;
 }
 
 // 第 118 批 B：多目标收口等待的退出码聚合——本轮各结局按单目标规则各得一个

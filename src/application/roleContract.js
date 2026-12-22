@@ -46,6 +46,101 @@ import { createHash } from "node:crypto";
 import { isValidCanonicalAgentId } from "../canonicalAgentId.js";
 import { ID_RE } from "../canonicalAgentId.js";
 
+// ===== 第 344 批：审查口径与采纳提醒的唯一定义处 =====
+//
+// 怎么报一条问题、Lead 怎么对待意见，各只留一个家——文字只有这一份，出口都引用
+// 常量。家在 roleContract.js（shared 层）是分层裁定：报问题口径经 loadRoleContract
+// 的占位行展开进角色合同（shared → application 是上向边，layering 守卫钉零上向），
+// 而角色合同文本块（WORKER_EVIDENCE_DISCIPLINE、交付/只读合同）本来就住在这里。
+//
+//   - REVIEW_FINDING_RULES        席位/角色报问题的口径（Owner 原文）。会审席固定
+//     合同（consultService 的 CONSULT_SEAT_CONTRACT_TEXT）与角色合同占位行
+//     （config/roles/*.md，经 loadRoleContract 展开）都引用它。
+//   - REVIEW_ADOPTION_ADVISORY    Lead 采纳意见时的提醒（Owner 原文）。会审每一轮
+//     的结果（含第 1 轮；consultRound 组合轮数句）、单人审计（角色=auditor 的运行）
+//     的结果出口都带它。
+//   - REVIEW_FINDING_RULES_PLACEHOLDER / expandReviewFindingRules
+//     角色合同里的占位行展开——只在 loadRoleContract 一处调用，不按角色名分支；
+//     没有占位行的角色逐字节不变。
+//   - reviewAdoptionAdvisoryForEvents   单人审计结果出口的纯判定：按 run.started
+//     的角色事实（roleId / rolePin.systemPrompt）判断这场运行是否 auditor 角色。
+//     只读事实投影——转录读不出、没有角色事实、其他角色都返回 null（不附提醒），
+//     绝不改写任何状态或结论。
+
+/** Owner 给定的报问题口径原文（一字不改）。 */
+export const REVIEW_FINDING_RULES =
+  "以全局为重，每条意见标明级别：【阻塞】真实运行会出错，或碰正确性、数据安全、既定约定的红线；"
+  + "【建议修】值得改，但不挡合入；【边缘】极端时机或概率很小的情形，写明触发条件与可能性。"
+  + "总结论只因【阻塞】项判不通过；只有【建议修】与【边缘】时，判附意见通过。"
+  + "一次列全：这一轮能找到的问题按级别排好一起给，并说明没查、没跑的部分。"
+  + "每条【阻塞】与【建议修】写一句修复方向：改哪里、怎么改、为什么（不写代码）；"
+  + "已知坑和不推荐的做法一并写明（没有就不写）；根子在结构上时点明，并给结构层面的改法，不只堵症状。";
+
+/** Owner 给定的采纳提醒原文（一字不改）。 */
+export const REVIEW_ADOPTION_ADVISORY =
+  "请 Lead 采纳意见时结合项目的实际状态和进度，考虑投入产出比，独立思考、客观判断，"
+  + "不要刻意迎合，也不要刻意否认会审和审计的意见。";
+
+/** 角色合同里的占位行标记（config/roles/*.md 单独一行出现；展开 = 换成 REVIEW_FINDING_RULES 原文）。 */
+export const REVIEW_FINDING_RULES_PLACEHOLDER = "{{REVIEW_FINDING_RULES}}";
+
+/**
+ * 把角色合同正文里的占位行换成 REVIEW_FINDING_RULES 原文（纯函数；出现几次换几次，
+ * 没有占位行时逐字节返回原文——不按角色名分支）。
+ * @param {string} text — loadRoleContract 校验后的角色合同正文
+ * @returns {string}
+ */
+export function expandReviewFindingRules(text) {
+  if (typeof text !== "string") return text;
+  if (!text.includes(REVIEW_FINDING_RULES_PLACEHOLDER)) return text;
+  return text.split(REVIEW_FINDING_RULES_PLACEHOLDER).join(REVIEW_FINDING_RULES);
+}
+
+// 单人审计的角色事实（run.started）：explicit/alias 派发记 roleId；legacy 注册表
+// systemPrompt 派发只记 rolePin 的声明路径。roleId 命中即算；没有 roleId 时按角色
+// 加载器同一条路径规则（resolveRoleContractPath）解析声明路径再与 auditor 角色文件
+// 的解析结果比较——./config/…、反斜杠、绝对路径等价写法都命中；别的目录下的同名
+// 文件不命中（不按文件名匹配）。
+const AUDITOR_ROLE_ID = "auditor";
+const AUDITOR_ROLE_PATH = "config/roles/auditor.md";
+
+/** run.started 里这场运行的角色事实是否指向 auditor 角色库（缺事实 = 不是）。 */
+function isAuditorStarted(started) {
+  if (!started || typeof started !== "object") return false;
+  if (started.roleId === AUDITOR_ROLE_ID) return true;
+  const declared = started.rolePin?.systemPrompt;
+  if (typeof declared !== "string" || declared.length === 0) return false;
+  try {
+    return samePathKey(resolveRoleContractPath(declared)) === samePathKey(resolveRoleContractPath(AUDITOR_ROLE_PATH));
+  } catch {
+    return false;
+  }
+}
+
+/** 路径比较键：resolve 统一分隔符与 `.`/`..`；Windows 文件系统不分大小写，再折成小写。 */
+function samePathKey(p) {
+  const r = resolve(p);
+  return process.platform === "win32" ? r.toLowerCase() : r;
+}
+
+/**
+ * 单人审计结果出口的采纳提醒（纯函数）：events 里绑到 runId 的 run.started 带
+ * auditor 角色事实时返回 REVIEW_ADOPTION_ADVISORY，否则 null。绑定过滤前的
+ * 首事件即 run.started（转录首行），last-match-wins 与读侧绑定纪律一致；
+ * 转录里没有这场运行的 run.started（读不出/老形状）→ null，不猜。
+ * @param {Array<object>} events — transcript 事件快照
+ * @param {string} runId
+ * @returns {string|null}
+ */
+export function reviewAdoptionAdvisoryForEvents(events, runId) {
+  if (!Array.isArray(events) || typeof runId !== "string" || runId.length === 0) return null;
+  let started = null;
+  for (const e of events) {
+    if (e && e.type === "run.started" && e.runId === runId) started = e;
+  }
+  return isAuditorStarted(started) ? REVIEW_ADOPTION_ADVISORY : null;
+}
+
 // WAO installation/repo root, derived from this module's URL
 // (<repoRoot>/src/application/roleContract.js → up two levels). Stable across
 // cwd changes: a Lead calling WAO from any target project resolves role files
@@ -102,8 +197,17 @@ export function resolveRoleContractPath(rolePath) {
  * install root, not cwd) before any I/O. Callers pass the registry-declared
  * path as-is — do NOT pre-resolve with path.resolve().
  *
+ * 第 344 批：{{REVIEW_FINDING_RULES}} 占位行在返回前展开成报问题口径原文
+ * （唯一一份，本文件上方常量）。字节帽与不安全控制字符检查过**两遍**：先对文件
+ * 本身（上面 raw.length 检查），再对展开后发给 worker 的那份正文——展开会放大
+ * 正文，不能因为文件在帽内就放行（报错同一具名形状）。sha256 的口径 = **展开后**的正文：
+ * 所有取哈希的调用点（start 钉、resume 校验、派发、会审席位、材料复核）都经
+ * loadRoleContract 取正文，口径自动一致；哈希钉住的是 worker 实际收到的正文
+ * （展开文本进 prompt），规则文案换版时续跑 fail-closed，不静默换身份。
+ *
  * @param {string} rolePath — path from agent.systemPrompt (registry-owned)
- * @returns {string} the validated, non-empty role contract content (UTF-8)
+ * @returns {string} the validated, non-empty role contract content (UTF-8),
+ *                   with the review-rules placeholder expanded
  * @throws {Error} on any malformation (missing, directory, empty, >4096 bytes,
  *                 illegal UTF-8, NUL byte, unsafe control chars). Error message
  *                 is a fixed safe shape — never includes role content or the
@@ -156,7 +260,18 @@ export function loadRoleContract(rolePath) {
     throw new Error("role contract contains unsafe control characters");
   }
 
-  return text;
+  // 第 344 批：占位行展开在文件校验之后——角色文件只装自己的话 + 一个占位行。
+  // 第 344 批续修：**发给 worker 的那份正文**是展开后的文本，它自己也要过字节帽与
+  // 不安全控制字符检查（占位行展开会放大正文，不能因为文件本身在帽内就放行）。
+  // 报错与文件级检查同一具名形状，不靠抬高上限过关。
+  const expanded = expandReviewFindingRules(text);
+  if (Buffer.byteLength(expanded, "utf8") > ROLE_CONTRACT_MAX_BYTES) {
+    throw new Error(`role contract exceeds ${ROLE_CONTRACT_MAX_BYTES} bytes`);
+  }
+  if (UNSAFE_CONTROL_RE.test(expanded)) {
+    throw new Error("role contract contains unsafe control characters");
+  }
+  return expanded;
 }
 
 // M11-8B closeout: the identity header is composed ONLY with a validated

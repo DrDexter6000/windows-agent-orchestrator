@@ -266,7 +266,7 @@ export function renderCouncilDiffText(result) {
     `席位 ${seatCount} · 预算 ${result.budgetMs}ms · 耗时 ${result.elapsedMs}ms`
     + ` · brief: ${result.brief?.path ?? "（注入原文）"}（sha256 ${String(result.brief?.sha256 ?? "").slice(0, 12)}…）`,
   );
-  // 第 155 批（TD-385）：第 2 轮起一行提醒原文（show/wait/run 共用本渲染）；第 1 轮不加。
+  // 每轮一行提醒（show/wait/run 共用本渲染；原文与组合规则见 consultRound.js）。
   if (typeof result.roundAdvisory === "string") lines.push(result.roundAdvisory);
   for (const q of result.questions) {
     lines.push("");
@@ -464,6 +464,16 @@ async function consultRunCommand(args, config, deps = {}) {
   printConsultNextStep(nextStep);
 }
 
+// 第 344 批：采纳提醒（每轮都带，含第 1 轮）只进**命令输出**——席位原文（
+// --seat 终稿与写出的文件）本身不混入；写文件路径在写出行之后单独打一行。
+// 第 344 批续修：--seat 不带 --out 时 stdout 就是席位原文（脚本直接取），提醒
+// 走 stderr；写文件的分支（--out / --out-dir）提醒仍走 stdout。
+function printRoundAdvisory(result, { toStderr = false } = {}) {
+  if (typeof result.roundAdvisory === "string" && result.roundAdvisory.length > 0) {
+    (toStderr ? console.error : console.log)(result.roundAdvisory);
+  }
+}
+
 function writeSeatText(result, options, deps) {
   const seat = result.seats.find((s) => s.agentId === options.seat);
   if (!seat) {
@@ -473,9 +483,13 @@ function writeSeatText(result, options, deps) {
   if (typeof options.out === "string") {
     (deps.writeFileSync ?? writeFileSync)(resolve(options.out), text, "utf8");
     console.log(`${seat.agentId} (${seat.runId ?? "no run"} · ${runStateLabel(seat)}): ${text.length} chars written to ${resolve(options.out)}`);
+  } else {
+    console.log(text);
+    // stdout = 席位原文：提醒走 stderr（第 344 批续修）。
+    printRoundAdvisory(result, { toStderr: true });
     return;
   }
-  console.log(text);
+  printRoundAdvisory(result);
 }
 
 /**
@@ -499,6 +513,8 @@ function writeAllSeatTexts(result, options, deps) {
     (deps.writeFileSync ?? writeFileSync)(path, text, "utf8");
     console.log(`${agentId} (${seat.runId ?? "no run"} · ${runStateLabel(seat)}): ${text.length} chars written to ${path}`);
   }
+  // 第 344 批：命令输出带采纳提醒；写出的席位原文文件不带。
+  printRoundAdvisory(result);
 }
 
 async function consultShowCommand(args, config, deps = {}) {
@@ -905,7 +921,7 @@ export const CONSULT_USAGE_LINES = [
   "                  value wins). Repeatable flag, but each Q<n> may be declared only once.",
   "  --follows       this consult is the next round of <consultId> (round = that one + 1); refused if that consult cannot be",
   "                  read. A delivery review (--reviewed-run) counts rounds on its own lineage automatically; the larger of",
-  "                  the two counts wins. From round 3 on, WAO prints a reminder line (it never blocks). Seats resume their",
+  "                  the two counts wins. Every round carries an adoption advisory; from round 2 on a round sentence is added (it never blocks). Seats resume their",
   "                  own previous provider session when that round is still continuable.",
   "  --fresh         open a new provider-session branch for every seat instead of resuming; later consults that follow this",
   "                  one resume the new branch. Same name and meaning as run --fresh.",

@@ -28,6 +28,9 @@ import { boundReportScope } from "../metrics.js";
 import { isOwnerOnlyTelemetryEvent } from "../runEvent.js";
 // 生成产出清单（run.outputs 事件的读面；写侧在 src/run/runOutputs.js）。
 import { readRunOutputs } from "../run/runOutputs.js";
+// 第 344 批：单人审计（角色=auditor 的运行）在 Lead 取结果的出口附采纳提醒——
+// 纯判定与原文在 roleContract.js（shared 层）；本服务只把同一份快照上的判定随结果带给调用面。
+import { reviewAdoptionAdvisoryForEvents } from "./roleContract.js";
 
 const DEFAULT_LIMIT = 50;
 
@@ -244,12 +247,17 @@ export async function collectRunMessages({
   };
   // 生成类运行收口时的产出清单；没有这条事件（非生成类、未收口、后端未声明）就不带这个键。
   const outputs = readRunOutputs(events, runId);
+  // 第 344 批：auditor 角色运行的结果出口附采纳提醒（同一快照上的纯事实投影；
+  // 非 auditor / 没有角色事实 → null，不附）。只随返回值走，不进审计事件。
+  const roleAdvisory = reviewAdoptionAdvisoryForEvents(events, runId);
+  const advisoryField = roleAdvisory !== null ? { roleAdvisory } : {};
   if (isProjectionMode) {
     return {
       data: reconstructed, reconstructed: true,
       ...(outputs !== null ? { outputs } : {}),
       backend: typeof session.backend === "string" && session.backend.length > 0 ? session.backend : "process",
       agentId,
+      ...advisoryField,
       commitAppend: buildCommitAppend(appendCollectedFn, transcriptPath, runId, payload),
     };
   }
@@ -260,6 +268,7 @@ export async function collectRunMessages({
     ...(outputs !== null ? { outputs } : {}),
     backend: typeof session.backend === "string" && session.backend.length > 0 ? session.backend : "process",
     agentId,
+    ...advisoryField,
   };
 }
 

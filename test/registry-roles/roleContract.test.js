@@ -53,6 +53,50 @@ test("M11-5-A1: loadRoleContract returns content for a valid role file", () => {
 });
 
 // ---------------------------------------------------------------------
+// 第 344 批续修：字节帽与控制字符检查作用在**展开后**发给 worker 的正文上。
+// 文件本身在帽内、占位行展开后超帽 → 具名拒绝（不靠抬高上限过关）；
+// 展开后恰在上限内 → 正常返回。
+// ---------------------------------------------------------------------
+test("第 344 批续修: 展开后超 4096 字节 → 具名拒绝（文件本身在帽内也拒）", async () => {
+  const { REVIEW_FINDING_RULES_PLACEHOLDER, ROLE_CONTRACT_MAX_BYTES } =
+    await import("../../src/application/roleContract.js");
+  const dir = mkdtempSync(join(tmpdir(), "wao-r344-cap-"));
+  try {
+    // 文件 ~2.4KB（< 4096），20 个占位行展开后 ≈ 5KB（> 4096）。
+    const body = `${"你是一个审计员。\n"}${REVIEW_FINDING_RULES_PLACEHOLDER}\n`.repeat(20);
+    const p = writeRole(dir, "overflow.md", body);
+    assert.ok(Buffer.byteLength(body, "utf8") <= ROLE_CONTRACT_MAX_BYTES, "测试前提：文件本身在帽内");
+    assert.throws(
+      () => loadRoleContract(p),
+      /role contract exceeds 4096 bytes/,
+      "展开后的正文超帽 → 同一具名报错",
+    );
+  } finally {
+    cleanupDir(dir);
+  }
+});
+
+test("第 344 批续修: 展开后恰在上限内 → 正常返回且带口径原文", async () => {
+  const { REVIEW_FINDING_RULES, REVIEW_FINDING_RULES_PLACEHOLDER, ROLE_CONTRACT_MAX_BYTES } =
+    await import("../../src/application/roleContract.js");
+  const dir = mkdtempSync(join(tmpdir(), "wao-r344-capok-"));
+  try {
+    // 填充到展开后 4000 字节（< 4096）：1 个占位行（展开 246 字符/738 字节）+ 中文填充。
+    const rulesBytes = Buffer.byteLength(REVIEW_FINDING_RULES, "utf8");
+    const padBytes = 4000 - rulesBytes;
+    const pad = "审".repeat(Math.floor(padBytes / 3)); // 每字 3 字节，留边界
+    const body = `${pad}\n${REVIEW_FINDING_RULES_PLACEHOLDER}\n`;
+    const p = writeRole(dir, "fits.md", body);
+    assert.ok(Buffer.byteLength(body, "utf8") <= ROLE_CONTRACT_MAX_BYTES, "测试前提：文件本身在帽内");
+    const rc = loadRoleContract(p);
+    assert.ok(rc.includes(REVIEW_FINDING_RULES), "展开后带口径原文");
+    assert.ok(Buffer.byteLength(rc, "utf8") <= ROLE_CONTRACT_MAX_BYTES, "展开后在帽内");
+  } finally {
+    cleanupDir(dir);
+  }
+});
+
+// ---------------------------------------------------------------------
 // A2: fail closed — missing file.
 // ---------------------------------------------------------------------
 test("M11-5-A2: loadRoleContract throws on missing file (no spawn, no transcript)", () => {
@@ -593,13 +637,15 @@ test("第 149 批: 真实组装的交付/只读合同（身份头 + WQ 纪律 + 
 });
 
 // 第 149 批修正二：紧样本——codex 的 .cmd 兜底路径（TOML 转义 + cmd.exe 引号，最贵的一条）、
-// 最长角色 + 结构化身份头、codex 补充条款、14 条各 ~80 字符的授权路径。首轮（312 字符的停进程句）
+// 最长角色 + 结构化身份头、codex 补充条款、~80 字符一条的授权路径。首轮（312 字符的停进程句）
 // 在这个样本上还剩约 10 字符，修正一的 323 字符句让它被预检拒绝；缩短后要回约 40 字符。
 // .cmd 预算含 ComSpec 的保守引号上界，样本里钉死 ComSpec，结果不随机器环境变。
 // 2026-12-20：codex 每次再按次关使用者的个人技能/插件/连接器（--disable plugins、
 // --disable apps、-c skills.include_instructions=false，argv 约 +72 字符）后 15 条样本整体越界，
-// 条数降为 14（本样本只断言 pad 0 在预算内；重钉余量的权威数字见 b155 同款口径的下一条）。
-test("第 149 批: codex .cmd 带 14 条授权路径的紧样本在预算内", async () => {
+// 条数降为 14。第 344 批：auditor.md 改带 {{REVIEW_FINDING_RULES}} 占位行，加载时展开成
+// 口径原文（+738 字节 / +240 字符进命令行）后 14 条样本（pad 0 都放不下）再次整体越界，
+// 同一重冻做法：条数降为 11（12 条两种身份头 pad 0 都放不下），重钉余量见下一条。
+test("第 149 批: codex .cmd 带 11 条授权路径的紧样本在预算内", async () => {
   const { composeDeliveryExecutionContract, composeRoleContractWithIdentity, loadRoleContract } =
     await import("../../src/application/roleContract.js");
   const { compileInvocation } = await import("../../src/backends/processBackend.js");
@@ -610,7 +656,7 @@ test("第 149 批: codex .cmd 带 14 条授权路径的紧样本在预算内", a
     .sort((a, b) => b.body.length - a.body.length)[0];
   const codex = new CodexBackend();
   const agent = { model: { id: "gpt-5.5" }, reasoning: { effort: "xhigh" } };
-  const paths = Array.from({ length: 14 }, (_, i) => `src/${"d".repeat(71)}/f${String(i).padStart(2, "0")}.js`);
+  const paths = Array.from({ length: 11 }, (_, i) => `src/${"d".repeat(71)}/f${String(i).padStart(2, "0")}.js`);
   const savedComSpec = process.env.ComSpec;
   process.env.ComSpec = "C:\\Windows\\System32\\cmd.exe";
   try {
@@ -620,7 +666,7 @@ test("第 149 批: codex .cmd 带 14 条授权路径的紧样本在预算内", a
       const builtArgs = getBuildArgs(codex)(agent, { prompt: "p", roleContract });
       assert.doesNotThrow(
         () => compileInvocation({ binary: "C:\\bin\\t.cmd", builtArgs, platform: "win32" }),
-        `codex .cmd 14 条授权路径（${identity ? "lane/role" : "agentId"} 身份头）在预算内`,
+        `codex .cmd 11 条授权路径（${identity ? "lane/role" : "agentId"} 身份头）在预算内`,
       );
     }
   } finally {
@@ -631,17 +677,16 @@ test("第 149 批: codex .cmd 带 14 条授权路径的紧样本在预算内", a
 
 // 第 155 批修正二：紧样本的二进制路径 C:\bin\t.cmd 比真实安装短（真实形如 C:\tools\bin\codex.cmd）。
 // 换成更接近真实的路径后，以第 155 批之前的 auditor.md（2894 字节、1322 字符）为基线：改后仍能启动，
-// 且余量不比基线少。基线余量是改动前用同一个 compileInvocation 实测的——在这个样本（15 条 ~80 字符授权路径、
-// ComSpec 钉死、codex 补充条款）上，最长角色正文后面还能再追加多少汉字不超预算：agentId 身份头 55、
-// lane/role 身份头 28。auditor.md 以后再加字，先看这里。
-// b194：命令收尾条款从"命令"扩到"命令、子代理或后台任务"（+14 字符），同一样本实测余量
-// 55 → 50、28 → 23，基线按实测重钉为 45 / 20（留 5 / 3 字符余量）。条款再要加长，先看这里：
-// 这条紧样本离 .cmd 预算只剩几十字符。
-// codex 每次加 `--disable memories`（不读使用者个人记忆）后同一样本实测 39 / 12，基线重钉为
-// 35 / 10。这个样本只在 codex 走 .cmd 启动时才算数；平常 WAO 直接用 node 跑 codex.js。
+// 且余量不比基线少。基线余量是改动前用同一个 compileInvocation 实测的——在这个样本（授权路径、
+// ComSpec 钉死、codex 补充条款）上，最长角色正文后面还能再追加多少汉字不超预算。
+// b194：命令收尾条款从"命令"扩到"命令、子代理或后台任务"；codex 每次加 `--disable memories`；
 // 2026-12-20：codex 再按次关使用者的个人技能/插件/连接器（--disable plugins、--disable apps、
-// -c skills.include_instructions=false，argv 约 +72 字符）后 15 条样本整体越界（pad 0 都放不下），
-// 条数降为 14；同一样本实测余量 61 / 34，基线重钉为 57 / 31（留 4 / 3 汉字余量）。
+// -c skills.include_instructions=false，argv 约 +72 字符）——各次都按实测重钉基线。
+// 第 344 批：auditor.md 改带 {{REVIEW_FINDING_RULES}} 占位行（口径原文唯一一份），加载时
+// 展开（实测 1562 字符 / 3532 字节，+240 字符进命令行）后 14 条样本（pad 0 都放不下）整体越界。
+// 同 2026-12-20 的重冻做法：样本条数降为 14→11（12 条两种身份头 pad 0 都已放不下），
+// 同一样本实测余量 87 / 60，基线重钉为 83 / 56（留 4 字符余量）。这个样本只在 codex 走 .cmd
+// 启动时才算数；平常 WAO 直接用 node 跑 codex.js。正文再要加长，先看这里。
 test("第 155 批 + b194: auditor.md 以重钉后的基线余量，在更接近真实安装路径的 codex .cmd 下仍能启动", async () => {
   const { composeDeliveryExecutionContract, composeRoleContractWithIdentity, loadRoleContract } =
     await import("../../src/application/roleContract.js");
@@ -652,16 +697,21 @@ test("第 155 批 + b194: auditor.md 以重钉后的基线余量，在更接近�
     .map((f) => ({ id: f.slice(0, -3), body: loadRoleContract(`config/roles/${f}`) }))
     .sort((a, b) => b.body.length - a.body.length)[0];
   assert.equal(longest.id, "auditor", "最长角色仍是 auditor（基线针对它）");
-  assert.ok(Buffer.byteLength(longest.body, "utf8") <= 2894, `auditor.md ${Buffer.byteLength(longest.body, "utf8")} 字节不超过改动前的 2894`);
+  // 第 344 批：字节帽仍作用于**文件本身**（旧 envelope 2894 不变）；加载正文 = 文件 +
+  // 口径原文展开，帽相应放宽到 2894 + 738（REVIEW_FINDING_RULES 字节）+ 8——超出这个
+  // envelope 的增长（未授权的加字）在这里变红，先看上面的重冻做法。
+  const auditorFile = readFileSync(resolve(rolesDir, "auditor.md"));
+  assert.ok(auditorFile.length <= 2894, `auditor.md 文件 ${auditorFile.length} 字节不超过改动前的 2894`);
+  assert.ok(Buffer.byteLength(longest.body, "utf8") <= 3640, `auditor.md 加载正文 ${Buffer.byteLength(longest.body, "utf8")} 字节不超过 2894 + 口径原文 738 + 8`);
   const codex = new CodexBackend();
   const agent = { model: { id: "gpt-5.5" }, reasoning: { effort: "xhigh" } };
-  const paths = Array.from({ length: 14 }, (_, i) => `src/${"d".repeat(71)}/f${String(i).padStart(2, "0")}.js`);
+  const paths = Array.from({ length: 11 }, (_, i) => `src/${"d".repeat(71)}/f${String(i).padStart(2, "0")}.js`);
   const savedComSpec = process.env.ComSpec;
   process.env.ComSpec = "C:\\Windows\\System32\\cmd.exe";
   try {
     for (const [label, identity, baselineMargin] of [
-      ["agentId", undefined, 57],
-      ["lane/role", { laneId: "coder_hq", roleId: longest.id }, 31],
+      ["agentId", undefined, 83],
+      ["lane/role", { laneId: "coder_hq", roleId: longest.id }, 56],
     ]) {
       for (const pad of [0, baselineMargin]) {
         const role = composeRoleContractWithIdentity({
@@ -675,17 +725,18 @@ test("第 155 批 + b194: auditor.md 以重钉后的基线余量，在更接近�
         );
       }
     }
-    // 新边界（2026-12-20，codex 每次按次关使用者的个人技能/插件/连接器后）：15 条同形状
-    // 的 auditor 样本整体越界——显式报预算错误拒绝，绝不静默截断（第 324 批同款写法）。
-    const paths15 = Array.from({ length: 15 }, (_, i) => `src/${"d".repeat(71)}/f${String(i).padStart(2, "0")}.js`);
+    // 新边界（第 344 批，口径原文进命令行后）：12 条同形状的 auditor 样本（两种身份头
+    // pad 0）已整体越界——14 条样本更放不下，显式报预算错误拒绝，绝不静默截断
+    // （第 324 批同款写法）。
+    const paths14 = Array.from({ length: 14 }, (_, i) => `src/${"d".repeat(71)}/f${String(i).padStart(2, "0")}.js`);
     for (const identity of [undefined, { laneId: "coder_hq", roleId: longest.id }]) {
       const role = composeRoleContractWithIdentity({ roleContract: longest.body, agentId: "coder_hq", ...(identity ? { identity } : {}) });
-      const roleContract = `${composeDeliveryExecutionContract({ allowedPaths: paths15, backendSupplement: codex.deliveryContractSupplement })}\n\n---\n\n${role}`;
+      const roleContract = `${composeDeliveryExecutionContract({ allowedPaths: paths14, backendSupplement: codex.deliveryContractSupplement })}\n\n---\n\n${role}`;
       const builtArgs = getBuildArgs(codex)(agent, { prompt: "p", roleContract });
       assert.throws(
         () => compileInvocation({ binary: "C:\\tools\\bin\\codex.cmd", builtArgs, platform: "win32" }),
         /exceeds the conservative command-line budget/,
-        `auditor 同形状 15 条（${identity ? "lane/role" : "agentId"} 身份头）加三项 codex 参数后越界被拒`,
+        `auditor 同形状 14 条（${identity ? "lane/role" : "agentId"} 身份头）加口径原文后越界被拒`,
       );
     }
   } finally {
