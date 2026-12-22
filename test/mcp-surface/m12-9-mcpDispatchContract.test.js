@@ -130,10 +130,15 @@ test("B1: run_dispatch_contract_check is registered, read-only/idempotent, share
     assert.ok(rd, "run_dispatch present");
     assert.ok(cc, "run_dispatch_contract_check present");
     // SAME input schema shape (shared RUN_DISPATCH_INPUT) — except the dispatch-only
-    // taskType (第 141b 批，决定 0131 §5) and inputs (第 323 批): the precheck's input surface is NOT widened.
+    // taskType (第 141b 批，决定 0131 §5), inputs (第 323 批), and purpose/why
+    // (第 346 批路线核对): the precheck's input surface is NOT widened.
     const rdKeys = Object.keys(rd.inputSchema.properties ?? {}).sort();
     const ccKeys = Object.keys(cc.inputSchema.properties ?? {}).sort();
-    assert.deepEqual(rdKeys.filter((k) => k !== "taskType" && k !== "inputs"), ccKeys, "shared input schema keys (taskType, inputs are dispatch-only)");
+    assert.deepEqual(
+      rdKeys.filter((k) => k !== "taskType" && k !== "inputs" && k !== "purpose" && k !== "why"),
+      ccKeys,
+      "shared input schema keys (taskType, inputs, purpose, why are dispatch-only)",
+    );
     // TD-168: 键集合改读共享 SSOT（原手抄数组逐键相同，断言语义不变）。
     assert.deepEqual(
       ccKeys,

@@ -14,6 +14,7 @@
 //   - deriveSeatStates({...})          每席两维状态（runState × formatState，独立）
 //
 // 编排函数 runConsult({...deps})：
+//   扇出前按路线核对席位（第 346 批：routeCheck——拒派零席位）→
 //   逐席 dispatchRun(readOnly:true) → 轮询各 run transcript 至终态或总预算
 //   → 每席取最终 assistant 文本（只读投影，runCollectProjection compact 路径的
 //   等价实现但无 4000 字上限——0039 零截断红线）→ 组装 council-diff 事实
@@ -101,12 +102,22 @@ function listRoleLibrarySync() { return listRoleLibrary(); }
 // 降级，与改前同一失败面）。
 import { boundReportScope } from "../metrics.js";
 import { createSecretRedactor } from "../secretRedaction.js";
-import { dispatchRun } from "./runDispatch.js";
+import { dispatchRun, normalizeRouteFact } from "./runDispatch.js";
+// 第 346 批：会审席位的派工路线核对（唯一门控模块 routeCheck——族系判定住在
+// 那里，本服务不直接 import modelFamily；拒派=typed LaneOffRouteError，任何
+// 席位派出之前抛出；受理后逐席位记轮换——失败吞掉）。
+import {
+  checkConsultSeats,
+  routeReceiptValue,
+  recordRouteRotation,
+} from "./routeCheck.js";
 import { resolveDispatchTarget, listRoleLibrary, laneDispatchHold, dispatchHoldAdvisoryLine } from "../dispatchResolution.js";
 // 车道事实的唯一来源是调用面合成的注册表句柄（展示部分从它投影）。
 import { deriveStartedIdentity, laneFingerprint } from "./identityProjection.js";
 // R9（决定 0023）：modelFamily 是展示闭集模块，本文件（dispatch/delivery 控制
 // 面路径）不得 import——三块砖①厂族改为 registry 原始字段直读（seatRuntimeFacts）。
+// 第 346 批修订（Owner 2026-12-21 路线重做批准）：唯一的门控例外是
+// application/routeCheck.js——会审席位的族系核对住在那里，本服务只调用它。
 // 决定 0095：本模块不再引用 RUN_WAIT_*（run_wait 的下限已随 MCP 面降到 30000，
 // consult 的 CLI 等待域保持 180000..600000，见下方显式常量）。
 
@@ -357,6 +368,8 @@ export function deriveSeatStates({ runState, questions, attribution }) {
  * 不得消费——本服务属控制面，因此不做族系归类判断，只原样透出 registry 的
  * 原始字段：backend 字符串 + provider 标识（deepseek-acp 形 model.providerID，
  * 均缺 → null）。"厂族是否不同"的判断是 Lead 的事，工具只报事实。
+ * 第 346 批修订：族系核对唯一落点是 application/routeCheck.js（Owner 2026-12-21
+ * 批准）——本函数仍是原始事实源，族系判定只在那里发生。
  * @param {object} agent registry 条目
  * @returns {{backend: string|null, provider: string|null}}
  */
@@ -798,6 +811,14 @@ export async function runConsult({
   userEnvReader,
   // 谱系槽存储注入缝（缺省真实 .consult-lineage；测试注入）。
   lineageStore,
+  // 第 346 批：会审席位的路线核对缝与路线状态文件路径（测试一律注入临时路径；
+  // 缺省真实核对与生产路径）。routeWhy = --why 原文（偏离路线的坚持理由）。
+  // 额度借读缝/快照路径缝透传核对（缺省=真实快照借读）。
+  routeCheckFn = checkConsultSeats,
+  routeStatePath,
+  routeWhy = null,
+  laneQuotaPeekFn,
+  quotaSnapshotPath,
 }) {
   if (!Array.isArray(seats) || seats.length === 0) {
     throw new Error("runConsult: seats is required (at least one seat)");
@@ -947,7 +968,8 @@ export async function runConsult({
   const registryErrorOfRequest = registryAttempt?.error ?? null;
 
   // 三块砖①厂族：registry 原始字段直读（backend + provider，不做族系归类
-  // 判断——R9：族系归类是展示闭集能力，控制面只报原始事实）。
+  // 判断——R9：族系归类是展示闭集能力，控制面只报原始事实；第 346 批起族系
+  // 核对的唯一门控落点在 routeCheck.js，本处仍是原始事实源）。
   // 句柄由调用面合成一次；读不出（registry 为 null）不阻断会审——厂族砖如实
   // 降级为 null。
   //
@@ -1021,6 +1043,54 @@ export async function runConsult({
       return { agentId: seat.agentId, backend: null, provider: null, registryResolution: "failed" };
     }
   });
+
+  // 第 346 批：扇出前按路线核对席位（拒派在任何席位派出之前抛 typed
+  // LaneOffRouteError——零席位、零记录）。用途由 --reviewed-run 推导（有被审
+  // run 是 delivery-review，否则 plan-review）；作者族系取被审 run 的
+  // run.started 身份事实（backend+model 经 routeCheck 的同一族系函数；读不出
+  // =未知，不拦）。核对行为失败自降级（照派 + 提示行）；提示行走 advisory
+  // 通道，事实随组记录持久。
+  const routePurpose = typeof reviewedRunId === "string" && reviewedRunId.length > 0
+    ? "delivery-review"
+    : "plan-review";
+  let routeAuthorIdentity = null;
+  if (routePurpose === "delivery-review") {
+    try {
+      const events = await readTranscriptFn(resolveTranscriptPath(resolvedRunDir, reviewedRunId));
+      const started = (Array.isArray(events) ? events : [])
+        .find((e) => e?.type === "run.started" && e.runId === reviewedRunId) ?? null;
+      routeAuthorIdentity = started
+        ? { backend: typeof started.backend === "string" ? started.backend : null,
+            modelId: started.model && typeof started.model.id === "string" ? started.model.id : null }
+        : null;
+    } catch { routeAuthorIdentity = null; } // 读不出 = 族系未知，不拦
+  }
+  let routeCheckResult = null;
+  {
+    const seatLaneIds = seats.map((s) => seatTargets.get(s.agentId)?.dispatchAgentId ?? s.agentId);
+    const agentsById = {};
+    for (const laneId of seatLaneIds) {
+      if (!consultRegistry) { agentsById[laneId] = null; continue; }
+      try { agentsById[laneId] = consultRegistry.getAgent(laneId); } catch { agentsById[laneId] = null; }
+    }
+    routeCheckResult = await routeCheckFn({
+      purpose: routePurpose,
+      seats: seatLaneIds,
+      ...(typeof routeWhy === "string" && routeWhy.trim().length > 0 ? { why: routeWhy.trim() } : {}),
+      holdOf: (laneId) => {
+        try { return laneDispatchHold(laneFactsHandle, laneId); } catch { return null; }
+      },
+      agentsById,
+      ...(routeAuthorIdentity !== null ? { authorIdentity: routeAuthorIdentity } : {}),
+      redactString: createSecretRedactor(env).redactString,
+      laneHandle: consultRegistry ?? laneFactsHandle,
+      ...(registryAttempt?.lanesDoc !== undefined ? { lanesDoc: registryAttempt.lanesDoc } : {}),
+      ...(routeStatePath !== undefined ? { routeStatePath } : {}),
+      ...(typeof laneQuotaPeekFn === "function" ? { peekFn: laneQuotaPeekFn } : {}),
+      ...(quotaSnapshotPath !== undefined ? { snapshotPath: quotaSnapshotPath } : {}),
+    });
+    for (const line of routeCheckResult.lines) advisorySink(line);
+  }
 
   // 扇出：逐席后台只读 run（共享内核=brief 逐字节；视角片段原样拼在尾部）。
   // kimi 诊断会审（2026-10-10，opus+sol）：裸车道（无角色）会审席此前完全收不到
@@ -1140,6 +1210,9 @@ export async function runConsult({
         taskType: typeof reviewedRunId === "string" && reviewedRunId.length > 0
           ? "delivery_review"
           : "plan_review",
+        // 第 346 批：路线核对事实随席位派发进 run.started.route（核对与事实构造
+        // 都在扇出前的 routeCheck；null = 没做核对，argv 与事实字节不变）。
+        ...(routeCheckResult?.fact ? { routeFact: routeCheckResult.fact } : {}),
         // CLI 一次性进程：每席一次性 leadSession（可复用专家恒为首轮，
         // 与 commands/run.js 后台派发同款语义）。
         leadSession: randomUUID(),
@@ -1156,6 +1229,16 @@ export async function runConsult({
           ...(prepared ? { route: prepared.route, resumeOff: { reason: "dispatch_failed" } } : {}),
         });
       } else {
+        // 第 346 批：席位受理后按顺序记一次轮换（quiet——失败吞掉、不回执）。
+        if (routeCheckResult?.rotationEligible) {
+          await recordRouteRotation({
+            purpose: routeCheckResult.purpose,
+            lane: dispatchAgentId,
+            runId: dispatchedRunId,
+            at: nowFn(),
+            ...(routeStatePath !== undefined ? { routeStatePath } : {}),
+          });
+        }
         dispatchStates.push({
           agentId: seat.agentId,
           runId: dispatchedRunId,
@@ -1231,6 +1314,9 @@ export async function runConsult({
     })),
     fieldDiff: [],
     ...(typeof reviewedRunId === "string" && reviewedRunId.length > 0 ? { reviewedRunId } : {}),
+    // 第 346 批：扇出后就落的这份也带核对事实——进行中的读取（consult
+    // show/wait）与终态那份一致。
+    ...(routeCheckResult?.fact ? { route: routeCheckResult.fact } : {}),
   }, null, 2), "utf8");
   if (typeof onFanOut === "function") {
     onFanOut({
@@ -1394,6 +1480,9 @@ export async function runConsult({
     })),
     fieldDiff,
     ...(typeof reviewedRunId === "string" && reviewedRunId.length > 0 ? { reviewedRunId } : {}),
+    // 第 346 批：路线核对事实随记录持久（{purpose, verdict, expected, why?}；
+    // 没写路线表 = 键缺省，读取模式经记录回放）。
+    ...(routeCheckResult?.fact ? { route: routeCheckResult.fact } : {}),
   };
 
   // 持久写组记录（替换扇出时落的那一份；绝不写 runs/、不写认证台账、零 delivery 事件）。
@@ -1420,6 +1509,12 @@ export async function runConsult({
     ...(rootConsultId !== consultId ? { rootConsultId } : {}),
     ...(targetSha ? { targetSha } : {}),
     laneRules,
+    // 第 346 批：路线核对结果（"ok" | 事实对象；没做核对 = 键缺省）与提示行
+    // （MCP 面经 nextStep 通道带回；CLI 的行已走 advisorySink，这里不重复）。
+    ...(routeCheckResult?.fact ? { route: routeReceiptValue(routeCheckResult.fact) } : {}),
+    ...(Array.isArray(routeCheckResult?.lines) && routeCheckResult.lines.length > 0
+      ? { routeNotes: routeCheckResult.lines }
+      : {}),
     questions,
     brief: record.brief,
     budgetMs,
@@ -1779,6 +1874,8 @@ export async function rerenderConsultFromRecord({
     // 任务书原文不在记录里，重算只会得到 consultId 回退形，不如如实缺省）。
     // 修正一：记录可能被外部改坏/跨版本——只有 ≤上限 的非空字符串才回放。
     ...(isUsableLabel(record.label) ? { label: record.label } : {}),
+    // 第 346 批：路线核对事实经记录回放（旧记录/没写路线表 → 键缺省）。
+    ...(routeReceiptValueOfRecord(record)),
     questions: record.questions ?? [],
     brief: record.brief,
     budgetMs: record.budgetMs,
@@ -1923,6 +2020,17 @@ export function paginateConsultText(text, { capBytes = CONSULT_PAGE_CAP_BYTES, m
   return { pages, totalChars: text.length };
 }
 
+// 第 346 批：route 回执值的回放/投影（记录与创建结果共用同一道门）。事实对象
+// 过 core SSOT 形状门（normalizeRouteFact 经 runDispatch 的下向转出通道），再经
+// routeReceiptValue 归一成回执值——verdict "ok" 输出字符串 "ok"，与创建回执一致；
+// 改坏/跨版本 = 键缺省（绝不因回执折坏已受理的会审）。
+function routeReceiptValueOfRecord(record) {
+  const value = record?.route;
+  if (value === "ok") return { route: "ok" };
+  const fact = normalizeRouteFact(value);
+  return fact ? { route: routeReceiptValue(fact) } : {};
+}
+
 /**
  * 决定 0096：仍是"在跑"的席位——有 runId，当前 runState 不在 TERMINAL_STATES，
  * 且不是转录读不到的 `missing`。没有 runId 的席位（派发未成立）与 missing 席位
@@ -1994,7 +2102,7 @@ export function projectConsultReceipt(result, { pageMeasure } = {}) {
     };
   });
   const nonTerminal = selectNonTerminalSeats(seats);
-  const nextStep = nonTerminal.length > 0
+  let nextStep = nonTerminal.length > 0
     ? buildNextStep({
       surface: "mcp",
       situation: "consult_seats_running",
@@ -2003,6 +2111,14 @@ export function projectConsultReceipt(result, { pageMeasure } = {}) {
       consultId: result.consultId,
     })
     : null;
+  // 第 346 批：路线核对提示行经既有 nextStep 通道带回（480 帽内放不下只丢
+  // 提示，帽不动、回执不折；核对事实本身已在 route 字段）。
+  const routeNotes = (Array.isArray(result.routeNotes) ? result.routeNotes : [])
+    .filter((line) => typeof line === "string" && line.length > 0);
+  if (nextStep !== null && routeNotes.length > 0) {
+    const suffix = ` [wao] ${routeNotes.join("；")}`;
+    if (`${nextStep}${suffix}`.length <= 480) nextStep = `${nextStep}${suffix}`;
+  }
   // 第 156 批：会审 label（创建与读取都经 result 携带；旧记录缺 → 键缺省）与
   // laneRules（创建时点快照；读取路径 result 不带 → 键缺省）。label 只有
   // 「非空且 ≤80」才进回执（记录改坏/注入越界按缺省）；laneRules 是构造方给的
@@ -2017,6 +2133,9 @@ export function projectConsultReceipt(result, { pageMeasure } = {}) {
     ...(isConsultTargetSha(result.targetSha) ? { targetSha: result.targetSha } : {}),
     ...(isUsableLabel(result.label) ? { label: result.label } : {}),
     ...(result.laneRules != null ? { laneRules: result.laneRules } : {}),
+    // 第 346 批：路线核对结果（"ok" | 事实对象；没做核对 = 键缺省）。过同一道
+    // 形状门——坏值只丢这一个键，绝不把已受理的会审回执折成错误。
+    ...routeReceiptValueOfRecord(result),
     questions: result.questions,
     brief: result.brief,
     budgetMs: result.budgetMs,

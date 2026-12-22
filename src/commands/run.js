@@ -67,6 +67,16 @@ import { requireCommandsExitCodeWarning } from "../scorecard.js";
 import { renderDispatchResourceAdvisory } from "../dispatchResourceAdvisory.js";
 import { renderMcpHostAdvisory } from "../application/mcpWorkspaceActivation.js";
 import { assertNotNestedDispatchContext } from "../nestedDispatchGuard.js";
+// 第 346 批：派发时按路线核对（唯一门控模块 routeCheck；拒派=typed
+// LaneOffRouteError，零副作用；核对事实随派发进 run.started.route）。
+import {
+  checkWorkerDispatchRoute,
+  resolveDispatchPurpose,
+  routeReceiptValue,
+  recordRouteRotation,
+  WORKER_ROUTE_PURPOSES,
+} from "../application/routeCheck.js";
+import { defaultRouteStatePath } from "../application/routeState.js";
 // TD-319：报错输出口渲染 + 有意分行的报错构造（派发选择器拒绝 / delivery-spec
 // 内层提示），行内控制字符可见化、行数不变。
 import { linesError, renderErrorText } from "../safeText.js";
@@ -197,7 +207,7 @@ export async function loadScorecardFromTranscript(transcriptPath, runId = null) 
 // P2（M7）→ M9-2A：fork detached runner 托管一个 background run。
 // 派发逻辑已提取到共享 application service (dispatchRun)；本函数只负责 CLI 适配——
 // 选项整理 + 把 service 结构化结果映射到既有 JSON 输出契约（不变）。
-async function spawnBackgroundRunner(agentId, options, config, delivery, resolvedFrom, laneRules = null, registryHandle = null) {
+async function spawnBackgroundRunner(agentId, options, config, delivery, resolvedFrom, laneRules = null, registryHandle = null, routeInfo = null) {
   if (options.scorecardRules) {
     parseScorecardRules(options.scorecardRules, options.scorecardRulesSource);
   }
@@ -253,6 +263,9 @@ async function spawnBackgroundRunner(agentId, options, config, delivery, resolve
       // R3 "启动前重查"）。前台路径不经此（resolvedTarget 直达 start）。
       resolvedLane: options.lane,
       resolvedRole: options.role,
+      // 第 346 批：派发时路线核对的事实（入口已过形状门；null = 没做核对，
+      // argv 与事实字节不变）。
+      ...(routeInfo?.fact ? { routeFact: routeInfo.fact } : {}),
       // 0045 W4b：alias 派发的角色注记（生效复用策略按角色取；runCommand 在调用
       // 前把它放进 options.resolvedRoleId——本函数无 resolvedTarget 作用域）。
       ...(options.resolvedRoleId !== undefined ? { resolvedRoleId: options.resolvedRoleId } : {}),
@@ -342,11 +355,29 @@ async function spawnBackgroundRunner(agentId, options, config, delivery, resolve
     // effort: override}) under the same advisory discipline. Present only
     // when --reasoning was given (ordinary dispatches stay byte-identical).
     ...(result.effectiveReasoning ? { reasoning: result.effectiveReasoning } : {}),
+    // 第 346 批：路线核对结果（符合路线 = 字符串 "ok"；其余 = 事实对象
+    // {purpose, verdict, expected, why?}）。没写路线表/只读派发 = 键缺省。
+    ...(routeInfo?.fact ? { route: routeReceiptValue(routeInfo.fact) } : {}),
     note: appendLabelHint(
       "detached runner owns lifecycle (token gate / observation-deadline notice / natural terminal — deadline expiry only reminds, it never stops the worker). Wait to settlement: `wao runs wait <runId> --until-settled`; exit 6 is a reminder — continue with its re-arm command.",
       label,
     ),
   }, null, 2));
+  // 第 346 批：新派受理（真的起了运行）后记一次轮换（quiet——失败吞掉、不回执）。
+  await recordDispatchRotationQuietly(routeInfo, result.runId, config);
+}
+
+/** 第 346 批：受理后的轮换记录（rotationEligible=路线表在场才记；路径注入缝
+ *  config.routeStatePath，缺省生产路径；recordRouteRotation 内部吞错）。 */
+async function recordDispatchRotationQuietly(routeInfo, runId, config) {
+  if (!routeInfo?.rotationEligible || typeof runId !== "string" || runId.length === 0) return;
+  await recordRouteRotation({
+    purpose: routeInfo.purpose,
+    lane: routeInfo.lane,
+    runId,
+    at: Date.now(),
+    ...(config?.routeStatePath !== undefined ? { routeStatePath: config.routeStatePath } : { routeStatePath: defaultRouteStatePath() }),
+  });
 }
 
 export async function runCommand(args, config) {
@@ -457,6 +488,17 @@ export async function runCommand(args, config) {
       );
     }
   }
+  // 第 346 批：--purpose 闭集门与 --why 形状门（都在任何副作用之前）。
+  // --purpose 缺省推导见 resolveDispatchPurpose：带交付与普通派发都按 worker 算，
+  // 只读派发不核对；--why 是偏离路线时的坚持理由（脱敏+限长后进 run.started.route）。
+  if (options.purpose !== undefined && (typeof options.purpose !== "string" || !WORKER_ROUTE_PURPOSES.includes(options.purpose))) {
+    throw new Error(
+      `--purpose must be one of the closed set: ${WORKER_ROUTE_PURPOSES.join(" | ")} — omit it to default by dispatch kind (worker; --read-only dispatches are not checked)`,
+    );
+  }
+  if (options.why !== undefined && (typeof options.why !== "string" || options.why.trim().length === 0)) {
+    throw new Error("--why expects a non-empty reason text, e.g. --why \"用户指定\"");
+  }
   // 0045 §1.4：lane/role 显式派发解析（任何 --registry 都与本安装车道表合成）。
   // explicit × --background 具名拒绝（后台穿线）；--explain 只打印解析结果零
   // 副作用；错误=闭集码+received+完整合法全集+修正例。
@@ -469,6 +511,9 @@ export async function runCommand(args, config) {
   // 第 156 批：规则条数 + 指针 + 此刻高峰快照（解析块内取，块外打印；构造
   // 失败自降级为"不可用"行——fail-degrade，绝不阻塞派发）。laneRulesFn：测试缝。
   let laneRules = null;
+  // 第 346 批：解析所得车道键（路线核对与轮换记录的"所选车道"）。legacy-agent
+  // 裸键=车道键本身，与 dispatchHoldAdvisoryLine 的取法同一。
+  let routeLaneId = null;
   const wantsLaneRole = options.lane !== undefined || options.role !== undefined;
   // 0045 W4d：别名派发也要经解析块（agentId 可能是车道别名）。原 A-1 顺序
   // （prompt 校验先于注册表解析）保持：无 prompt 时先拒绝，不触发解析。
@@ -592,6 +637,7 @@ export async function runCommand(args, config) {
     // 的车道 → null（不打印）。仅提示，不改任何派发决策与退出码。
     const holdLaneId = resolution.kind === "resolved" && typeof resolution.laneId === "string" ? resolution.laneId : agentId;
     dispatchHoldLine = dispatchHoldAdvisoryLine(holdLaneId, laneDispatchHold(reg, holdLaneId));
+    routeLaneId = holdLaneId;
     // 0097 §4：同一目标键取回显行（与 dispatchHold 同一句柄）。画像不可用返回
     // null，不打印。laneFactsLineFn：测试缝（夹具注入；生产路径缺省真实实现）。
     laneFactsText = (config?.laneFactsLineFn ?? laneFactsLine)(holdLaneId, { handle: reg });
@@ -613,6 +659,28 @@ export async function runCommand(args, config) {
   // Round 4 Bundle B 的两个 --read-only 冲突拒绝已上移至解析块前（DC-5/A-3
   // 反劫持同款）；此处仅保留声明解析供下方前后台派发面使用。
   const readOnly = resolveReadOnlyFlag(options);
+  // 第 346 批：派发时按路线核对（CLI 与 MCP 同一个核对函数；拒派 = typed
+  // LaneOffRouteError，在任何 fork/start 之前抛出，零副作用）。用途缺省：
+  // 带交付与普通派发都按 worker 算；只读派发不核对。核对行为本身不抛非拒派
+  // 错（preflightLanePlan 整段降级）；注入缝 checkDispatchRouteFn / 路线状态
+  // 路径 routeStatePath（测试绝不碰真实文件）。
+  const routePurpose = resolveDispatchPurpose({ purposeFlag: options.purpose, readOnly });
+  let routeInfo = null;
+  if (routePurpose !== null) {
+    routeInfo = await (config?.checkDispatchRouteFn ?? checkWorkerDispatchRoute)({
+      purpose: routePurpose,
+      lane: routeLaneId,
+      ...(typeof options.why === "string" && options.why.trim().length > 0 ? { why: options.why.trim() } : {}),
+      redactString: createSecretRedactor(process.env).redactString,
+      laneHandle: requestRegistry,
+      ...(lanesMergeDoc !== undefined ? { lanesDoc: lanesMergeDoc } : {}),
+      ...(config?.routeStatePath !== undefined ? { routeStatePath: config.routeStatePath } : {}),
+      ...(typeof config?.laneQuotaPeekFn === "function" ? { peekFn: config.laneQuotaPeekFn } : {}),
+      ...(config?.quotaSnapshotPath !== undefined ? { snapshotPath: config.quotaSnapshotPath } : {}),
+    });
+    if (routeInfo.line) console.error(`[wao] ${routeInfo.line}`);
+  }
+
   // ADR 0035 S3（fail-open advisory）：派发启动时向 Lead 报一行仓库资源存量
   // （注册 worktree 总数 + wao/run_* 分支总数，RAW 计数、无阈值）。计数走 git 子进程，失败/超时 → 该行完全省略，不报错、
   // 不加失败码、不影响任何既有输出与退出码（machineGatePaths 的 advisory
@@ -648,7 +716,7 @@ export async function runCommand(args, config) {
   if (options.background) {
     options.prompt = await loadPrompt(options);
     await loadScorecardRules(options);
-    return spawnBackgroundRunner(agentId, options, config, delivery, resolvedTarget?.source, laneRules, requestRegistry);
+    return spawnBackgroundRunner(agentId, options, config, delivery, resolvedTarget?.source, laneRules, requestRegistry, routeInfo);
   }
   options.wait = true;
   await loadScorecardRules(options);
@@ -692,6 +760,9 @@ export async function runCommand(args, config) {
     // 0045 W2：派发目标解析结果（alias=身份注解 / explicit=车道+角色组合，
     // 角色经 P1 钉住机制在 start 内生效）。absent = 字节兼容。
     ...(resolvedTarget ? { resolvedTarget } : {}),
+    // 第 346 批：路线核对事实（形状门在 runManager.normalizeRouteFact；null =
+    // 没做核对，run.started 载荷字节不变）。
+    ...(routeInfo?.fact ? { routeFact: routeInfo.fact } : {}),
   });
   // R10-A/R11-1: echo the EFFECTIVE policies (the synthesized agent's model /
   // reasoning — the override value plus preserved siblings) at dispatch
@@ -718,6 +789,9 @@ export async function runCommand(args, config) {
     if (options.reasoning !== undefined) parts.push(`reasoning: ${JSON.stringify(run.agent.reasoning)}`);
     console.log(`effective ${parts.join(", ")}`);
   }
+  // 第 346 批：前台派发受理（start 成立）即记轮换——与后台/MCP/会审同一口径
+  // （等待终态之前；quiet——失败吞掉）。
+  await recordDispatchRotationQuietly(routeInfo, run.transcript.context.runId, config);
   // 第 156 批（TD-384）：文本格式带一行 label（start 后 runId 已知，取不到标题
   // 退回 runId）；JSON 面不重复（label 归 --background 的 JSON 与 MCP 回执）。
   // 修正一：构造抛错/越界值只让这一行缺省；脱敏链与 Owner 看板同源。
@@ -767,6 +841,11 @@ export async function runCommand(args, config) {
   // 派发时点已打到 stderr，这里是结果侧的同一份）。
   if (format === "json" && laneRules != null) {
     waitResult.laneRules = laneRules;
+  }
+  // 第 346 批：前台 JSON 带路线核对结果（"ok" | 事实对象）；派发时点的提示行
+  // 已打到 stderr。没做核对（没写路线表/只读派发）= 不加。
+  if (format === "json" && routeInfo?.fact) {
+    waitResult.route = routeReceiptValue(routeInfo.fact);
   }
   if (format === "json") {
     console.log(JSON.stringify(waitResult, null, 2));

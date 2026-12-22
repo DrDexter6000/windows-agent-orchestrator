@@ -2,18 +2,21 @@
 //
 // 模型族系推断（决策 0023、0090：会审选不同族系的副审时的展示层辅助）。
 //
-// ⚠ 本表不是契约，展示专用，消费者不得据此门控。
-// 用途：onboarding/doctor 的会审就绪提示（经 panelReadiness.js）、会审记录的
-// 对抗性派生（panelDerivation.js）、车道画像读取面的族系列（laneProfile.js，
-// 进 lead_preflight.lanes 与 wao lanes）。dispatch/delivery 路径禁止 import 本模块
-// ——族系标签不参与任何派发、验收或交付判定（测试钉住消费面闭集）。
+// 展示为主；唯一的门控消费方是 application/routeCheck.js（会审席位族系核对，
+// Owner 2026-12-21 路线重做批准；未知族系不拦、--why 可越过）。其余消费面仍是
+// 展示闭集：onboarding/doctor 的会审就绪提示（经 panelReadiness.js）、会审记录
+// 的对抗性派生（panelDerivation.js）、车道画像读取面的族系列（laneProfile.js，
+// 进 lead_preflight.lanes 与 wao lanes）。dispatch/delivery 路径仍然禁止 import
+// 本模块（runDispatch/runManager/runDelivery 等——测试钉住消费面闭集，
+// test/isolation-infra/modelFamily.test.js）。
 //
 // 归一规则：model id 小写 → 剥 [..] 类上下文窗口后缀（如 [1m]）→ 取首段
 // （首个 "/" 或 "-" 之前）→ 命中已知族系词表返回族系 token；无 model 块的
 // worker（tester/codex 形状）按 backend 名兜底；都未命中 → UNKNOWN_FAMILY。
 //
 // 未知 ≠ 同族：UNKNOWN_FAMILY 不参与多样性判定（panelReadiness 的跨族系
-// 判断只统计已知族系；未知成员既不算同族也不算跨族）。
+// 判断只统计已知族系；未知成员既不算同族也不算跨族；routeCheck 的同族拒派
+// 同样只认已知族系——未知不拦）。
 
 /** 未识别族系的展示标签（不参与多样性判定）。 */
 export const UNKNOWN_FAMILY = "未知族系";

@@ -2,10 +2,13 @@
 //
 // R9（决策 0023）：模型族系推断（src/application/modelFamily.js）契约测试。
 //
-// 定位铁律：本表不是契约、展示专用、消费者不得据此门控——测试钉住
+// 定位（第 346 批修订，Owner 2026-12-21 路线重做批准）：展示为主；唯一的门控
+// 消费方是 application/routeCheck.js（会审席位族系核对；未知不拦、--why 可越过），
+// 其余消费面仍是展示闭集。测试钉住
 // (a) 归一语义（剥 [1m] 后缀/取首段）、(b) backend 兜底、(c) 未识别 → 未知族系、
-// (d) 真实入库模板七 worker 的族系事实、(e) 消费面闭集（dispatch/delivery 路径
-// 不得 import 本模块——静态扫描 src 的 import 边）。
+// (d) 真实入库模板七 worker 的族系事实、(e) 消费面闭集（除 routeCheck 这一处
+// 门控例外与四个展示面外，dispatch/delivery/runManager 等控制面路径出现即红
+// ——静态扫描 src 的 import 边）。
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -90,8 +93,9 @@ test("R9: 车道表九车道的族系事实（doc↔config 对账锚；模板退
   }
 });
 
-test("R9 守卫: 消费面闭集——dispatch/delivery 路径不得 import modelFamily（非门控铁律）", () => {
-  // 递归收集 src/**/*.js，抽取静态 import；modelFamily 的消费面必须是展示面闭集。
+test("R9 守卫(346 修订): 消费面闭集——唯一门控消费方 routeCheck + 四个展示面；其余控制面路径出现即红", () => {
+  // 递归收集 src/**/*.js，抽取静态 import；modelFamily 的消费面必须是
+  // "展示面 + 唯一门控例外（routeCheck）"的闭集。
   const consumers = [];
   const walk = (dir) => {
     for (const entry of readdirSync(dir)) {
@@ -110,15 +114,20 @@ test("R9 守卫: 消费面闭集——dispatch/delivery 路径不得 import mode
   // 展示面闭集：panelReadiness（共享推导）、onboarding 命令层（族系展示标签）、
   // panelDerivation（0065：对抗性派生的族系维——advisory 事实输出进 panel 记录，
   // 同为展示级非门控）、laneProfile（0090：画像读取面的族系列，进
-  // lead_preflight.lanes 与 wao lanes）；dispatch/delivery/runManager 等控制面路径出现即红。
-  assert.deepEqual(consumers.sort(), ["application/laneProfile.js", "application/panelDerivation.js", "application/panelReadiness.js", "commands/onboarding.js"],
-    `modelFamily 消费面必须是展示闭集，实际：${consumers.join(", ")}`);
+  // lead_preflight.lanes 与 wao lanes）；外加唯一门控例外 routeCheck（第 346 批，
+  // Owner 2026-12-21 路线重做批准：会审席位族系核对，未知不拦、--why 可越过）。
+  // 其余 dispatch/delivery/runManager 等控制面路径出现即红。
+  assert.deepEqual(consumers.sort(), ["application/laneProfile.js", "application/panelDerivation.js", "application/panelReadiness.js", "application/routeCheck.js", "commands/onboarding.js"],
+    `modelFamily 消费面必须是"展示闭集 + 唯一门控例外 routeCheck"，实际：${consumers.join(", ")}`);
 });
 
-test("R9 守卫: 模块头声明展示专用非契约（防未来被当门控引用）", () => {
+test("R9 守卫(346 修订): 模块头声明唯一门控消费方（防未来被当第二个门控引用）", () => {
   const text = readFileSync(join(ROOT, "src", "application", "modelFamily.js"), "utf8");
-  assert.ok(text.includes("本表不是契约，展示专用"), "模块头必须声明展示专用非契约");
-  assert.ok(text.includes("不得据此门控"), "模块头必须禁止据此门控");
+  assert.ok(text.includes("展示为主"), "模块头必须声明展示为主");
+  assert.ok(text.includes("唯一的门控消费方是 application/routeCheck.js"), "模块头必须点名唯一门控消费方 routeCheck");
+  assert.ok(text.includes("未知族系不拦"), "模块头必须写明未知不拦");
+  assert.ok(text.includes("--why 可越过"), "模块头必须写明 --why 可越过");
+  assert.ok(text.includes("dispatch/delivery 路径仍然禁止 import"), "模块头必须保留其余控制面的禁令");
 });
 
 // 2026-10-04 census 抓获补漏的行为钉：kimi-web 与 Kimi 同族（同二进制同

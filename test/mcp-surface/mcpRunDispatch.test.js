@@ -17,8 +17,14 @@
 import { test } from "node:test";
 import { resolveTranscriptPath } from "../../src/projectBuckets.js";
 import assert from "node:assert/strict";
+
+// 第 346 批：派发入口测试的防向下派发门豁免（dispatchHold.test.js 同款先例，
+// 批次任务书授权"派发类测试可以加 WAO_ALLOW_NESTED_DISPATCH=1，仅限跑测试"）。
+// 本文件不真实派发任何 worker（dispatcher 全桩），但在 .wao-worktrees 检出里
+// 跑验证时 cwd 臂会拦 run_dispatch 的入口门——豁免后与主检出行为一致。
+process.env.WAO_ALLOW_NESTED_DISPATCH = "1";
 import { spawn } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync, mkdirSync, existsSync, readdirSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync, readFileSync, mkdirSync, existsSync, readdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { execSync } from "node:child_process";
@@ -2451,6 +2457,143 @@ test("第 310 批：run_dispatch 仅 accepted:true 附一次提醒；冷缓存�
     } finally {
       await rejectedClient.close();
       await rejectedServer.close();
+    }
+  } finally {
+    cleanupDir(dir);
+  }
+});
+
+// ---------------------------------------------------------------------
+// 第 346 批：派工路线核对（routeCheck）——run_dispatch 入口钉。
+// 路线表走夹具注册表文件的私有层 routes 键；额度借读经 server ctx 的
+// laneQuotaPeekFn?? —— 这里用 createWaoMcpServer 的 laneQuotaPeekFn 注入缝
+// （空读数=全部 untracked 可用）；路线状态文件注入临时路径，绝不碰真实文件。
+// ---------------------------------------------------------------------
+
+test("route gate: run_dispatch refuses an off-route lane (lane_off_route) before any dispatch, with the route's expectation in the text", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "wao-route-gate-"));
+  try {
+    makeGitRepo(dir);
+    const registryPath = join(dir, "agents.json");
+    writeFileSync(registryPath, JSON.stringify({
+      agents: {
+        glm_a: { backend: "claude-code", cwd: dir },
+        exp_z: { backend: "claude-code", cwd: dir },
+      },
+      routes: { worker: { order: [["glm_a"]], mode: "first", escalate: ["exp_z"] } },
+    }), "utf8");
+    let callCount = 0;
+    const fakeDispatch = async (input) => {
+      callCount += 1;
+      return { accepted: true, runId: "run_r1", agentId: input.agentId, state: "pending", providerSessionRouting: "not_used" };
+    };
+    const server = createWaoMcpServer({
+      registryPath,
+      runDir: join(dir, "runs"),
+      workspaceRoot: dir,
+      dispatchRunFn: fakeDispatch,
+      laneRulesFn: () => ({ ruleCount: 0, rulesHint: RULES_EMPTY_HINT, now: null }),
+      routeStatePath: join(dir, "route-state.json"),
+      laneQuotaPeekFn: async () => ({ readings: new Map(), cacheKeys: new Map() }),
+    });
+    const client = await buildInMemoryClient(server);
+    try {
+      // 无 why：偏离 firm 路线 = 拒派；拒绝文案只含路线表派生的事实与静态指引。
+      const res = await client.callTool({ name: "run_dispatch", arguments: { agentId: "exp_z", prompt: "y", expectedWorkspaceRoot: dir } });
+      assert.equal(res.isError, true, "偏离 firm 路线且无 why = 拒派");
+      const text = res.content.find((b) => b.type === "text").text;
+      assert.ok(text.includes("lane_off_route"), "具名码在场");
+      assert.ok(text.includes("glm_a"), "该派谁（路线期望）");
+      assert.ok(text.includes("why"), "怎么坚持");
+      assert.equal(callCount, 0, "dispatcher 未被调用（零副作用）");
+      // 带特殊值 why：照派（off_route_why）——原文只按合同出现在 route.why 一处
+      // （拒派文案与 nextStep 都不回显它；秘密值的遮蔽在放行用例里断言）。
+      const specialWhy = "secret-why-value 用户指定";
+      const resWhy = await client.callTool({ name: "run_dispatch", arguments: { agentId: "exp_z", prompt: "y", expectedWorkspaceRoot: dir, why: specialWhy } });
+      assert.equal(resWhy.isError, undefined, "带 why 照派");
+      // MCP 双通道（content 文本 + structuredContent）各带同一份 route 事实——
+      // why 原文恰出现两次、都在 route.why；文案（拒派/提示行）与 nextStep 不回显它。
+      const dumpedWhy = JSON.stringify(resWhy);
+      const occurrences = dumpedWhy.split(specialWhy).length - 1;
+      assert.equal(occurrences, 2, "why 原文只在双通道的 route.why 里（各一次）");
+      const parsedWhy = JSON.parse(resWhy.content.find((b) => b.type === "text").text);
+      assert.equal(parsedWhy.route.why, specialWhy);
+      assert.equal(resWhy.structuredContent.route.why, specialWhy);
+      assert.ok(!parsedWhy.nextStep?.includes(specialWhy), "nextStep 不回显 why 原文");
+    } finally {
+      await client.close();
+      await server.close();
+    }
+  } finally {
+    cleanupDir(dir);
+  }
+});
+
+test("route gate: on-route dispatch carries route:\"ok\" on the receipt and threads routeFact; why is redacted+bounded into the fact; rotation is recorded", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "wao-route-ok-"));
+  try {
+    makeGitRepo(dir);
+    const registryPath = join(dir, "agents.json");
+    writeFileSync(registryPath, JSON.stringify({
+      agents: {
+        glm_a: { backend: "claude-code", cwd: dir },
+        exp_z: { backend: "claude-code", cwd: dir },
+      },
+      routes: { worker: { order: [["glm_a"]], mode: "first", escalate: ["exp_z"] } },
+    }), "utf8");
+    let captured = null;
+    const fakeDispatch = async (input) => {
+      captured = input;
+      return { accepted: true, runId: "run_ok_r2", agentId: input.agentId, state: "pending", providerSessionRouting: "not_used" };
+    };
+    const routeStatePath = join(dir, "route-state.json");
+    const server = createWaoMcpServer({
+      registryPath,
+      runDir: join(dir, "runs"),
+      workspaceRoot: dir,
+      dispatchRunFn: fakeDispatch,
+      laneRulesFn: () => ({ ruleCount: 0, rulesHint: RULES_EMPTY_HINT, now: null }),
+      routeStatePath,
+      laneQuotaPeekFn: async () => ({ readings: new Map(), cacheKeys: new Map() }),
+    });
+    const client = await buildInMemoryClient(server);
+    try {
+      const res = await client.callTool({ name: "run_dispatch", arguments: { agentId: "glm_a", prompt: "y", expectedWorkspaceRoot: dir } });
+      assert.equal(res.isError, undefined);
+      const parsed = JSON.parse(res.content.find((b) => b.type === "text").text);
+      assert.equal(parsed.route, "ok", "符合路线回执只加 route=\"ok\"");
+      assert.deepEqual(captured?.routeFact, { purpose: "worker", verdict: "ok", expected: ["glm_a"] });
+
+      // 偏离 + why：照派，why 过脱敏链与长度帽进事实（run.started.route.why 的
+      // 唯一来源就是这份 routeFact——runner 经 --route-fact 原样落盘）。用测试内
+      // 注入的假秘密环境变量 + 超长理由断言脱敏与截断；受理后记轮换。
+      const prevSecret = process.env.WAO_TEST_API_KEY;
+      // 假秘密走中间变量赋值（desensitization 守卫按 "API_KEY = <字面量>" 形状扫
+      // git 跟踪文件；同文件 156 用例同款先例）。
+      const stubValue = "super-secret-value-09";
+      process.env.WAO_TEST_API_KEY = stubValue;
+      try {
+        const longWhy = `${stubValue} 请放行：${"理由补充。".repeat(30)}`;
+        const res2 = await client.callTool({ name: "run_dispatch", arguments: { agentId: "exp_z", prompt: "y", expectedWorkspaceRoot: dir, why: longWhy } });
+        assert.equal(res2.isError, undefined);
+        const parsed2 = JSON.parse(res2.content.find((b) => b.type === "text").text);
+        assert.equal(parsed2.route.verdict, "off_route_why");
+        assert.deepEqual(captured?.routeFact?.expected, ["glm_a"]);
+        const factWhy = captured?.routeFact?.why ?? "";
+        assert.ok(!factWhy.includes(stubValue), "秘密原值不进事实");
+        assert.ok(factWhy.includes("[REDACTED:WAO_TEST_API_KEY]"), "精确脱敏标记在场");
+        assert.ok(factWhy.length <= 80, "why ≤ 既有 DISPATCH_LABEL_MAX_CHARS 帽");
+        assert.ok(factWhy.endsWith("…"), "超长截断带省略号");
+        const doc = JSON.parse(readFileSync(routeStatePath, "utf8"));
+        assert.equal(doc.rotation.worker.lane, "exp_z", "受理后记轮换（最后一次派发）");
+        assert.equal(doc.rotation.worker.runId, "run_ok_r2");
+      } finally {
+        if (prevSecret === undefined) delete process.env.WAO_TEST_API_KEY;
+        else process.env.WAO_TEST_API_KEY = prevSecret;
+      }
+    } finally {
+      await client.close();
+      await server.close();
     }
   } finally {
     cleanupDir(dir);

@@ -7,6 +7,11 @@ import { z } from "zod";
 import {
   PROVIDER_SESSION_ROUTING,
   CONTINUABLE_OFF_REASONS,
+  ROUTE_FACT_VERDICTS,
+  ROUTE_FACT_PURPOSE_MAX,
+  ROUTE_FACT_WHY_MAX,
+  ROUTE_FACT_EXPECTED_MAX,
+  ROUTE_FACT_LANE_MAX,
 } from "../../application/runDispatch.js";
 import { buildNextStep } from "../../application/runNextStep.js";
 import { CONTRACT_CHECK_ADVISORY_CODES } from "../../application/runDispatchContract.js";
@@ -35,6 +40,18 @@ import { resolveDeliveryVerification } from "../../application/executionProfiles
 import { laneFactsLine } from "../../application/laneFactsLine.js";
 import { commitDispatchResourceAdvisory } from "../../dispatchResourceAdvisory.js";
 import { GENERATION_TASK_TYPES } from "../../transcript.js";
+// 第 346 批：派发时路线核对（唯一门控模块 routeCheck；拒派 typed
+// LaneOffRouteError；核对事实随派发进 run.started.route；受理后记轮换——失败吞掉）。
+import {
+  checkWorkerDispatchRoute,
+  resolveDispatchPurpose,
+  routeReceiptValue,
+  recordRouteRotation,
+  WORKER_ROUTE_PURPOSES,
+  LANE_OFF_ROUTE_CODE,
+} from "../../application/routeCheck.js";
+// why 的边界脱敏链（与 CLI run / Owner 看板同一条精确脱敏）。
+import { createSecretRedactor } from "../../secretRedaction.js";
 
 // Fixed safe text returned when run dispatch fails. Never concatenate dynamic
 // content (err.message, path, argv, env) — the model learns only that dispatch
@@ -135,6 +152,20 @@ export const DISPATCH_CWD_NOT_FOUND_TEXT =
   "run_dispatch refused: dispatch_cwd_not_found. The dispatch working directory does not " +
   "exist; pass an existing --cwd or fix the registry entry cwd (dispatch_cwd_not_found).";
 
+// 第 346 批：路线核对的具名拒派文案。与 selector 文案同一先例（注册表派生的
+// 事实可回显）：该派谁（expected）与路线理由（reason）都来自 Owner 的路线表，
+// 绝不回显 why 入参原文。构造自 typed LaneOffRouteError 的闭集字段。
+export function dispatchRouteOffText(error) {
+  const expectedText = Array.isArray(error.expected) && error.expected.length > 0
+    ? error.expected.join(", ")
+    : "the route has no usable pick right now";
+  // 与 CLI 同口径：escalate 车道不论 firm 都要理由。
+  const escalateNote = error.inEscalate === true ? "（在路线的 escalate 里，同样要理由）" : "";
+  return `run_dispatch refused: ${LANE_OFF_ROUTE_CODE}. The ${error.purpose} route expects `
+    + `${expectedText} right now (${error.reason ?? "route reason unavailable"}). `
+    + `To insist on ${error.lane}, pass why: "<your reason>".${escalateNote}`;
+}
+
 // M12-6 (FR-03): fixed, actionable error when a supplied workspace/head
 // expectation mismatches the freshly-proven call target at dispatch time. The ONLY
 // dynamic content is a closed-set category label (gitHead | dirty | workspaceRoot)
@@ -202,6 +233,12 @@ export const RUN_DISPATCH_INPUT_STRICT = RUN_DISPATCH_INPUT.extend({
   taskType: z.enum([...GENERATION_TASK_TYPES]).optional(),
   // 参考文件：只读运行要带进私有克隆的仓库内文件（任意类型，上限与拒绝码见 src/run/dispatchInputs.js）。
   inputs: z.array(z.string()).max(16).optional(),
+  // 第 346 批（派工路线核对）：派发用途——闭集 SSOT 在 routeCheck 的
+  // WORKER_ROUTE_PURPOSES（wire enum 由它派生）；缺省按派发种类推导（带交付与
+  // 普通派发=worker，readOnly=true 不核对）。偏离 firm 路线且无 why = 拒派
+  // lane_off_route。why 是坚持理由（脱敏+限长后进 run.started.route.why）。
+  purpose: z.enum([...WORKER_ROUTE_PURPOSES]).optional(),
+  why: z.string().min(1).max(ROUTE_FACT_WHY_MAX).optional(),
 });
 
 // M12-6 (FR-03): bounded safe workspace proof returned on a successful dispatch.
@@ -279,6 +316,18 @@ export const RUN_DISPATCH_OUTPUT = z.object({
   // 码 + 固定说明——只是提醒、从不拦截；零提醒 = 键缺省。accepted:false 不给。
   contractAdvisories: z.array(CONTRACT_ADVISORY_ENTRY)
     .max(CONTRACT_CHECK_ADVISORY_CODES.length).optional(),
+  // 第 346 批：路线核对结果——符合路线只给字符串 "ok"；其余给事实对象
+  // {verdict, purpose, expected, why?}（形状 SSOT 在 runManager，enum 从转出
+  // 的 ROUTE_FACT_VERDICTS 派生）。没写路线表/只读派发 = 键缺省。
+  route: z.union([
+    z.literal("ok"),
+    z.object({
+      verdict: z.enum([...ROUTE_FACT_VERDICTS]),
+      purpose: z.string().min(1).max(ROUTE_FACT_PURPOSE_MAX),
+      expected: z.array(z.string().min(1).max(ROUTE_FACT_LANE_MAX)).max(ROUTE_FACT_EXPECTED_MAX),
+      why: z.string().min(1).max(ROUTE_FACT_WHY_MAX).optional(),
+    }).strict(),
+  ]).optional(),
 }).strict();
 
 // 第 147 批：受理回执的 nextStep 末尾承载资源计数提示（contract reminder 与
@@ -289,7 +338,7 @@ export const RUN_DISPATCH_OUTPUT = z.object({
 // 通道（顺序：合同提醒 → 该提示 → 资源提示），放不下同样只丢提示。
 // 返回 advisoryIncluded 让调用方只在资源提示真正带出时记账。
 export function buildDispatchAcceptedNextStep({
-  runId, contractAdvisories, capabilityAdvisory = null, resourceAdvisory,
+  runId, contractAdvisories, capabilityAdvisory = null, routeAdvisory = null, resourceAdvisory,
 }) {
   const contractSuffix = contractAdvisories != null
     ? " Review contractAdvisories in this receipt first; stop and re-dispatch if needed."
@@ -305,6 +354,14 @@ export function buildDispatchAcceptedNextStep({
     : null;
   if (capability !== null && `${current} ${capability}`.length <= LEAD_ADVISORY_WIRE_MAX_LEN) {
     current = `${current} ${capability}`;
+  }
+  // 第 346 批：路线核对的提示行（unsure/unchecked/off_route_why 照派时的那句）
+  // 经同一 suffix 通道带回；帽内放不下只丢提示，帽不动、绝不回显 why 原文。
+  if (typeof routeAdvisory === "string" && routeAdvisory.length > 0) {
+    const routeLine = `[wao] ${routeAdvisory}`;
+    if (`${current} ${routeLine}`.length <= LEAD_ADVISORY_WIRE_MAX_LEN) {
+      current = `${current} ${routeLine}`;
+    }
   }
   if (resourceAdvisory == null) return { nextStep: current, advisoryIncluded: false };
   const withAdvisory = `${current} ${resourceAdvisory}`;
@@ -357,6 +414,11 @@ export function registerRunDispatch(ctx) {
     contractCheckService,
     resolveBackendFor,
     leadReminder,
+    // 第 346 批：路线核对缝（缺省真实核对）与路线状态文件路径（缺省生产路径；
+    // 测试一律注入临时路径，绝不碰真实文件）。额度借读缝（缺省真实快照借读）。
+    checkDispatchRouteFn,
+    routeStatePath,
+    laneQuotaPeekFn,
   } = ctx;
   // M11-11C: server-owned Lead session identity — stable for the lifetime of
   // this server (one Lead session), injectable for tests. Host restart yields
@@ -373,7 +435,7 @@ export function registerRunDispatch(ctx) {
       outputSchema: RUN_DISPATCH_OUTPUT,
       annotations: RUN_DISPATCH_ANNOTATIONS,
     },
-    async ({ agentId, prompt, lane, role, delivery, expectedGitHead, expectedDirty, expectedWorkspaceRoot, executionProfileId, readOnly, fresh, model, reasoning, taskType, inputs }) => {
+    async ({ agentId, prompt, lane, role, delivery, expectedGitHead, expectedDirty, expectedWorkspaceRoot, executionProfileId, readOnly, fresh, model, reasoning, taskType, inputs, purpose, why }) => {
       // 0047 L1：防向下派发门（worker 会话拉起的 MCP 服务实例在 side effect 前被拒；
       // 判定 SSOT=nestedDispatchGuard，与 RunManager.start 同一函数零分叉）。
       try {
@@ -713,6 +775,37 @@ export function registerRunDispatch(ctx) {
         }
       }
 
+      // 第 346 批：派发时按路线核对（与 CLI run 同一个核对函数；在任何副作用
+      // 之前）。用途缺省推导：带交付与普通派发=worker，readOnly=true 不核对；
+      // 显式 purpose 优先。拒派（偏离 firm 路线且无 why）= 具名文案 + 闭集码
+      // lane_off_route（该派谁/理由来自 Owner 路线表，可回显；why 入参原文不回显）。
+      // 核对失败自降级（unchecked 照派带回执行）；注入缝 checkDispatchRouteFn。
+      const routePurpose = resolveDispatchPurpose({ purposeFlag: purpose, readOnly: readOnly === true });
+      let routeInfo = null;
+      if (routePurpose !== null) {
+        try {
+          routeInfo = await (checkDispatchRouteFn ?? checkWorkerDispatchRoute)({
+            purpose: routePurpose,
+            lane: factsLaneId,
+            ...(typeof why === "string" && why.trim().length > 0 ? { why: why.trim() } : {}),
+            // why 在边界先过脱敏链（与 CLI 同一条 createSecretRedactor），再截断进事实。
+            redactString: createSecretRedactor(process.env).redactString,
+            laneHandle: requestRegistry,
+            ...(requestLanesDoc !== undefined ? { lanesDoc: requestLanesDoc } : {}),
+            ...(routeStatePath !== undefined ? { routeStatePath } : {}),
+            ...(typeof laneQuotaPeekFn === "function" ? { peekFn: laneQuotaPeekFn } : {}),
+          });
+        } catch (e) {
+          if (e && e.name === "LaneOffRouteError") {
+            return {
+              isError: true,
+              content: [{ type: "text", text: dispatchRouteOffText(e) }],
+            };
+          }
+          throw e;
+        }
+      }
+
       // 第 147 批：分支帽/资源计数提示——与 CLI 同一判定与静默规则（帽内且与上次
       // 一致返回 null）。采样放在派发之前（与 CLI 一样在派发启动时刻看资源存量）：
       // 派发后再跑 git 会推迟受理回执，让回执里的 pending 与实际状态脱节。
@@ -806,6 +899,9 @@ export function registerRunDispatch(ctx) {
           ...(taskType !== undefined ? { taskType } : {}),
           // 参考文件（仅只读运行）：原样交给 dispatchRun，由它在任何副作用之前校验。
           ...(inputs !== undefined ? { inputs } : {}),
+          // 第 346 批：路线核对事实（入口构造+脱敏；服务层与 runner 侧还有形状门；
+          // null = 没做核对，argv 与事实字节不变）。
+          ...(routeInfo?.fact ? { routeFact: routeInfo.fact } : {}),
           // M12-6 (P1-A): server-proven frozen HEAD threaded internally (never
           // model-supplied). RunManager.start revalidates/pins it.
           frozenGitHead: workspaceFrozenHead,
@@ -921,6 +1017,17 @@ export function registerRunDispatch(ctx) {
           content: [{ type: "text", text: DISPATCH_ERROR_TEXT }],
         };
       }
+      // 第 346 批：新派受理（真的起了运行）后记一次轮换（quiet——失败吞掉、
+      // 不回执、不影响已受理的派发）。
+      if (result.accepted === true && routeInfo?.rotationEligible) {
+        await recordRouteRotation({
+          purpose: routeInfo.purpose,
+          lane: routeInfo.lane,
+          runId: result.runId,
+          at: Date.now(),
+          ...(routeStatePath !== undefined ? { routeStatePath } : {}),
+        });
+      }
       // Only runId/agentId/accepted/state — strip transcriptPath and any internal detail.
       // M11-8B final closeout: the returned agentId MUST be the exact id the
       // Lead requested. This is the dispatch identity binding: a service that
@@ -957,6 +1064,8 @@ export function registerRunDispatch(ctx) {
               capabilityAdvisory: typeof result.scorecardAdvisoryShort === "string"
                 ? result.scorecardAdvisoryShort
                 : null,
+              // 第 346 批：路线核对提示行（unsure/unchecked 照派的那句）走同一通道。
+              routeAdvisory: typeof routeInfo?.line === "string" ? routeInfo.line : null,
               resourceAdvisory,
             })
           : null;
@@ -1018,6 +1127,9 @@ export function registerRunDispatch(ctx) {
           // 修正一：laneRules 在整份回执校验前先按 LANE_RULES_OUTPUT 严格预校验——
           // 畸形换共享降级形，绝不让已受理的派发回成 isError。
           ...(dispatchLabelValue != null ? { label: dispatchLabelValue } : {}),
+          // 第 346 批：受理回执带路线核对结果（"ok" | 事实对象）；没做核对 =
+          // 键缺省。fact 已按输出 schema 的形状构造（同源 SSOT），直接带出。
+          ...(result.accepted === true && routeInfo?.fact ? { route: routeReceiptValue(routeInfo.fact) } : {}),
           ...(() => {
             if (result.accepted !== true) return {};
             // 构造那一跳的意外抛错（含注入缝）也只降级本字段——受理绝不折成错误。

@@ -20,7 +20,7 @@ export const HELP_TEXT = `Windows Agent Orchestrator PoC
 
 Commands:
   version   # print the WAO version (bare semver from package.json; --version also works)
-  consult run <briefFile> --seats a,b [--perspective <agentId>=<file>]... [--fields Q1=A,B]... [--reviewed-run <runId>] [--follows <consultId>] [--fresh] [--wait-timeout MS] [--format json|text] [--cwd DIR] [--registry FILE] [--run-dir DIR]   # 多席只读会审：扇出+收集，各席原文并列呈现，不做语义合成；默认续接各席上一轮的 provider 会话，--fresh 开新支
+  consult run <briefFile> --seats a,b [--perspective <agentId>=<file>]... [--fields Q1=A,B]... [--reviewed-run <runId>] [--follows <consultId>] [--fresh] [--why TEXT] [--wait-timeout MS] [--format json|text] [--cwd DIR] [--registry FILE] [--run-dir DIR]   # 多席只读会审：扇出+收集，各席原文并列呈现，不做语义合成；默认续接各席上一轮的 provider 会话，--fresh 开新支
   consult show <consultId> [--seat <agentId> [--out FILE] | --out-dir DIR] [--format json|text] [--cwd DIR] [--run-dir DIR]   # 重渲染一场会审；--seat 取一席完整原文（--out 写进文件）；--out-dir 每席写 DIR/<agentId>.md
   consult wait <consultId> [--wait-ms MS | --until-settled] [--format json|text] [--cwd DIR] [--run-dir DIR]   # 继续等一场已扇出的会审（各席到终态或观察窗到期即返回，可反复调用）；--until-settled 等到每席收口才退出（互斥旗标）
   serve status [--url SERVEURL] [--kimi-home DIR] [--registry FILE]   # kimi-web worker serve 观察面：实例元数据/荚规模/会话计数（零副作用）
@@ -28,7 +28,7 @@ Commands:
   serve recycle [--workspace-dir <dir>] [--kimi-home DIR] [--registry FILE] [--url SERVEURL] [--kimi-exe PATH] [--soak-ms N] [--run-dir DIR]   # 闲置回收 worker serve：双门判定后优雅 shutdown 并显式重启；--workspace-dir 缺省取车道声明值
   registry list [--registry FILE] [--run-dir DIR] [--format json] [--cert-evidence]   # 车道清单与各车道的认证状态；--cert-evidence 附只读认证证据详情
   registry validate [--registry FILE] [--format json] [--run-dir DIR]  # 静态 schema 校验，不改任何文件
-  run <agentId>|--lane <lane> --role <role> --prompt "..." [--prompt-file FILE] [--explain] [--cwd DIR] [--registry FILE] [--run-dir DIR] [--poll-interval MS] [--wait-timeout MS] [--format json|text] [--isolate|--no-isolate] [--require-certified] [--background] [--tag key=value] [--scorecard-rules JSON] [--scorecard-rules-file FILE] [--scorecard-mode warn|hard|off] [--delivery-spec-file FILE] [--read-only] [--input FILE] [--model ID] [--reasoning EFFORT]
+  run <agentId>|--lane <lane> --role <role> --prompt "..." [--prompt-file FILE] [--explain] [--cwd DIR] [--registry FILE] [--run-dir DIR] [--poll-interval MS] [--wait-timeout MS] [--format json|text] [--isolate|--no-isolate] [--require-certified] [--background] [--tag key=value] [--scorecard-rules JSON] [--scorecard-rules-file FILE] [--scorecard-mode warn|hard|off] [--delivery-spec-file FILE] [--read-only] [--input FILE] [--model ID] [--reasoning EFFORT] [--purpose worker|frontend-design|image] [--why TEXT]
   status <runId> [--format json|line] [--run-dir DIR]   # 缺省多行 JSON（--format json 同缺省）；line 打单行（自由文本带引号，null/缺失=unknown）
   tail <runId> [--limit N] [--follow] [--run-dir DIR]
   collect <runId> [--limit N] [--cursor TOKEN] [--mode full|compact] [--final [--out FILE]] [--format json] [--run-dir DIR]   # --final --out 把最终回答完整写进文件（多长都写）
@@ -147,6 +147,8 @@ Flags:
   --input FILE                   hand a repo file (any type, e.g. a gitignored reference file) to a --read-only run: copied into the private clone's .wao-inputs/ (repeatable; at most 16 files / 32 MB; refused before any side effect when missing, outside the repo, too big, or combined with --delivery-spec-file)
   --model ID                     per-dispatch model override (one dispatch only, never written to the registry; replaces only the registry model's id — contextWindow/providerID/variant are preserved)
   --reasoning EFFORT             per-dispatch reasoning effort override (one dispatch only, never written to the registry; replaces only the registry reasoning's effort — minimal/low/medium/high/xhigh/max; composable with --model)
+  --purpose worker|frontend-design|image  dispatch purpose for the dispatch-route check. Default: worker for new dispatches; --read-only dispatches are not checked. An off-route lane on a firm route is refused (lane_off_route) unless --why is given; the receipt carries route.
+  --why TEXT                     reason that lets this dispatch insist on an off-route lane (or off-route consult seats). Redacted and length-capped, then recorded on the run (run.started.route.why) — e.g. --why "用户指定"
 
 Notes:
   - The file given to --delivery-spec-file must contain the INNER delivery object

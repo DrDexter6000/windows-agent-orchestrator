@@ -18,6 +18,11 @@ import {
   ConsultFollowsRefusalError,
 } from "../../application/consultService.js";
 import { DISPATCH_LABEL_MAX_CHARS } from "../../application/dispatchLabel.js";
+// 第 346 批：会审席位路线核对（拒派 typed LaneOffRouteError 的具名文案；route
+// 回执值形状门经 runDispatch 转出的 core SSOT；路线状态路径测试缝）。
+import { LANE_OFF_ROUTE_CODE } from "../../application/routeCheck.js";
+import { ROUTE_FACT_VERDICTS, ROUTE_FACT_PURPOSE_MAX, ROUTE_FACT_WHY_MAX, ROUTE_FACT_EXPECTED_MAX, ROUTE_FACT_LANE_MAX } from "../../application/runDispatch.js";
+import { defaultRouteStatePath } from "../../application/routeState.js";
 import { TERMINAL_STATES } from "../../transcript.js";
 import {
   LANE_RULES_OUTPUT,
@@ -100,6 +105,10 @@ export const RUN_CONSULT_INPUT = z.object({
   // 第 163 批（TD-371）：默认续接各席自己上一轮的 provider 会话；fresh:true 显式
   // 开新支（与 run_dispatch 的 fresh 同名同义），之后 follows 这场会审接这条支。
   fresh: z.boolean().optional(),
+  // 第 346 批：偏离路线的坚持理由（暂停席位/不在 order∪escalate/delivery-review
+  // 的同族系席位）。脱敏+限长后随组记录持久（record.route.why）；不给时偏离
+  // 路线的会审在任何席位派出之前被拒（lane_off_route）。
+  why: z.string().min(1).max(ROUTE_FACT_WHY_MAX).optional(),
   // 0051 读模式分页参数：seat 选席（省略=回执重渲染）、page 选页（默认 1）。
   // 仅 read 模式合法——create 模式携带任一 → 固定文案拒绝（派发计数为 0）。
   seat: z.string().min(1).max(128).optional(),
@@ -188,6 +197,18 @@ export const RUN_CONSULT_OUTPUT = z.object({
   // 记录持久；读取模式经记录回放）与 laneRules（创建路径快照；读取模式不带）。
   label: z.string().min(1).max(DISPATCH_LABEL_MAX_CHARS).optional(),
   laneRules: LANE_RULES_OUTPUT.optional(),
+  // 第 346 批：路线核对结果——符合路线只给 "ok"；其余给事实对象（形状 SSOT
+  // 与 run_dispatch 的回执同一条：enum 从 runDispatch 转出的 ROUTE_FACT_VERDICTS
+  // 派生）。没写路线表 = 键缺省；读取模式经记录回放。
+  route: z.union([
+    z.literal("ok"),
+    z.object({
+      verdict: z.enum([...ROUTE_FACT_VERDICTS]),
+      purpose: z.string().min(1).max(ROUTE_FACT_PURPOSE_MAX),
+      expected: z.array(z.string().min(1).max(ROUTE_FACT_LANE_MAX)).max(ROUTE_FACT_EXPECTED_MAX),
+      why: z.string().min(1).max(ROUTE_FACT_WHY_MAX).optional(),
+    }).strict(),
+  ]).optional(),
   questions: z.array(RUN_CONSULT_QUESTION).optional(),
   brief: RUN_CONSULT_BRIEF_FACT.optional(),
   budgetMs: z.number().int().nonnegative().optional(),
@@ -335,6 +356,9 @@ export function registerRunConsult(ctx) {
     readRegistryOfRequest,
     resolveWorkspaceBinding,
     runConsultFn,
+    // 第 346 批：会审路线核对的路线状态文件路径缝（缺省生产路径；测试一律注入
+    // 临时路径，绝不碰真实文件）。核对实现本身经 runConsultFn 缝替换。
+    routeStatePath,
   } = ctx;
   // M13-r2: council consult wiring. The service receives the server's dispatcher
   // (the SAME injectable dispatchRunFn seam every dispatch-bearing tool uses);
@@ -676,6 +700,10 @@ export function registerRunConsult(ctx) {
           cwd: consultTarget.root,
           env: process.env,
           dispatchFn: countingDispatcher,
+          // 第 346 批：偏离路线的坚持理由与路线状态文件路径（旋转记录与路线
+          // 状态的读写都在注入路径上——测试绝不碰真实文件）。
+          ...(typeof input.why === "string" && input.why.trim().length > 0 ? { routeWhy: input.why.trim() } : {}),
+          ...(routeStatePath !== undefined ? { routeStatePath } : { routeStatePath: defaultRouteStatePath() }),
         });
         // 0051：create 成功 → 机械回执（正文零携带；分页经读模式按席取）。
         // 第 156 批修正一：laneRules 在回执组装前先按 LANE_RULES_OUTPUT 严格预
@@ -696,6 +724,26 @@ export function registerRunConsult(ctx) {
         // Qn、说明约束；不含候选值原文——service 层已保证）。
         if (error instanceof DeclaredFieldRefusalError || error instanceof ConsultFollowsRefusalError) {
           return { isError: true, content: [{ type: "text", text: error.message }] };
+        }
+        // 第 346 批：会审席位路线核对拒派（零席位派出）——具名文案。该用的席位
+        // 与不合格原因来自 Owner 路线表/注册表（可回显，同 dispatchSelectorErrorText
+        // 先例）；why 入参原文不回显。
+        if (error && error.name === "LaneOffRouteError") {
+          const expectedText = Array.isArray(error.expected) && error.expected.length > 0
+            ? error.expected.join(", ")
+            : "none (the route has no order/escalate seats)";
+          const offenders = Array.isArray(error.seats)
+            ? error.seats.join("；")
+            : String(error.reason ?? "route reason unavailable");
+          return {
+            isError: true,
+            content: [{
+              type: "text",
+              text: `run_consult refused: ${LANE_OFF_ROUTE_CODE}. Consult seat(s) fail the ${error.purpose} route `
+                + `(${offenders}). Seats the route expects: ${expectedText}. `
+                + `To insist on these seats, pass why: "<your reason>".`,
+            }],
+          };
         }
         // 旧格式注册表 → 具名拒绝 + 迁移命令（零派发，不折成通用失败）。
         {

@@ -67,6 +67,8 @@ Input:
 | reasoning | string | no | enum: minimal \| low \| medium \| high \| xhigh \| max |
 | taskType | string | no | enum: image |
 | inputs | array<string> | no |  |
+| purpose | string | no | enum: worker \| frontend-design \| image |
+| why | string | no |  |
 
 Output:
 
@@ -85,6 +87,7 @@ Output:
 | laneFacts | string | no |  |
 | laneRules | object | no |  |
 | contractAdvisories | array<object> | no |  |
+| route | string\|object | no | enum: ok |
 
 ## run_dispatch_contract_check
 
@@ -141,6 +144,7 @@ Input:
 | reviewedRunId | string | no |  |
 | follows | string | no |  |
 | fresh | boolean | no |  |
+| why | string | no |  |
 | seat | string | no |  |
 | page | integer | no |  |
 | expectedWorkspaceRoot | string | no |  |
@@ -158,6 +162,7 @@ Output:
 | targetSha | string | no |  |
 | label | string | no |  |
 | laneRules | object | no |  |
+| route | string\|object | no | enum: ok |
 | questions | array<object> | no |  |
 | brief | object | no |  |
 | budgetMs | integer | no |  |

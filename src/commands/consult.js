@@ -306,6 +306,8 @@ export function renderCouncilDiffText(result) {
   lines.push("—— 独立性事实（advisory，非结论）——");
   // R9（决定 0023）：厂族砖直读 registry 原始字段（backend + provider 标识），
   // 不做族系归类——modelFamily 是展示闭集模块，控制面路径不得消费。
+  // 第 346 批修订：族系核对唯一落点是 application/routeCheck.js（Owner
+  // 2026-12-21 批准，会审席位派发前的门控）——本渲染仍只陈列原始事实。
   const runtimeParts = result.seats.map((s) => {
     // 0045 W4c：注册表解析失败如实标注（区别于"确无 provider 标识"）。
     if (s.registryResolution === "failed") return `${s.agentId}=注册表解析失败（席位已不在注册表？不按独立计）`;
@@ -395,6 +397,11 @@ async function consultRunCommand(args, config, deps = {}) {
   if (options.fresh !== undefined && options.fresh !== true) {
     throw new Error("--fresh takes no value");
   }
+  // 第 346 批：--why 是偏离路线时的坚持理由（暂停席位/不在 order∪escalate/
+  // delivery-review 的同族系席位）。脱敏+限长后随组记录持久（record.route.why）。
+  if (options.why !== undefined && (typeof options.why !== "string" || options.why.trim().length === 0)) {
+    throw new Error("--why expects a non-empty reason text, e.g. --why \"用户指定\"");
+  }
   const run = deps.runConsult ?? runConsult;
   // 一次调用恰读一次车道表——用来在入口合成**一次**注册表句柄（车道表随句柄走，
   // 席位解析/身份事实/每席派发共用）；服务不另收表/读取函数。
@@ -421,6 +428,8 @@ async function consultRunCommand(args, config, deps = {}) {
     // 第 163 批：显式 fresh 开新支；workspaceRoot = 本命令的目标 cwd（会审开始时
     // 冻结它的 HEAD 作本轮目标提交，整场会审所有席位共用）。
     ...(options.fresh === true ? { fresh: true } : {}),
+    // 第 346 批：偏离路线的坚持理由（脱敏+限长在 routeCheck 的 fact 构造里做）。
+    ...(typeof options.why === "string" && options.why.trim().length > 0 ? { routeWhy: options.why.trim() } : {}),
     workspaceRoot: resolveTargetCwd(options),
     registryPath: options.registry ?? config?.registry ?? "config/agents.json",
     runDir: options.runDir ?? config?.runDir ?? "runs",
@@ -435,6 +444,10 @@ async function consultRunCommand(args, config, deps = {}) {
     // 缺省=服务内单一构造/单一实现——CLI 不拼装内容）。
     ...(config?.laneRulesFn ? { laneRulesFn: config.laneRulesFn } : {}),
     ...(config?.laneFactsLineFn ? { laneFactsLineFn: config.laneFactsLineFn } : {}),
+    // 第 346 批：路线核对的注入缝（同 laneRulesFn 模式；缺省=routeCheck 单一实现）
+    // 与路线状态文件路径（测试一律注入临时路径，绝不碰真实文件）。
+    ...(config?.routeCheckFn ? { routeCheckFn: config.routeCheckFn } : {}),
+    ...(config?.routeStatePath !== undefined ? { routeStatePath: config.routeStatePath } : {}),
     // 本次会审的注册表读取结果（入口合成一次：句柄 + 失败原因 + 车道事实 + 车道表）。
     // **唯一一条车道信息通道**：服务只收这一个对象，不另收表/读取函数。
     registryAttempt: consultRegistryAttempt,
@@ -908,7 +921,7 @@ async function consultWaitUntilSettledCommand({ consultId, asJson, consultsDir, 
 // TD-319：用法页的行数组是单一事实源——CONSULT_USAGE（join 形，help 打印用）
 // 与未知子命令报错（linesError 显式带出各行，用法页的多行不被当一行转义）同源。
 export const CONSULT_USAGE_LINES = [
-  "consult run <briefFile> --seats a,b [--perspective <agentId>=<file>]... [--fields Q1=A,B]... [--reviewed-run <runId>] [--follows <consultId>] [--fresh] [--wait-timeout MS] [--format json|text] [--cwd DIR] [--registry FILE] [--run-dir DIR]",
+  "consult run <briefFile> --seats a,b [--perspective <agentId>=<file>]... [--fields Q1=A,B]... [--reviewed-run <runId>] [--follows <consultId>] [--fresh] [--why TEXT] [--wait-timeout MS] [--format json|text] [--cwd DIR] [--registry FILE] [--run-dir DIR]",
   "consult show <consultId> [--seat <agentId> [--out FILE] | --out-dir DIR] [--format json|text] [--cwd DIR] [--run-dir DIR]",
   "consult wait <consultId> [--wait-ms MS | --until-settled] [--format json|text] [--cwd DIR] [--run-dir DIR]",
   "",
@@ -925,6 +938,10 @@ export const CONSULT_USAGE_LINES = [
   "                  own previous provider session when that round is still continuable.",
   "  --fresh         open a new provider-session branch for every seat instead of resuming; later consults that follow this",
   "                  one resume the new branch. Same name and meaning as run --fresh.",
+  "  --why TEXT      reason that lets this consult insist on off-route seats (a paused seat, a seat outside the purpose's",
+  "                  order/escalate, or same-model-family seats on a delivery review). Redacted and length-capped, then",
+  "                  recorded with the consult (record.route.why). Without it, an off-route consult is refused before any",
+  "                  seat is dispatched (lane_off_route).",
   "  --wait-timeout  how long `run` waits for the seats, 180000-600000 ms (default 600000). When it expires the seats",
   "                  keep running. The consult id is printed on stderr as soon as the seats are dispatched:",
   "                  `consult wait <id>` waits again (--wait-ms 180000-600000, default 270000, repeatable),",

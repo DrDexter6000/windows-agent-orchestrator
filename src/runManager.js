@@ -57,6 +57,43 @@ export { RESUME_CLAIM_CONFLICT_REASONS, ResumeClaimConflictError } from "./run/r
 export { worktreeOccupiedByOtherRuns } from "./run/worktreeOccupancy.js";
 export { Run, EVIDENCE_AUDIT_CHECK_NAMES } from "./run/run.js";
 
+// ===== 第 346 批（派工路线核对）：run.started.route 事实的形状 SSOT =====
+//
+// 派发入口（CLI run / MCP run_dispatch / 会审席位）在派发前按注册表路线表核对
+// 所选车道，核对结果以 routeFact 随派发固化进 run.started.route。形状门住在
+// core（本文件），application（routeCheck.js 构造、runDispatch.js 转出）与
+// runner（backgroundRunner.js --route-fact）都经下向 import 使用——与
+// MODEL_OVERRIDE 的 hosting 先例同款。形状不对**丢掉整个键、绝不失败运行**
+// （Owner 裁决：核对面的降级纪律高于事实完整性）。
+export const ROUTE_FACT_VERDICTS = Object.freeze(["ok", "off_route_why", "unsure", "unchecked"]);
+export const ROUTE_FACT_PURPOSE_MAX = 64;
+// why 的形状上限（宽松的防御界；入口边界另有更紧的既有脱敏帽——application 的
+// routeCheck 用 DISPATCH_LABEL_MAX_CHARS 截断，这里只拦手搓的离谱值）。
+export const ROUTE_FACT_WHY_MAX = 512;
+export const ROUTE_FACT_EXPECTED_MAX = 16;
+export const ROUTE_FACT_LANE_MAX = 128;
+
+/**
+ * 校验并归一 run.started.route 事实：{purpose, verdict, expected, why?}。
+ * 返回 null = 形状不对（调用方丢弃该键，不失败运行）。why 缺席/null 都不写键。
+ * @param {unknown} value
+ * @returns {object|null}
+ */
+export function normalizeRouteFact(value) {
+  if (value === null || value === undefined || typeof value !== "object" || Array.isArray(value)) return null;
+  const { purpose, verdict, expected, why } = value;
+  if (typeof purpose !== "string" || purpose.length === 0 || purpose.length > ROUTE_FACT_PURPOSE_MAX) return null;
+  if (!ROUTE_FACT_VERDICTS.includes(verdict)) return null;
+  if (!Array.isArray(expected) || expected.length > ROUTE_FACT_EXPECTED_MAX) return null;
+  if (!expected.every((id) => typeof id === "string" && id.length > 0 && id.length <= ROUTE_FACT_LANE_MAX)) return null;
+  const fact = { purpose, verdict, expected: [...expected] };
+  if (why !== undefined && why !== null) {
+    if (typeof why !== "string" || why.length === 0 || why.length > ROUTE_FACT_WHY_MAX) return null;
+    fact.why = why;
+  }
+  return fact;
+}
+
 /**
  * RunManager 持有活跃 run 的生命周期。
  * 显式状态机：pending → submitted → running → {completed|failed|aborted}
@@ -283,6 +320,13 @@ export class RunManager {
     // 读侧结论 "untyped"。CLI `--tag type=image` 是另一条来源，在落盘处由标签推导。
     // 缺席（null/undefined）= 不写这个键（载荷字节不变）。
     taskType = null,
+    // 第 346 批（派工路线核对）：派发入口核对路线后的结果事实——{purpose,
+    // verdict, expected, why?}，固化进 run.started.route。只在做过核对的派发
+    // 由入口带上（续修/纠偏沿用根车道不核对 → 不带，载荷字节不变）；why 在
+    // 入口已过脱敏与既有长度帽，这里只做形状门（normalizeRouteFact——形状
+    // 不对丢键，绝不失败运行）。resume 永不收调用方供给的 route 事实（与
+    // modelOverride 同款：核对发生在一次派发，续修沿用根车道）。
+    routeFact = null,
     // CLI retry 的新运行记原 runId（run.started.retryOf）。只接受合法 runId。
     retryOf = null,
     // 参考文件（派发输入）：只读运行要带进私有克隆的仓库内文件路径清单。校验规则与拒绝码见
@@ -1203,6 +1247,9 @@ export class RunManager {
 
     const scorecardRules = resolveScorecardRules(scorecard, agent.scorecard, scorecardMode);
 
+    // 第 346 批：run.started.route 事实只归一一次（形状不对 = null = 不写键）。
+    const routeFactValue = normalizeRouteFact(routeFact);
+
     // 复验 F1：前台自决新 runId 的中心 claim 在首条持久事实（run.started）
     // 落盘即释放——此后同 runId 写者经既有档分支可见本档（窗口内抛错由
     // claimRunIdForWrite 的陈旧抢占兜底，不复验窗口中段逐一挂钩）。
@@ -1288,6 +1335,11 @@ export class RunManager {
       ...(persistedTaskType !== null ? { taskType: persistedTaskType } : {}),
       ...(dispatchInputFiles.length > 0 ? { inputs: dispatchInputFiles } : {}),
       ...(retryOf ? { retryOf } : {}),
+      // 第 346 批（派工路线核对）：派发入口的路线核对结果（{purpose, verdict,
+      // expected, why?}；why 入口侧已脱敏+限长）。只在做过核对的派发带——没写
+      // 路线表、只读派发与续修/纠偏都不带（载荷字节不变）。形状门在本文件
+      // normalizeRouteFact：形状不对丢整个键，绝不因核对事实让运行失败。
+      ...(routeFactValue ? { route: routeFactValue } : {}),
       // TD-190 D2-②a：首事件落档有界桶归属事实（与 run.background_submitted
       // 同款；worktree 派发的 cwd 经 R4 回溯到所属仓根）。
       // D2-②b：后台 run 首事件（background_submitted）已带权威归属事实且与
