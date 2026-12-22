@@ -16,7 +16,7 @@
 // never filled in from what the assistant said; a source (system observed / worker reported) comes
 // from the body, never from this code.
 
-import { TASK_TYPES, askOfRun, attachmentOf, deliveryFactsOfAxis, evidenceCode, msOf, pickTps, runStatusOf, shortCommit, trackFromBody } from "./model.js";
+import { TASK_TYPES, askOfRun, attachmentOf, deliveryFactsOfAxis, evidenceCode, msOf, pickTps, runStatusOf, tpsUnreported, shortCommit, trackFromBody } from "./model.js";
 import { askOfTask } from "./workers.js";
 
 /** A file list longer than this is folded behind a disclosure. */
@@ -534,7 +534,7 @@ export function buildSidebar({ feed, open, nowMs, attention = null, rows = null 
     tokensPerSecBasis,
     tokensPerSecWindow,
     // Running and nothing reported yet: the top panel shows a muted dash (an out-of-range value stays hidden).
-    tpsPending: !health.terminal && text(run.state) === "running" && (body.tokensPerSec === null || body.tokensPerSec === undefined),
+    tpsPending: !health.terminal && text(run.state) === "running" && tpsUnreported(body.tokensPerSec),
     refMs,
     health,
     status,

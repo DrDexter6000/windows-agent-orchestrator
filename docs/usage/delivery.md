@@ -49,7 +49,7 @@ Delivery 模式在 worktree 隔离中运行 worker，完成后打包一个 atomi
 
 ### 同机验证串行化闸
 
-同一台机器上并发发起的交付验证与直连 `npm test` 的 canonical 全量共用一把机器级租约闸串行化（入闸生产路径、租约参数、fail-open 与 kill switch 见[架构](../02-architecture.md) §4.8）；排队不改结果、不计预算。验证在 WAO 服务进程的环境里经 cmd.exe 运行，不是 Lead 或 worker 的 shell：测试要的变量写进命令（如 `set PYTHONUTF8=1&& …`）或项目自己的测试初始化。
+同一台机器上并发发起的交付验证与直连 `npm test` 的 canonical 全量共用一把机器级租约闸串行化（入闸生产路径、租约参数、fail-open 与 kill switch 见[架构](../02-architecture.md) §4.8）；排队不改结果、不计预算。验证在执行它的 WAO 进程环境里运行（Windows 下经 cmd.exe；自动验证与手动 reverify/verify-commit 都是），不是 Lead 或 worker 的 shell：测试要的变量写进命令（如 `set PYTHONUTF8=1&& …`）或项目自己的测试初始化。
 
 - 遇到排队：后到者排队而不是并发踩踏，每个验证都在自己的完整预算内跑完（排队只拉长墙钟时长）；排队中每约 30 秒向 `%LOCALAPPDATA%\wao\gate.log` 打一条含持有者身份的等待日志。
 - `npm run cli -- runs gate` 只读查询当前持有者 / free / corrupt 与 kill switch 状态；`--release` 是文档在案的人工破锁通道，仅限确认没有验证在跑而租约残留时使用。

@@ -4608,7 +4608,11 @@ test("第 313 批: 详情顶部 tps 位于运行时间左侧，含口径与最�
   };
 
   // 355: running with nothing reported yet (null) -> a muted "TPS —" with the reason on hover
-  const pending = await draw(snapLive("run_tps_ui_live"), { tokensPerSec: null });
+  for (const empty of [null, { decode: null, step: null }]) { // a bare null and the read model's real empty shape
+    const shown = await draw(snapLive("run_tps_ui_live"), { tokensPerSec: empty });
+    assert.equal(byClass(shown.root, "stat-tps")[0]?.textContent, "TPS —", JSON.stringify(empty));
+  }
+  const pending = await draw(snapLive("run_tps_ui_live"), { tokensPerSec: { decode: null, step: null } });
   assert.equal(byClass(pending.root, "stat-tps").length, 1);
   assert.equal(byClass(pending.root, "stat-tps")[0].textContent, "TPS —");
   assert.equal(byClass(pending.root, "stat-tps")[0].getAttribute("title"), i18n.t("zh", "tps.pending"));

@@ -2614,7 +2614,7 @@ test("第 313 批: 此刻页 02 Working 展开后的底行去掉项目标签、�
       snapLive("run_work_null", {
         project: { slug: "d2-domain", name: "d2-domain" },
         startedAt: ago(30 * MIN),
-        tokensPerSec: null,
+        tokensPerSec: { decode: null, step: null }, // the read model's shape for "running, no sample yet"
       }),
       snapLive("run_work_tiny", {
         project: { slug: "d2-domain", name: "d2-domain" },

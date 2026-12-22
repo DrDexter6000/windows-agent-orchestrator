@@ -14,7 +14,7 @@
 import {
   TASK_TYPES, STATUS_VALUES, HEALTH_VALUES, SEARCH_MAX, cleanQuery, handlingOf, msOf, shortCommit, trackFromRow,
   buildAttention, isValidProject, projectNamesOf, parseHash, formatHash, emptyPageState,
-  NO_ATTACHMENT, attachmentsOf, deliveryFactsOfRow, groupStatusOf, phaseOf, pickTps, refOf, runStatusOf, LEGACY_AFTER_MS, TRACK_STAGES, tpsValueOf,
+  NO_ATTACHMENT, attachmentsOf, deliveryFactsOfRow, groupStatusOf, phaseOf, pickTps, refOf, tpsUnreported, runStatusOf, LEGACY_AFTER_MS, TRACK_STAGES, tpsValueOf,
 } from "./model.js";
 import { BRANDS } from "./brands.js";
 
@@ -279,7 +279,7 @@ function cardOf(row, refMs, attached) {
     runningMs: startedMs === null || finished ? null : Math.max(0, refMs - startedMs),
     tokensPerSec: finished ? null : pickTps(row.tokensPerSec).rate,
     // Running and the upstream has reported no speed at all yet (Claude lanes report it when a turn ends).
-    tpsPending: !finished && text(row.state) === "running" && (row.tokensPerSec === null || row.tokensPerSec === undefined),
+    tpsPending: !finished && text(row.state) === "running" && tpsUnreported(row.tokensPerSec),
     progressAgoMs: effectMs === null ? null : Math.max(0, refMs - effectMs),
     // Finished: how it ended, how long ago, and the delivery it left. 243: the failure's BOTH facts (code and
     // category) travel — the views pick the words (i18n.failureWords), the card never picks one for them. The

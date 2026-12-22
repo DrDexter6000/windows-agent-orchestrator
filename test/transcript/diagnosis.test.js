@@ -3787,7 +3787,7 @@ test("上游内容过滤: 只认本运行最后一条 run.error，不把普通�
   assert.notEqual(d.category, "provider_policy", "较早的过滤文本不抢最后一条进程错误");
 });
 
-test("上游分类: spawn 路径或 stderr 尾碰巧含匹配短语，不得冒充上游自报错误", () => {
+test("上游分类: spawn 路径的报文碰巧含匹配短语，不得冒充上游自报错误（退出兜底附带的 stderr 尾尚未区分）", () => {
   for (const error of [
     "spawn D:/tools/content was flagged/helper.js ENOENT",
     "spawn D:/tools/upstream error: terminated/helper.js ENOENT",

@@ -649,9 +649,9 @@ test("F1 (b243) the map writes a failed run's reason in the interface's own word
   assert.equal(i18n.failureWords("en", { category: "workdir_escape", code: null }).text, "Isolation check failed");
   assert.equal(i18n.failureWords("zh", { category: "workdir_escape", code: null }).text, "没通过工作树隔离检查");
   assert.equal(i18n.failureWords("en", { category: "provider_policy", code: "content_flagged" }).text,
-    "Provider refused the content");
+    "Model service refused the content");
   assert.equal(i18n.failureWords("zh", { category: "provider_policy", code: "content_flagged" }).text,
-    "上游拒绝了内容");
+    "模型方拒绝了内容");
   // Capacity covers the upstream "overloaded" case too.
   assert.equal(i18n.failureWords("en", { category: "provider_capacity", code: "overloaded" }).text,
     "Model service rate-limited, out of quota or overloaded");
