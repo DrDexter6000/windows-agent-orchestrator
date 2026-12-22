@@ -138,6 +138,21 @@ export function assertExistingDispatchCwd(input) {
   throw new DispatchCwdNotFoundError(probed.path, probed.source);
 }
 
+/**
+ * 该后端派发前是否要求预测的 cwd 在本地存在：进程式后端声明
+ * preflightInvocation（本地 OS spawn 的 cwd 就是它）；HTTP attach 后端没有本地
+ * spawn，但若它的 serve 仍把 agent.cwd 当本地工作区目录用（kimi-web：serve 建
+ * 会话时用 metadata.cwd，不存在会等运行记录建好后由 serve 报错），可显式声明
+ * `requiresExistingDispatchCwd = true` 让控制面同样在派发前拒派。严格 === true，
+ * 未声明不猜。
+ * @param {object} backend
+ * @returns {boolean}
+ */
+export function backendRequiresExistingDispatchCwd(backend) {
+  return typeof backend?.preflightInvocation === "function"
+    || backend?.requiresExistingDispatchCwd === true;
+}
+
 // R10-A: per-dispatch model override (--model <modelId> on the CLI, `model` on
 // MCP run_dispatch) — the SHAPE SSOT every boundary validates through. A model
 // id is deliberately NOT the canonicalAgentId alphabet (real ids are

@@ -1846,7 +1846,8 @@ test("route gate: run_consult threads why to the service; a LaneOffRouteError re
       assert.ok(!text.includes("用户指定"), "why 入参原文不回显");
       assert.equal(before.dispatchCalls.length, 0, "拒派零席位");
       assert.equal(seen[0]?.routeWhy, "用户指定", "why 穿线服务（routeWhy）");
-      assert.ok(typeof seen[0]?.routeStatePath === "string", "路线状态路径穿线服务");
+      assert.equal(seen[0]?.routeStatePath, undefined,
+        "未注入 routeStatePath 时 run_consult 不自行补缺省路径（兜底只在 routeCheck 一处）");
     } finally {
       await before.client.close();
       await before.server.close();

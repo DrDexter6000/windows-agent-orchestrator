@@ -1107,10 +1107,11 @@ test("R5-B: doctor fresh clone 缺槽位无多余 → wao_init WARN（不 FAIL�
 // 环境类检查的地盘是 doctor（存在性是机器状态，不进 registry validate；
 // validate 的范围见 CLI help）。判定语义与 R7 assertExistingDispatchCwd
 // 完全一致（同一 runManager SSOT 探针：path.resolve 后 statSync 目录判定）；
-// 能力收窄与 R7 两层派发门对称（本地进程式 backend 查，HTTP serve 豁免）。
+// 能力收窄与 R7 两层派发门对称（backendRequiresExistingDispatchCwd：本地进程式
+// backend 查，kimi-web 这类 serve 用本地工作区目录的 HTTP backend 也查）。
 // R8-C C-8 起健康面唯一条目：cwd === "." 的 worker 出 INFO（静默落点提示，
 // 不计 DEGRADED）；其余健康面零条目（budget_* 同款惯例）。
-test("R8-2: doctor registry cwd——坏 cwd 给 WARN（DEGRADED，exit 0）+ run: 子句；\".\" 给 INFO 不给 WARN；HTTP backend 零条目", () => {
+test("R8-2: doctor registry cwd——坏 cwd 给 WARN（DEGRADED，exit 0）+ run: 子句；\".\" 给 INFO 不给 WARN；kimi-web 坏 cwd 同样 WARN", () => {
   const dir = mkdtempSync(join(tmpdir(), "wao-doctor-cwd-"));
   // kimi-web 车道在 doctor 有自有就绪检查（tokenEnv）——注入进程 env 使该面 OK，
   // 本用例只断言 cwd_* 条目面（opencode 时代该 fixture 无 token 检查面）。
@@ -1126,8 +1127,8 @@ test("R8-2: doctor registry cwd——坏 cwd 给 WARN（DEGRADED，exit 0）+ ru
         // run_dispatch 用本次调用的 expectedWorkspaceRoot），恒存在 → 不 WARN；R8-C C-8 起
         // 出一条 INFO 静默落点提示（R8-1 后模板值即 "."）
         coder_low: { backend: "claude-code", cwd: "." },
-        // HTTP serve backend：cwd 是远端目录提示，与派发层能力豁免对称
-        // （CE-13/RCE-6 钉死的不拒面）→ doctor 不得更严，不产生条目。
+        // kimi-web（HTTP serve，但 serve 用本地工作区目录；349 起声明
+        // requiresExistingDispatchCwd）坏 cwd 同样在派发前拒 → doctor 对称 WARN。
         ghost_serve: {
           backend: "kimi-web",
           serveUrl: "http://127.0.0.1:4297",
@@ -1170,15 +1171,13 @@ test("R8-2: doctor registry cwd——坏 cwd 给 WARN（DEGRADED，exit 0）+ ru
     assert.match(dotInfo.detail, /发起派发的进程的 cwd/, "INFO 应说明 \".\" 的解析语义（C-7 统一文案）");
     assert.match(dotInfo.fix, /--cwd/, "INFO fix 应给 --cwd 用法（C-8）");
 
-    // 条目面收口：坏 cwd → 1 WARN；"." → 1 INFO；HTTP serve → 零条目
+    // 条目面收口：坏 cwd → WARN（含 kimi-web）；"." → INFO
     const cwdItems = parsed.checks.filter((c) => c.name.startsWith("cwd_"));
     assert.deepEqual(
       cwdItems.map((c) => `${c.name}:${c.status}`).sort(),
-      ["cwd_coder_low:info", "cwd_researcher:warn"],
-      "仅本地进程式 worker 出条目：bad cwd=WARN、\".\"=INFO；kimi-web（远端提示）零条目",
+      ["cwd_coder_low:info", "cwd_ghost_serve:warn", "cwd_researcher:warn"],
+      "坏 cwd=WARN（本地进程式与 kimi-web 同判）、\".\"=INFO",
     );
-    assert.ok(!parsed.checks.some((c) => c.name === "cwd_ghost_serve"),
-      "HTTP serve backend 不得出 cwd_* 条目（CE-13/RCE-6 不拒面对称）");
 
     assert.match(parsed.verdict, /^DEGRADED（\d+ warn）/, "WARN → DEGRADED");
     assert.equal(result.status, 0, "仅 WARN + INFO → exit 0（advisory 非门禁，INFO 不计 DEGRADED）");

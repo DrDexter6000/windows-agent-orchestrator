@@ -33,9 +33,11 @@
 //      Error still owns the no-explicit-cwd sessionReuse face (CE-10); a registry
 //      agent without any cwd is rejected by the registry SSOT, not by the
 //      existence check (CE-11).
-//   3b. Capability symmetry (R7-C C-2) — an HTTP-shape backend (kimi-web,
-//      no preflightInvocation) is exempt at layer 1 exactly as at layer 2: a
-//      bad registry cwd does NOT refuse the dispatch (CE-13).
+//   3b. Capability symmetry (R7-C C-2) — kimi-web is HTTP attach (no
+//      preflightInvocation) but its serve uses agent.cwd as a local workspace
+//      directory and rejects a missing cwd only after the run record exists;
+//      it declares requiresExistingDispatchCwd so layer 1 refuses a bad cwd
+//      before any side effect (CE-13/CE-13b), same as layer 2.
 //   4b. Priority in the corner (R7-C C-3) — a sessionReuse agent with NO
 //      explicit cwd AND a bad registry cwd refuses with the TD-110 typed
 //      SessionReuseWorkspaceRequiredError, not the existence error (CE-14).
@@ -550,22 +552,18 @@ test("CE-12: DispatchCwdNotFoundError exported from runDispatch.js IS the shared
 });
 
 // =====================================================================
-// 9. Capability symmetry (R7-C C-2) — HTTP backends exempt at layer 1 too
+// 9. Capability symmetry (R7-C C-2 / 349) — kimi-web requires existing cwd
 // =====================================================================
 
-test("CE-13: kimi-web agent (no preflightInvocation) + nonexistent registry cwd → NOT refused, forks exactly as before", async () => {
+test("CE-13: kimi-web agent + nonexistent registry cwd → typed refusal before any side effect", async () => {
   const dir = mkdtempSync(join(tmpdir(), "wao-ce13-"));
   const { fakeSpawn, calls } = makeFakeSpawn();
   try {
-    // Symmetry pin: layer 2 (RunManager.start, runManager.js) keys the cwd
-    // gate on the declared preflightInvocation capability — an HTTP backend
-    // (kimi-web) threads cwd to the serve API as a REMOTE directory
-    // hint, never spawns a local process with that cwd, and is exempt. Layer
-    // 1 must not be stricter than layer 2 (the C-2 asymmetry): dispatching
-    // a serve-family registry shape with a registry
-    // cwd that does not exist locally must dispatch exactly as pre-R7 — the
-    // detached runner forks; whether the REMOTE directory exists is the serve
-    // side's business, not a local spawn failure.
+    // kimi-web is HTTP attach (no preflightInvocation), but its serve uses
+    // agent.cwd as a local workspace directory: without the gate, the run
+    // record/transcript is created first and the serve fails only later.
+    // It declares requiresExistingDispatchCwd so layer 1 refuses typed before
+    // any transcript/fork/worktree, same typed error as process backends.
     const registryPath = makeRegistry(dir, {
       coder_kw_fallback: {
         backend: "kimi-web",
@@ -576,27 +574,100 @@ test("CE-13: kimi-web agent (no preflightInvocation) + nonexistent registry cwd 
       },
     });
     const runDir = join(dir, "runs");
-    // kimi-web 的 tokenEnv 是必填凭据（dispatch 层 1 同样把关）
-    //——设假值，测完即删。
-    process.env.CE13_KW_TEST_TOKEN = "ce13-kw-token-value";
-    let result;
-    try {
-      result = await dispatchRun({
+    await assert.rejects(
+      () => dispatchRun({
         agentId: "coder_kw_fallback",
         prompt: "x",
         registryPath,
         runDir,
         spawnFn: fakeSpawn,
         userEnvReader: NO_ENV_READER,
-      });
-    } finally {
-      delete process.env.CE13_KW_TEST_TOKEN;
-    }
-    assert.equal(result.accepted, true, "the HTTP-shape dispatch is NOT refused by the local cwd gate");
-    assert.equal(calls.length, 1, "the detached runner forked exactly once");
-    assert.equal(calls[0].args.includes("--cwd"), false, "no explicit --cwd was supplied to thread");
-    const transcripts = listTranscripts(runDir);
-    assert.equal(transcripts.length, 1, "the dispatch transcript was written as usual");
+      }),
+      (e) => {
+        assert.equal(e.name, "DispatchCwdNotFoundError");
+        assert.equal(e.reasonCode, "dispatch_cwd_not_found");
+        assert.ok(e.message.includes("Refused before any side effect"));
+        return true;
+      },
+    );
+    assert.equal(calls.length, 0, "zero forks");
+    assert.equal(listTranscripts(runDir).length, 0, "zero transcripts");
+    assert.equal(existsSync(runDir), false, "runDir never created");
+  } finally {
+    cleanupDir(dir);
+  }
+});
+
+test("CE-13b: kimi-web agent + explicit nonexistent --cwd → typed refusal, zero side effects", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "wao-ce13b-"));
+  const { fakeSpawn, calls } = makeFakeSpawn();
+  try {
+    const registryPath = makeRegistry(dir, {
+      coder_kw_ok: {
+        backend: "kimi-web",
+        cwd: dir,
+        serveUrl: "http://127.0.0.1:4298",
+        model: { id: "kimi-code/k3" },
+        tokenEnv: "CE13B_KW_TEST_TOKEN",
+      },
+    });
+    const runDir = join(dir, "runs");
+    const badCwd = join(dir, "no-such-target");
+    await assert.rejects(
+      () => dispatchRun({
+        agentId: "coder_kw_ok",
+        prompt: "x",
+        cwd: badCwd,
+        registryPath,
+        runDir,
+        spawnFn: fakeSpawn,
+        userEnvReader: NO_ENV_READER,
+      }),
+      (e) => {
+        assert.equal(e.name, "DispatchCwdNotFoundError");
+        assert.equal(e.reasonCode, "dispatch_cwd_not_found");
+        assert.equal(e.cwdSource, "flag");
+        return true;
+      },
+    );
+    assert.equal(calls.length, 0, "zero forks");
+    assert.equal(listTranscripts(runDir).length, 0, "zero transcripts");
+    assert.equal(existsSync(runDir), false, "runDir never created");
+  } finally {
+    cleanupDir(dir);
+  }
+});
+
+test("CE-13c: kimi-web agent + valid explicit --cwd overrides invalid registry cwd → dispatch proceeds", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "wao-ce13c-"));
+  const { fakeSpawn, calls } = makeFakeSpawn();
+  try {
+    const registryPath = makeRegistry(dir, {
+      coder_kw_override: {
+        backend: "kimi-web",
+        cwd: PLACEHOLDER_CWD,
+        serveUrl: "http://127.0.0.1:4298",
+        model: { id: "kimi-code/k3" },
+        tokenEnv: "CE13C_KW_TEST_TOKEN",
+      },
+    });
+    const runDir = join(dir, "runs");
+    const result = await dispatchRun({
+      agentId: "coder_kw_override",
+      prompt: "x",
+      cwd: dir,
+      registryPath,
+      runDir,
+      skipCredentialCheck: true,
+      spawnFn: fakeSpawn,
+      userEnvReader: NO_ENV_READER,
+    });
+    assert.equal(result.accepted, true, "有效显式 cwd 覆盖失效 registry 默认 cwd → 照常受理");
+    assert.equal(calls.length, 1, "detached runner forked exactly once");
+    const cwdIdx = calls[0].args.indexOf("--cwd");
+    assert.ok(cwdIdx >= 0, "explicit cwd threaded");
+    assert.equal(calls[0].args[cwdIdx + 1], dir, "runner 收到的是有效的显式 cwd");
+    assert.equal(listTranscripts(runDir).length, 1, "run 记录照常建立");
   } finally {
     cleanupDir(dir);
   }

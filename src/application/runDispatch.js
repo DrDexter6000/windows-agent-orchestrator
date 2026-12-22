@@ -38,7 +38,7 @@ import { openRunnerStderrFd, runnerStderrPath } from "./runnerStderr.js";
 // 重启 MCP 服务而死）；spawnFn 注入 / WAO_RUNNER_LAUNCH=spawn / 非 Windows 走
 // 本进程 spawn。同层 application import。
 import { launchRunner, runnerLaunchFailureText } from "./runnerLaunch.js";
-import { assertExistingDispatchCwd, assertValidModelOverride, assertValidReasoningOverride, resolvePredictedDispatchCwd, normalizeRouteFact } from "../runManager.js";
+import { assertExistingDispatchCwd, backendRequiresExistingDispatchCwd, assertValidModelOverride, assertValidReasoningOverride, resolvePredictedDispatchCwd, normalizeRouteFact } from "../runManager.js";
 // 参考文件（派发输入）的校验与具名拒绝码：家在 core，这里下向 import、转出给 CLI/MCP 边界。
 import { resolveDispatchInputs } from "../run/dispatchInputs.js";
 export { DispatchInputsError, DISPATCH_INPUT_REFUSAL_CODES } from "../run/dispatchInputs.js";
@@ -841,24 +841,30 @@ export async function dispatchRun({
   // registry resolution and the credential preflight keeps the refusal
   // deterministic across environments (machine env cannot mask it).
   //
-  // R7-C (C-2): capability-gated, mirroring layer 2 (runManager.js) — the SAME
-  // declared capability the M12-14 invocation-budget preflight keys on. A
-  // backend implementing preflightInvocation composes a LOCAL OS invocation
-  // and spawns with cwd: agent.cwd (the ENOENT-blames-the-executable trap); an
-  // HTTP backend (no preflightInvocation) threads cwd to
-  // the serve API as a REMOTE directory hint — no local spawn, no local
-  // ENOENT trap — and is exempt, exactly as docs/usage/dispatch.md describes and as
-  // layer 2 already exempts it (symmetric semantics: local-spawn backends are
-  // checked at BOTH layers, HTTP backends at NEITHER). The backend instance is
-  // resolved through the caller-injected backendFor when present and the
-  // shared factory otherwise — construction is side-effect-free, and
-  // agent.backend has already passed registry normalization, so the factory
+  // R7-C (C-2): capability-gated, mirroring layer 2 (runManager.js). A backend
+  // implementing preflightInvocation composes a LOCAL OS invocation and spawns
+  // with cwd: agent.cwd (the ENOENT-blames-the-executable trap); an HTTP
+  // backend whose serve still treats agent.cwd as a local workspace directory
+  // (kimi-web) declares requiresExistingDispatchCwd and is checked here too
+  // (its serve rejects a missing cwd only after the run record exists). The
+  // backend instance is resolved through the caller-injected backendFor when
+  // present and the shared factory otherwise — construction is side-effect-free
+  // and agent.backend has already passed registry normalization, so the factory
   // cannot throw here.
   const cwdGateBackend = typeof backendFor === "function"
     ? backendFor(agent)
     : defaultBackendFor(agent);
-  if (typeof cwdGateBackend?.preflightInvocation === "function") {
-    assertExistingDispatchCwd({ explicitCwd: cwd, agentCwd: agent.cwd });
+  // 本轮实际执行目录：调用方已带着 adopt 的隔离克隆（会审谱系等 reuseWorktree）
+  // 时，真正传给后端的是克隆目录；源目录可能已经不在了，检查与执行用同一个值。
+  const providedReuseExecutionCwd = reuseWorktree !== null && reuseWorktree !== undefined
+    && typeof reuseWorktree === "object"
+    && typeof reuseWorktree.path === "string" && reuseWorktree.path.length > 0
+    ? reuseWorktree.path
+    : null;
+  if (backendRequiresExistingDispatchCwd(cwdGateBackend)) {
+    assertExistingDispatchCwd(providedReuseExecutionCwd !== null
+      ? { explicitCwd: undefined, agentCwd: providedReuseExecutionCwd }
+      : { explicitCwd: cwd, agentCwd: agent.cwd });
   }
 
   // 参考文件（派发输入）：在凭据预检、任何转录写入与 fork 之前校验。源仓库根 = 派发实际执行位置的 Git 顶层

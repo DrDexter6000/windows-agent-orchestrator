@@ -11,8 +11,9 @@
 //
 // 核对规则（任务书原话为准）：
 //   - worker 类用途（worker/frontend-design/image）：所选车道在 pick 所在的那
-//     一格里（同组成员都算——格成员在这里从路线表原文自算，公共 lanePlan 形状
-//     不带内部派生字段）就是符合路线；符合照派；
+//     一格里（同组成员都算——格成员由 routePlan 的"实际采纳的格"内部派生给出，
+//     多跳 fallback 也一路带下来；公共 lanePlan 形状不带内部派生字段）就是符合
+//     路线；符合照派；
 //     不符合且 firm、没带 why：拒派 lane_off_route（零副作用）；不符合但不
 //     firm：照派带回执行；带了 why：照派，理由进运行记录。所选车道在 escalate
 //     里按"不符合"处理。
@@ -20,8 +21,11 @@
 //     order ∪ escalate 里，没带 why：拒。delivery-review 另核族系——席位与被审
 //     作者同族系、或席位之间同族系，没带 why：拒；任一侧族系未知（UNKNOWN 或
 //     读不出）不拦，回执行提示"族系未知，未核对"。轮换顺序只提示不拒。
-//   - 降级：路线表没写 → 整个核对关掉（无行、无事实、不记轮换——老用户与测试
-//     夹具完全不变）；写坏/算路线失败 → 照派，回执带一行"路线不可用，未核对"。
+//   - 降级：路线表没写（或表在场但该用途没写）→ 整个核对关掉（无行、无事实、
+//     不记轮换——老用户与测试夹具完全不变）；写坏/算路线失败/当前用途自己的
+//     路线解析 issue（routes["<用途>"] 前缀）→ 照派，回执带一行"路线不可用，未核对"。
+//     别的用途的 issue 与顶层 issue（routes / routes.notes / routes.quota）不
+//     影响当前用途。
 //
 // 备料一律走 preflightLanePlan（与 lead_preflight / wao lanes 同一个入口）：
 // 额度只借快照（不真读、总预算内）、路线状态文件只读不写。轮换记录（
@@ -130,14 +134,17 @@ export function routeReceiptValue(fact) {
  *                                      ——表解析在、当前用途正常算出就照常核对；
  *   - { status: "checked", plan, purposePlan, route, routeTable } —— 真核对。
  *
- * 路线状态文件的缺省路径兜底在 routeCheck 一处（所有调用面共用）；测试一律
- * 注入临时路径。registryAgents 用生效条目的廉价归一（凭据/认证面不进核对）；
- * inventory 缺席——清单 issue 只影响展示，不影响路线数学。route = 该用途的
- * 路线表原始条目（order/escalate/fallback 原文——escalate 判定与会审 allowed
- * 都读它，不用已按车道行过滤过的 plan 投影）。
+ * 路线状态文件的缺省路径兜底在 routeCheck 一处（所有调用面共用）；缺省根可由
+ * packageRoot 注入（测试用，仍走 defaultRouteStatePath() 同一实现）；测试一律
+ * 注入临时路径/临时根，绝不碰真实仓库文件。registryAgents 用生效条目的廉价归一
+ * （凭据/认证面不进核对）；inventory 缺席——清单 issue 只影响展示，不影响路线
+ * 数学。route = 该用途的路线表原始条目（order/escalate/fallback 原文——escalate
+ * 判定与会审 allowed 都读它，不用已按车道行过滤过的 plan 投影）。
+ * handle.routes() 只读一次：第一次的结果带下来复用（routeTable/issues 判定与
+ * preflightLanePlan 算出路线共用同一份）。
  */
 async function computePlanForCheck({
-  purpose, laneHandle, lanesDoc, nowMs, routeStatePath, peekFn, snapshotPath, userEnvReader,
+  purpose, laneHandle, lanesDoc, nowMs, routeStatePath, packageRoot, peekFn, snapshotPath, userEnvReader,
 }) {
   const handle = laneHandle ?? null;
   try {
@@ -147,28 +154,56 @@ async function computePlanForCheck({
         try { registryAgents[id] = normalizeAgent(id, raw); } catch { /* 坏条目不接线 */ }
       }
     }
+    // 第一次读 handle.routes() 的结果带下来：后面判定表/用途 issue 与交给
+    // preflightLanePlan 算路线都复用这一份（不调第二次）。
+    let routesResult;
+    try {
+      routesResult = typeof handle?.routes === "function" ? handle.routes() : { routes: null, issues: [] };
+    } catch {
+      routesResult = { routes: null, issues: [] };
+    }
+    if (routesResult === null || typeof routesResult !== "object") {
+      routesResult = { routes: null, issues: [] };
+    }
+    const routeTable = routesResult.routes ?? null;
+    const routeIssues = Array.isArray(routesResult.issues) ? routesResult.issues : [];
+    if (routeTable === null) {
+      // 没写路线表（无 issue）→ skipped（完全不变）；整表读坏（有 issue）→ unchecked。
+      return routeIssues.length === 0
+        ? { status: "skipped", plan: null, purposePlan: null, route: null, routeTable: null, purpose }
+        : { status: "unchecked", plan: null, purposePlan: null, route: null, routeTable: null, purpose };
+    }
+    const route = routeTable?.purposes?.[purpose] ?? null;
+    // 当前用途自己的路线解析 issue（registry issue 带 routes["<用途>"] 前缀：车道
+    // 被剔出格、escalate 形状不合法被置空、格里有空串…）→ 该用途路线不可用：
+    // unchecked 照派 + 一行"路线不可用，未核对"，不记轮换。别的用途的 issue 与
+    // 顶层 issue（routes / routes.notes / routes.quota）不影响当前用途——精确按
+    // 带引号的用途键前缀匹配，避免把 routes["worker"] 误配成顶层 routes。
+    const ownIssue = routeIssues.some((issue) => isPurposeRouteIssue(issue, purpose));
+    if (ownIssue) {
+      return { status: "unchecked", plan: null, purposePlan: null, route, routeTable, purpose };
+    }
+    if (route === null) {
+      // 表在场但该用途没写：当作没写——skipped（无行、无事实、不记轮换）。
+      return { status: "skipped", plan: null, purposePlan: null, route: null, routeTable, purpose };
+    }
     const plan = await preflightLanePlan({
       laneHandle: handle,
       ...(lanesDoc !== undefined ? { lanesDoc } : {}),
       inventory: { agents: [], issues: [], issuesTruncated: false },
       registryAgents,
       ...(Number.isFinite(nowMs) ? { nowMs } : { nowMs: Date.now() }),
-      ...(routeStatePath !== undefined ? { routeStatePath } : { routeStatePath: defaultRouteStatePath() }),
+      routeStatePath: resolveRouteStatePath({ routeStatePath, packageRoot }),
       ...(typeof peekFn === "function" ? { peekFn } : {}),
       ...(snapshotPath !== undefined ? { snapshotPath } : {}),
       ...(userEnvReader !== undefined ? { userEnvReader } : {}),
+      routesResult,
+      includeAdoptedCells: true,
     });
     if (plan === null) {
-      // 没写路线表（无 issue；preflightLanePlan 的同款口径）→ 完全不变。
-      // 表在场但车道视图等备料失败（plan null）→ checked 不了 → unchecked。
-      let probe = null;
-      try { probe = typeof handle?.routes === "function" ? handle.routes() : null; } catch { probe = null; }
-      return probe?.routes != null
-        ? { status: "unchecked", plan: null, purposePlan: null, route: null, routeTable: null, purpose }
-        : { status: "skipped", plan: null, purposePlan: null, route: null, routeTable: null, purpose };
+      // 路线表在场但车道视图等备料失败（plan null）→ checked 不了 → unchecked。
+      return { status: "unchecked", plan: null, purposePlan: null, route: null, routeTable: null, purpose };
     }
-    let routeTable = null;
-    try { routeTable = (typeof handle?.routes === "function" ? handle.routes() : null)?.routes ?? null; } catch { routeTable = null; }
     const purposePlan = plan.purposes?.[purpose] ?? null;
     if (purposePlan === null || typeof purposePlan !== "object") {
       // 该用途没算出来：整表读坏（routes=null）→ unchecked；表正常但用途没写
@@ -177,32 +212,26 @@ async function computePlanForCheck({
         ? { status: "unchecked", plan, purposePlan: null, route: null, routeTable, purpose }
         : { status: "skipped", plan, purposePlan: null, route: null, routeTable, purpose };
     }
-    const route = routeTable?.purposes?.[purpose] ?? null;
-    return { status: "checked", plan, purposePlan, route, routeTable, purpose };
+    const adoptedCell = Array.isArray(plan.adoptedCells?.[purpose]) ? plan.adoptedCells[purpose] : [];
+    return { status: "checked", plan, purposePlan, route, routeTable, purpose, adoptedCell };
   } catch {
     return { status: "unchecked", plan: null, purposePlan: null, route: null, routeTable: null, purpose };
   }
 }
 
-/**
- * pick 所在格的成员（worker 类核对的 expected）：本用途 order 里的格；pick 是
- * fallback 采纳来的 → fallback 路线 order 里的格；都不在（兜底出的车道）→
- * [pick] 自身。routeTable 是路线表解析原文——公共面（lead_preflight、
- * wao lanes --json）的 lanePlan 形状不含内部派生字段，pick 的格在这里自算。
- */
-function expectedCellOf(route, routeTable, pickId) {
-  if (pickId == null) return [];
-  const cellIn = (order) => (Array.isArray(order)
-    ? order.find((ids) => Array.isArray(ids) && ids.includes(pickId)) ?? null
-    : null);
-  const own = cellIn(route?.order);
-  if (own) return own;
-  const fbName = typeof route?.fallback === "string" ? route.fallback : null;
-  const fb = cellIn(fbName ? routeTable?.purposes?.[fbName]?.order : null);
-  return fb ?? [pickId];
+/** issue 是否属于该用途自己（registry 的用途 issue 前缀恰为 routes["<用途>"]）。 */
+function isPurposeRouteIssue(issue, purpose) {
+  return typeof issue === "string" && issue.startsWith(`routes["${purpose}"]`);
 }
 
-/** 降级行（表坏/算不出/用途没写）：恰一行，照派。 */
+/** 路线状态文件路径：显式 routeStatePath 优先；缺省仍走 defaultRouteStatePath()
+ *  （packageRoot 仅测试注入根，缺省生产检出根）。 */
+function resolveRouteStatePath({ routeStatePath, packageRoot }) {
+  if (routeStatePath !== undefined) return routeStatePath;
+  return defaultRouteStatePath(packageRoot !== undefined ? { packageRoot } : undefined);
+}
+
+/** 降级行（表坏/算不出/当前用途路线写坏）：恰一行，照派。 */
 const UNCHECKED_LINE = "路线不可用，未核对";
 
 /**
@@ -218,23 +247,25 @@ const UNCHECKED_LINE = "路线不可用，未核对";
  * @param {object} [input.lanesDoc] 本次请求的车道表
  * @param {number} [input.nowMs] 此刻
  * @param {string} [input.routeStatePath] 路线状态文件路径（测试缝）
+ * @param {string} [input.packageRoot] 缺省路线状态文件根（测试缝；不传走
+ *   defaultRouteStatePath() 的生产根——与 routeStatePath 二选一，前者优先）
  * @param {Function} [input.peekFn] 额度快照借读缝（测试）
  * @param {string} [input.snapshotPath] 快照文件路径（测试缝）
  * @param {Function} [input.userEnvReader] 用户环境按名只读读器（透传 peek）
  * @returns {Promise<{status: "skipped"|"unchecked"|"checked", fact: object|null,
  *   line: string|null, rotationEligible: boolean}>}
  *   fact=核对事实（skipped 时 null）；line=文本出口的提示行（ok/skipped 时 null）；
- *   rotationEligible=路线表在场（受理后该记轮换）。
+ *   rotationEligible=真核对过（受理后该记轮换）。
  */
 export async function checkWorkerDispatchRoute({
   purpose, lane, why, redactString, laneHandle, lanesDoc,
-  nowMs, routeStatePath, peekFn, snapshotPath, userEnvReader,
+  nowMs, routeStatePath, packageRoot, peekFn, snapshotPath, userEnvReader,
 } = {}) {
   if (!WORKER_ROUTE_PURPOSES.includes(purpose)) {
     return { status: "skipped", fact: null, line: null, rotationEligible: false, purpose, lane };
   }
   const checked = await computePlanForCheck({
-    purpose, laneHandle, lanesDoc, nowMs, routeStatePath, peekFn, snapshotPath, userEnvReader,
+    purpose, laneHandle, lanesDoc, nowMs, routeStatePath, packageRoot, peekFn, snapshotPath, userEnvReader,
   });
   // 没核对就不记轮换：只有真核对（checked）才轮换入账。
   const rotationEligible = checked.status === "checked";
@@ -252,8 +283,9 @@ export async function checkWorkerDispatchRoute({
     };
   }
   const purposePlan = checked.purposePlan;
-  // pick 所在格在这里自算（路线表原文；公共面 lanePlan 不带内部派生字段）。
-  const expected = expectedCellOf(checked.route, checked.routeTable, purposePlan.pick);
+  // pick 所在格直接取 routePlan 算出的"实际采纳的格"（多跳 fallback 也带下来了；
+  // 不从 reason 文案反推）。
+  const expected = Array.isArray(checked.adoptedCell) ? checked.adoptedCell : [];
   if (expected.includes(lane)) {
     return {
       status: "checked",
@@ -304,6 +336,41 @@ function expectedTextOf(expected) {
 }
 
 /**
+ * 会审席位的允许集与资格判据（会审核对与 `wao lanes` 一屏"多席依次"共用同一份，
+ * 不在命令层另抄一套）：
+ *   - allowed：路线表原文 order 各格成员拍平 + escalate，按出现顺序去重；
+ *   - check(seat, holdOf)：未被暂停且在 allowed 里才算 accepted（与 checkConsultSeats
+ *     的拒派判据逐字同源）；escalate 里的席位带 requiresWhy（一屏据此标注"要理由"）。
+ * @param {{order?: unknown, escalate?: unknown}|null|undefined} route 路线表用途原文
+ */
+export function consultSeatRules(route) {
+  const orderIds = [];
+  const escalateIds = [];
+  const allowed = [];
+  const seen = new Set();
+  const push = (list, id) => {
+    if (typeof id !== "string" || id.length === 0) return;
+    list.push(id);
+    if (!seen.has(id)) { seen.add(id); allowed.push(id); }
+  };
+  for (const ids of (Array.isArray(route?.order) ? route.order : [])) {
+    if (Array.isArray(ids)) for (const id of ids) push(orderIds, id);
+  }
+  for (const id of (Array.isArray(route?.escalate) ? route.escalate : [])) push(escalateIds, id);
+  const allowedSet = new Set(allowed);
+  const escalateSet = new Set(escalateIds);
+  return {
+    allowed,
+    check(seat, holdOf) {
+      const hold = typeof holdOf === "function" ? holdOf(seat) : null;
+      if (hold) return { accepted: false, kind: "paused", hold, requiresWhy: false };
+      if (!allowedSet.has(seat)) return { accepted: false, kind: "not_allowed", hold: null, requiresWhy: false };
+      return { accepted: true, kind: null, hold: null, requiresWhy: escalateSet.has(seat) };
+    },
+  };
+}
+
+/**
  * 会审席位的核对（consultService 在扇出前调一次；拒派在**任何席位派出之前**抛出）。
  * delivery-review 才核族系；任一侧族系未知不拦，给一行提示。轮换顺序只提示。
  *
@@ -316,20 +383,21 @@ function expectedTextOf(expected) {
  * @param {{backend?: string|null, modelId?: string|null}} [input.authorIdentity]
  *   被审 run 的 run.started 身份事实（读不出 → 族系未知，不拦）
  * @param {Function} [input.redactString] 脱敏链
+ * @param {string} [input.packageRoot] 缺省路线状态文件根（测试缝，同 worker 核对）
  * （其余备料缝与 checkWorkerDispatchRoute 同名同义）
  * @returns {Promise<{status: "skipped"|"unchecked"|"checked", fact: object|null,
  *   lines: string[], rotationEligible: boolean}>}
  */
 export async function checkConsultSeats({
   purpose, seats, why, holdOf, agentsById, authorIdentity, redactString,
-  laneHandle, lanesDoc, nowMs, routeStatePath, peekFn, snapshotPath, userEnvReader,
+  laneHandle, lanesDoc, nowMs, routeStatePath, packageRoot, peekFn, snapshotPath, userEnvReader,
 } = {}) {
   const seatList = (Array.isArray(seats) ? seats : []).filter((id) => typeof id === "string" && id.length > 0);
   if (!CONSULT_ROUTE_PURPOSES.includes(purpose) || seatList.length === 0) {
     return { status: "skipped", fact: null, lines: [], rotationEligible: false, purpose, seats: seatList };
   }
   const checked = await computePlanForCheck({
-    purpose, laneHandle, lanesDoc, nowMs, routeStatePath, peekFn, snapshotPath, userEnvReader,
+    purpose, laneHandle, lanesDoc, nowMs, routeStatePath, packageRoot, peekFn, snapshotPath, userEnvReader,
   });
   // 没核对就不记轮换：只有真核对（checked）才轮换入账。
   const rotationEligible = checked.status === "checked";
@@ -347,24 +415,21 @@ export async function checkConsultSeats({
     };
   }
   const purposePlan = checked.purposePlan;
-  // 允许的席位集：order 各格成员（拍平）+ escalate，按出现顺序去重——都读路线
-  // 表原文（route.order/route.escalate），不夸大允许集。
-  const allowed = [];
-  const seen = new Set();
-  const pushAllowed = (id) => {
-    if (typeof id === "string" && id.length > 0 && !seen.has(id)) { seen.add(id); allowed.push(id); }
-  };
-  for (const ids of (Array.isArray(checked.route?.order) ? checked.route.order : [])) {
-    if (Array.isArray(ids)) for (const id of ids) pushAllowed(id);
-  }
-  for (const id of (Array.isArray(checked.route?.escalate) ? checked.route.escalate : [])) pushAllowed(id);
+  // 允许的席位集与资格判据（order∪escalate、未暂停）——与一屏"多席依次"同一个
+  // 共享函数，不在这里另写一份。
+  const seatRules = consultSeatRules(checked.route);
+  const allowed = seatRules.allowed;
 
   const lines = [];
   const offenders = [];
   for (const seat of seatList) {
-    const hold = typeof holdOf === "function" ? holdOf(seat) : null;
-    if (hold) { offenders.push(`${seat} 被暂停（${typeof hold === "string" ? hold : "dispatchHold"}）`); continue; }
-    if (!allowed.includes(seat)) offenders.push(`${seat} 不在 ${purpose} 路线的 order/escalate 里`);
+    const eligibility = seatRules.check(seat, holdOf);
+    if (eligibility.accepted) continue;
+    if (eligibility.kind === "paused") {
+      offenders.push(`${seat} 被暂停（${typeof eligibility.hold === "string" ? eligibility.hold : "dispatchHold"}）`);
+    } else {
+      offenders.push(`${seat} 不在 ${purpose} 路线的 order/escalate 里`);
+    }
   }
 
   // 族系（只有 delivery-review 核）：同族才拒，未知不拦。
@@ -443,13 +508,16 @@ export async function checkConsultSeats({
 /**
  * 受理后的轮换记录（quiet 包装）：新派真的起了运行才调；任何失败吞掉——
  * 记录不影响派发，回执里也不提。
+ * @param {object} [input]
+ * @param {string} [input.routeStatePath] 路线状态文件路径（测试缝）
+ * @param {string} [input.packageRoot] 缺省路径根（测试缝；缺省仍走 defaultRouteStatePath()）
  * @returns {Promise<boolean>} 是否记成了（仅供测试观察；生产调用方不看）
  */
-export async function recordRouteRotation({ purpose, lane, runId, at, routeStatePath } = {}) {
+export async function recordRouteRotation({ purpose, lane, runId, at, routeStatePath, packageRoot } = {}) {
   try {
     const result = await recordRotation(
       // 缺省路径兜底在 routeCheck 一处（与核对备料同一个缺省）；测试一律注入。
-      routeStatePath === undefined ? defaultRouteStatePath() : routeStatePath,
+      resolveRouteStatePath({ routeStatePath, packageRoot }),
       purpose,
       { lane, runId, at },
       // 锁等待的 now 必须是会走的时钟：给毫秒数由 recordRotation 转 ISO，锁时钟

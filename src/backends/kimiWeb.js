@@ -265,6 +265,13 @@ export class KimiWebBackend {
   // 按 0084（上报侦测，非阻止）。
   enforcesWriteSandbox = false;
 
+  // 派发前的 cwd 存在性门（见 run/dispatchInputs.js backendRequiresExistingDispatchCwd）：
+  // 本后端虽是 HTTP attach（无本地 spawn、无 preflightInvocation），但 serve 用
+  // agent.cwd 作会话工作区/本地目录（POST /sessions metadata.cwd）；cwd 不存在时
+  // serve 会在运行记录已建好后才报错。显式声明该能力，让派发前就按
+  // dispatch_cwd_not_found 拒派（零转录、零 fork）。
+  requiresExistingDispatchCwd = true;
+
   /**
    * 派发前的 fail-closed 策略门（M11-9 同款零副作用位置，spawn 首行再次调用）。
    * model.id 缺失必须在这里拒绝：上游缺 model 时不报错而是轮次静默秒败

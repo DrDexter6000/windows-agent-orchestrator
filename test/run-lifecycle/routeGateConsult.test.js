@@ -46,12 +46,12 @@ const ROUTES_RAW = {
 
 const peekEmpty = async () => ({ readings: new Map(), cacheKeys: new Map() });
 
-async function makeHarness({ reviewedEvents, advisoryLines } = {}) {
+async function makeHarness({ reviewedEvents, advisoryLines, routes = ROUTES_RAW } = {}) {
   const dir = mkdtempSync(join(tmpdir(), "wao-consultroute-"));
   const registryPath = join(dir, "agents.json");
   const laneOverrides = {};
   for (const lane of LANES.lanes) laneOverrides[lane.id] = { cwd: dir };
-  writeFileSync(registryPath, JSON.stringify({ laneOverrides, routes: ROUTES_RAW }), "utf8");
+  writeFileSync(registryPath, JSON.stringify({ laneOverrides, routes }), "utf8");
   const attempt = await readRegistryAttempt(registryPath, LANES, {}, readRegistry);
   if (attempt.error) throw attempt.error;
 
@@ -177,6 +177,23 @@ test("带 --reviewed-run → delivery-review；作者族系取被审 run.started
     assert.equal(result.route.verdict, "unsure", "族系未知 = 没核全（不拦但不是 ok）");
     assert.equal(result.record.route.purpose, "delivery-review");
     assert.equal(h.calls[0].taskType, "delivery_review", "用途推导与 taskType 同源");
+  } finally { h.cleanup(); }
+});
+
+test("路线表在场但该用途没写 → skipped：无行、无事实、不记轮换，照常扇出", async () => {
+  const advisoryLines = [];
+  const h = await makeHarness({
+    advisoryLines,
+    // 路线表在场，但 plan-review 没写。
+    routes: { worker: { order: [["rev-2"]], mode: "first", escalate: [] } },
+  });
+  try {
+    const result = await runConsult(h.base);
+    assert.equal(result.route, undefined, "skipped = 无 route 事实");
+    assert.equal(result.record.route, undefined, "组记录也不带 route");
+    assert.deepEqual(advisoryLines.filter((l) => l.includes("路线")), [], "无路线提示行");
+    assert.ok(!existsSync(h.routeStatePath), "skipped = 不记轮换（临时路线状态文件未建）");
+    assert.equal(h.calls.length, 2, "核对 skipped 照常扇出");
   } finally { h.cleanup(); }
 });
 

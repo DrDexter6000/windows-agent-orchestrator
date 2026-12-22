@@ -145,14 +145,15 @@ function planPurpose(name, route, ctx, fallbackOf) {
   //    用，本路线自己兜底。
   let adopted = null; // {inner, head} —— head 进理由（"本路线候选都紧张"/"本路线全部不可用"/"本路线没有可用格"）
   if (pickRow !== null && pool.length > 0 && pool.every((row) => tight(row)) && inner !== null) {
-    const fbRow = inner.pick === null ? null : rowOf(inner.pick);
+    const innerPick = inner.plan.pick;
+    const fbRow = innerPick === null ? null : rowOf(innerPick);
     if (fbRow != null && usable(fbRow) && !tight(fbRow)) adopted = { inner, head: "本路线候选都紧张" };
     else {
       pickWhy = `候选都紧张，${route.fallback} 路线也没有不紧张的 pick，保留本路线的`;
       pickKind = "keep-own";
     }
-  } else if (pickRow === null && inner !== null && inner.pick !== null) {
-    const fbRow = rowOf(inner.pick);
+  } else if (pickRow === null && inner !== null && inner.plan.pick !== null) {
+    const fbRow = rowOf(inner.plan.pick);
     if (fbRow != null && usable(fbRow)) {
       adopted = { inner, head: cells.length > 0 ? "本路线全部不可用" : "本路线没有可用格" };
     }
@@ -172,7 +173,7 @@ function planPurpose(name, route, ctx, fallbackOf) {
   // ── skipped：没被选中且不能用的车道带原因；能用但紧张、最终没被选中的也进
   //    skipped（原因写"紧张（<quota.reason>）"）。最终 pick（fallback 采用时是
   //    它的 pick）不算 skipped。skipped 是全量；reason 只取排在前面的格。
-  const effectivePickId = adopted !== null ? adopted.inner.pick : pickRow?.id ?? null;
+  const effectivePickId = adopted !== null ? adopted.inner.plan.pick : pickRow?.id ?? null;
   const skipped = [];
   for (const ids of cells) {
     for (const id of ids) {
@@ -192,6 +193,16 @@ function planPurpose(name, route, ctx, fallbackOf) {
   //    （未知族系不去重）取前 N——下一批多席会审按这个顺序取席。
   // 挑选顺序：first 取了第一格按 scanIdxs（order 顺序），其余（轮换池里挑的）按轮换顺序。
   const pickOrder = pickedFirstHead ? scanIdxs : rotIdxs;
+  // 实际采纳的格（内部派生，只给 routeCheck 用；不解析 reason 文案反推）：
+  // 本路线挑出来的 pick 取它所在的格（组格含同组全部成员）；兜底取的取它所在的
+  // 格；fallback 被采纳时取 fallback 递归结果里实际采纳的格（多跳 fallback 也
+  // 一路带下来）。pick=null 时为空数组。
+  const ownPickCell = pickRow === null
+    ? []
+    : pickKind === "nonexhausted"
+      ? (cells.find((ids) => ids.includes(pickRow.id)) ?? [pickRow.id])
+      : (cells[pickOrder.find((i) => cellRows[i] === pickRow)] ?? [pickRow.id]);
+  const adoptedCell = adopted !== null ? adopted.inner.adoptedCell : ownPickCell;
   const candidates = [];
   if (pickRow !== null && adopted === null) {
     const pickAt = Math.max(0, pickOrder.findIndex((i) => cellRows[i] === pickRow));
@@ -215,7 +226,7 @@ function planPurpose(name, route, ctx, fallbackOf) {
     const row = rowOf(id);
     return row != null && row.quota != null && row.quota.state !== "unknown";
   });
-  const firm = adopted !== null ? firmOwn && adopted.inner.firm : firmOwn;
+  const firm = adopted !== null ? firmOwn && adopted.inner.plan.firm : firmOwn;
 
   // ── 理由：只说"为什么没取前面的格"——同一份挑选顺序里排在 pick 之前的格（含
   //    pick 所在组格里的其余车道）；pick 不是从挑选顺序里来的（兜底）就全列。
@@ -227,13 +238,16 @@ function planPurpose(name, route, ctx, fallbackOf) {
 
   if (adopted !== null) {
     return {
-      pick: adopted.inner.pick,
-      candidates: adopted.inner.candidates,
-      reason: `${parts.length > 0 ? `${parts.join("；")}；` : ""}${adopted.head}，按 ${route.fallback} 路线（${adopted.inner.reason}）`,
-      skipped,
-      escalate,
-      escalateSurplus,
-      firm,
+      plan: {
+        pick: adopted.inner.plan.pick,
+        candidates: adopted.inner.plan.candidates,
+        reason: `${parts.length > 0 ? `${parts.join("；")}；` : ""}${adopted.head}，按 ${route.fallback} 路线（${adopted.inner.plan.reason}）`,
+        skipped,
+        escalate,
+        escalateSurplus,
+        firm,
+      },
+      adoptedCell,
     };
   }
 
@@ -264,7 +278,10 @@ function planPurpose(name, route, ctx, fallbackOf) {
     reason = `${partsPrefix}${pickWhy}：${briefText}`;
   }
 
-  return { pick: pickRow === null ? null : pickRow.id, candidates, reason, skipped, escalate, escalateSurplus, firm };
+  return {
+    plan: { pick: pickRow === null ? null : pickRow.id, candidates, reason, skipped, escalate, escalateSurplus, firm },
+    adoptedCell,
+  };
 }
 
 /**
@@ -278,22 +295,32 @@ function planPurpose(name, route, ctx, fallbackOf) {
  * @param {object} [input.rotation] 轮换记录（routeState 文件的 rotation：用途 → {lane, runId, at}）
  * @param {number} input.nowMs 此刻（纯函数：时钟由参数给）
  * @param {number} [input.candidateCap] 候选条数上限（下一批多席会审的席数；缺省 3）
- * @returns {{purposes: object, notes: object[], issues: object[]}}
+ * @param {boolean} [input.includeAdoptedCells] 仅内部调用方（routeCheck）用：为 true 时
+ *   额外返回 `adoptedCells`（用途 → 实际采纳的格成员数组），供核对层直接消费；
+ *   缺省 false——公共输出形状不变（purposes 的每个用途恰七键，顶层仍只有
+ *   purposes/notes/issues 三键）。
+ * @returns {{purposes: object, notes: object[], issues: object[], adoptedCells?: object}}
  *   purposes：用途 → { pick, candidates, reason, skipped, escalate, escalateSurplus, firm }
  *   （只含路线表写了的用途，按用途闭集顺序）；notes=路线表的 notes；issues=路线表的
- *   解析 issue（routeIssues 原样透出）。
+ *   解析 issue（routeIssues 原样透出）；adoptedCells 仅在 includeAdoptedCells=true 时
+ *   在场（用途 → 实际采纳的格成员数组；pick=null 时为空数组）。
  */
-export function computeRoutePlan({ routes = null, routeIssues = [], laneRows, rotation = {}, nowMs, candidateCap = 3 } = {}) {
+export function computeRoutePlan({
+  routes = null, routeIssues = [], laneRows, rotation = {}, nowMs, candidateCap = 3,
+  includeAdoptedCells = false,
+} = {}) {
   const purposes = {};
   const notes = Array.isArray(routes?.notes) ? [...routes.notes] : [];
   const issues = Array.isArray(routeIssues) ? [...routeIssues] : [];
   if (!isPlainObject(routes) || !isPlainObject(routes.purposes)) {
-    return { purposes, notes, issues };
+    const empty = { purposes, notes, issues };
+    if (includeAdoptedCells === true) empty.adoptedCells = {};
+    return empty;
   }
   const rowsById = laneRows instanceof Map ? laneRows : new Map(Object.entries(isPlainObject(laneRows) ? laneRows : {}));
   const rowOf = (id) => rowsById.get(id) ?? null;
   // fallback 的解析已保证不成环；这里仍按深度防御（链上用途至多闭集大小）。
-  const cache = new Map();
+  const cache = new Map(); // 用途 → { plan, adoptedCell }
   const resolve = (name, depth = 0) => {
     if (cache.has(name)) return cache.get(name);
     if (depth > ROUTE_PURPOSES.length) return null;
@@ -305,7 +332,17 @@ export function computeRoutePlan({ routes = null, routeIssues = [], laneRows, ro
   };
   for (const name of ROUTE_PURPOSES) {
     if (routes.purposes[name] == null) continue;
-    purposes[name] = resolve(name);
+    const resolved = resolve(name);
+    purposes[name] = resolved === null ? null : resolved.plan;
   }
-  return { purposes, notes, issues };
+  const output = { purposes, notes, issues };
+  if (includeAdoptedCells === true) {
+    const adoptedCells = {};
+    for (const name of Object.keys(purposes)) {
+      const cell = cache.get(name)?.adoptedCell;
+      adoptedCells[name] = Array.isArray(cell) ? [...cell] : [];
+    }
+    output.adoptedCells = adoptedCells;
+  }
+  return output;
 }

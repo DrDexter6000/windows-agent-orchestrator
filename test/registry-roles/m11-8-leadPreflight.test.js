@@ -1993,6 +1993,10 @@ test("344 lanePlan 在场且同源：聚合器 lanePlan 与同一个 computeLane
       openFailuresFn: async () => null,
     });
     assert.ok(result.lanePlan, "聚合器 lanePlan 在场");
+    assert.deepEqual(Object.keys(result.lanePlan.purposes.worker).sort(),
+      ["candidates", "escalate", "escalateSurplus", "firm", "pick", "reason", "skipped"],
+      "public shape lock: lead_preflight lanePlan.purposes.<purpose> 恰七键（不带内部派生字段）");
+    assert.equal("adoptedCells" in result.lanePlan, false, "lead_preflight 的 lanePlan 不带内部派生字段");
     assert.equal(result.lanePlan.purposes.worker.pick, "sol", "rotate 无记录 → 第一格 sol");
     assert.equal(result.lanePlan.purposes.worker.firm, true, "读数已知 → firm");
     assert.equal(existsSync(routeStatePath), false, "预检面不写路线状态文件（persist=false）");
@@ -2131,6 +2135,9 @@ test("344 续修二/三 MCP 入口：路线表夹具的非空 lanePlan 过 LANE_
     assert.ok(!res.isError, "回包合法");
     const parsed = res.structuredContent;
     assert.ok(parsed.lanePlan, "MCP 工具入口的 lanePlan 在场（路线表写了）");
+    assert.deepEqual(Object.keys(parsed.lanePlan.purposes.worker).sort(),
+      ["candidates", "escalate", "escalateSurplus", "firm", "pick", "reason", "skipped"],
+      "MCP lead_preflight 的 purposes.<purpose> 恰七键");
     const check = LANE_PLAN_OUTPUT.safeParse(parsed.lanePlan);
     assert.equal(check.success, true, `非空 lanePlan 过 LANE_PLAN_OUTPUT 校验（实际：${JSON.stringify(check.error?.issues?.slice(0, 3))}）`);
     assert.equal(parsed.lanePlan.purposes.worker.pick, "sol", "rotate 无记录 → 第一格");
