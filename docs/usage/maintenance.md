@@ -114,7 +114,7 @@ wao worktree remove .wao-worktrees/<runId>
 
 ## codex 席位留下删不掉的临时目录
 
-codex 车道在 Windows 沙箱里跑，席位与 worker 在系统临时目录里建的目录属于沙箱用户（`CodexSandboxOnline` / `CodexSandboxOffline`），你和它自己都删不掉，会越积越多（不影响运行结果）。在**管理员** PowerShell 里先看数量，确认没有 codex 运行在跑，再接管并删除（几百个目录要跑好几分钟，等提示符回来再关窗口；中途关了就重跑这两条，已删的不会再碰）：
+codex 车道在 Windows 沙箱里跑，席位与 worker 在系统临时目录里建的目录属于沙箱用户（`CodexSandboxOnline` / `CodexSandboxOffline`），你和它自己都删不掉，会越积越多（不影响运行结果）。在**管理员** PowerShell 里先看数量，确认没有 codex 运行在跑，再接管并删除（几百个目录要跑好几分钟，等提示符回来再关窗口；中途关了就重跑这两条，已删的不会再碰；个别刚接管、还没删掉的目录已不属于沙箱用户，按目录名手工删）：
 
 ```powershell
 $d = Get-ChildItem $env:TEMP -Directory | Where-Object { (Get-Acl $_.FullName).Owner -like '*CodexSandbox*' }; $d.Count
