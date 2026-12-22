@@ -223,8 +223,9 @@ export function snapshotMissReading(observedAt, source = null) {
  * contextOf 一次算出——它只构建环境与作用域，不起进程、不发请求），contextOf **并发**
  * 调用、整段有总时间上限（QUOTA_SNAPSHOT_PEEK_BUDGET_MS）；快照文件整轮恰读一次
  * （store.peekAll），只取**新鲜**读数（30 分钟 Lead 新鲜线），绝不触发真读、不落盘。
- * 快照里没有 / 作用域没算出来 / 超预算的，一律按 snapshot_miss（未知，firm=false）
- * 处理，预检本身照常。
+ * 结果分类与 collectLaneQuota 同口径：contextOf 返回 null = 没有数据源；{ok:false} 原因码
+ * 透传；抛错 = unexpected_shape；只有作用域算出来而快照里没有新鲜格、或超预算，才是
+ * snapshot_miss（未知，firm=false）。预检本身照常。
  *
  * 已知副作用披露（344 续修二）：contextOf 照常调用——kimi-web 的 quotaContext 在
  * tokenEnv 车道上会做 bridgeBearer 的内存写入（per-agent WeakMap，agent 对象随本次
@@ -260,8 +261,8 @@ export async function peekLaneQuotaFromSnapshot({
   const readings = new Map();
   const cacheKeys = new Map();
 
-  // 第一遍（并发）：接线且有读取器的车道算作用域；整段共享一个总预算，没算出来的
-  // 按 snapshot_miss 处理。任务自己收错，绝不 reject（超时弃掉的尾巴也不挂 unhandled）。
+  // 第一遍（并发）：接线且有读取器的车道算作用域；整段共享一个总预算，到点没落定的
+  // 按 snapshot_miss 处理（其余归类见第二遍）。任务自己收错，绝不 reject（超时弃掉的尾巴也不挂 unhandled）。
   const pending = [];
   for (const lane of Array.isArray(lanes) ? lanes : []) {
     const id = lane?.id;
