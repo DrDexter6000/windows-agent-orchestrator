@@ -82,7 +82,7 @@ function makeEnv({ mode = "ok", wired = ["sol", "astra"], laneEnv = () => ({}), 
   const traitsResult = {
     state: "ok", path: join(dir, "traits.json"), sha256: "b".repeat(64),
     scale: { "5": "最强", "4": "强", "3": "堪用", "2": "弱", "1": "不适合" },
-    costTierScale: null, ownerRules: [], observations: [],
+    costTierScale: null, observations: [],
     traits: { sol: traitWithPool("codex 订阅"), astra: traitWithPool("codex 订阅"), other: traitWithPool("GLM Coding Plan") },
     invalidIds: [], issues: [],
   };

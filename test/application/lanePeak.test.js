@@ -13,8 +13,7 @@
 //     lanes 与 now 同 null；MCP 出参过 schema（peakNow 可选、now 可空）；
 //   - 真实 config/lane-traits.json：四条车道的 peak 合法；cost 文本不再携带
 //     时段与 UTC 换算；额度池（quotaPool，153 批）每条车道都在 1–40 字内、池内
-//     成员按声明序、cost 不再写"共用"。（275 批：ownerRules 已出画像文件——
-//     搬去私有注册表，条数/总字数预算的形状守卫随字段搬家。）
+//     成员按声明序、cost 不再写"共用"。
 process.env.WAO_ALLOW_NESTED_DISPATCH = "1";
 
 import { test } from "node:test";
@@ -253,7 +252,7 @@ const LANE_A = { id: "la", backend: "zcode", model: { id: "m1" }, reasoning: { e
 function traitsResult(traits, over = {}) {
   return {
     state: "ok", path: "t.json", sha256: "b".repeat(64), scale,
-    costTierScale: "成本档说明", ownerRules: [], observations: [], issues: [],
+    costTierScale: "成本档说明", observations: [], issues: [],
     invalidIds: [], traits, ...over,
   };
 }
@@ -420,13 +419,12 @@ test("152 MCP lead_preflight：peakNow 行与顶层 now 过整份出参 schema�
 // ── 真实数据：config/lane-traits.json 本身 ───────────────────────────────────
 
 // 只钉形状与口径，不钉 Owner 给的值。
-test("152 真实数据：四条车道的 peak 合法；cost 无时段与 UTC 换算（275 批：ownerRules 已出画像文件）", () => {
+test("152 真实数据：四条车道的 peak 合法；cost 无时段与 UTC 换算", () => {
   const r = readLaneTraits();
   assert.equal(r.state, "ok", "真实画像文件必须可读且顶层合法");
   assert.deepEqual(r.issues, [], "零 issue");
   assert.deepEqual(r.observations, [], "零降级观察");
-  // 275 批：ownerRules 住私有注册表——画像文件不再携带（合法的空）。
-  assert.deepEqual(r.ownerRules, [], "画像文件不携带 ownerRules");
+  assert.equal("ownerRules" in r, false, "画像读取结果不携带 ownerRules（已退役）");
   const peakLanes = ["glm-flash", "glm-pro", "deepseek-flash", "deepseek-pro"];
   const lanesDoc = loadLanesConfig();
   for (const lane of lanesDoc.lanes) {

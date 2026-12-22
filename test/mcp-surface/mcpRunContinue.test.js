@@ -304,7 +304,7 @@ test("M12-7-MRC-M4: service threaded with bound workspace + requireCertified (no
       assert.equal(typeof call.backendFor, "function", "backend capability resolver threaded");
 
       const parsed = r.structuredContent;
-      // 第 156 批：受理回执增 label；laneRules 有意不带（车道随谱系固定）。
+      // 第 156 批：受理回执增 label。
       assert.deepEqual(Object.keys(parsed).sort(),
         ["accepted", "agentId", "continuation", "label", "nextStep", "parentRunId", "rejectionReason", "rootRunId", "runId", "state"],
         "strict output keys only");

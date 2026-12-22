@@ -25,12 +25,10 @@ import { ROUTE_FACT_VERDICTS, ROUTE_FACT_PURPOSE_MAX, ROUTE_FACT_WHY_MAX, ROUTE_
 import { defaultRouteStatePath } from "../../application/routeState.js";
 import { TERMINAL_STATES } from "../../transcript.js";
 import {
-  LANE_RULES_OUTPUT,
   proveCallWorkspaceRoot,
   WORKSPACE_NOT_BOUND_TEXT,
   lanesMergeUnavailableTextOf,
   registryMigrationRequiredTextOf,
-  laneRulesForReceipt,
 } from "./shared.js";
 import { assertNotNestedDispatchContext } from "../../nestedDispatchGuard.js";
 import { join } from "node:path";
@@ -194,9 +192,8 @@ export const RUN_CONSULT_OUTPUT = z.object({
   // 第 163 批：本轮冻结的目标提交 SHA（整场会审所有席位共用；读取模式经记录回放）。
   targetSha: z.string().max(64).optional(),
   // 第 156 批：会审 label `[席位A+席位B] <任务书标题>`（服务在扇出时算好、随组
-  // 记录持久；读取模式经记录回放）与 laneRules（创建路径快照；读取模式不带）。
+  // 记录持久；读取模式经记录回放）。
   label: z.string().min(1).max(DISPATCH_LABEL_MAX_CHARS).optional(),
-  laneRules: LANE_RULES_OUTPUT.optional(),
   // 第 346 批：路线核对结果——符合路线只给 "ok"；其余给事实对象（形状 SSOT
   // 与 run_dispatch 的回执同一条：enum 从 runDispatch 转出的 ROUTE_FACT_VERDICTS
   // 派生）。没写路线表 = 键缺省；读取模式经记录回放。
@@ -706,13 +703,7 @@ export function registerRunConsult(ctx) {
           ...(routeStatePath !== undefined ? { routeStatePath } : { routeStatePath: defaultRouteStatePath() }),
         });
         // 0051：create 成功 → 机械回执（正文零携带；分页经读模式按席取）。
-        // 第 156 批修正一：laneRules 在回执组装前先按 LANE_RULES_OUTPUT 严格预
-        // 校验——注入缝/未来改动返回越界值时换共享降级形；会审已扇出，绝不让它
-        // 回成 isError（结构化回执里 consultId 必须在）。
-        const receiptSource = result.laneRules != null
-          ? { ...result, laneRules: laneRulesForReceipt(result.laneRules) }
-          : result;
-        const parsed = RUN_CONSULT_OUTPUT.parse(projectConsultReceipt(receiptSource, {
+        const parsed = RUN_CONSULT_OUTPUT.parse(projectConsultReceipt(result, {
           pageMeasure: consultSeatPageMeasure(result.consultId),
         }));
         return {

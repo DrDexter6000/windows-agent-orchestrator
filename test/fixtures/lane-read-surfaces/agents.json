@@ -14,19 +14,10 @@
   "certification": {
     "matrix": [{ "agentId": "free-agent", "profile": "strict" }]
   },
-  "ownerRules": ["夹具规则一：非高峰优先派低价车道", "夹具规则二：越级要写理由"],
   "lanePolicy": {
-    "alpha": {
-      "costTier": 1,
-      "ratings": { "design": { "stars": 4, "note": "夹具方案评" } },
-      "ratedAgainst": { "backend": "zcode", "modelId": "p1/m1", "providerID": null, "effort": "max" }
-    },
-    "paused": { "costTier": 4, "dispatchHold": "夹具：暂停派发（Owner 原话）" },
-    "disabled": {
-      "costTier": 0.25,
-      "ratings": { "code": { "stars": 5 } },
-      "ratedAgainst": { "backend": "claude-code", "modelId": "claude-old", "providerID": null, "effort": "low" }
-    },
+    "alpha": { "use": "夹具用途" },
+    "paused": { "dispatchHold": "夹具：暂停派发（Owner 原话）" },
+    "disabled": {},
     "dup": { "dispatchHold": "夹具：重复甲" }
   }
 }

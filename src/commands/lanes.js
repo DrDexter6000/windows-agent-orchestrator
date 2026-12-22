@@ -4,15 +4,16 @@
 // "暴露面"落地：接线轴 + Owner 画像 + 认证简表 + 就绪探测一屏，各栏带来源；
 // 事实陈列、零排序零推荐——语义判断归 Lead，不变量 4/6）。
 // 0065（0045 §1.2 终局）：seatRole 声明列删除（席位角色维退役）。
-// 153 批：默认一屏只报例外（接线一致/评分当前/无注意事项/常态行不占行），
-// 审计出处（evidence/source/sha256）收进 --evidence；额度池结构化（quotaPool
+// 153 批：默认一屏只报例外（接线一致/无注意事项/常态行不占行），
+// 审计出处（source/sha256）收进 --evidence；额度池结构化（quotaPool
 // ——共用额度一行、成本行带池名）；"只陈列、不推荐"只在标题行说一次。
+// 347 批：星级/评分状态/待复核/成本档/刻度/Owner 规则全部退出展示。
 // 220 批（TD-408 第一刀）：--quota——读各车道的额度剩余与重置时间（各家怎么读
 //   见 src/backends/ 的 *Quota.js；读取与缓存在 application/laneQuota.js）。
 // 343 批：派工路线（routePlan）进 `wao lanes --quota` 的顶部。
 // 344 批（本批）："先给结论"——缺省（不再需要 --quota）一屏只给：此刻 + 派工路线
 //   + 准则 + 一张紧凑的车道额度表 + "详情：wao lanes <车道>"；每条车道的全部细节
-//   （四轴/画像评分/认证/就绪/细节/额度读数与状态/在路线里的位置）移到
+//   （四轴/画像硬事实/认证/就绪/细节/额度读数与状态/在路线里的位置）移到
 //   `wao lanes <车道>`。派工路线的计算挪进 application/lanePlan.js（computeLanePlan
 //   ——命令层与预检 lead_preflight 的 lanePlan 字段共用同一个函数，不另写）。
 //
@@ -110,12 +111,6 @@ function padDisplayEnd(text, width) {
   const w = displayWidth(text);
   return w >= width ? text : text + " ".repeat(width - w);
 }
-
-const RATINGS_STATE_LINES = {
-  current: "评分状态: 当前（打分身份与车道表一致，无待复核标记）",
-  unrated: "评分状态: 未评（七格全未评——未评不折算成任何星数）",
-  unknown: "评分状态: 无法判定（车道侧事实不可得）",
-};
 
 // ── 额度读数的文本写法（220 批起；详情视图沿用）──────────────────────────────
 
@@ -390,7 +385,7 @@ function routeParticipationOf(laneId, lanePlan, routesResult) {
 // 153 批：细节只列例外（常态不占行）；evidence/source/sha256 是审计出处，
 // 收进 --evidence。行序与各行内容不变，只少掉"人人一样"的行。
 // 220 批：quota = { reading, peers }——额度行放在车道块末尾。
-function renderLane(row, width, dimensionLabels, evidence, quota = null) {
+function renderLane(row, width, evidence, quota = null) {
   const body = width - 4; // 缩进 4 后的可用宽
   const lines = [];
   const emit = (label, value) => {
@@ -415,45 +410,7 @@ function renderLane(row, width, dimensionLabels, evidence, quota = null) {
 
   if (row.traitsState === "present") {
     const t = row.traits;
-    // 153 批：没评的维度不各占一行，合成一行"未评: …"；七格全没评时不铺评分
-    // 块（评分状态行已说"未评"）。已评维度照原格式按维度序列出。
-    const rated = [];
-    const unratedDims = [];
-    for (const dim of Object.keys(dimensionLabels)) {
-      (t.ratings[dim].stars === null ? unratedDims : rated).push(dim);
-    }
-    if (rated.length > 0) {
-      // 0087：七项分项星级（星数/依据/measured 附 n；note 折行）。
-      lines.push("  评分（刻度见表头）:");
-      for (const dim of rated) {
-        const cell = t.ratings[dim];
-        lines.push(`    ${dimensionLabels[dim]}: ${cell.stars} 星（${cell.basis}${cell.basis === "measured" ? `，n=${cell.n}` : ""}${cell.score ? `，${cell.score.hits}/${cell.score.total} ${cell.score.label}` : ""}）`);
-        if (cell.note !== undefined) {
-          for (const seg of wrapLines(`note: ${cell.note}`, body - 6)) lines.push(`      ${seg}`);
-        }
-        // 153 批：evidence 是审计出处——默认一屏不印，--evidence 时照旧。
-        if (evidence && cell.evidence !== undefined) {
-          for (const seg of wrapLines(`evidence: ${cell.evidence}`, body - 6)) lines.push(`      ${seg}`);
-        }
-      }
-    }
-    // 153 修正一（会审 FIX_FIRST）：只要有没评的维度就写一行"未评: …"——唯一
-    // 例外是评分状态本身就是"未评"（那一行已写明七格全未评）。159 批起待复核
-    // 只有身份不一致这一个来源（部分已评 + 待复核时），待复核与未评两条事实
-    // 都要在场，不能只剩待复核。
-    if (unratedDims.length > 0 && row.ratingsState !== "unrated") {
-      emit("未评", unratedDims.map((d) => dimensionLabels[d]).join("、"));
-    }
-    // 153 批：评分状态"当前"是常态不占行；待复核、未评、无法判定照旧写。
-    if (row.ratingsState === "review") {
-      lines.push("  评分状态: 待复核——");
-      for (const r of row.reviewReasons) {
-        for (const seg of wrapLines(r, body - 4)) lines.push(`    ${seg}`);
-      }
-    } else if (row.ratingsState !== "current") {
-      lines.push(`  ${RATINGS_STATE_LINES[row.ratingsState] ?? `评分状态: ${row.ratingsState}`}`);
-    }
-    // 153 批：成本行带额度池名（同池车道共用一份额度）。
+    // 153 批：成本行带额度池名（同池车道共用一份额度）。评分/成本档已退出详情。
     emit(t.quotaPool !== undefined ? `成本（${t.quotaPool}）` : "成本", t.cost ?? "未提供");
     // 153 批：没有注意事项不写"注意事项: 无"（只报例外）。
     if (t.caveats.length > 0) {
@@ -512,7 +469,7 @@ export async function lanesCommand(args, config) {
   // 本次请求的车道事实句柄：注册表合成成功就用它（唯一合成入口）；失败时用
   // "只按车道表 + 画像 + 私有层个人设定合成"的车道事实句柄（同一合成器，画像/
   // 暂停/车道路径仍在——车道表坏或缺失时画像整块不丢、暂停原话不丢；registryPath
-  // 让降级句柄也带上私有层的 ownerRules/lanePolicy，读不出时如实降级）。
+  // 让降级句柄也带上私有层的 lanePolicy，读不出时如实降级）。
   const laneHandle = registry ?? makeLaneFactsHandle(lanesDoc, { ...traitsInject, registryPath });
   const runDir = resolve(options.runDir ?? config?.runDir ?? "runs");
   let registryAgents = {};
@@ -648,7 +605,6 @@ export async function lanesCommand(args, config) {
       out.push(...renderLane(
         detailRow,
         width,
-        view.dimensionLabels,
         options.evidence,
         { reading: quotaReadingFor(quotaById, detailRow.id, quotaObservedAt), peers: sharedQuotaPeers(detailRow, allRows, quotaCacheKeys) },
       ));
@@ -663,23 +619,9 @@ export async function lanesCommand(args, config) {
     try { routesResult = typeof laneHandle?.routes === "function" ? laneHandle.routes() : null; } catch { routesResult = null; }
     const participation = routeParticipationOf(detailRow.id, lanePlanView, routesResult);
     if (participation !== null) out.push(`  路线: ${participation}`);
-    // 344 批起缺省一屏不再带的表头口径与 Owner 上下文，收在这里（不丢事实）：
-    // sourceNotes、刻度、成本档说明、Owner 规则。
+    // 344 批起缺省一屏不再带的表头口径收在这里（不丢事实）：sourceNotes。
     for (const [k, v] of Object.entries(view.sourceNotes)) {
       for (const seg of wrapLines(`${k}: ${v}`, width - 2)) out.push(`  ${seg}`);
-    }
-    if (view.traitsScale) {
-      for (const seg of wrapLines(`刻度: ${view.traitsScale}`, width - 2)) out.push(`  ${seg}`);
-    }
-    if (view.costTierScale) {
-      for (const seg of wrapLines(view.costTierScale, width - 2)) out.push(`  ${seg}`);
-    }
-    if (Array.isArray(view.ownerRules)) {
-      out.push("Owner 规则（排在前面的优先）:");
-      if (view.ownerRules.length === 0) out.push("  无");
-      for (const rule of view.ownerRules) {
-        for (const seg of wrapLines(`- ${rule}`, width - 4)) out.push(`  ${seg}`);
-      }
     }
     if (options.evidence) {
       out.push(`lanes.json sha256=${view.lanesSha256 ?? "null"}；画像文件 ${view.traitsPath ?? "(路径未知)"} sha256=${view.traitsSha256 ?? "null"}`);

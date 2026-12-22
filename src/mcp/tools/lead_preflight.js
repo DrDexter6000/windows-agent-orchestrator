@@ -30,20 +30,10 @@ import {
   ACTIVE_RUNS_CAP,
   RECENT_RUNS_LIMIT_MAX,
   WORKSPACE_UNBOUND_REASONS,
-  COST_TIER_MAX,
-  COST_TIER_SCALE_MAX_CHARS,
   LANE_DETAIL_POINTER,
-  OWNER_RULES_CAP,
-  OWNER_RULE_MAX_CHARS,
   PROJECTION_ROWS_CAP,
   QUOTA_POOL_MAX_CHARS,
   QUOTA_POOL_NOTE,
-  RATING_BASES,
-  RATING_DIMENSIONS,
-  RATINGS_STATES,
-  REVIEW_REASON_MAX_CHARS,
-  REVIEW_REASONS_CAP,
-  SCALE_MAX_CHARS,
   USE_MAX_CHARS,
   aggregateLeadPreflight,
 } from "../../application/leadPreflight.js";
@@ -117,8 +107,7 @@ export const AGENT_ENTRY = z.object({
   // 暂停，常态）时投影省略该键——nullish。Bounded to the DISPATCH_HOLD_MAX_CHARS
   // validation limit; advisory only — informs, never blocks.
   dispatchHold: z.string().max(DISPATCH_HOLD_MAX_CHARS).nullish(),
-  // lanePolicy 的成本档与用途一句话（worker 上下文不带）——advisory 参考不是门。
-  costTier: z.number().positive().max(COST_TIER_MAX).nullish(),
+  // lanePolicy 的用途一句话（worker 上下文不带）——advisory 参考不是门。
   use: z.string().max(USE_MAX_CHARS).optional(),
 });
 
@@ -303,31 +292,18 @@ export const LEAD_PREFLIGHT_INPUT = z.object({
 // 0087: lane-profile compact projection — ONE closed sub-schema used BOTH for
 // the independent pre-validation in the handler (a malformed projection is
 // nulled with an observation, NEVER degrading the whole preflight) and as the
-// `lanes` member of LEAD_PREFLIGHT_OUTPUT. The seven dimension keys are optional
-// object members (never array indices): a rated dimension carries its cell, an
-// unrated one is absent (0089). The profile's own bounds are the laneProfile
-// constants (re-exported by the aggregator), so a projection that passed the
-// app layer always passes here and the two layers cannot drift apart; id,
-// family and label bounds are generous wire limits on values defined elsewhere.
-// 0097: rows carry costTier (nullable). 208 批（回执瘦身）：lead_preflight 的每
-// 行只留 {stars,basis} 两格键（n/note/score 移出预检——细节出口是 wao lanes），
-// caveats/cost 原文换成 caveatCount 整数；顶层 detail 是指向完整画像的固定指针。
-// The top level carries costTierScale and ownerRules (null = missing or degraded,
-// never fabricated) — ownerRules 全文只在这里给全。
-const LANE_RATING_CELL_OUTPUT = z.object({
-  stars: z.number().int().min(1).max(5),
-  basis: z.enum([...RATING_BASES]),
-}).strict();
+// `lanes` member of LEAD_PREFLIGHT_OUTPUT. The profile's own bounds are the
+// laneProfile constants (re-exported by the aggregator), so a projection that
+// passed the app layer always passes here and the two layers cannot drift
+// apart; id, family and label bounds are generous wire limits on values
+// defined elsewhere. 208 批（回执瘦身）：caveats/cost 原文换成 caveatCount 整数；
+// 顶层 detail 是指向完整画像的固定指针。本批：评分与成本档退出视图（ownerRules/
+// costTierScale/scale/dimensionLabels 与行内 costTier/ratings/ratingsState/
+// reviewReasons 全部删除）。
 export const LANES_PROJECTION_OUTPUT = z.object({
-  // 0097: Owner-given relative cost scale note + ordered Owner policy rules
-  // (earlier wins; full text lives HERE only). null = missing/degraded at the
-  // app layer — reported there as an observation, never faked here.
-  ownerRules: z.array(z.string().min(1).max(OWNER_RULE_MAX_CHARS)).max(OWNER_RULES_CAP).nullable(),
-  costTierScale: z.string().min(1).max(COST_TIER_SCALE_MAX_CHARS).nullable(),
   rows: z.array(z.object({
     id: z.string().max(64),
     family: z.string().max(32),
-    costTier: z.number().positive().max(COST_TIER_MAX).nullable(),
     use: z.string().max(USE_MAX_CHARS).optional(),
     // 152 批（车道高峰）：声明了合法 peak 的行带"此刻"（北京时间）状态——WAO
     // 只报世界现状，不算"该派谁"；无 peak 的行不带该键。瘦身：ISO 时刻 until
@@ -336,14 +312,6 @@ export const LANES_PROJECTION_OUTPUT = z.object({
       state: z.enum(["peak", "off_peak"]),
       untilLocal: z.string().min(1).max(16),
     }).strict().optional(),
-    ratings: z.object(Object.fromEntries(RATING_DIMENSIONS.map((d) => [
-      d,
-      LANE_RATING_CELL_OUTPUT.optional(),
-    ]))).strict(),
-    // 瘦身：默认值不写——ratingsState current、reviewReasons 空表、caveatCount 0
-    //（常态）时投影省略该键，非常态照旧原样带。
-    ratingsState: z.enum([...RATINGS_STATES]).optional(),
-    reviewReasons: z.array(z.string().max(REVIEW_REASON_MAX_CHARS)).max(REVIEW_REASONS_CAP).optional(),
     // 208 批：注意事项条数（0 不带）。
     caveatCount: z.number().int().nonnegative().optional(),
     // 153 批：额度池名（同名车道共用一份额度——一条限流或用尽时同池车道多半
@@ -356,16 +324,6 @@ export const LANES_PROJECTION_OUTPUT = z.object({
     videoInput: z.boolean(),
     // dispatchHold 不在行内：名单 workers[] 已带（wao lanes 仍显示）。
   }).strict()).max(PROJECTION_ROWS_CAP),
-  scale: z.string().min(1).max(SCALE_MAX_CHARS),
-  dimensionLabels: z.object({
-    research: z.string().max(32),
-    code: z.string().max(32),
-    review: z.string().max(32),
-    design: z.string().max(32),
-    longHorizon: z.string().max(32),
-    writing: z.string().max(32),
-    visual: z.string().max(32),
-  }).strict(),
   // 222 批：共用额度的固定说明（同池共用的后果，派发前看得见）——固定句，
   // 单一文本在 laneProfile SSOT（经聚合器转出），上界取常量长度；lanes 为
   // null（worker 上下文等）时随子对象一起缺席。
@@ -404,13 +362,12 @@ export const LANE_PLAN_OUTPUT = z.object({
 }).strict();
 
 export const LEAD_PREFLIGHT_OUTPUT = z.object({
-  // 键序：lanes 第一、ownerRules 在 lanes 内第一、costTierScale 第二、rows 紧跟
-  // ——Owner 的选车道规则与车道行排在回包最前（序列化以 {"lanes":{"ownerRules":
+  // 键序：lanes 第一、rows 紧跟——车道行排在回包最前（序列化以 {"lanes":{"rows":
   // 开头，测试钉住）。parse() 按此处键序重建对象，序列化顺序随之。
-  // 0087: compact lane-profile projection (per-dimension star ratings with
-  // basis). null in a worker context, when unreadable, or when the independent
-  // sub-schema validation below failed — advisory reference data only, never
-  // part of checkStatus/complete. Bounds = the LANES_PROJECTION_OUTPUT SSOT.
+  // 0087: compact lane-profile projection. null in a worker context, when
+  // unreadable, or when the independent sub-schema validation below failed —
+  // advisory reference data only, never part of checkStatus/complete. Bounds =
+  // the LANES_PROJECTION_OUTPUT SSOT.
   lanes: LANES_PROJECTION_OUTPUT.nullable(),
   // workspace is null when the binding could not be resolved (unknown), NOT
   // when known-unbound (that is {bound:false}). source is call_target when the
@@ -512,11 +469,10 @@ export const LEAD_PREFLIGHT_ANNOTATIONS = {
 
 export const LEAD_PREFLIGHT_DESCRIPTION =
   // 必须保留：advisory + not a gate（M12-10-G 钉）；分节独立沉降、原工具复验。
-  // 描述先说 ownerRules 派发前先读与 costTier/use；字节未抬（1027→1024B）。
-  "Advisory single-call preflight. lanes comes first: lanes.ownerRules is the Owner's " +
-  "lane-selection rules — read before choosing a lane; workers[] carries backend/model/credentials, " +
-  "certification (reliability evidence, not a recommendation order), costTier, use; active runs; " +
-  "lane profiles (star ratings, not routing rules; wao lanes has full profiles). " +
+  // 描述只说车道画像（不是路线规则）与 use；旧 ownerRules/costTier/星级已删。
+  "Advisory single-call preflight. lanes comes first: lane profiles (not routing rules; " +
+  "wao lanes has full profiles). workers[] carries backend/model/credentials, " +
+  "certification (reliability evidence, not a recommendation order), use; active runs. " +
   "detail=certificationEvidence adds per-seat evidence rows (advisory, never a gate); " +
   "optional recentRuns (limit ≤100, default 50; activeOnly = proven-active only) lists runs " +
   "— activityStatus unresolved (non-terminal, no fresh heartbeat) is never inferred failed/dead/stopped. " +

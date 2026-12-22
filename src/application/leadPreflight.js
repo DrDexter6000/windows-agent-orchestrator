@@ -46,27 +46,15 @@ import { projectBucketLabel } from "../projectIdentity.js";
 // 决定 0100：runs/projects/ 桶数提示——解析链扫描全部桶（无上限），桶数增长
 // 只在这里被观测成一条事实行（不改 checkStatus、不影响 complete）。
 import { countProjectBuckets, PROJECT_BUCKET_HINT_THRESHOLD } from "../projectBuckets.js";
-// 0087（0097 修订）：车道画像紧凑投影——结构化投影只在 lead_preflight.lanes
-// 一处出 MCP；派发受理的 laneFacts 回显行由 laneFactsLine 从同一投影派生。
-// 闭集常量 re-export 给 MCP 层派生 zod enum/上限（单一 SSOT，不复制清单）。
-// 0097：投影新增 costTier/costTierScale/ownerRules/score 的上限同样经此转出。
+// 0087：车道画像紧凑投影——结构化投影只在 lead_preflight.lanes 一处出 MCP。
+// 闭集常量 re-export 给 MCP 层派生 zod 上限（单一 SSOT，不复制清单）。
 import {
   projectLaneProfiles,
   compactLaneRow,
-  COST_TIER_MAX,
-  COST_TIER_SCALE_MAX_CHARS,
   LANE_DETAIL_POINTER,
-  OWNER_RULES_CAP,
-  OWNER_RULE_MAX_CHARS,
   PROJECTION_ROWS_CAP,
   QUOTA_POOL_MAX_CHARS,
   QUOTA_POOL_NOTE,
-  RATING_BASES,
-  RATING_DIMENSIONS,
-  RATINGS_STATES,
-  REVIEW_REASON_MAX_CHARS,
-  REVIEW_REASONS_CAP,
-  SCALE_MAX_CHARS,
   USE_MAX_CHARS,
 } from "./laneProfile.js";
 // 0087 §5：MCP 服务处在 worker 上下文时 lanes 置 null（WAO 不向 worker 投影
@@ -100,20 +88,10 @@ import { readTranscript } from "../transcript.js";
 import { resolveTranscriptPath } from "../projectBuckets.js";
 
 export {
-  COST_TIER_MAX,
-  COST_TIER_SCALE_MAX_CHARS,
   LANE_DETAIL_POINTER,
-  OWNER_RULES_CAP,
-  OWNER_RULE_MAX_CHARS,
   PROJECTION_ROWS_CAP,
   QUOTA_POOL_MAX_CHARS,
   QUOTA_POOL_NOTE,
-  RATING_BASES,
-  RATING_DIMENSIONS,
-  RATINGS_STATES,
-  REVIEW_REASON_MAX_CHARS,
-  REVIEW_REASONS_CAP,
-  SCALE_MAX_CHARS,
   USE_MAX_CHARS,
 };
 
@@ -612,7 +590,7 @@ export async function aggregateLeadPreflight({
       && pr.authenticationStatus === "unknown"
       && pr.entitlementStatus === "unknown"
       && pr.liveCheckStatus === "not_checked";
-    // 瘦身：默认值不写（只在本投影面；CLI JSON 仍带全部字段含成本档/用途）。
+    // 瘦身：默认值不写（只在本投影面；CLI JSON 仍带全部字段含用途）。
     workers = agents.map((a) => {
       const providerReadiness = a.providerReadiness ?? buildProviderReadiness(a.credentialAvailability);
       return {
@@ -637,10 +615,9 @@ export async function aggregateLeadPreflight({
         ...(omitsProviderReadiness(providerReadiness) ? {} : { providerReadiness }),
         // TD-283: Owner 暂停说明，advisory only——告知、从不拦截；null 不带。
         ...(a.dispatchHold != null ? { dispatchHold: a.dispatchHold } : {}),
-        ...(lanePersonalContext === null ? {
-          costTier: a.costTier ?? null,
-          ...(typeof a.use === "string" && a.use.length > 0 ? { use: a.use } : {}),
-        } : {}),
+        ...(lanePersonalContext === null && typeof a.use === "string" && a.use.length > 0
+          ? { use: a.use }
+          : {}),
       };
     });
     checkStatus.workers = "observed";
@@ -1061,19 +1038,11 @@ export async function aggregateLeadPreflight({
         ?? (() => laneProfilesFromHandle(requestLaneFacts, lanesMergeDoc, laneNowMs, registryPath));
       const projection = await fn();
       if (projection != null && typeof projection === "object") {
-        // 0097：顶层新增 costTierScale/ownerRules 原样透传（null=缺失或降级），
-        // notices（降级观察）各记一条 preflight 观察。152 批：now 提到 preflight
-        // 顶层（lanes 子对象不带）。156 批修正一：投影里的 poolPeaks 留在投影内
-        // 供 laneRules 用；预检的 rows 已带 quotaPool 与 peakNow，池级重复视图
-        // 不在这里透传（工具面与每次输出都省一截）。208 批：rows 经 compactLaneRow
-        // 瘦身（caveats/cost 原文与每格 n/note/score 移出预检），顶层 detail
-        // 指针指向完整画像出口 wao lanes；ownerRules 全文仍只在这里给全。
+        // 152 批：now 提到 preflight 顶层（lanes 子对象不带）。208 批：rows 经
+        // compactLaneRow 瘦身（caveats/cost 原文移出预检），顶层 detail 指针指向
+        // 完整画像出口 wao lanes。
         lanes = {
-          ownerRules: projection.ownerRules ?? null,
-          costTierScale: projection.costTierScale ?? null,
           rows: Array.isArray(projection.rows) ? projection.rows.map(compactLaneRow) : [],
-          scale: projection.scale,
-          dimensionLabels: projection.dimensionLabels,
           // 222 批：共用额度的固定说明（laneProfile SSOT 同一句，wao lanes 共用
           // 额度块也用它）；lanes 为 null（worker 上下文等）时本键随子对象一起缺席。
           quotaPoolNote: QUOTA_POOL_NOTE,

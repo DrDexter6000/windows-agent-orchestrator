@@ -7,7 +7,7 @@ Rendered from the live `tools/list` of a real `createWaoMcpServer` over an SDK I
 
 ## lead_preflight
 
-Advisory single-call preflight. lanes comes first: lanes.ownerRules is the Owner's lane-selection rules — read before choosing a lane; workers[] carries backend/model/credentials, certification (reliability evidence, not a recommendation order), costTier, use; active runs; lane profiles (star ratings, not routing rules; wao lanes has full profiles). detail=certificationEvidence adds per-seat evidence rows (advisory, never a gate); optional recentRuns (limit ≤100, default 50; activeOnly = proven-active only) lists runs — activityStatus unresolved (non-terminal, no fresh heartbeat) is never inferred failed/dead/stopped. expectedWorkspaceRoot proves that project on the spot, scopes ONLY this call (call_target); omitted → MCP roots / server config default. A failed proof returns its fixed refusal, no project content. ADVISORY ONLY — not a gate: warnings are facts, never an auto-stop; sections settle independently, re-verify via manualChecks. `open item:` observation lines list what awaits Lead closeout.
+Advisory single-call preflight. lanes comes first: lane profiles (not routing rules; wao lanes has full profiles). workers[] carries backend/model/credentials, certification (reliability evidence, not a recommendation order), use; active runs. detail=certificationEvidence adds per-seat evidence rows (advisory, never a gate); optional recentRuns (limit ≤100, default 50; activeOnly = proven-active only) lists runs — activityStatus unresolved (non-terminal, no fresh heartbeat) is never inferred failed/dead/stopped. expectedWorkspaceRoot proves that project on the spot, scopes ONLY this call (call_target); omitted → MCP roots / server config default. A failed proof returns its fixed refusal, no project content. ADVISORY ONLY — not a gate: warnings are facts, never an auto-stop; sections settle independently, re-verify via manualChecks. `open item:` observation lines list what awaits Lead closeout.
 
 Annotations: readOnlyHint=true, destructiveHint=false, idempotentHint=true, openWorldHint=false
 
@@ -84,8 +84,6 @@ Output:
 | continuableOff | string | no | enum: no_workspace \| override \| backend_unsupported \| session_reuse_unavailable \| argv_budget \| lineage_slot_unavailable |
 | label | string | no |  |
 | nextStep | string | no |  |
-| laneFacts | string | no |  |
-| laneRules | object | no |  |
 | contractAdvisories | array<object> | no |  |
 | route | string\|object | no | enum: ok |
 
@@ -161,7 +159,6 @@ Output:
 | roundAdvisory | string | no |  |
 | targetSha | string | no |  |
 | label | string | no |  |
-| laneRules | object | no |  |
 | route | string\|object | no | enum: ok |
 | questions | array<object> | no |  |
 | brief | object | no |  |

@@ -212,7 +212,6 @@ const baseEntry = (over = {}) => ({
   },
   ratedAgainst: null,
   cost: "按量计费",
-  costTier: null,
   caveats: [],
   contextWindow: { tokens: 1000000, source: "official（测试）" },
   multimodal: { image: true, video: false, source: "official" },
@@ -238,12 +237,10 @@ function makeTableEnv(quotaPools = {}) {
       { id: "t5", backend: "codex", model: { id: "m5" }, reasoning: { effort: "high" }, aliases: {} },
     ],
   }), "utf8");
-  // 275 批：Owner 规则与每条车道的成本档/暂停说明住私有注册表两键（夹具注册表）。
+  // 275 批：每条车道的暂停说明住私有注册表 lanePolicy（夹具注册表）。
   writeFileSync(join(dir, "agents.json"), JSON.stringify({
-    ownerRules: ["规则一（先）", "规则二（后）"],
     lanePolicy: {
-      t1: { costTier: 0.5 },
-      t3: { costTier: 4, dispatchHold: "夹具：暂停" },
+      t3: { dispatchHold: "夹具：暂停" },
     },
     laneOverrides: {
       t1: { binary: "C:/wao-test-zcode/zcode.cjs", cwd: dir },
@@ -568,31 +565,35 @@ test("153 wao lanes <车道>：出处收进 --evidence；常态行不占行；�
     assert.ok(!text.includes("注意事项:"), "无注意事项不占行");
     assert.equal(text.split("非推荐").length - 1, 1, "「非推荐」只在标题行说一次");
     const { text: evText } = await runLanes(dir, traitsResult, ["t1", "--evidence"]);
-    assert.ok(evText.includes("evidence: e"), "--evidence 印 evidence");
+    assert.ok(!evText.includes("evidence: e"), "评分出处随评分退出详情");
     assert.ok(evText.includes("[source: official（测试）]"), "--evidence 印 source");
     assert.ok(evText.includes("sha256="), "--evidence 印 sha256 行");
-    // 表头口径（sourceNotes/刻度/成本档/Owner 规则）随详情视图在场——344 批起
-    // 缺省一屏不再带，它们不丢。
-    assert.ok(evText.includes("profile: 画像=分项星级与依据"), "sourceNotes 随详情在场");
-    assert.ok(evText.includes("刻度: 5 最强"), "刻度行在场");
-    assert.ok(evText.includes("成本档：Owner 给的相对档位"), "成本档说明在场");
-    assert.ok(evText.includes("Owner 规则（排在前面的优先）"), "Owner 规则段在场");
+    // 344 批起缺省一屏不带 sourceNotes，详情视图照旧；347 批起评分/成本档/刻度/
+    // Owner 规则全部退出详情。
+    assert.ok(evText.includes("certification: 认证="), "sourceNotes.certification 随详情在场");
+    assert.ok(evText.includes("readyState: 就绪="), "sourceNotes.readyState 随详情在场");
+    assert.ok(!evText.includes("profile: 画像=分项星级与依据"), "sourceNotes.profile 已删");
+    assert.ok(!evText.includes("刻度: "), "刻度行已删");
+    assert.ok(!evText.includes("成本档：Owner 给的相对档位"), "成本档说明已删");
+    assert.ok(!evText.includes("Owner 规则"), "Owner 规则段已删");
   } finally { cleanupDir(dir); }
 });
 
-test("153 wao lanes <车道>：没评的维度合成一行；七格全没评只留评分状态行；部分已评+待复核两条事实都在（修正一）", async () => {
+test("347 wao lanes <车道>：评分/待复核/成本档/刻度全部退出详情；硬事实（成本/高峰/注意事项）照常", async () => {
   const { dir, traitsResult } = makeTableEnv();
   try {
+    for (const id of ["t1", "t2", "t5"]) {
+      const text = (await runLanes(dir, traitsResult, [id])).text;
+      assert.ok(!text.includes("评分"), `${id}: 评分段不在详情`);
+      assert.ok(!text.includes("待复核"), `${id}: 待复核不在详情`);
+      assert.ok(!text.includes("未评:"), `${id}: 未评行不在详情`);
+      assert.ok(!text.includes("成本档"), `${id}: 成本档不在详情`);
+      assert.ok(!text.includes(" 星"), `${id}: 星级不在详情`);
+      assert.ok(!text.includes("刻度:"), `${id}: 刻度表头不在详情`);
+    }
     const t1 = (await runLanes(dir, traitsResult, ["t1"])).text;
-    assert.ok(t1.includes("未评: 长程自主、文案、视觉设计"), "部分已评：没评的合成一行");
-    assert.ok(t1.includes("调研整理: 3 星（measured，n=99，68/99 与终裁一致）"), "已评维度照原格式");
-    const t2 = (await runLanes(dir, traitsResult, ["t2"])).text;
-    assert.ok(t2.includes("评分状态: 未评（七格全未评——未评不折算成任何星数）"), "七格全未评只留状态行");
-    assert.ok(!t2.includes("未评:"), "不再重复铺「未评: …」行");
-    const t5 = (await runLanes(dir, traitsResult, ["t5"])).text;
-    assert.ok(t5.includes("评分状态: 待复核——"), "待复核行在场");
-    assert.ok(t5.includes("未评: 调研整理、抓 bug/把关、方案设计、长程自主、文案、视觉设计"),
-      "部分已评+待复核：两条事实都在场（修正一）");
+    assert.ok(t1.includes("成本: 按量计费"), "成本硬事实照常");
+    assert.ok(t1.includes("上下文: 1000000 tokens"), "上下文/多模态硬事实照常");
   } finally { cleanupDir(dir); }
 });
 
@@ -641,7 +642,7 @@ test("153 修正一 wao lanes <车道>：未接线车道与画像无效车道照
     const traitsResult = {
       state: "ok", path: join(dir, "traits.json"), sha256: "b".repeat(64), scale: SCALE,
       costTierScale: "成本档：Owner 给的相对档位，0.5–5，数越小越便宜；不是价格倍数",
-      ownerRules: [], observations: [],
+      observations: [],
       traits: { v1: baseEntry() },
       invalidIds: ["iv"],
       issues: ["车道 iv 画像形状错误（cost）"],
@@ -707,10 +708,8 @@ function makeQuotaEnv({ wired = false, privateAgent = false } = {}) {
   const laneOverrides = wired
     ? { sol: { cwd: dir }, astra: { cwd: dir }, other: { binary: "C:/wao-test-zcode/zcode.cjs", cwd: dir } }
     : {};
-  // 275 批：成本档与 Owner 规则住私有注册表两键（值不变，取值来源换了）。
   writeFileSync(join(dir, "agents.json"), JSON.stringify({
-    ownerRules: ["规则一（先）", "规则二（后）"],
-    lanePolicy: { sol: { costTier: 3 }, astra: { costTier: 3 }, other: { costTier: 1 } },
+    lanePolicy: { sol: {}, astra: {}, other: {} },
     laneOverrides,
     ...(privateAgent ? {
       agents: {
@@ -1464,7 +1463,7 @@ test("本批 wao lanes 缺省没写 routes：没有路线块、没有准则、--
 // ── 本批新增：注册表路线表（顶层 routes）的解析与降级（句柄面）──────────────
 // 按本批任务书"放进现有合适的注册表测试文件"的意图放在这里：本文件已持有
 // `wao lanes` × 注册表 routes 的夹具与命令面断言，而 test/registry-roles/
-// registry.test.js 不在本批交付的授权路径清单里。与 ownerRules/lanePolicy 同一套
+// registry.test.js 不在本批交付的授权路径清单里。与 lanePolicy 同一套
 // 纪律：坏值不抛、按档降级——结构坏（不是对象、mode 非法、order 为空或格形不对、
 // fallback 成环或指向不存在的用途）整表降级为 routes=null + issues；单个车道 id
 // 不在车道表也不在注册表私有车道里只把它从该路线去掉并记 issue。两个句柄

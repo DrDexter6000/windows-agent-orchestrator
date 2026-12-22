@@ -27,7 +27,6 @@ import { join, resolve } from "node:path";
 import { registryFromDoc, makeLaneFactsHandle } from "../../src/registry.js";
 import { getRegistryInventory, getRegistryInventoryWithIssues } from "../../src/application/registryInventory.js";
 import { laneDispatchHold, dispatchHoldsByLane } from "../../src/dispatchResolution.js";
-import { buildLaneRules } from "../../src/application/laneRules.js";
 
 const REPO_ROOT = resolve(import.meta.dirname, "../..");
 const toPosix = (p) => p.split("\\").join("/");
@@ -422,7 +421,7 @@ test("同一句柄：workers[].dispatchHold 与车道视图/暂停映射同源�
   const traitsResult = {
     state: "ok", path: null, sha256: "cd".repeat(32),
     scale: { "5": "a", "4": "b", "3": "c", "2": "d", "1": "e" },
-    costTierScale: null, ownerRules: [],
+    costTierScale: null,
     traits: {}, invalidIds: [], issues: [], observations: [],
   };
   const handle = registryFromDoc(
@@ -460,18 +459,18 @@ test("车道事实句柄：车道表坏/缺失时画像与个人设定仍可用�
   const traitsResult = {
     state: "ok", path: null, sha256: "ef".repeat(32),
     scale: { "5": "a", "4": "b", "3": "c", "2": "d", "1": "e" },
-    costTierScale: "成本档说明", ownerRules: [],
+    costTierScale: "成本档说明",
     traits: {}, invalidIds: [], issues: [], observations: [],
   };
-  // 275 批：ownerRules/lanePolicy 是私有层个人设定——降级句柄经 personal 注入
+  // 275 批：lanePolicy 是私有层个人设定——降级句柄经 personal 注入
   //（生产路径按 registryPath 宽松现读，此处直接注入同形状）。
-  const personal = { ownerRules: ["夹具规则"], lanePolicy: { "held-lane": { dispatchHold: "夹具：暂停说明" } }, issues: [], infos: [] };
+  const personal = { lanePolicy: { "held-lane": { dispatchHold: "夹具：暂停说明" } }, issues: [], infos: [] };
   const bad = { ok: false, sha256: "ff".repeat(32), issues: ["夹具：结构坏"], lanes: [] };
   const missing = { ok: true, sha256: null, issues: [], lanes: [] };
   for (const doc of [bad, missing]) {
     const handle = makeLaneFactsHandle(doc, { laneTraits: traitsResult, personal });
     assert.equal(handle.laneProfiles().state, "ok", "画像结果仍在（车道表坏不连累画像）");
-    assert.equal(handle.laneProfiles().ownerRules[0], "夹具规则", "ownerRules 从私有层取");
+    assert.equal("ownerRules" in handle.laneProfiles(), false, "ownerRules 已退役，不在画像结果里");
     assert.deepEqual(handle.dispatchHolds(), {}, "表不可用 → 空暂停映射（不猜）");
     assert.doesNotThrow(() => handle.laneView());
     assert.doesNotThrow(() => handle.laneWiring("kimi"));
@@ -488,7 +487,7 @@ test("车道事实句柄：车道表坏/缺失时画像与个人设定仍可用�
   }, "未启用车道也按车道 wiring 合成（同一合成器）");
 });
 
-test("降级路径：注册表合成失败时退回车道事实句柄（带画像与私有层设定）——规则摘要/事实行不因注册表坏而降级", () => {
+test("降级路径：注册表合成失败时退回车道事实句柄（带画像与私有层 lanePolicy）——暂停说明/视图不因注册表坏而降级", () => {
   const lanesDoc = {
     ok: true, sha256: "aa".repeat(32), issues: [],
     lanes: [{ id: "held-lane", backend: "claude-code", model: { id: "m" }, reasoning: {} }],
@@ -496,28 +495,27 @@ test("降级路径：注册表合成失败时退回车道事实句柄（带画�
   const traitsResult = {
     state: "ok", path: null, sha256: "bb".repeat(32),
     scale: { "5": "a", "4": "b", "3": "c", "2": "d", "1": "e" },
-    costTierScale: "成本档说明", ownerRules: [],
+    costTierScale: "成本档说明",
     traits: {}, invalidIds: [], issues: [], observations: [],
   };
   // run_dispatch / consultService 的降级分支用的就是这种句柄（不是裸 {lanesDoc}）：
-  // 画像与私有层个人设定（ownerRules/lanePolicy，275 批经 personal 注入；生产
-  // 路径按 registryPath 宽松现读）随句柄一起在场，规则摘要给出条数而非降级形。
+  // 画像与私有层个人设定（lanePolicy，275 批经 personal 注入；生产路径按
+  // registryPath 宽松现读）随句柄一起在场，暂停说明不因注册表坏而降级。
   const fallback = makeLaneFactsHandle(lanesDoc, {
     laneTraits: traitsResult,
-    personal: { ownerRules: ["夹具规则一", "夹具规则二"], lanePolicy: {}, issues: [], infos: [] },
+    personal: { lanePolicy: { "held-lane": { dispatchHold: "夹具：暂停说明" } }, issues: [], infos: [] },
   });
-  const laneRules = buildLaneRules({ handle: fallback });
-  assert.equal(laneRules.ruleCount, 2, "规则条数按私有层给（不是 ruleCount:null 降级）");
-  assert.ok(typeof laneRules.rulesHint === "string", "指针句在场");
-  assert.ok(laneRules.now != null, "此刻快照在场");
-  // 车道表本身坏 → 规则投影不可得 → 仍降级（不造默认值）。
+  assert.equal(fallback.dispatchHolds()["held-lane"], "夹具：暂停说明", "暂停说明按私有层给");
+  assert.equal(fallback.laneById("held-lane").dispatchHold, "夹具：暂停说明", "车道视图同一份暂停说明");
+  assert.equal(fallback.laneProfiles().state, "ok", "画像结果在场");
+  // 车道表本身坏 → 表不可用 → 空暂停映射（不猜），画像仍可用。
   const badLanes = { ok: false, sha256: "cc".repeat(32), issues: ["夹具：结构坏"], lanes: [] };
-  const badRules = buildLaneRules({ handle: makeLaneFactsHandle(badLanes, {
+  const bad = makeLaneFactsHandle(badLanes, {
     laneTraits: traitsResult,
-    personal: { ownerRules: ["夹具规则一", "夹具规则二"], lanePolicy: {}, issues: [], infos: [] },
-  }) });
-  assert.deepEqual(badRules, { ruleCount: null, rulesReason: "ownerRules 读不出或不合法", now: null },
-    "车道表不可用 → 整字段降级（与旧版一致）");
+    personal: { lanePolicy: { "held-lane": { dispatchHold: "夹具：暂停说明" } }, issues: [], infos: [] },
+  });
+  assert.deepEqual(bad.dispatchHolds(), {}, "车道表不可用 → 空暂停映射");
+  assert.equal(bad.laneProfiles().state, "ok", "画像照常在场");
 });
 test("继承属性名：无说明的 constructor 车道在严格与容错名册里都投影 dispatchHold:null（JSON 不丢字段）", async () => {
   const lanesDoc = {

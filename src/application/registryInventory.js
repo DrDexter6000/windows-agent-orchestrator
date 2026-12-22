@@ -222,7 +222,7 @@ export async function getRegistryInventory({
   const _readRegistry = readRegistryFn ?? readRegistry;
   const handle = registry ?? await _readRegistry(registryPath, lanesMergeDoc);
   const certMap = await buildCertMap(runDir, readFileFn);
-  // 暂停说明/用途·成本档从同一个句柄取（车道信息的唯一合成入口；无第二套 join）。
+  // 暂停说明/用途从同一个句柄取（车道信息的唯一合成入口；无第二套 join）。
   const dispatchHolds = handleMapView(handle, "dispatchHolds");
   const usages = handleMapView(handle, "laneUsages");
 
@@ -384,7 +384,7 @@ export async function getRegistryInventoryWithIssues({
   const handle = registry ?? await _readRegistry(registryPath, lanesMergeDoc);
   const certMap = await buildCertMap(runDir, readFileFn);
   const resolver = createEnvResolver(userEnvReader);
-  // 暂停映射/用途·成本档与名册同源（同一个句柄；车道信息不另读一遍）。
+  // 暂停映射/用途与名册同源（同一个句柄；车道信息不另读一遍）。
   const dispatchHolds = handleMapView(handle, "dispatchHolds");
   const usages = handleMapView(handle, "laneUsages");
 
@@ -424,8 +424,8 @@ export async function getRegistryInventoryWithIssues({
  * is preserved — the MCP agents array deep-equals the strict service output for
  * an all-valid registry).
  *
- * usage（laneUsages 按车道 id 的 {costTier, use}）与 dispatchHold 同一条句柄
- * 路径并入；costTier 恒在场，use 设了才带。
+ * usage（laneUsages 按车道 id 的 {use}）与 dispatchHold 同一条句柄路径并入；
+ * use 设了才带。
  */
 function projectInventoryEntry(agent, certMap, readiness, dispatchHold = null, usage = null) {
   // TD-111: certification 与两新 advisory 字段共用同一 identity 匹配规则
@@ -467,8 +467,7 @@ function projectInventoryEntry(agent, certMap, readiness, dispatchHold = null, u
     // lane-keyed entries). null when the lane has no hold or the lane table is
     // unavailable — advisory only, never a gate.
     dispatchHold: dispatchHold ?? null,
-    // 成本档/用途已在提取处校验（schema 是最后一道）。
-    costTier: usage?.costTier ?? null,
+    // 用途已在提取处校验（schema 是最后一道）。
     ...(usage?.use ? { use: usage.use } : {}),
   };
 }

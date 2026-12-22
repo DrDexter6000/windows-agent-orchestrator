@@ -1481,7 +1481,7 @@ const HELD_LANES_DOC = {
 // 275 批：原话住私有注册表 lanePolicy——句柄经 personal 注入同形状（生产路径按
 // registryPath 宽松现读）。
 const HELD_LANES_HANDLE = makeLaneFactsHandle(HELD_LANES_DOC, {
-  personal: { ownerRules: [], lanePolicy: { [HELD_LANE_ID]: { dispatchHold: "Owner 原话：这台机器先别跑" } }, issues: [], infos: [] },
+  personal: { lanePolicy: { [HELD_LANE_ID]: { dispatchHold: "Owner 原话：这台机器先别跑" } }, issues: [], infos: [] },
 });
 const HELD_REGISTRY_DOC = {
   agents: {

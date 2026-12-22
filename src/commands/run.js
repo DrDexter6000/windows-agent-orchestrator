@@ -35,13 +35,8 @@ import { renderRunSummary } from "../cliRunSummary.js";
 import { boundReportScope } from "../metrics.js";
 import { parseOptions, loadPrompt, newRunManager, resolveIsolateFlag, resolveReadOnlyFlag, resolveInputFlag, lanesDocForCall, cliWaitOptions } from "./shared.js";
 import { resolveDispatchTarget, listRoleLibrary, laneDispatchHold, dispatchHoldAdvisoryLine } from "../dispatchResolution.js";
-// 0097 §4：派发时回显所选车道一行事实（只陈列非推荐；fail-open——null 不打印）。
-import { laneFactsLine } from "../application/laneFactsLine.js";
-// 第 156 批：laneRules（规则条数 + 指针 + 此刻高峰快照——stderr 行与 JSON
-// 字段同源，208 批起不再复制规则全文）与 label（[车道] 任务名，TD-384）。单一
-// 构造/渲染；依赖边由 test/registry-roles/laneTraits.test.js 钉。修正一：取规则
-// 那一跳抛错用共享降级形；label 与 Owner 看板同一条脱敏链（createSecretRedactor）。
-import { buildLaneRules, degradedLaneRules, renderLaneRulesLines } from "../application/laneRules.js";
+// 第 156 批：label（[车道] 任务名，TD-384）与 Owner 看板同一条脱敏链
+// （createSecretRedactor）。规则摘要与所选车道事实行已退出 stderr/JSON。
 import { buildDispatchLabel, appendLabelHint, isUsableLabel } from "../application/dispatchLabel.js";
 import { createSecretRedactor } from "../secretRedaction.js";
 import { readRegistry, readRegistryAttempt } from "../registry.js";
@@ -207,7 +202,7 @@ export async function loadScorecardFromTranscript(transcriptPath, runId = null) 
 // P2（M7）→ M9-2A：fork detached runner 托管一个 background run。
 // 派发逻辑已提取到共享 application service (dispatchRun)；本函数只负责 CLI 适配——
 // 选项整理 + 把 service 结构化结果映射到既有 JSON 输出契约（不变）。
-async function spawnBackgroundRunner(agentId, options, config, delivery, resolvedFrom, laneRules = null, registryHandle = null, routeInfo = null) {
+async function spawnBackgroundRunner(agentId, options, config, delivery, resolvedFrom, registryHandle = null, routeInfo = null) {
   if (options.scorecardRules) {
     parseScorecardRules(options.scorecardRules, options.scorecardRulesSource);
   }
@@ -339,9 +334,6 @@ async function spawnBackgroundRunner(agentId, options, config, delivery, resolve
     // 第 156 批（TD-384）：[<车道>] <任务名>——宿主后台任务的结构化名字（取不到
     // 标题退回 runId）；note 末尾的命名短提示与之同源。
     ...(label != null ? { label } : {}),
-    // 第 156 批：Owner 规则原文 + 此刻高峰快照（与 stderr 同一构造；失败只降级
-    // 该字段）。与 laneFacts 不同，它进 JSON——Lead 筛 JSON 时规则不再被滤掉。
-    ...(laneRules != null ? { laneRules } : {}),
     // 决定 0133：续修回显。continuable 所有派发都带；缺省（自动）下带交付的派发
     // 没开成时再带闭集原因 continuableOff（非交付派发、显式关闭不带）。
     continuable: result.continuable === true,
@@ -506,11 +498,6 @@ export async function runCommand(args, config) {
   // TD-283：目标车道的 Owner 暂停派发说明——解析块内取（lanesDoc 已在作用域），
   // 块外打印。--explain 在块内早退，不受影响。
   let dispatchHoldLine = null;
-  // 0097 §4：所选车道一行事实（解析块内取，块外打印；fail-open）。
-  let laneFactsText = null;
-  // 第 156 批：规则条数 + 指针 + 此刻高峰快照（解析块内取，块外打印；构造
-  // 失败自降级为"不可用"行——fail-degrade，绝不阻塞派发）。laneRulesFn：测试缝。
-  let laneRules = null;
   // 第 346 批：解析所得车道键（路线核对与轮换记录的"所选车道"）。legacy-agent
   // 裸键=车道键本身，与 dispatchHoldAdvisoryLine 的取法同一。
   let routeLaneId = null;
@@ -638,16 +625,6 @@ export async function runCommand(args, config) {
     const holdLaneId = resolution.kind === "resolved" && typeof resolution.laneId === "string" ? resolution.laneId : agentId;
     dispatchHoldLine = dispatchHoldAdvisoryLine(holdLaneId, laneDispatchHold(reg, holdLaneId));
     routeLaneId = holdLaneId;
-    // 0097 §4：同一目标键取回显行（与 dispatchHold 同一句柄）。画像不可用返回
-    // null，不打印。laneFactsLineFn：测试缝（夹具注入；生产路径缺省真实实现）。
-    laneFactsText = (config?.laneFactsLineFn ?? laneFactsLine)(holdLaneId, { handle: reg });
-    // 规则块与车道事实行同源同句柄；取规则那一跳抛错用共享降级形（"不可用"行，
-    // 与 laneFacts 缺席同一纪律；受理/派发照常）。
-    try {
-      laneRules = (config?.laneRulesFn ?? buildLaneRules)({ handle: reg });
-    } catch {
-      laneRules = degradedLaneRules();
-    }
   }
   // TD-103 Phase 3C-1: load and validate delivery spec before any side effects.
   // （已在解析块前提前加载 earlyDelivery——此处复用同一结果，不二次读盘。）
@@ -692,16 +669,9 @@ export async function runCommand(args, config) {
     options.cwd ? resolve(options.cwd) : process.cwd(),
   );
   if (advisoryLine) console.error(advisoryLine);
-  // 第 156 批：Owner 车道规则原文 + 此刻各额度池高峰（修正一：顺序与 consult run
-  // 一致——规则块 → 暂停说明行 → 所选车道事实行；同款 advisory 纪律，每条一行；
-  // 降级时恰一行"不可用"）。
-  for (const line of renderLaneRulesLines(laneRules)) console.error(`[wao] ${line}`);
   // TD-283：目标车道带 Owner 暂停说明 → stderr 一行 advisory（dispatchResource-
   // Advisory 同款纪律：只提示、不拦截、不改退出码、不污染 stdout 管道）。
   if (dispatchHoldLine) console.error(dispatchHoldLine);
-  // 0097 §4：派发那一刻（前台与后台都在这里分岔前）往 stderr 打所选车道一行
-  // 事实（只陈列，不是推荐；同款 advisory 纪律，fail-open——null 不打印）。
-  if (laneFactsText) console.error(`[wao] ${laneFactsText}`);
   // 决定 0066：派发发生在可识别的宿主会话里而该宿主未注册 WAO MCP 时，明确告知
   // Lead 自己走的是命令行通道（同为 fail-open advisory：stderr 一行，不阻塞）。
   const mcpHostAdvisory = renderMcpHostAdvisory({
@@ -716,7 +686,7 @@ export async function runCommand(args, config) {
   if (options.background) {
     options.prompt = await loadPrompt(options);
     await loadScorecardRules(options);
-    return spawnBackgroundRunner(agentId, options, config, delivery, resolvedTarget?.source, laneRules, requestRegistry, routeInfo);
+    return spawnBackgroundRunner(agentId, options, config, delivery, resolvedTarget?.source, requestRegistry, routeInfo);
   }
   options.wait = true;
   await loadScorecardRules(options);
@@ -836,11 +806,6 @@ export async function runCommand(args, config) {
   if (delivery && format === "json") {
     waitResult.continuable = false;
     waitResult.continuableOff = CONTINUABLE_OFF_FOREGROUND;
-  }
-  // 第 156 批：前台 JSON 同样带 laneRules（任务书的"--format json 的结果里也带"；
-  // 派发时点已打到 stderr，这里是结果侧的同一份）。
-  if (format === "json" && laneRules != null) {
-    waitResult.laneRules = laneRules;
   }
   // 第 346 批：前台 JSON 带路线核对结果（"ok" | 事实对象）；派发时点的提示行
   // 已打到 stderr。没做核对（没写路线表/只读派发）= 不加。

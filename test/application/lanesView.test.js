@@ -10,8 +10,7 @@
 //     出处，残留只给事实）/unwired（键不存在）/invalid（键在、条目无法解析）
 //     严格分开；
 //   - 画像三态：present/absent/invalid（该车道形状错误）/unreadable（整文件）；
-//     present 时行带 v2 画像与 ratingsState/reviewReasons（0087），表头带
-//     刻度行与维度中文名；
+//     present 时行带画像硬事实；评分/成本档/规则与刻度表头已退出视图（347 批）；
 //   - 车道表权威失败（ok:false / sha256=null）≠ 成功的空面；合法空表≠失败。
 //   - 交叉报告：孤儿画像键不静默丢弃；registry 侧不在车道表的自包含条目进
 //     registryLanes（287 批：本机私有车道，不再算 issue），表不可用时省略。
@@ -20,7 +19,6 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { buildLanesView, routeLaneRows } from "../../src/application/lanesView.js";
 import { makeLaneFactsHandle } from "../../src/registry.js";
-import { DIMENSION_LABELS } from "../../src/application/laneProfile.js";
 
 const unrated = () => ({ stars: null, basis: null });
 const noRatings = () => ({
@@ -144,10 +142,8 @@ test("buildLanesView：certification null 语义收窄 + 状态原样透传", ()
   assert.equal(buildLanesView(input).lanes[0].certification, "draft-only");
 });
 
-test("buildLanesView：画像三态 + v2 行形状（ratingsState/reviewReasons/刻度行）", () => {
+test("buildLanesView：画像三态 + 行只带硬事实（评分/成本档/规则/刻度表头退出）", () => {
   const input = baseInputs();
-  // l1：全未评（ratedAgainst null）。
-  // l2：已评且 ratedAgainst 与声明一致 → current；不一致 → review。
   const ratedTrait = {
     ...validTrait,
     ratings: { ...noRatings(), review: { stars: 4, basis: "measured", n: 8, evidence: "提交 aaa1111", note: "稳" } },
@@ -162,24 +158,12 @@ test("buildLanesView：画像三态 + v2 行形状（ratingsState/reviewReasons/
   const view = viewWithInvalidL3(input);
   assert.equal(view.lanes[0].traitsState, "present");
   assert.equal(view.lanes[0].traits.cost, "按量计费");
-  assert.equal(view.lanes[0].ratingsState, "unrated", "七格全未评");
-  assert.deepEqual(view.lanes[0].reviewReasons, []);
+  assert.equal("ratings" in view.lanes[0].traits, false, "评分退出视图行");
+  assert.equal("ratedAgainst" in view.lanes[0].traits, false, "打分身份退出视图行");
+  assert.equal("ratingsState" in view.lanes[0], false, "ratingsState 退出视图");
+  assert.equal("reviewReasons" in view.lanes[0], false, "reviewReasons 退出视图");
   assert.equal(view.lanes[1].traitsState, "present");
-  assert.equal(view.lanes[1].ratingsState, "current", "打分身份与声明一致");
-  // 身份漂移（registry 侧改轴不进画像比对——ratedAgainst 比的是 lanes.json 声明；
-  // 这里直接给 lanes.json 另一个 modelId 构造不一致）。
-  const driftTraitInput = baseInputs();
-  driftTraitInput.lanesDoc = laneDoc([L1, { ...L2, model: { id: "m2x" } }, L3]);
-  driftTraitInput.traitsResult = {
-    state: "ok", path: "t.json", sha256: "b".repeat(64), scale,
-    traits: { l2: ratedTrait }, invalidIds: [], issues: [],
-  };
-  const driftTraitsView = buildLanesView(driftTraitInput);
-  assert.equal(driftTraitsView.lanes[1].ratingsState, "review", "ratedAgainst 与声明不一致=待复核");
-  assert.deepEqual(driftTraitsView.lanes[1].reviewReasons, ["modelId：打分时 m2，现为 m2x"]);
-  // 159 批：待复核只有身份不一致这一个来源——手写 reviewPending 已撤，此处
-  // 不再有"全未评 + 手写标记照样待复核"的形状（键本身已按未知键 invalid，
-  // 见 laneProfile.test.js 的 159 用例）。
+  assert.equal("ratingsState" in view.lanes[1], false, "ratingsState 退出视图（已评车道）");
 
   assert.equal(view.lanes[2].traitsState, "invalid", "形状错误=invalid");
   assert.ok(view.issues.includes("车道 l3 画像形状错误（cost）"),
@@ -187,17 +171,14 @@ test("buildLanesView：画像三态 + v2 行形状（ratingsState/reviewReasons/
   assert.ok(view.issues.some((s) => s.includes("画像孤儿键：ghost")), "孤儿画像键上报");
   assert.ok(!view.issues.some((s) => s.includes("registry 额外键")), "registry 额外键不再是 issue（287 批进 registryLanes）");
 
-  // 表头：刻度行一次 + 七个维度中文名 + sourceNotes.profile 现状文案。
-  assert.equal(view.traitsScale, "5 最强；4 强；3 堪用；2 弱；1 不适合；null 未评");
-  assert.deepEqual(Object.keys(view.dimensionLabels),
-    ["research", "code", "review", "design", "longHorizon", "writing", "visual"]);
-  assert.deepEqual(view.dimensionLabels, DIMENSION_LABELS, "维度名从 laneProfile 的唯一归宿投影");
-  assert.ok(typeof view.sourceNotes.profile === "string" && view.sourceNotes.profile.length > 0, "画像来源说明在场");
+  for (const key of ["traitsScale", "costTierScale", "ownerRules", "dimensionLabels"]) {
+    assert.equal(key in view, false, `${key} 退出视图顶层`);
+  }
+  assert.equal("profile" in view.sourceNotes, false, "sourceNotes 不含已删除的评分说明");
 
   const unreadableView = buildLanesView({ ...baseInputs(), traitsResult: { state: "unreadable", path: "t.json", sha256: null, scale: null, traits: {}, invalidIds: [], issues: ["画像文件不可读：t.json"] } });
   assert.equal(unreadableView.lanes[0].traitsState, "unreadable", "整文件不可读传染所有车道");
   assert.ok(unreadableView.issues.includes("画像文件不可读：t.json"), "整文件不可读的原因也进 issues");
-  assert.equal(unreadableView.traitsScale, null, "不可读时无刻度行");
 });
 
 test("buildLanesView：车道表权威失败≠成功的空面；合法空表≠失败", () => {
@@ -262,7 +243,7 @@ test("buildLanesView：dispatchHold=私有层 lanePolicy 事实（与接线状�
   const input = baseInputs();
   input.handle = makeLaneFactsHandle(lanes, {
     laneTraits: input.traitsResult,
-    personal: { ownerRules: [], lanePolicy: { l1: { dispatchHold: "夹具：暂停说明" } }, issues: [], infos: [] },
+    personal: { lanePolicy: { l1: { dispatchHold: "夹具：暂停说明" } }, issues: [], infos: [] },
   });
   const view = viewWithInvalidL3(input);
   assert.equal(view.lanes[0].dispatchHold, "夹具：暂停说明", "有说明车道原文透出");
@@ -273,7 +254,7 @@ test("buildLanesView：dispatchHold=私有层 lanePolicy 事实（与接线状�
   const input2 = baseInputs();
   input2.handle = makeLaneFactsHandle(lanes, {
     laneTraits: input2.traitsResult,
-    personal: { ownerRules: [], lanePolicy: { l1: { dispatchHold: "暂停" }, l3: { dispatchHold: "也暂停" } }, issues: [], infos: [] },
+    personal: { lanePolicy: { l1: { dispatchHold: "暂停" }, l3: { dispatchHold: "也暂停" } }, issues: [], infos: [] },
   });
   const view2 = viewWithInvalidL3(input2);
   assert.equal(view2.lanes[2].dispatchHold, "也暂停", "接线 invalid 的车道照样带暂停说明");

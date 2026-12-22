@@ -155,7 +155,6 @@ const SERVER_VERSION = createRequire(import.meta.url)("../../package.json").vers
  * @param {Function} [input.getLeadPlaybookFn] — injectable playbook get service for testing
  * @param {Function} [input.getRunDeliveryReviewFn] — injectable delivery review service for testing
  * @param {Function} [input.continueRunFn] — injectable Lead-authorized continuation service for testing (M12-7)
- * @param {Function} [input.laneFactsLineFn] — injectable lane facts line for the dispatch receipt (fail-open)
  * @param {Function} [input.dispatchResourceAdvisorySampleFn] — 分支帽提示的只读采样
  *   （第 147 批修正一）。缺省 null = 本工厂不采样；部署入口 src/mcp/stdio.js 注入真实
  *   sampleDispatchResourceAdvisory（测试直接构造时不碰真实状态目录）。返回
@@ -185,12 +184,6 @@ export function createWaoMcpServer({
   // getRegistryInventoryFn 模式；缺省=聚合器默认读真实文件与真实 env/cwd）。
   laneProfilesFn,
   workerContextFn,
-  // 0097 §4：可注入的派发回显行（测试缝，同 laneFactsLineFn 模式；缺省=真实
-  // laneFactsLine——fail-open，返回 null 时受理回执不带 laneFacts）。
-  laneFactsLineFn,
-  // 第 156 批：可注入的 laneRules 构造（测试缝，同 laneFactsLineFn 模式；缺省=
-  // buildLaneRules——单一构造，任何失败自降级 {rules:null,...}，受理回执照常）。
-  laneRulesFn,
   // 第 346 批：派工路线核对缝（缺省=routeCheck 真实核对）与路线状态文件路径
   // （缺省生产路径；测试一律注入临时路径，绝不碰真实文件）。额度借读缝同
   // leadPreflight 的 laneQuotaPeekFn（缺省=真实快照借读）。
@@ -596,8 +589,6 @@ export function createWaoMcpServer({
     leadSession,
     consultsDir,
     runConsultFn,
-    laneFactsLineFn,
-    laneRulesFn,
     checkDispatchRouteFn,
     routeStatePath,
     laneQuotaPeekFn,

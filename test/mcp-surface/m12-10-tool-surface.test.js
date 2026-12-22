@@ -617,8 +617,14 @@ const RED_23_WIRE = 75492;
 // JSON-RPC 封套；Owner 硬顶 94532 内）；desc 11324 / hostVisible 23090 上限内不变。
 // 第 346 批（Lead 按实测重冻；additive）：run_dispatch 入参增 purpose/why、run_consult
 // 入参增 why，两者出参增 route（routeCheck 核对合同的子 schema）：wire 91773→92843
-//（实测 +1070；Owner 硬顶 94532 内）。
-const FROZEN_17_WIRE_CEILING = 92843;
+// 第 347 批（本批任务书授权按实测重冻；只降不升）：旧选车道展示材料全删——
+// lead_preflight lanes 删 ownerRules/costTierScale/scale/dimensionLabels 与行内
+// ratings/ratingsState/reviewReasons/costTier、worker 删 costTier；
+// run_dispatch 删 laneFacts/laneRules，run_consult 删 laneRules；
+// 工具面 wire 92843→87176（实测 -5667；已扣脚本 34B JSON-RPC 封套差，
+// scripts/measure-mcp-surface.mjs fullWire 92877→87210；Owner 硬顶 94532 内）。
+// 描述 11327→11214（-113）、hostVisible 23270→23160（-110）一并按实测收紧。
+const FROZEN_17_WIRE_CEILING = 87176;
 // 第 344 批（本批任务书授权按实测重冻；additive）：lead_preflight 出参增可选
 // lanePlan（派工路线——purposes 闭集 5 键可选、candidates≤8、skipped≤32、notes≤5、
 // issues≤16；LANE_PLAN_OUTPUT 子 schema 与 `wao lanes --json` 的 lanePlan 同形），
@@ -1032,8 +1038,15 @@ test("M12-10-H: deterministic 17-tool wire at or below the frozen ceiling", asyn
 // 子 schema 均在 stripped 载荷内，SHA 如实翻新：
 // 0c4f5222...→06ae4d0b078db9b5f3f8d866f85e1ad5f8e16c3ef69eef1a1931f3b9138d7d48。
 // 两条冻结帽由 Lead 按实测重冻（wire 92843 / hostVisible 23270，见各自常量旁注）。
+// 第 347 批（本批任务书授权按实测重冻；只减不增）：删旧选车道展示材料——
+// lead_preflight outputSchema 收缩（lanes 只余 rows/quotaPoolNote/detail，行删
+// ratings/ratingsState/reviewReasons/costTier，worker 删 costTier），
+// run_dispatch 删 laneFacts/laneRules，run_consult 删 laneRules——均在 stripped
+// 载荷内，SHA 如实翻新：
+// 06ae4d0b078db9b5f3f8d866f85e1ad5f8e16c3ef69eef1a1931f3b9138d7d48
+// →0e582539b1db69bfd5f6e6dac5bbf439f851917b5605fc9402a4d097cd0e18b9。
 const DESC_STRIPPED_CONTRACT_SHA =
-  "06ae4d0b078db9b5f3f8d866f85e1ad5f8e16c3ef69eef1a1931f3b9138d7d48";
+  "0e582539b1db69bfd5f6e6dac5bbf439f851917b5605fc9402a4d097cd0e18b9";
 // 第 222 批（本批任务书授权重冻；additive）：lead_preflight 的 lanes 出参加固定
 // 说明 quotaPoolNote（字符串，上界=laneProfile QUOTA_POOL_NOTE 常量长度）——
 // outputSchema 在 stripped 载荷内，SHA 如实翻新；描述与 inputSchema 零改动
@@ -1188,7 +1201,9 @@ const M12_16_DESC_REDUCTION_MIN = 500;
 // 11367）；本批按实测收紧到 11364。Owner 硬顶 12347 内。
 // 第 323 批审查收口（按实测收紧）：run_dispatch 描述压缩 taskType:"image" 与 inputs 说明：
 // 11364→11327（实测 -37B；Owner 硬顶 12347 内）。
-const FROZEN_17_DESC_CEILING = 11327;
+// 第 347 批（按实测重冻；只降不升）：lead_preflight 描述去掉 ownerRules/costTier
+// 旧选车道材料表述：11327→11214（实测 -113B；Owner 硬顶 12347 内）。
+const FROZEN_17_DESC_CEILING = 11214;
 // 第 87 批（TD-343，Owner 2026-11-08 批准重冻）：lead_preflight 描述补 open item
 // 行：12063→12219（实测；Owner 硬顶 12347 内）。
 // 0096（2026-10-30，Owner 批准的批次）：run_consult 描述加一句"回执在有未终态
@@ -1244,7 +1259,9 @@ const FROZEN_17_DESC_CEILING = 11327;
 // 审查收口压短 run_dispatch 的 image/inputs 描述后按实测收紧：23125→23093（在 wire 硬顶内）。
 // 第 346 批（Lead 按实测重冻）：run_dispatch 入参 purpose/why 与 run_consult 入参 why
 // 进 hostVisible：23093→23270（实测 +177；在 wire 硬顶内）。
-const FROZEN_17_HOSTVISIBLE_CEILING = 23270;
+// 第 347 批（按实测重冻；只降不升）：lead_preflight 描述删旧选车道材料表述
+//（-113B 进 hostVisible）：23270→23160（实测 -110B；在 wire 硬顶内）。
+const FROZEN_17_HOSTVISIBLE_CEILING = 23160;
 // 第 87 批（TD-343，Owner 2026-11-08 批准重冻）：lead_preflight 描述补 open item
 // 行：23270→23426（实测；hostVisible 无独立硬顶，在 wire 硬顶 94532 内）。
 // 0096（2026-10-30，Owner 批准的批次）：run_consult 的 nextStep 输出字段与描述句

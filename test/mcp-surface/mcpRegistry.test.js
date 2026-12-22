@@ -191,10 +191,10 @@ test("M9-1-03: lead_preflight workers calls injected service exactly once and re
     assert.equal(parsed.workers.length, 2, "two workers returned");
     assert.equal(parsed.workers[0].id, "coder_low");
     // 决定 0129：workers 条目与原 registry_list 的 AGENT_ENTRY 同形。
-    // 瘦身（默认值不写）：恒在场的是事实键 + costTier；null/空表的
+    // 瘦身（默认值不写）：恒在场的是事实键；null/空表的
     // 默认值键（sessionReuse/missingCredentialEnvNames/dispatchHold——本夹具都没
     // 设）不再出现（cwd 是绝对临时目录，也在场）。
-    for (const key of ["id", "backend", "model", "certification", "certificationLastHealthyAt", "cwd", "credentialAvailability", "costTier"]) {
+    for (const key of ["id", "backend", "model", "certification", "certificationLastHealthyAt", "cwd", "credentialAvailability"]) {
       assert.ok(key in parsed.workers[0], `workers entry carries ${key} (AGENT_ENTRY shape)`);
     }
     for (const key of ["sessionReuse", "missingCredentialEnvNames", "dispatchHold"]) {
@@ -1332,7 +1332,7 @@ test("R10-A-MCP-2: `model` threads to the dispatcher as modelOverride; absent mo
       const out = res.structuredContent ?? {};
       assert.deepEqual(
         Object.keys(out).sort(),
-        ["accepted", "agentId", "continuable", "label", "laneRules", "nextStep", "providerSessionRouting", "runId", "state", "workspaceProof"],
+        ["accepted", "agentId", "continuable", "label", "nextStep", "providerSessionRouting", "runId", "state", "workspaceProof"],
         "model is input-only on the wire (nextStep is decision 0095's additive field)",
       );
       // Absent model = byte-compatible dispatcher input (no key at all).
@@ -1513,7 +1513,7 @@ test("R11-1-MCP-2: `reasoning` threads to the dispatcher as reasoningOverride; c
       const out = res.structuredContent ?? {};
       assert.deepEqual(
         Object.keys(out).sort(),
-        ["accepted", "agentId", "continuable", "label", "laneRules", "nextStep", "providerSessionRouting", "runId", "state", "workspaceProof"],
+        ["accepted", "agentId", "continuable", "label", "nextStep", "providerSessionRouting", "runId", "state", "workspaceProof"],
         "reasoning is input-only on the wire (nextStep is decision 0095's additive field)",
       );
       // Absent reasoning = byte-compatible dispatcher input (no key at all).

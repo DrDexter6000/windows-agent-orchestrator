@@ -329,8 +329,7 @@ test("156 修正一 C04b: runs continue 带 label 与命名提示，走 Owner �
     const lines = textRun.out.split("\n");
     assert.ok(lines.includes(`Label: ${label}`), "文本面带 Label 行");
     assert.ok(lines.at(-1).endsWith(`（后台任务可命名 ${label}）`), "文本面命名提示在同一句末尾");
-    // 不带 laneRules（车道随谱系固定）。
-    assert.equal("laneRules" in wire, false, "CLI runs continue 不带 laneRules");
+
   } finally {
     if (prev === undefined) delete process.env.WAO_TEST_API_KEY;
     else process.env.WAO_TEST_API_KEY = prev;
