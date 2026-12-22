@@ -203,14 +203,7 @@ test("wao lanes：--lanes-file 已删除（报未知选项）；未知选项 fai
 });
 // ── 夹具车道表（0097 起）：画像与个人设定的注入缝 ────────────────────────────
 
-const SCALE = { "5": "最强", "4": "强", "3": "堪用", "2": "弱", "1": "不适合" };
-const unrated = () => ({ stars: null, basis: null });
 const baseEntry = (over = {}) => ({
-  ratings: {
-    research: unrated(), code: unrated(), review: unrated(), design: unrated(),
-    longHorizon: unrated(), writing: unrated(), visual: unrated(),
-  },
-  ratedAgainst: null,
   cost: "按量计费",
   caveats: [],
   contextWindow: { tokens: 1000000, source: "official（测试）" },
@@ -218,10 +211,8 @@ const baseEntry = (over = {}) => ({
   ...over,
 });
 
-/** 夹具车道表：声明序 t1(实测三格带 score，声明了 peak)、t2(全未评)、
- *  t3(带 dispatchHold)、t4(无画像)、t5(打分身份不一致——159 批起待复核的唯一
- *  来源)。t1 与 registry 四轴一致（current）；t2 全未评（unrated→未评，不是
- *  待复核）；t5 待复核（review）。quotaPools（153 批）：lane id → quotaPool，
+/** 夹具车道表：声明序 t1(带 peak)、t2(空注意事项)、t3(带 dispatchHold)、
+ *  t4(无画像)、t5(普通画像)。quotaPools（153 批）：lane id → quotaPool，
  *  给了才带该键。 */
 function makeTableEnv(quotaPools = {}) {
   const pool = (id) => (quotaPools[id] !== undefined ? { quotaPool: quotaPools[id] } : {});
@@ -251,43 +242,16 @@ function makeTableEnv(quotaPools = {}) {
     },
   }), "utf8");
   const traitsResult = {
-    state: "ok", path: join(dir, "traits.json"), sha256: "b".repeat(64), scale: SCALE,
-    costTierScale: "成本档：Owner 给的相对档位，0.5–5，数越小越便宜；不是价格倍数",
+    state: "ok", path: join(dir, "traits.json"), sha256: "b".repeat(64),
     observations: [],
     traits: {
       t1: baseEntry({
         ...pool("t1"),
         peak: { days: "weekdays", hours: ["14:00-18:00"], effect: "非高峰消耗减半" },
-        ratings: {
-          research: { stars: 3, basis: "measured", n: 99, evidence: "e", score: { hits: 68, total: 99, label: "与终裁一致" } },
-          code: { stars: 3, basis: "measured", n: 2, evidence: "e", score: { hits: 27, total: 28, label: "隐藏测试通过" } },
-          review: { stars: 3, basis: "measured", n: 19, evidence: "e" }, // 实测无分数
-          design: { stars: 4, basis: "owner", note: "advisor" },
-          longHorizon: unrated(), writing: unrated(), visual: unrated(),
-        },
-        ratedAgainst: { backend: "zcode", modelId: "p1/m1", providerID: null, effort: "max" },
       }),
       t2: baseEntry({ ...pool("t2") }),
-      t3: baseEntry({
-        ...pool("t3"),
-        ratings: {
-          code: { stars: 5, basis: "owner", note: "后端强" },
-          research: unrated(), review: unrated(), design: unrated(),
-          longHorizon: unrated(), writing: unrated(), visual: unrated(),
-        },
-        ratedAgainst: { backend: "codex", modelId: "m3", providerID: null, effort: "high" },
-      }),
-      // 159 批：t5 的待复核来自身份不一致（打分时 m5-old，车道表现为 m5）——
-      // 手写 reviewPending 已撤，夹具改用唯一合法来源。
-      t5: baseEntry({
-        ...pool("t5"),
-        ratings: {
-          code: { stars: 3, basis: "owner", note: "换代前旧档" },
-          research: unrated(), review: unrated(), design: unrated(),
-          longHorizon: unrated(), writing: unrated(), visual: unrated(),
-        },
-        ratedAgainst: { backend: "codex", modelId: "m5-old", providerID: null, effort: "high" },
-      }),
+      t3: baseEntry({ ...pool("t3") }),
+      t5: baseEntry({ ...pool("t5") }),
     },
     invalidIds: [], issues: [],
   };
@@ -579,7 +543,7 @@ test("153 wao lanes <车道>：出处收进 --evidence；常态行不占行；�
   } finally { cleanupDir(dir); }
 });
 
-test("347 wao lanes <车道>：评分/待复核/成本档/刻度全部退出详情；硬事实（成本/高峰/注意事项）照常", async () => {
+test("wao lanes <车道>：旧评分/待复核/成本档/刻度都不在详情；硬事实（成本/高峰/注意事项）照常", async () => {
   const { dir, traitsResult } = makeTableEnv();
   try {
     for (const id of ["t1", "t2", "t5"]) {
@@ -640,8 +604,7 @@ test("153 修正一 wao lanes <车道>：未接线车道与画像无效车道照
       },
     }), "utf8");
     const traitsResult = {
-      state: "ok", path: join(dir, "traits.json"), sha256: "b".repeat(64), scale: SCALE,
-      costTierScale: "成本档：Owner 给的相对档位，0.5–5，数越小越便宜；不是价格倍数",
+      state: "ok", path: join(dir, "traits.json"), sha256: "b".repeat(64),
       observations: [],
       traits: { v1: baseEntry() },
       invalidIds: ["iv"],
@@ -718,8 +681,7 @@ function makeQuotaEnv({ wired = false, privateAgent = false } = {}) {
     } : {}),
   }), "utf8");
   const traitsResult = {
-    state: "ok", path: join(dir, "traits.json"), sha256: "b".repeat(64), scale: SCALE,
-    costTierScale: "成本档：Owner 给的相对档位，0.5–5，数越小越便宜；不是价格倍数",
+    state: "ok", path: join(dir, "traits.json"), sha256: "b".repeat(64),
     observations: [],
     traits: {
       sol: baseEntry({ quotaPool: "codex 订阅", cost: "codex 订阅额度" }),

@@ -13,7 +13,7 @@
 //     都经 core 的 composeLaneView 合成，没有第二份合并逻辑，也不触盘。
 //   - 画像不进派发解析、门禁、认证与运行时行为；投影出现在 lead_preflight.lanes
 //     一处 MCP 出参里。
-//   - 评分与成本档已退出视图/投影（只留高峰、上下文、图片/视频、注意事项等硬事实）。
+//   - 只投影硬事实（高峰、上下文、图片/视频、注意事项等）；旧画像里的退役键不生效。
 //   - 本模块除 display 计算外全部纯函数。
 import { laneAxes } from "../dispatchResolution.js";
 // 推断族系（0090：会审选不同族系的副审时参考；展示专用非契约，见 modelFamily.js）。

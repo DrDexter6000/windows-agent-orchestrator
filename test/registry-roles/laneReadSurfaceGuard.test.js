@@ -420,8 +420,6 @@ test("同一句柄：workers[].dispatchHold 与车道视图/暂停映射同源�
   };
   const traitsResult = {
     state: "ok", path: null, sha256: "cd".repeat(32),
-    scale: { "5": "a", "4": "b", "3": "c", "2": "d", "1": "e" },
-    costTierScale: null,
     traits: {}, invalidIds: [], issues: [], observations: [],
   };
   const handle = registryFromDoc(
@@ -458,8 +456,6 @@ test("同一句柄：workers[].dispatchHold 与车道视图/暂停映射同源�
 test("车道事实句柄：车道表坏/缺失时画像与个人设定仍可用（只按车道表+私有层设定合成，不抛）", () => {
   const traitsResult = {
     state: "ok", path: null, sha256: "ef".repeat(32),
-    scale: { "5": "a", "4": "b", "3": "c", "2": "d", "1": "e" },
-    costTierScale: "成本档说明",
     traits: {}, invalidIds: [], issues: [], observations: [],
   };
   // 275 批：lanePolicy 是私有层个人设定——降级句柄经 personal 注入
@@ -494,8 +490,6 @@ test("降级路径：注册表合成失败时退回车道事实句柄（带画�
   };
   const traitsResult = {
     state: "ok", path: null, sha256: "bb".repeat(32),
-    scale: { "5": "a", "4": "b", "3": "c", "2": "d", "1": "e" },
-    costTierScale: "成本档说明",
     traits: {}, invalidIds: [], issues: [], observations: [],
   };
   // run_dispatch / consultService 的降级分支用的就是这种句柄（不是裸 {lanesDoc}）：

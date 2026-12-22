@@ -297,9 +297,8 @@ export const LEAD_PREFLIGHT_INPUT = z.object({
 // passed the app layer always passes here and the two layers cannot drift
 // apart; id, family and label bounds are generous wire limits on values
 // defined elsewhere. 208 批（回执瘦身）：caveats/cost 原文换成 caveatCount 整数；
-// 顶层 detail 是指向完整画像的固定指针。本批：评分与成本档退出视图（ownerRules/
-// costTierScale/scale/dimensionLabels 与行内 costTier/ratings/ratingsState/
-// reviewReasons 全部删除）。
+// 顶层 detail 是指向完整画像的固定指针。视图只留硬事实：旧选车道材料
+// （评分/成本档/规则）不在出参里。
 export const LANES_PROJECTION_OUTPUT = z.object({
   rows: z.array(z.object({
     id: z.string().max(64),
@@ -469,7 +468,7 @@ export const LEAD_PREFLIGHT_ANNOTATIONS = {
 
 export const LEAD_PREFLIGHT_DESCRIPTION =
   // 必须保留：advisory + not a gate（M12-10-G 钉）；分节独立沉降、原工具复验。
-  // 描述只说车道画像（不是路线规则）与 use；旧 ownerRules/costTier/星级已删。
+  // 描述只说车道画像（不是路线规则）与 use；旧选车道材料已删。
   "Advisory single-call preflight. lanes comes first: lane profiles (not routing rules; " +
   "wao lanes has full profiles). workers[] carries backend/model/credentials, " +
   "certification (reliability evidence, not a recommendation order), use; active runs. " +

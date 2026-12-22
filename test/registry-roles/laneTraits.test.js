@@ -2,10 +2,11 @@
 //
 // 0046 §1/⑤ + 0087：车道画像元数据守卫。
 //   ① 结构（schemaVersion 2）：config/lane-traits.json 可解析，traits 键 ⊆
-//      lanes.json 车道键（不要求全覆盖——新车道可暂无画像）；顶层五档刻度；
-//      车道级键闭集；七格评分闭集与各 basis 的 n/evidence 规则；ratedAgainst
-//      与评分状态的相容；cost/caveats/定位的长度界；contextWindow/multimodal/
-//      effortNote/concurrencyNote 沿用 v1 规则。不钉具体数据值，不钉中文句子。
+//      lanes.json 车道键（不要求全覆盖——新车道可暂无画像）；顶层无已退役
+//      刻度/规则键（scale/costTierScale/ownerRules）；车道级键闭集（只留硬
+//      事实，无 ratings/ratedAgainst/costTier）；cost/caveats/定位的长度界；
+//      contextWindow/multimodal/effortNote/concurrencyNote 沿用 v1 规则。
+//      不钉具体数据值，不钉中文句子。
 //   ② 隔离铁律（0087 §5 守卫边）——双钉形态：
 //      字体引用白名单（仅 src/registry.js——句柄合成的画像读取/校验唯一归宿）
 //      + 导入边守卫（laneProfile 只准被 lanesView、leadPreflight 引用、lanesView
@@ -27,40 +28,30 @@ const doc = JSON.parse(read("config/lane-traits.json"));
 const lanes = JSON.parse(read("config/lanes.json"));
 const laneIds = new Set(lanes.lanes.map((l) => l.id));
 
-const DIMENSIONS = ["research", "code", "review", "design", "longHorizon", "writing", "visual"];
-// 公开画像允许的评分依据闭集（277 批起不含 owner——Owner 体感格是个人设定，
-// 住在私有注册表 lanePolicy.ratings；生效格的全部来源闭集见 src/registry.js
-// 的 RATING_BASES，句柄合成会把私有评分并成 owner 格）。
-const BASES = ["measured", "official"];
 // contextWindow / multimodal 的来源标注词。official=官方文档/官方渠道；owner=Owner 口述；
 // wire=运行时事件流实测；package=随包资产（安装包自带的模型配置/README——不是官方文档，
 // 也不是本机实测）。
 const SOURCE_TOKENS = ["official", "未核实", "wire", "package"];
 const LANE_KEYS = new Set([
-  "ratings", "ratedAgainst", "cost",
+  "cost",
   "quotaPool", // 153 批：额度池名（可选；同名车道共用一份额度）
   "caveats", "contextWindow", "multimodal", "concurrencyNote", "effortNote",
   "peak", // 152 批：服务商高峰时段（可选；北京时间、工作日、法定节假日不识别）
   // 159 批：reviewPending 撤（手写待复核标记退役）——键从闭集除名，再出现即未知键。
   // 275 批：costTier 一同除名——个人设定搬去私有注册表 lanePolicy，画像条目不再携带。
+  // 348 批：ratings/ratedAgainst 退役——画像只留硬事实，旧文件里的键读到不生效。
 ]);
-const CELL_KEYS = new Set(["stars", "basis", "n", "note", "evidence", "score"]);
 
 const isStr = (v, min, max) => typeof v === "string" && v.length >= min && v.length <= max;
 
-test("0087 ①：lane-traits 结构——schemaVersion 2、键⊆车道键、七格闭集与各 basis 规则", () => {
+test("0087 ①：lane-traits 结构——schemaVersion 2、键⊆车道键、只留硬事实", () => {
   assert.equal(doc.schemaVersion, 2);
-  // 顶层五档刻度：恰好 "5".."1" 五键、值非空字符串。
-  assert.deepEqual(Object.keys(doc.scale).sort(), ["1", "2", "3", "4", "5"]);
-  for (const k of ["5", "4", "3", "2", "1"]) {
-    assert.ok(typeof doc.scale[k] === "string" && doc.scale[k].length > 0, `scale["${k}"] 非空字符串`);
+  // 顶层已退役旧键不在画像文件里（348 批：scale/costTierScale 退场；275 批：ownerRules）。
+  for (const key of ["scale", "costTierScale", "ownerRules"]) {
+    assert.equal(key in doc, false, `lane-traits.json 顶层无已退役键 ${key}`);
   }
   const ids = Object.keys(doc.traits ?? {});
   assert.ok(ids.length >= 8, `应覆盖 ≥8 车道（实际 ${ids.length}）`);
-  // 0097：顶层 costTierScale（说明串——刻度，不是个人设定，留在画像文件）。
-  assert.ok(typeof doc.costTierScale === "string" && doc.costTierScale.length > 0, "costTierScale 非空字符串");
-  // 275 批：ownerRules/costTier 出画像——公开文件不携带（住私有注册表；
-  // 单独的守卫测试在下方）。
   for (const id of ids) {
     assert.ok(laneIds.has(id), `traits 键 ${id} 不是 lanes.json 车道键`);
     const t = doc.traits[id];
@@ -68,61 +59,8 @@ test("0087 ①：lane-traits 结构——schemaVersion 2、键⊆车道键、七
     for (const k of Object.keys(t)) {
       assert.ok(LANE_KEYS.has(k), `${id} 车道级未知键 "${k}"`);
     }
-    // ratings：恰好七个维度键。
-    assert.deepEqual(
-      Object.keys(t.ratings ?? {}).sort(),
-      [...DIMENSIONS].sort(),
-      `${id}.ratings 恰好七键`,
-    );
-    let anyRated = false;
-    for (const d of DIMENSIONS) {
-      const cell = t.ratings[d];
-      assert.ok(cell && typeof cell === "object" && !Array.isArray(cell), `${id}.ratings.${d} 对象`);
-      for (const k of Object.keys(cell)) {
-        assert.ok(CELL_KEYS.has(k), `${id}.ratings.${d} 未知键 "${k}"`);
-      }
-      if (cell.stars === null && cell.basis === null) {
-        assert.ok(!("n" in cell) && !("note" in cell) && !("evidence" in cell),
-          `${id}.ratings.${d} 未评格不许带 n/note/evidence`);
-        continue;
-      }
-      anyRated = true;
-      assert.ok(Number.isInteger(cell.stars) && cell.stars >= 1 && cell.stars <= 5, `${id}.ratings.${d}.stars 1–5 整数`);
-      assert.ok(BASES.includes(cell.basis), `${id}.ratings.${d}.basis 闭集`);
-      assert.ok(cell.note === undefined || isStr(cell.note, 1, 300), `${id}.ratings.${d}.note 1–300`);
-      assert.ok(cell.evidence === undefined || isStr(cell.evidence, 1, 200), `${id}.ratings.${d}.evidence 1–200`);
-      if (cell.basis === "measured") {
-        assert.ok(Number.isInteger(cell.n) && cell.n >= 1, `${id}.ratings.${d} measured 须带正整数 n`);
-        assert.ok(typeof cell.evidence === "string", `${id}.ratings.${d} measured 须带 evidence`);
-        // 0097：score 只许 measured 格；hits/total 整数、total≥1、0≤hits≤total，
-        // label 1–16 字非空。
-        if ("score" in cell) {
-          const s = cell.score;
-          assert.ok(s && typeof s === "object" && !Array.isArray(s), `${id}.ratings.${d}.score 对象`);
-          assert.deepEqual(Object.keys(s).sort(), ["hits", "label", "total"], `${id}.ratings.${d}.score 恰好三键`);
-          assert.ok(Number.isInteger(s.hits) && Number.isInteger(s.total), `${id}.ratings.${d}.score.hits/total 整数`);
-          assert.ok(s.total >= 1 && s.hits >= 0 && s.hits <= s.total, `${id}.ratings.${d}.score total≥1、0≤hits≤total`);
-          assert.ok(typeof s.label === "string" && s.label.length >= 1 && s.label.length <= 16,
-            `${id}.ratings.${d}.score.label 1–16 字`);
-        }
-      } else if (cell.basis === "official") {
-        assert.ok(!("n" in cell), `${id}.ratings.${d} official 不许带 n`);
-        assert.ok(typeof cell.evidence === "string", `${id}.ratings.${d} official 须带 evidence`);
-        assert.ok(!("score" in cell), `${id}.ratings.${d} score 只许 measured 格`);
-      }
-    }
-    // ratedAgainst 与评分状态相容：有已评格必填四键，全未评必须 null。
-    if (anyRated) {
-      const ra = t.ratedAgainst;
-      assert.ok(ra && typeof ra === "object" && !Array.isArray(ra), `${id}.ratedAgainst 必填`);
-      assert.deepEqual(Object.keys(ra).sort(), ["backend", "effort", "modelId", "providerID"], `${id}.ratedAgainst 恰好四键`);
-      assert.ok(isStr(ra.backend, 1, Infinity), `${id}.ratedAgainst.backend 非空字符串`);
-      assert.ok(isStr(ra.modelId, 1, Infinity), `${id}.ratedAgainst.modelId 非空字符串`);
-      for (const k of ["providerID", "effort"]) {
-        assert.ok(ra[k] === null || typeof ra[k] === "string", `${id}.ratedAgainst.${k} 字符串或 null`);
-      }
-    } else {
-      assert.equal(t.ratedAgainst, null, `${id} 全未评时 ratedAgainst 必须显式为 null`);
+    for (const key of ["ratings", "ratedAgainst", "costTier"]) {
+      assert.equal(key in t, false, `${id} 不含已退役键 ${key}`);
     }
     assert.ok(t.cost === null || t.cost === undefined || isStr(t.cost, 1, COST_MAX_CHARS), `${id}.cost 1–${COST_MAX_CHARS} 或 null`);
     // 153 批：quotaPool 可选，给了必须 1–40 字符串（上限 SSOT 同一常量）。
@@ -300,7 +238,7 @@ test("160 原始视图白名单：rawBlocks 只在合成器/校验/诊断/迁移
 test("0087 隔离钉①：字面引用白名单外零命中（src/ 真实树）", () => {
   const offenders = literalOffenders(collectSourceFiles(join(ROOT, "src"), ROOT));
   assert.deepEqual(offenders, [],
-    "src/ 中画像文件名字面引用只准出现在 src/application/laneProfile.js（加载器唯一归宿）");
+    "src/ 中画像文件名字面引用只准出现在 src/registry.js（加载/校验唯一归宿）");
 });
 
 test("0087 隔离钉②：导入边守卫（真实树）——laneProfile/lanesView/lanes/leadPreflight 只准被既定面引用", () => {
@@ -353,15 +291,15 @@ test("0087 隔离钉反例（夹具合成清单——不触 src/）：白名单�
 import { registryFromDoc, validateRegistryBlocks, readLaneTraits, validUse, USE_MAX_CHARS, makeLaneFactsHandle } from "../../src/registry.js";
 import { lanesDocFromRaw } from "../../src/dispatchResolution.js";
 
-test("275 守卫：仓库两个公开文件不含 ownerRules / costTier / dispatchHold（个人设定只在私有注册表）", () => {
+test("275/348 守卫：仓库两个公开文件不含退役键 / costTier / dispatchHold（个人设定只在私有注册表）", () => {
   const traits = JSON.parse(read("config/lane-traits.json"));
   const lanesTable = JSON.parse(read("config/lanes.json"));
-  assert.equal("ownerRules" in traits, false, "lane-traits.json 顶层无 ownerRules");
+  for (const key of ["ownerRules", "scale", "costTierScale"]) {
+    assert.equal(key in traits, false, `lane-traits.json 顶层无已退役键 ${key}`);
+  }
   for (const [id, entry] of Object.entries(traits.traits ?? {})) {
-    assert.equal("costTier" in entry, false, `lane-traits.json traits.${id} 无 costTier`);
-    // 277 批：Owner 体感格也是个人设定——公开画像不再携带（只认 measured/official）。
-    for (const [dim, cell] of Object.entries(entry.ratings ?? {})) {
-      assert.notEqual(cell?.basis, "owner", `lane-traits.json traits.${id}.ratings.${dim} 无 owner 格`);
+    for (const key of ["costTier", "ratings", "ratedAgainst"]) {
+      assert.equal(key in entry, false, `lane-traits.json traits.${id} 无已退役键 ${key}`);
     }
   }
   for (const lane of lanesTable.lanes ?? []) {
@@ -376,7 +314,7 @@ const PERSONAL_LANES = lanesDocFromRaw(JSON.stringify({
     { id: "sol", backend: "codex", model: { id: "m1" }, reasoning: { effort: "high" }, aliases: {}, certification: { profile: "strict" } },
   ],
 }), { path: "fixture/lanes.json" });
-const EMPTY_TRAITS = { state: "ok", path: null, sha256: "cd".repeat(32), scale: { "5": "a", "4": "b", "3": "c", "2": "d", "1": "e" }, costTierScale: null, traits: {}, invalidIds: [], issues: [], observations: [] };
+const EMPTY_TRAITS = { state: "ok", path: null, sha256: "cd".repeat(32), traits: {}, invalidIds: [], issues: [], observations: [] };
 
 test("347 退役旧键 ownerRules：读到不报错、不生效；validate 给一行可删提示", () => {
   for (const ownerRules of [["规则甲"], 42, [""], ["a\u0007b"], [null]]) {
@@ -562,7 +500,6 @@ test("327 lanePolicy.hideOnDashboard：字面 true 进句柄藏卡集合；其�
 
 // ── 第 347 批：lanePolicy 的 costTier/ratings/ratedAgainst 退役 ────────────────
 
-const UNRATED_CELL = { stars: null, basis: null };
 const RATING_MATCH = { backend: "codex", modelId: "m1", providerID: null, effort: "high" };
 const RETIRED_LANES = lanesDocFromRaw(JSON.stringify({
   schema: 2,
@@ -574,12 +511,8 @@ const RETIRED_LANES = lanesDocFromRaw(JSON.stringify({
 function retiredTraits(over = {}) {
   return {
     state: "ok", path: null, sha256: "ab".repeat(32),
-    scale: { "5": "a", "4": "b", "3": "c", "2": "d", "1": "e" },
-    costTierScale: null,
     traits: {
       sol: {
-        ratings: { research: UNRATED_CELL, code: UNRATED_CELL, review: UNRATED_CELL, design: UNRATED_CELL, longHorizon: UNRATED_CELL, writing: UNRATED_CELL, visual: UNRATED_CELL },
-        ratedAgainst: null,
         cost: null, caveats: [],
         contextWindow: { tokens: 1000000, source: "official（测试）" },
         multimodal: { image: false, video: false, source: "official" },
@@ -607,8 +540,8 @@ test("347 退役 lanePolicy 旧键：costTier/ratings/ratedAgainst 读到不报�
   const profiles = handle.laneProfiles();
   assert.equal("ownerRules" in profiles, false, "画像结果不带 ownerRules");
   assert.equal("costTier" in profiles.traits.sol, false, "costTier 不再并进画像条目");
-  assert.deepEqual(profiles.traits.sol.ratings.design, UNRATED_CELL, "私有评分不再并进画像条目");
-  assert.equal(profiles.traits.sol.ratedAgainst, null, "私有打分身份不再并进画像条目");
+  assert.equal("ratings" in profiles.traits.sol, false, "私有评分不再并进画像条目");
+  assert.equal("ratedAgainst" in profiles.traits.sol, false, "私有打分身份不再并进画像条目");
   assert.ok(!profiles.observations.some((o) => /costTier|ratings|ratedAgainst|私有评分/.test(o)),
     "退役旧键（含坏形状）不产生观察");
   assert.equal(profiles.issues.length, 0, "读到退役旧键不报错");

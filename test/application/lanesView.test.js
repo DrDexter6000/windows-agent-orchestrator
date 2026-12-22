@@ -10,7 +10,7 @@
 //     出处，残留只给事实）/unwired（键不存在）/invalid（键在、条目无法解析）
 //     严格分开；
 //   - 画像三态：present/absent/invalid（该车道形状错误）/unreadable（整文件）；
-//     present 时行带画像硬事实；评分/成本档/规则与刻度表头已退出视图（347 批）；
+//     present 时行只带画像硬事实；旧选车道材料（评分/成本档/规则）不在视图里；
 //   - 车道表权威失败（ok:false / sha256=null）≠ 成功的空面；合法空表≠失败。
 //   - 交叉报告：孤儿画像键不静默丢弃；registry 侧不在车道表的自包含条目进
 //     registryLanes（287 批：本机私有车道，不再算 issue），表不可用时省略。
@@ -20,22 +20,12 @@ import assert from "node:assert/strict";
 import { buildLanesView, routeLaneRows } from "../../src/application/lanesView.js";
 import { makeLaneFactsHandle } from "../../src/registry.js";
 
-const unrated = () => ({ stars: null, basis: null });
-const noRatings = () => ({
-  research: unrated(), code: unrated(), review: unrated(), design: unrated(),
-  longHorizon: unrated(), writing: unrated(), visual: unrated(),
-});
-
 const validTrait = {
-  ratings: noRatings(),
-  ratedAgainst: null,
   cost: "按量计费",
   caveats: [],
   contextWindow: { tokens: 1000000, source: "official（测试）" },
   multimodal: { image: true, video: false, source: "official" },
 };
-
-const scale = { "5": "最强", "4": "强", "3": "堪用", "2": "弱", "1": "不适合" };
 
 // ── buildLanesView 夹具 ───────────────────────────────────────────────────────
 
@@ -57,7 +47,7 @@ const agent = (over = {}) => ({
 function baseInputs() {
   return {
     lanesDoc: laneDoc([L1, L2, L3]),
-    traitsResult: { state: "ok", path: "t.json", sha256: "b".repeat(64), scale, traits: { l1: validTrait }, invalidIds: [], issues: [] },
+    traitsResult: { state: "ok", path: "t.json", sha256: "b".repeat(64), traits: { l1: validTrait }, invalidIds: [], issues: [] },
     inventory: {
       agents: [
         { id: "l1", certification: "certified", certificationLastHealthyAt: "2026-10-06T00:00:00.000Z" },
@@ -142,16 +132,12 @@ test("buildLanesView：certification null 语义收窄 + 状态原样透传", ()
   assert.equal(buildLanesView(input).lanes[0].certification, "draft-only");
 });
 
-test("buildLanesView：画像三态 + 行只带硬事实（评分/成本档/规则/刻度表头退出）", () => {
+test("buildLanesView：画像三态 + 行只带硬事实（旧评分/成本档/规则不在视图）", () => {
   const input = baseInputs();
-  const ratedTrait = {
-    ...validTrait,
-    ratings: { ...noRatings(), review: { stars: 4, basis: "measured", n: 8, evidence: "提交 aaa1111", note: "稳" } },
-    ratedAgainst: { backend: "codex", modelId: "m2", providerID: null, effort: null },
-  };
+  const secondTrait = { ...validTrait, cost: "另一口径" };
   input.traitsResult = {
-    state: "ok", path: "t.json", sha256: "b".repeat(64), scale,
-    traits: { l1: validTrait, l2: ratedTrait, ghost: validTrait },
+    state: "ok", path: "t.json", sha256: "b".repeat(64),
+    traits: { l1: validTrait, l2: secondTrait, ghost: validTrait },
     invalidIds: [],
     issues: ["车道 l3 画像形状错误（cost）"],
   };
@@ -163,7 +149,8 @@ test("buildLanesView：画像三态 + 行只带硬事实（评分/成本档/规�
   assert.equal("ratingsState" in view.lanes[0], false, "ratingsState 退出视图");
   assert.equal("reviewReasons" in view.lanes[0], false, "reviewReasons 退出视图");
   assert.equal(view.lanes[1].traitsState, "present");
-  assert.equal("ratingsState" in view.lanes[1], false, "ratingsState 退出视图（已评车道）");
+  assert.equal(view.lanes[1].traits.cost, "另一口径");
+  assert.equal("ratingsState" in view.lanes[1], false, "ratingsState 退出视图");
 
   assert.equal(view.lanes[2].traitsState, "invalid", "形状错误=invalid");
   assert.ok(view.issues.includes("车道 l3 画像形状错误（cost）"),
@@ -176,7 +163,7 @@ test("buildLanesView：画像三态 + 行只带硬事实（评分/成本档/规�
   }
   assert.equal("profile" in view.sourceNotes, false, "sourceNotes 不含已删除的评分说明");
 
-  const unreadableView = buildLanesView({ ...baseInputs(), traitsResult: { state: "unreadable", path: "t.json", sha256: null, scale: null, traits: {}, invalidIds: [], issues: ["画像文件不可读：t.json"] } });
+  const unreadableView = buildLanesView({ ...baseInputs(), traitsResult: { state: "unreadable", path: "t.json", sha256: null, traits: {}, invalidIds: [], issues: ["画像文件不可读：t.json"] } });
   assert.equal(unreadableView.lanes[0].traitsState, "unreadable", "整文件不可读传染所有车道");
   assert.ok(unreadableView.issues.includes("画像文件不可读：t.json"), "整文件不可读的原因也进 issues");
 });

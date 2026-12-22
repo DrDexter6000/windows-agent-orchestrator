@@ -243,8 +243,8 @@ function normalizeModelPolicy(id, agent) {
  * 句柄同时携带
  *   - laneView()      —— 车道表 × 画像 × 本机覆盖 的每条车道事实（四轴、是否启用、
  *     接线条目、暂停说明、画像条目与校验结果）；
- *   - laneProfiles()  —— 画像文件读取/形状校验结果（scale/costTierScale/
- *     issues/observations/invalidIds/sha256），首次调用时读一次并缓存；
+ *   - laneProfiles()  —— 画像文件读取/形状校验结果（issues/observations/
+ *     invalidIds/sha256/traits），首次调用时读一次并缓存；
  *   - laneById(id) / dispatchHolds() —— 按车道的投影与暂停映射（每条车道一个值）；
  *     dashboardHiddenLanes() 给看板额度面要藏掉的车道 id 集合；
  *   - routes()        —— 派工路线表（私有注册表顶层 routes 的解析结果：
@@ -1730,23 +1730,6 @@ export function certMigrationAdvisories(workerRecord) {
 // 边界不变：画像不进派发解析、门禁、认证与运行时行为；读取失败不抛（unreadable /
 // invalid 是事实状态），只读展示面自行降级。
 
-/** 七个评分维度的固定键序（schemaVersion 2 闭集；行/投影都按此序）。 */
-/** 评分格 note 的字符上限（画像文件与私有注册表同一口径）：写选车道要知道的结论、关键实测与版本/日期。 */
-export const RATING_NOTE_MAX_CHARS = 300;
-
-export const RATING_DIMENSIONS = Object.freeze([
-  "research", "code", "review", "design", "longHorizon", "writing", "visual",
-]);
-
-/** 可带 score 的维度（0097）：计数分数只出现在这三个实测维度。MCP 出参 schema
- *  只在这三格放行 score，并从本常量派生——文件校验与 schema 同一清单。 */
-export const SCORED_DIMENSIONS = Object.freeze(["research", "code", "review"]);
-
-/** 每格依据闭集：measured=Lead 实测（带 n 与 evidence）、official=官方出处、
- *  owner=使用者自己的评分——lanePolicy.ratings 已退役，公开画像里的 owner 格按
- *  未评处理（validateTraitEntry）。 */
-export const RATING_BASES = Object.freeze(["measured", "official", "owner"]);
-
 /** 每条车道的注意事项条数（lead_preflight 全部投影；取值见 0088 修订条）。 */
 export const CAVEATS_CAP = 6;
 /** 每条注意事项的字符数。 */
@@ -1757,59 +1740,25 @@ export const COST_MAX_CHARS = 200;
 export const QUOTA_POOL_MAX_CHARS = 40;
 /** use（车道用途一句话，Owner 写在 lanePolicy）的字符数。 */
 export const USE_MAX_CHARS = 24;
-/** costTierScale 说明串的字符数。 */
-export const COST_TIER_SCALE_MAX_CHARS = 160;
-/** score.label 的字符数（只给同样本的实测格）。 */
-export const SCORE_LABEL_MAX_CHARS = 16;
 // 152 批（车道高峰结构化）：peak 字段的上限与时区口径。
 /** peak.effect 的字符数。 */
 export const PEAK_EFFECT_MAX_CHARS = 40;
 /** peak.hours 的段数上限。 */
 export const PEAK_HOURS_CAP = 4;
 
-/** 车道级键闭集（schemaVersion 2）。出现未知键即该车道 invalid；例外键另行
- *  处理（costTier 残留在条目里=可删观察；159 批退役的 reviewPending 已除名）。 */
+/** 车道级硬事实键闭集。出现未知键即该车道 invalid；已退役旧键另行处理
+ *  （costTier、ratings、ratedAgainst 读到不报错、不生效；159 批退役的
+ *  reviewPending 已除名，再出现即未知键）。 */
 const LANE_ENTRY_KEYS = new Set([
-  "ratings", "ratedAgainst", "cost", "quotaPool",
-  "caveats", "contextWindow", "multimodal", "concurrencyNote", "effortNote",
-  "peak",
+  "cost", "quotaPool", "caveats", "contextWindow", "multimodal",
+  "concurrencyNote", "effortNote", "peak",
 ]);
-
-/** 每格键闭集。 */
-const RATING_CELL_KEYS = new Set(["stars", "basis", "n", "note", "evidence", "score"]);
-
-/** ratedAgainst 键闭集（恰好四键）。 */
-const RATED_AGAINST_KEYS = Object.freeze(["backend", "modelId", "providerID", "effort"]);
-
-/** ratedAgainst 形状校验（公开画像与私有 lanePolicy 共用）：恰好四键，backend/
- *  modelId 非空字符串，providerID/effort 字符串或 null。返回错误字段清单。 */
-function ratedAgainstFieldErrors(value) {
-  if (!isPlainObjectValue(value)) return ["ratedAgainst 须为对象"];
-  const errors = [];
-  const rk = Object.keys(value);
-  for (const k of RATED_AGAINST_KEYS) if (!rk.includes(k)) errors.push(`ratedAgainst 缺 ${k}`);
-  for (const k of rk) if (!RATED_AGAINST_KEYS.includes(k)) errors.push(`ratedAgainst 未知键 ${k}`);
-  if (!isStr(value.backend, 1, Infinity)) errors.push("ratedAgainst.backend");
-  if (!isStr(value.modelId, 1, Infinity)) errors.push("ratedAgainst.modelId");
-  for (const k of ["providerID", "effort"]) {
-    const v = value[k];
-    if (v !== null && typeof v !== "string") errors.push(`ratedAgainst.${k}`);
-  }
-  return errors;
-}
-
-/** 合法 ratedAgainst 的归一形（providerID/effort 缺席补 null）。 */
-function ratedAgainstNormalized(value) {
-  return {
-    backend: value.backend,
-    modelId: value.modelId,
-    providerID: value.providerID ?? null,
-    effort: value.effort ?? null,
-  };
-}
+/** 已退役的车道级旧键：不读、不当未知键、不连累车道；ratings/ratedAgainst 由
+ *  readLaneTraits 每类报一条可删观察，costTier 沿用条目级可删观察。 */
+const RETIRED_LANE_ENTRY_KEYS = new Set(["costTier", "ratings", "ratedAgainst"]);
 
 const isStr = (v, min, max) => typeof v === "string" && v.length >= min && v.length <= max;
-// score.label 等文本不含控制字符（磁盘上的不可信文本，同 TD-318 的纪律——
+// peak.effect 等文本不含控制字符（磁盘上的不可信文本，同 TD-318 的纪律——
 // 不让控制字节混进投影）。
 const traitHasControlChars = (v) => typeof v === "string" && /[\u0000-\u001f\u007f-\u009f\u2028\u2029]/.test(v);
 
@@ -1857,123 +1806,18 @@ export function validPeak(peak) {
     && !traitHasControlChars(peak.effect);
 }
 
-/** score 合法形（0097）：恰好 {hits,total,label} 三键，只许出现在 measured 格。 */
-function validScore(v) {
-  return isPlainObjectValue(v)
-    && Object.keys(v).length === 3
-    && Number.isInteger(v.hits) && Number.isInteger(v.total)
-    && v.total >= 1 && v.hits >= 0 && v.hits <= v.total
-    && isStr(v.label, 1, SCORE_LABEL_MAX_CHARS) && !traitHasControlChars(v.label);
-}
-
-/** 单格形状校验：未评 {stars:null,basis:null}（不许带别的键）或已评
- *  （stars 1–5 整数、basis 必填、按 basis 的 n/evidence 规则；score 只许
- *  measured 格且形状见 validScore——不合法即整格 invalid，按现有格级纪律
- *  连带整条车道降级 invalid，投影省略该行）。
- *  返回 {ok:true, cell} 或 {ok:false, field}。 */
-function validateRatingCell(cell) {
-  if (!isPlainObjectValue(cell)) return { ok: false, field: "(非对象)" };
-  for (const k of Object.keys(cell)) {
-    if (!RATING_CELL_KEYS.has(k)) return { ok: false, field: `ratings 未知键 ${k}` };
-  }
-  if (cell.stars === null && cell.basis === null) {
-    if ("n" in cell || "note" in cell || "evidence" in cell || "score" in cell) {
-      return { ok: false, field: "未评格不许带 n/note/evidence/score" };
-    }
-    return { ok: true, cell: { stars: null, basis: null } };
-  }
-  if (!Number.isInteger(cell.stars) || cell.stars < 1 || cell.stars > 5) {
-    return { ok: false, field: "stars 须为 1–5 的整数" };
-  }
-  if (!RATING_BASES.includes(cell.basis)) {
-    return { ok: false, field: "basis 须为 measured/official/owner" };
-  }
-  if (cell.note !== undefined && !isStr(cell.note, 1, RATING_NOTE_MAX_CHARS)) {
-    return { ok: false, field: `note 须为 1–${RATING_NOTE_MAX_CHARS} 字符` };
-  }
-  if (cell.evidence !== undefined && !isStr(cell.evidence, 1, 200)) {
-    return { ok: false, field: "evidence 须为 1–200 字符" };
-  }
-  if ("score" in cell) {
-    if (cell.basis !== "measured") return { ok: false, field: "score 只许出现在 measured 格" };
-    if (!validScore(cell.score)) return { ok: false, field: "score 须为 {hits,total,label}（整数、total≥1、0≤hits≤total、label 无控制字符）" };
-  }
-  const hasN = "n" in cell;
-  if (cell.basis === "measured") {
-    if (!hasN || !Number.isInteger(cell.n) || cell.n < 1) {
-      return { ok: false, field: "measured 须带正整数 n" };
-    }
-    if (cell.evidence === undefined) return { ok: false, field: "measured 须带 evidence" };
-  } else {
-    if (hasN) return { ok: false, field: `${cell.basis} 不许带 n` };
-    if (cell.basis === "official" && cell.evidence === undefined) {
-      return { ok: false, field: "official 须带 evidence" };
-    }
-  }
-  return {
-    ok: true,
-    cell: {
-      stars: cell.stars,
-      basis: cell.basis,
-      ...(hasN ? { n: cell.n } : {}),
-      ...(cell.note !== undefined ? { note: cell.note } : {}),
-      ...(cell.evidence !== undefined ? { evidence: cell.evidence } : {}),
-      ...("score" in cell ? { score: { hits: cell.score.hits, total: cell.score.total, label: cell.score.label } } : {}),
-    },
-  };
-}
-
 /** traits 单车道形状校验（schemaVersion 2）。任一项不合规即整条车道降级
  *  invalid——不造默认值（与 v1 同纪律）。例外：peak 不合法只把该格降级（缺席）
- *  并记一条观察，车道照常投影；costTier 已退役，残留只给可删观察；owner 格
- *  同理按未评处理（个人评分已退役）。纯函数：
+ *  并记一条观察，车道照常投影；已退役旧键（costTier/ratings/ratedAgainst）
+ *  不读、不当未知键、不连累车道。纯函数：
  *  返回 {ok:true, entry, observations:[...]} 或 {ok:false, fields:[...]}。 */
 export function validateTraitEntry(id, entry) {
   const bad = [];
   const observations = [];
   if (!isPlainObjectValue(entry)) return { ok: false, fields: ["(非对象)"] };
   for (const k of Object.keys(entry)) {
-    if (k === "costTier") continue; // 残留个人设定：下方给可删观察，不当未知键拒车道
+    if (RETIRED_LANE_ENTRY_KEYS.has(k)) continue; // 已退役旧键：不读、不当未知键
     if (!LANE_ENTRY_KEYS.has(k)) bad.push(`未知键 ${k}`);
-  }
-  // ratings：恰好七个维度键。
-  const ratings = {};
-  const ownerDims = []; // 残留的个人评分：按未评处理 + 可删观察
-  if (!isPlainObjectValue(entry.ratings)) bad.push("ratings");
-  else {
-    const keys = Object.keys(entry.ratings);
-    for (const d of RATING_DIMENSIONS) {
-      if (!keys.includes(d)) bad.push(`ratings 缺 ${d}`);
-    }
-    for (const k of keys) {
-      if (!RATING_DIMENSIONS.includes(k)) bad.push(`ratings 多键 ${k}`);
-    }
-    if (keys.length === RATING_DIMENSIONS.length && RATING_DIMENSIONS.every((d) => keys.includes(d))) {
-      for (const d of RATING_DIMENSIONS) {
-        const v = validateRatingCell(entry.ratings[d]);
-        if (!v.ok) bad.push(`ratings.${d}（${v.field}）`);
-        else if (v.cell.score !== undefined && !SCORED_DIMENSIONS.includes(d)) {
-          bad.push(`ratings.${d}（score 只许出现在 ${SCORED_DIMENSIONS.join("/")} 格）`);
-        } else if (v.cell.basis === "owner") {
-          ownerDims.push(d);
-          ratings[d] = { stars: null, basis: null };
-        } else ratings[d] = v.cell;
-      }
-    }
-  }
-  if (ownerDims.length > 0) {
-    observations.push(`ratings.${ownerDims.join("/")} 的 owner 评分还在画像文件里——该评分已退役，这里按未评处理`);
-  }
-  const anyRated = isPlainObjectValue(entry.ratings) && RATING_DIMENSIONS.some(
-    (d) => isPlainObjectValue(entry.ratings[d]) && entry.ratings[d].stars !== null
-      && entry.ratings[d].stars !== undefined && entry.ratings[d].basis !== "owner",
-  );
-  // ratedAgainst：有已评格必填（四键闭集），全未评必须为 null（只剩残留 owner 格时归一为 null）。
-  if (anyRated) {
-    if (!isPlainObjectValue(entry.ratedAgainst)) bad.push("ratedAgainst（有已评格时必填）");
-    else bad.push(...ratedAgainstFieldErrors(entry.ratedAgainst));
-  } else if (entry.ratedAgainst !== null && ownerDims.length === 0) {
-    bad.push("ratedAgainst（全未评时必须显式为 null）");
   }
   if (entry.cost !== null && entry.cost !== undefined && !isStr(entry.cost, 1, COST_MAX_CHARS)) bad.push("cost");
   if (entry.cost === undefined) bad.push("cost");
@@ -2000,12 +1844,9 @@ export function validateTraitEntry(id, entry) {
   // peak（152 批）：不合法只降级为缺席（无高峰）+ 一条观察，车道不消失。
   const peakOk = entry.peak === undefined || validPeak(entry.peak);
   if (!peakOk) observations.push("peak 不合法，按未给（无高峰）处理");
-  const ra = anyRated ? ratedAgainstNormalized(entry.ratedAgainst) : null;
   return {
     ok: true,
     entry: {
-      ratings,
-      ratedAgainst: ra,
       cost: entry.cost,
       ...(entry.quotaPool !== undefined ? { quotaPool: entry.quotaPool } : {}),
       ...(peakOk && entry.peak !== undefined
@@ -2025,26 +1866,14 @@ export function validateTraitEntry(id, entry) {
   };
 }
 
-/** 顶层 scale 形状：恰好 "5".."1" 五键、值非空字符串。 */
-export function validLaneScale(scale) {
-  if (!isPlainObjectValue(scale)) return false;
-  const keys = Object.keys(scale);
-  if (keys.length !== 5) return false;
-  for (const k of ["5", "4", "3", "2", "1"]) {
-    if (!keys.includes(k) || typeof scale[k] !== "string" || scale[k].length === 0) return false;
-  }
-  return true;
-}
-
 /**
  * 加载并形状校验 config/lane-traits.json（schemaVersion 2；读取根=WAO 安装根，
  * 与车道表读取同纪律；readFileFn 可注入）。三态：ok（单车道形状错误降级为该车道
  * invalid + issue + invalidIds）/ unreadable（缺失或 JSON 不可解析）/ invalid
- * （可解析但顶层形状坏——schemaVersion/scale/traits）。只读展示面：任何失败都不抛。
- * ok 时额外携带 scale（五档刻度原文）与 costTierScale（坏值只降级自身并记观察）；
- * observations 携带全部降级观察（peak/costTierScale/残留旧键一类，供视图与投影
- * 上报）。ownerRules/costTier 已退役（原住私有注册表），本读取面不读它们，残留
- * 只给可删观察。
+ * （可解析但顶层形状坏——schemaVersion/traits）。只读展示面：任何失败都不抛。
+ * observations 携带全部降级观察（peak/残留旧键一类，供视图与投影上报）。
+ * 评分（ratings/ratedAgainst）与成本档刻度（scale/costTierScale）已退役：读到
+ * 不报错、不生效，每类只给一条可删观察；ownerRules/costTier 同样不读、只观察。
  */
 export function readLaneTraits(explicitPath, readFileFn = null) {
   const path = typeof explicitPath === "string"
@@ -2055,7 +1884,7 @@ export function readLaneTraits(explicitPath, readFileFn = null) {
   try {
     raw = read(path);
   } catch {
-    return { state: "unreadable", path, sha256: null, scale: null, costTierScale: null, traits: {}, invalidIds: [], issues: [`画像文件不可读：${path}`], observations: [] };
+    return { state: "unreadable", path, sha256: null, traits: {}, invalidIds: [], issues: [`画像文件不可读：${path}`], observations: [] };
   }
   const text = typeof raw === "string" ? raw : String(raw);
   const sha256 = createHash("sha256").update(text, "utf8").digest("hex");
@@ -2065,30 +1894,32 @@ export function readLaneTraits(explicitPath, readFileFn = null) {
     // Y 列）"，不携带源文本。
     doc = safeJsonParse(text, "lane-traits.json");
   } catch (e) {
-    return { state: "unreadable", path, sha256, scale: null, costTierScale: null, traits: {}, invalidIds: [], issues: [e.message], observations: [] };
+    return { state: "unreadable", path, sha256, traits: {}, invalidIds: [], issues: [e.message], observations: [] };
   }
-  if (!isPlainObjectValue(doc) || doc.schemaVersion !== 2 || !validLaneScale(doc.scale)
-    || !isPlainObjectValue(doc.traits)) {
+  if (!isPlainObjectValue(doc) || doc.schemaVersion !== 2 || !isPlainObjectValue(doc.traits)) {
     return {
-      state: "invalid", path, sha256, scale: null, costTierScale: null, traits: {}, invalidIds: [],
-      issues: ["画像文件顶层形状错误（应含 schemaVersion 2、五档 scale、traits 对象）"],
+      state: "invalid", path, sha256, traits: {}, invalidIds: [],
+      issues: ["画像文件顶层形状错误（应含 schemaVersion 2、traits 对象）"],
       observations: [],
     };
   }
-  // 顶层 costTierScale：坏值只降级自身 + 一条观察，不连累 traits（与 peak 同纪律）。
+  // 顶层已退役旧键：读到不报错、不生效，每类只给一条可删观察。
   const observations = [];
-  const costTierScale = isStr(doc.costTierScale, 1, COST_TIER_SCALE_MAX_CHARS) && !traitHasControlChars(doc.costTierScale)
-    ? doc.costTierScale
-    : null;
-  if (costTierScale === null) observations.push("costTierScale 缺失或不合法，按未给（null）处理");
-  // ownerRules 已退役——画像文件不读该键；残留只给可删观察。
+  if (doc.scale !== undefined) observations.push("顶层 scale 还在画像文件里——该键已退役，可删除，这里不再读");
+  if (doc.costTierScale !== undefined) observations.push("顶层 costTierScale 还在画像文件里——该键已退役，可删除，这里不再读");
   if (doc.ownerRules !== undefined) {
     observations.push("顶层 ownerRules 还在画像文件里——该键已退役，可删除，这里不再读");
   }
   const traits = {};
   const invalidIds = [];
   const issues = [];
+  let sawRatings = false;
+  let sawRatedAgainst = false;
   for (const [id, entry] of Object.entries(doc.traits)) {
+    if (isPlainObjectValue(entry)) {
+      if (Object.prototype.hasOwnProperty.call(entry, "ratings")) sawRatings = true;
+      if (Object.prototype.hasOwnProperty.call(entry, "ratedAgainst")) sawRatedAgainst = true;
+    }
     const v = validateTraitEntry(id, entry);
     if (v.ok) {
       traits[id] = v.entry;
@@ -2098,7 +1929,10 @@ export function readLaneTraits(explicitPath, readFileFn = null) {
       issues.push(`车道 ${id} 画像形状错误（${v.fields.join("/")}）`);
     }
   }
-  return { state: "ok", path, sha256, scale: doc.scale, costTierScale, traits, invalidIds, issues, observations };
+  // 画像条目的已退役旧键：每类一条（不按车道刷屏）。
+  if (sawRatings) observations.push("画像条目里还有 ratings——该键已退役，可删除，这里不再读");
+  if (sawRatedAgainst) observations.push("画像条目里还有 ratedAgainst——该键已退役，可删除，这里不再读");
+  return { state: "ok", path, sha256, traits, invalidIds, issues, observations };
 }
 
 /** 没有画像事实时的空结果（对象注入缝的"无画像"；永不读盘）。 */
@@ -2106,8 +1940,6 @@ export const EMPTY_LANE_TRAITS = Object.freeze({
   state: "unreadable",
   path: null,
   sha256: null,
-  scale: null,
-  costTierScale: null,
   traits: Object.freeze({}),
   invalidIds: Object.freeze([]),
   issues: Object.freeze([]),
@@ -2136,7 +1968,7 @@ function lanePolicyEntryOf(lanePolicy, id) {
 /**
  * 把私有层个人设定的读取观察并进画像结果（句柄合成时一次）：旧 ownerRules /
  * lanePolicy 的 costTier、ratings、ratedAgainst 已退役，不并入任何字段；画像
- * 条目原样保留（解析/校验下一批再瘦身）。issues+infos 追加在画像自己的观察后面。
+ * 条目只带硬事实。issues+infos 追加在画像自己的观察后面。
  * 不改输入对象。
  * @private
  */
@@ -2204,7 +2036,7 @@ function attachLaneFacts(handle, lanesDoc, overrides, options, personal = null) 
   };
   return Object.assign(handle, {
     // 车道画像文件读取/形状校验结果 + 私有层个人设定观察（同一次并合）：
-    // scale/costTierScale/issues/observations（含降级观察）/invalidIds/sha256/traits。
+    // issues/observations（含降级观察）/invalidIds/sha256/traits。
     laneProfiles() {
       return laneProfilesOf();
     },
@@ -2291,7 +2123,7 @@ export function makeLaneFactsHandle(lanesDoc, options = {}) {
  *   - traitsState：present（画像在场）/ absent（无该车道键）/ invalid（该条形状
  *     错误——invalidIds 或 issue 点名）/ unreadable（整文件读不出）——不用默认值
  *     冒充观察事实；
- *   - traits 只带展示用硬事实（ratings/ratedAgainst/costTier 已退出视图）。
+ *   - traits 只带展示用硬事实（已退役的评分/成本档旧键不在视图里）。
  * @param {object} lanesDoc 车道表（loadLanesConfig 形状）
  * @param {object} traitsResult readLaneTraits 形状（读数/校验结果）
  * @param {object} [overrides] laneOverrides 原文
@@ -2323,11 +2155,11 @@ export function composeLaneView(lanesDoc, traitsResult, overrides = {}, holdsByI
       traitsState = "invalid";
     } else traitsState = "absent";
     const entry = hasTraits ? traitEntries[id] : null;
-    // 评分与成本档已退出视图：展示条目只留硬事实（peak/cost/
-    // quotaPool/caveats/contextWindow/multimodal/effortNote/concurrencyNote）。
+    // 展示条目只留硬事实（peak/cost/quotaPool/caveats/contextWindow/
+    // multimodal/effortNote/concurrencyNote）；旧格式残留的退役键不生效。
     let displayTraits = null;
     if (entry !== null) {
-      const { ratings: _ratings, ratedAgainst: _ratedAgainst, ownerRatedAgainst: _ownerRatedAgainst, costTier: _costTier, ...rest } = entry;
+      const { ratings: _ratings, ratedAgainst: _ratedAgainst, costTier: _costTier, ...rest } = entry;
       displayTraits = rest;
     }
     // TD-283：Owner 的暂停派发说明（lanePolicy 原话），只告知不拦截；与

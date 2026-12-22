@@ -150,7 +150,7 @@ export function buildLanesView({ handle = null, lanesDoc = null, traitsResult = 
     else if (agent) wiring = "wired";
 
     // 画像轴三态（sol P1-4）：上一步已由合成器区分 present/absent/invalid/
-    // unreadable。评分与成本档已退出视图，traits 只带硬事实。
+    // unreadable。traits 只带硬事实；旧画像里的退役键不生效。
     const inv = invAgents.get(id) ?? null;
     const wiredForAxes = wiring === "wired";
     rows.push({
