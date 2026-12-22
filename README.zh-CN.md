@@ -82,9 +82,9 @@ DeepSeek 走 ACP、MiniMax Code、Google Antigravity CLI。worker 花自己的�
 ### 三个臭皮匠，随叫随到
 
 不同家族的模型，犯的错不一样。让便宜的模型干活、强的模型把关；拿不准的事用 `run_consult`
-同时问几家。每一席的原话都留档，不揉成一份摘要，最后由你的主控拍板。谁擅长什么，
-`wao lanes` 一屏看完：写代码、抓 bug、做调研分项打星（实测的带样本量），还有成本档、共用额度池
-和高峰时段。几家模型混着用为什么管用：
+同时问几家。每一席的原话都留档，不揉成一份摘要，最后由你的主控拍板。该派谁，
+`wao lanes` 一屏告诉你：按你写好的路线，结合剩余额度、共用额度池和高峰时段，算出每类活此刻该派
+哪条车道；偏离路线要写一句理由。几家模型混着用为什么管用：
 [OpenRouter Fusion](https://openrouter.ai/blog/announcements/fusion-beats-frontier)、
 [Mixture-of-Agents](https://arxiv.org/abs/2406.04692)。
 

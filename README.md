@@ -93,9 +93,9 @@ Versions are the ones last verified on the maintainer's machine.
 Different model families make different mistakes. Let a cheaper model do the work and a
 stronger one check it, or ask several families the same question with `run_consult`. You get
 every answer in full, not blended into a summary, and your Lead makes the call. `wao lanes`
-shows who is good at what on one screen: star ratings for coding, bug-catching and research
-(measured ones carry their sample size), cost tier, shared quota pools and peak hours. Why
-mixing models helps: [OpenRouter
+tells you on one screen who to send for each kind of work right now: it follows the routes you
+wrote, adjusted for quota left, shared quota pools and peak hours; going off the route takes a
+written reason. Why mixing models helps: [OpenRouter
 Fusion](https://openrouter.ai/blog/announcements/fusion-beats-frontier),
 [Mixture-of-Agents](https://arxiv.org/abs/2406.04692).
 
