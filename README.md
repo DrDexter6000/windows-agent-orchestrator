@@ -1,6 +1,6 @@
 # Windows Agent Orchestrator (WAO)
 
-[![version](https://img.shields.io/badge/version-v0.17.2-2f2f2f?style=flat-square)](docs/changelog-2026-12-17-v0.17.2.md)
+[![version](https://img.shields.io/badge/version-v0.18.0-2f2f2f?style=flat-square)](docs/changelog-2026-12-23-v0.18.0.md)
 [![license](https://img.shields.io/badge/license-Apache--2.0-2f2f2f?style=flat-square)](LICENSE)
 [![commits](https://img.shields.io/github/commit-activity/t/DrDexter6000/windows-agent-orchestrator?style=flat-square&color=2f2f2f)](https://github.com/DrDexter6000/windows-agent-orchestrator/commits/main)
 [![last commit](https://img.shields.io/github/last-commit/DrDexter6000/windows-agent-orchestrator?style=flat-square&color=2f2f2f)](https://github.com/DrDexter6000/windows-agent-orchestrator/commits/main)
@@ -107,13 +107,13 @@ Fusion](https://openrouter.ai/blog/announcements/fusion-beats-frontier),
 ### Tide Routing: more work at high tide, less as it ebbs
 
 Each kind of work (coding, frontend and design, images, plan review, delivery review) has a route you
-write: a standing rotation pool plus an escalation pool for hard cases. Before work goes out, WAO reads
-every subscription's quota right now and orders lanes by tide:
+write: a standing rotation pool plus an escalation pool for hard cases. WAO takes each subscription's latest
+quota reading (the one `wao lanes` and the dashboard take) and orders lanes by tide:
 
-- **Surplus** (at the average pace it would still have more than a day's worth left at reset): goes
+- **Surplus** (at the average pace it would still have at least a day's worth left at reset): goes
   first, and surplus lanes in the escalation pool join the rotation, so subscription quota does not
   expire unused.
-- **Normal**: rotates along the route.
+- **Normal**: taken the way the route says: always the first usable lane, or in turn.
 - **Tight**: moves back so other providers take the work.
 - **Peak hours, held, exhausted**: skipped; if the whole route is unusable, your fallback route takes over.
 
@@ -122,7 +122,7 @@ flowchart LR
   T["A task"] --> R["Its route<br/>rotation + escalation pools"]
   R --> Q{"Tide right now"}
   Q -- "surplus" --> F["First<br/>surplus escalation lanes join"]
-  Q -- "normal" --> N["Rotate along the route"]
+  Q -- "normal" --> N["Taken per the route"]
   Q -- "tight" --> S["Move back"]
   Q -- "peak / held / exhausted" --> X["Skip<br/>none left: fallback route"]
   F & N & S --> P["wao lanes<br/>who to send + why"]
@@ -187,21 +187,21 @@ same kind of app, meant to replace the host I worked best in. I wanted a layer t
 to my host and get more out of it. Nothing fit, so I built my own, and the first public commit
 landed on 2026-06-29.
 
-As of 2026-12-13:
+As of 2026-12-23:
 
-- about 290 batches of work, each following the same steps: task brief, delivery, cross-family
+- about 360 batches of work, each following the same steps: task brief, delivery, cross-family
   review, full test run on Windows, Lead decision
-- 1,900+ commits, 435 test files
-- about 460 technical-debt items logged along the way; 30 are still open, 13 of them
+- 2,100+ commits, 450 test files
+- about 480 technical-debt items logged along the way; 35 are still open, 13 of them
   deliberate design limits
 
-## What's new in v0.17.2 (2026-12-17)
+## What's new in v0.18.0 (2026-12-23)
 
-- **Claude through Antigravity** — two new lanes, `sonnet-agy` and `opus-agy`, run Claude Sonnet 5.5 and Opus 5.5 on the Claude models included in an Antigravity subscription, with their own quota card.
-- **See how fast a worker writes** — running tasks show tokens per second, and you can open a worker's thinking; the History page shows speed per lane.
-- **Numbers for choosing lanes** — `npm run lane-stats` shows what a landed delivery cost, how long it took, and how many were reviewed and by whom.
-- **The README lists every preset lane** with its model, harness and the version last verified.
-- Upgrade notes and full changelog: [`docs/changelog-2026-12-17-v0.17.2.md`](docs/changelog-2026-12-17-v0.17.2.md).
+- **Tide Routing** — lanes are now picked from the routes you write: WAO works out from current quota who should take each kind of work and why, and `wao lanes` shows it on one screen; dispatches and review seats that leave the route need a one-line reason.
+- **Workers can stop and ask** — a delivery worker that hits a real conflict stops with a question; the Lead answers by continuation, and the dashboard and statistics count it as a question, not a failure.
+- **New lane `kimi-flash`** (Kimi K3.2 Flash, native image and video input); `opus` and `sonnet` move to 5.6; `helium` replaces `hydrogen`.
+- **`wao key set`** stores an API key from hidden input; **`wao runs gate --run -- <command>`** queues the host's own long test run with delivery verification instead of colliding with it.
+- Upgrade notes and full changelog: [`docs/changelog-2026-12-23-v0.18.0.md`](docs/changelog-2026-12-23-v0.18.0.md). The old lane rules (`ownerRules`, ratings, cost tiers) no longer apply; read this before upgrading.
 
 ## Quick start
 

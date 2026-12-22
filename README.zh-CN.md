@@ -1,6 +1,6 @@
 # Windows Agent Orchestrator (WAO)
 
-[![version](https://img.shields.io/badge/version-v0.17.2-2f2f2f?style=flat-square)](docs/changelog-2026-12-17-v0.17.2.md)
+[![version](https://img.shields.io/badge/version-v0.18.0-2f2f2f?style=flat-square)](docs/changelog-2026-12-23-v0.18.0.md)
 [![license](https://img.shields.io/badge/license-Apache--2.0-2f2f2f?style=flat-square)](LICENSE)
 [![commits](https://img.shields.io/github/commit-activity/t/DrDexter6000/windows-agent-orchestrator?style=flat-square&color=2f2f2f)](https://github.com/DrDexter6000/windows-agent-orchestrator/commits/main)
 [![last commit](https://img.shields.io/github/last-commit/DrDexter6000/windows-agent-orchestrator?style=flat-square&color=2f2f2f)](https://github.com/DrDexter6000/windows-agent-orchestrator/commits/main)
@@ -96,11 +96,11 @@ DeepSeek 走 ACP、MiniMax Code、Google Antigravity CLI。worker 花自己的�
 ### 潮汐派工（Tide Routing）：额度涨潮多派，退潮少派
 
 每类活（写代码、前端与设计、生图、方案会审、交付审查）各有一条你写好的路线：一个常设的轮换池，
-加一个留给难题的加码池。派活前，WAO 读每家订阅此刻的额度，按潮位排先后：
+加一个留给难题的加码池。WAO 看每家订阅最近读到的额度（`wao lanes` 与看板读的），按潮位排先后：
 
-- **富余**（照平均速度用到重置，还会多出一天以上的量）：排到最前；加码池里富余的车道也自动进轮换，
+- **富余**（照平均速度用到重置，还会多出至少一天的量）：排到最前；加码池里富余的车道也自动进轮换，
   订阅额度不白白过期。
-- **正常**：按路线轮换。
+- **正常**：按路线写的方式取：固定取第一条能用的，或依次轮换。
 - **紧张**：往后排，先让别家干。
 - **高峰、暂停、用尽**：跳过；整条路线都用不了，就按你写的备用路线算。
 
@@ -109,7 +109,7 @@ flowchart LR
   T["一件活"] --> R["这类活的路线<br/>轮换池 + 加码池"]
   R --> Q{"此刻潮位"}
   Q -- "富余" --> F["排最前<br/>加码池富余的也进来"]
-  Q -- "正常" --> N["按路线轮换"]
+  Q -- "正常" --> N["按路线取用"]
   Q -- "紧张" --> S["往后排"]
   Q -- "高峰/暂停/用尽" --> X["跳过<br/>都不行走备用路线"]
   F & N & S --> P["wao lanes<br/>该派谁 + 理由"]
@@ -165,19 +165,19 @@ flowchart LR
 一次升级就整个塌了。2026 年 6 月中旬我开始找替代，看到的大多也是这一类，想取代我用得最顺手的宿主；
 我要的，是能补充、赋能宿主的一层。没找到，于是自己动手，6 月 29 日公开仓库有了第一个提交。
 
-到 2026-12-13 为止：
+到 2026-12-23 为止：
 
-- 约 290 个开发批次，走的都是同一条路：任务书 → 交付 → 跨家族会审 → Windows 上跑全量测试 → 主控拍板
-- 1900 多次提交，435 个测试文件
-- 一路登记了约 460 条技术债，账上还剩 30 条，其中 13 条是有意保留的设计限制
+- 约 360 个开发批次，走的都是同一条路：任务书 → 交付 → 跨家族会审 → Windows 上跑全量测试 → 主控拍板
+- 2100 多次提交，450 个测试文件
+- 一路登记了约 480 条技术债，账上还剩 35 条，其中 13 条是有意保留的设计限制
 
-## v0.17.2 新增（2026-12-17）
+## v0.18.0 新增（2026-12-23）
 
-- **经 Antigravity 用 Claude**——新车道 `sonnet-agy`、`opus-agy`，用 Antigravity 订阅自带的 Claude Sonnet 5.5 与 Opus 5.5，额度单独一格。
-- **看得到 worker 写得多快**——工作中的任务显示每秒生成多少 token，还能点开看 worker 的思考；历史页按车道看速度。
-- **选车道有数可看**——`npm run lane-stats` 给出落地的交付花了多少、用了多久、有多少被审过、谁审的。
-- **README 列出全部预置车道**：模型、harness 和最近验证过的版本。
-- 升级须知与完整变更：[`docs/changelog-2026-12-17-v0.17.2.md`](docs/changelog-2026-12-17-v0.17.2.md)。
+- **潮汐派工（Tide Routing）**——选车道改成照你写的路线派：WAO 按此刻的额度算出每类活该派谁、为什么，`wao lanes` 一屏看完；派发和会审偏离路线要写一句理由。
+- **worker 能停下来问你**——交付 worker 遇到真冲突时停下提问，主控读问题后续接作答，看板和统计把它当提问、不算失败。
+- **新车道 `kimi-flash`**（Kimi K3.2 Flash，原生看图看视频）；`opus`、`sonnet` 换到 5.6；`helium` 替换 `hydrogen`。
+- **`wao key set`** 隐藏输入设 API key；**`wao runs gate --run -- <命令>`** 让宿主自己的长测试和交付验证排队、不撞车。
+- 升级须知与完整变更：[`docs/changelog-2026-12-23-v0.18.0.md`](docs/changelog-2026-12-23-v0.18.0.md)。旧的派活规矩（`ownerRules`、评分、成本档）不再生效，升级前先读。
 
 ## 快速开始
 
