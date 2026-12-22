@@ -120,7 +120,7 @@ npm run cli -- runs wait <runId> --until-settled # 轮询到收口才退出（�
 
 `runs wait` 的窗口与 JSON 字段见 `wao manual supervise "MCP 等待"`；退出码、`--until-settled` 收口与多目标重挂规则见 `wao manual supervise "等待到收口"`。未知子命令报错并列出合法子命令；裸 `runs` 列出 run。
 
-工作目录（显式 `--cwd`，缺省取 registry 条目的 `cwd`）必须是已存在的目录，否则在任何副作用之前拒绝（`DispatchCwdNotFoundError` / `dispatch_cwd_not_found`，零转录、零 fork、零 worktree）。本地进程式后端在前台执行通道（RunManager start/resume）与后台派发通道（dispatchRun）两层都查，kimi-web 这类 HTTP serve 后端豁免（能力键 `preflightInvocation`）；旧转录的排障见 `docs/troubleshooting.md` §3.2。
+工作目录（显式 `--cwd`，缺省取 registry 条目的 `cwd`）必须是已存在的目录，否则在任何副作用之前拒绝（`DispatchCwdNotFoundError` / `dispatch_cwd_not_found`，零转录、零 fork、零 worktree）。前台执行通道（RunManager start/resume）与后台派发通道（dispatchRun）两层都查；本地进程式后端与声明 `requiresExistingDispatchCwd` 的 kimi-web 都适用（其 serve 把它当会话工作区）；旧转录的排障见 `docs/troubleshooting.md` §3.2。
 
 ## 场景 2b：上游空窗期的派发活性重试
 
