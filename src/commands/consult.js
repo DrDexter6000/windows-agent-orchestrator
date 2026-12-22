@@ -266,7 +266,7 @@ export function renderCouncilDiffText(result) {
     `席位 ${seatCount} · 预算 ${result.budgetMs}ms · 耗时 ${result.elapsedMs}ms`
     + ` · brief: ${result.brief?.path ?? "（注入原文）"}（sha256 ${String(result.brief?.sha256 ?? "").slice(0, 12)}…）`,
   );
-  // 第 155 批（TD-385）：第 2 轮起一行提醒原文（show/wait/run 共用本渲染）；第 1 轮不加。
+  // 每轮一行提醒（show/wait/run 共用本渲染；原文与组合规则见 consultRound.js）。
   if (typeof result.roundAdvisory === "string") lines.push(result.roundAdvisory);
   for (const q of result.questions) {
     lines.push("");

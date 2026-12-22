@@ -111,10 +111,16 @@ function isAuditorStarted(started) {
   const declared = started.rolePin?.systemPrompt;
   if (typeof declared !== "string" || declared.length === 0) return false;
   try {
-    return resolveRoleContractPath(declared) === resolveRoleContractPath(AUDITOR_ROLE_PATH);
+    return samePathKey(resolveRoleContractPath(declared)) === samePathKey(resolveRoleContractPath(AUDITOR_ROLE_PATH));
   } catch {
     return false;
   }
+}
+
+/** 路径比较键：resolve 统一分隔符与 `.`/`..`；Windows 文件系统不分大小写，再折成小写。 */
+function samePathKey(p) {
+  const r = resolve(p);
+  return process.platform === "win32" ? r.toLowerCase() : r;
 }
 
 /**
