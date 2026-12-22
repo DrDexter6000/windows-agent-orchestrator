@@ -200,7 +200,8 @@ function topPanelNodes(vm, lang, actions, arrived, brands) {
         h("span", { class: `sym ${SYM_CLASS[vm.status.tone] ?? "sym-unknown"}`, role: "img", "aria-label": t(lang, vm.status.mark) }),
         h("span", { text: statusWords(vm, lang) }),
         h("span", { class: "stat-right" },
-          tps === null ? null : h("span", { class: "stat-tps", title: tpsNote, "aria-label": tpsNote, text: tps }),
+          tps !== null ? h("span", { class: "stat-tps", title: tpsNote, "aria-label": tpsNote, text: tps })
+            : vm.health?.terminal === false ? h("span", { class: "stat-tps", title: t(lang, "tps.pending"), "aria-label": t(lang, "tps.pending"), text: "TPS —" }) : null,
           h("span", { class: "stat-dial" }, panelDial(vm, lang)))),
       h("p", { class: "panel-sub" },
         vm.lane === null || vm.lane === undefined || vm.lane === ""
