@@ -450,3 +450,121 @@ test("S3 (240) a filtered Activity list keeps the tab bar against the column's t
   const scrollTop = Math.min(pin, maxScroll);
   assert.equal(scrollTop, pin, "the tab bar stays against the top of the column — never back at the page top");
 });
+
+// =====================================================================
+// R) THE REVIEW SEATS COLUMNS (batch 354)
+// =====================================================================
+
+/** A delivery review of three seats on its own reviewed run: a long lane name and a short one, two different
+ *  verdicts (one of them fix-first), one seat still running — the table the Owner measured. */
+async function seatsBody() {
+  const runs = [
+    snapRun("run_seat_long", { taskType: "delivery_review", laneId: "deepseek-flash-syn", agentId: "deepseek-flash-syn", title: "Seat one" }),
+    snapRun("run_seat_short", { taskType: "delivery_review", laneId: "helium", agentId: "helium", title: "Seat two" }),
+    snapRun("run_seat_open", { taskType: "delivery_review", laneId: "kimi", agentId: "kimi", title: "Seat three", state: "running", terminal: false, liveness: "progress", stage: "active", terminalAt: null }),
+  ];
+  const consult = {
+    consultId: "consult_seats",
+    projectSlug: "shop-api",
+    createdAt: iso(T0 + 60_000),
+    reviewedRunId: "run_rev",
+    q1Declared: true,
+    declaredFields: null,
+    seats: [
+      { agentId: "deepseek-flash-syn", runId: "run_seat_long", runState: "completed", q1: "PASS_WITH_NOTES", replied: true },
+      { agentId: "helium", runId: "run_seat_short", runState: "completed", q1: "FIX_FIRST", replied: true },
+      { agentId: "kimi", runId: "run_seat_open", runState: "running", q1: null, replied: false },
+    ],
+  };
+  const b = builder("run_seat_open");
+  head(b, { prompt: "# Delivery review\nReview it." });
+  const dto = await projectWorkerDetail({
+    run: runs[2], snapshot: { generatedAt: GEN, projects: [], runs, consults: [consult] },
+    runsById: new Map(runs.map((r) => [r.runId, r])), events: b.events, now: GEN_MS, env: {},
+  });
+  return { status: "ready", generatedAt: GEN, ...dto };
+}
+
+test("R1 (354) the seat list is ONE table: every row has its name, verdict and state as cells of the columns the LIST owns, so a long name and the tags above it never move a verdict or a state; the notes above start where the names start", async () => {
+  const vm = panelOf(await seatsBody());
+  assert.equal(vm.deliverable.kind, "consult", "the open run is a seat of the review");
+  const { root } = panelRoot(vm, "zh", SUI({ tab: "deliverable" }));
+  const list = byTag(root, "ul").find((n) => n.className.split(" ").includes("seats"));
+  assert.ok(list, "the seat list");
+  const rows = byClass(list, "seat-row");
+  assert.equal(rows.length, 3, "one row per seat");
+  // Every row: the arrow column first, then the three cells as siblings of ONE grid — no wrapper per row that could
+  // size itself to its own words.
+  const cellsOf = (row) => (byClass(row, "seat-btn").length === 1 ? byClass(row, "seat-btn")[0].children : row.children.slice(1));
+  assert.deepEqual(rows.map((row) => row.children[0].className), ["seat-mark", "seat-mark", "seat-mark"], "every row starts with the same arrow column");
+  assert.deepEqual(rows.map((row) => [byClass(row.children[0], "chev").length, row.children[0].getAttribute("title")]), [[0, null], [0, null], [1, "这位审查人"]], "only the seat on screen carries the arrow");
+  assert.deepEqual(rows.map((row) => byClass(row, "seat-btn").length), [1, 1, 0], "the seat on screen is not a button; the others are");
+  assert.deepEqual(rows.map(cellsOf).map((cells) => cells.map((cell) => cell.className)), [
+    ["lane-name seat-lane", "seat-q1", "seat-state muted"],
+    ["lane-name seat-lane", "seat-q1 tone-bad", "seat-state muted"],
+    ["lane-name seat-lane", "seat-q1", "seat-state muted"],
+  ], "name, verdict, state — the same three cells in the same order in every row, whatever the name length");
+  assert.deepEqual(rows.map(cellsOf).map((cells) => cells.map((cell) => cell.textContent)), [
+    ["deepseek-flash-syn", "通过·有意见", "已完成 · 已答复"],
+    ["helium", "建议先改", "已完成 · 已答复"],
+    ["kimi", "还没答", "运行中 · 还没有答复"],
+  ], "a long name, a short one and a seat still running: one table");
+  assert.equal(byClass(root, "seat-cells").length + byClass(root, "seat-line").length, 0, "no wrapper per row is left between a row and its cells");
+
+  // The columns belong to the list, not to a row: the list names them, a row and its button borrow them (subgrid).
+  const { readFileSync } = await import("node:fs");
+  const { join, dirname } = await import("node:path");
+  const { fileURLToPath } = await import("node:url");
+  const here = dirname(fileURLToPath(import.meta.url));
+  const css = readFileSync(join(here, "..", "..", "src", "owner-dashboard", "v2", "styles.css"), "utf8");
+  /** The body of the first rule whose selector starts a line. */
+  const rule = (selector) => {
+    const start = css.indexOf(`\n${selector} {`);
+    assert.notEqual(start, -1, `a rule for ${selector}`);
+    const body = css.slice(start + selector.length + 3);
+    return body.slice(0, body.indexOf("}"));
+  };
+  const listRule = rule("ul.seats");
+  assert.ok(listRule.includes("display: grid"), "the list is the grid");
+  assert.match(listRule, /\[name\]\s*minmax\(\s*0\s*,\s*max-content\s*\)\s*\[verdict\]\s*max-content/, "the name shares the list's column but can shrink instead of pushing the verdict out");
+  assert.match(listRule, /\[state\]\s*minmax\(\s*0\s*,\s*1fr\s*\)\s*\[end\]/, "the state takes what is left and can shrink to its own minimum");
+  assert.ok(listRule.includes("container: seats / inline-size"), "the wrap is measured against the width of the list itself");
+  assert.ok(rule(".seat-row").includes("grid-template-columns: subgrid"), "a row borrows the columns of the list");
+  assert.ok(rule(".seat-row").includes("grid-column: 1 / -1"), "and spans all of them");
+  assert.ok(rule(".seat-btn").includes("grid-template-columns: subgrid"), "the button around the cells of a row borrows them too");
+  assert.ok(rule(".seat-btn").includes("grid-column: name / end"), "from the name column on");
+  assert.ok(rule(".seat-mark").includes("grid-column: mark"), "the arrow column is the first column of the list");
+  assert.match(rule(".seat-mark"), /grid-row:\s*1/, "the current seat's arrow stays beside the first line when the state wraps");
+  assert.ok(rule(".seat-lane").includes("grid-column: name"), "every name sits in the name column");
+  assert.ok(rule(".seat-q1").includes("grid-column: verdict"), "every verdict sits in the verdict column — one line for them all, whatever the name before it");
+  assert.ok(rule(".seat-state").includes("grid-column: state"), "and every state in the state column");
+  // The row owns the height; a button stretches through it and centres its own text, so the whole row is clickable
+  // and the focus outline has the same height as the plain current-seat row.
+  const rowRule = rule(".seat-row");
+  assert.ok(rowRule.includes("min-height: 50px"), "the row owns the common minimum height");
+  assert.match(rowRule, /padding:\s*0/, "no row padding sits outside the button's clickable area");
+  assert.ok(rowRule.includes("align-content: center"), "and its line sits in the middle of it");
+  assert.match(rule(".seat-btn"), /align-self:\s*stretch/, "the clickable area fills the row vertically");
+  assert.match(rule(".seat-btn"), /min-height:\s*49px/, "in one-line mode the button gives the track the row's whole 50px minus its 1px separator");
+  assert.match(rule(".seat-btn"), /align-content:\s*center/, "the text tracks stay centred inside that full-height button");
+  assert.match(rule(".seat-btn"), /align-items:\s*center/, "the button centres the text inside that full-height area");
+  assert.ok(rule(".file-row, .cmd-row, .seat-row, .image-row").includes("border-bottom: 1px solid var(--line)"), "every row has the same line under it");
+  // The name column is capped and shrinkable: an ellipsis then, and the whole id is the title of the cell.
+  assert.ok(rule(".seat-lane").includes("min-width: 0"), "the name may shrink inside its track");
+  assert.ok(rule(".seat-lane").includes("max-width: var(--seat-name-max)"), "a cap on the name column");
+  assert.ok(rule(".seat-lane").includes("text-overflow: ellipsis"), "cut with an ellipsis");
+  assert.equal(byClass(rows[0], "seat-lane")[0].getAttribute("title"), "deepseek-flash-syn", "the whole name stays in the title of the cell");
+
+  // The notes of the review above the list: the tags and the link to the reviewed run on ONE line, starting where the names start.
+  const notes = byClass(root, "seats-notes");
+  assert.equal(notes.length, 1, "one line above the list, not one line per item");
+  assert.deepEqual(notes[0].children.map((n) => [n.className, n.textContent]), [
+    ["tag tag-warn", "审查意见不一"],
+    ["tag tag-bad", "有审查人建议先改"],
+    ["link-btn", "看被审的运行"],
+  ], "the tags and the link to the reviewed run, in that order");
+  assert.ok(rule(".seats-notes").includes("padding-inline-start: calc(var(--seat-mark) + var(--seat-gap))"), "the notes start where the names start");
+  assert.ok(rule(".seats-notes").includes("display: flex") && rule(".seats-notes").includes("flex-wrap: wrap"), "on one line while they fit, wrapping when they do not");
+  assert.ok(rule(".seats-notes .tag").includes("margin-left: 0"), "the first tag is not pushed in by its own margin");
+  assert.ok(css.includes(".seats-notes, ul.seats { --seat-mark: 12px; --seat-gap: 12px; }"), "the notes and the list share the width of the arrow column and the gap after it");
+});

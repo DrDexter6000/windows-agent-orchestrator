@@ -986,22 +986,46 @@ button.row:hover { background: var(--accent-soft); }
 .file-path, .cmd { overflow-wrap: anywhere; }
 .file-stats, .cmd-result { flex: none; color: var(--mute); white-space: nowrap; }
 
-/* Review seats (the Deliverable tab's list): two lines each (Owner 240) — line 1 the name and the verdict; line 2
-   the run's own state and reply. The right-hand line keeps a minimum width, so a narrow column wraps the two lines
-   one under the other instead of squeezing the words to one character per row. The first column holds the arrow of
-   the reviewer on screen and is as wide without it, so the names stay in line. */
-ul.seats { display: block; margin: 4px 0; padding: 0; list-style: none; }
-.seat-row { display: flex; align-items: baseline; gap: 6px; }
-.seat-mark { flex: none; width: 12px; }
+/* Review seats (the Deliverable tab's list): ONE grid for the whole list, every row's cells in its columns
+   (batch 354). The name is capped, then shrinks with an ellipsis (the whole id stays in its title); the verdict
+   keeps its full word and the state takes what is left, down to its own minimum. The first column holds the
+   current reviewer's arrow and is as wide without it, so the names stay in line.
+   A list too narrow for those words on one line — its own width, not the window's — puts the state on a second
+   line under the name and drops that minimum. The row owns the common minimum height; in one-line mode the
+   button gives its track the full content height and centres its text, while two-line tracks stay content-sized. */
+.seats-notes, ul.seats { --seat-mark: 12px; --seat-gap: 12px; }
+ul.seats {
+  display: grid;
+  grid-template-columns: [mark] var(--seat-mark) [name] minmax(0, max-content) [verdict] max-content [state] minmax(0, 1fr) [end];
+  column-gap: var(--seat-gap);
+  --seat-name-max: 180px;
+  margin: 4px 0;
+  padding: 0;
+  list-style: none;
+  container: seats / inline-size; /* named: the fold below measures this list, not any other container */
+}
+.seat-row {
+  display: grid;
+  grid-template-columns: subgrid;
+  grid-column: 1 / -1;
+  align-items: baseline;
+  align-content: center;
+  row-gap: 2px;
+  min-height: 50px;
+  padding: 0;
+}
+.seat-mark { grid-column: mark; grid-row: 1; align-self: center; }
 .seat-mark .chev { width: 6px; height: 6px; vertical-align: 1.25px; border-color: var(--accent); } /* as tall as the name's capitals, on their middle line */
-.seat-row .seat-btn { padding: 0; }
-.seat-row > .seat-cells, .seat-btn { min-height: 41px; } /* an odd height: the line of text then sits on whole pixels */
-.seat-row > .seat-cells { align-content: center; }
-
 .seat-btn {
-  display: block;
-  width: 100%;
-  padding: 6px 0;
+  display: grid;
+  grid-template-columns: subgrid;
+  grid-column: name / end;
+  align-self: stretch;
+  align-content: center;
+  align-items: center;
+  min-height: 49px;
+  row-gap: 2px;
+  padding: 0;
   background: none;
   border: 0;
   text-align: left;
@@ -1009,21 +1033,27 @@ ul.seats { display: block; margin: 4px 0; padding: 0; list-style: none; }
   cursor: pointer;
 }
 
-.seat-cells { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 16px; width: 100%; }
-.seat-line { display: flex; align-items: baseline; gap: 8px; min-width: 0; }
-.seat-line-main { flex: 1 1 auto; }
-.seat-line-extra { flex: 0 0 auto; min-width: 136px; }
-
 .seat-btn:hover .seat-lane { text-decoration: underline; }
 .seat-lane {
-  min-width: 132px;
+  grid-column: name;
+  min-width: 0;
+  max-width: var(--seat-name-max);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   font: 400 12px/16px var(--font);
 }
-.seat-q1 { min-width: 120px; }
+.seat-q1 { grid-column: verdict; white-space: nowrap; }
+.seat-state { grid-column: state; min-width: 136px; }
 
-@media (max-width: 520px) {
-  .seat-line-main { flex: 1 1 100%; }
-  .seat-line-extra { flex: 1 1 100%; min-width: 0; }
+/* The review's own notes above the list: the tags and the link to the reviewed run on one line, wrapping when they
+   do not fit, starting where the names start. */
+.seats-notes { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 8px; padding-inline-start: calc(var(--seat-mark) + var(--seat-gap)); }
+.seats-notes .tag { margin-left: 0; }
+
+@container seats (max-width: 520px) {
+  .seat-state { grid-column: name / end; grid-row: 2; min-width: 0; }
+  .seat-btn { min-height: 0; align-content: normal; }
 }
 
 .image-row { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 12px; }
