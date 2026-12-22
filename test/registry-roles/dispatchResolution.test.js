@@ -115,6 +115,7 @@ test("W3a 映射冻结（R4 红队'标签互换'防御）：laneId→轴/wiringA
   // 第 251 批：+minimax 车道（minimax-code 后端/MiniMax-M4/effort=max——Owner 12-09 定最高档）。
   // 第 252 批：+carbon/neon/hydrogen（第 336 批换成 helium）三条车道（antigravity-cli 后端，effort medium/high/xhigh）。
   // 第 318 批：+sonnet-agy/opus-agy（antigravity-cli 后端，Claude 模型，effort high）。
+  // 第 357 批：+kimi-flash（kimi-web 后端/kimi-code/k3.2-flash，effort 不配，与 kimi 共用本地 serve）。
 });
 
 test("W3a 守卫消费（R4）：结构 issues——explicit 整表拒 lanes_config_invalid；alias 降级", () => {

@@ -124,7 +124,8 @@
         "image": true,
         "video": true,
         "source": "official（Kimi 博客 2026-12-22：K3.2 Flash 原生支持图片与视频输入）"
-      }
+      },
+      "effortNote": "本车道不配 effort，用服务端默认；k3.2-flash 的思考档位未单独实测"
     },
     "opus": {
       "cost": "Claude 订阅（OAuth 长期 token）",
