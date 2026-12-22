@@ -10,8 +10,8 @@ import { gatherDeliveryView } from "./runDelivery.js";
 /**
  * 租约可被任何本机进程写：持有者身份是不可信输入。owner 只保留闸模块登记的闭集原串，
  * 其余折成 "other"；runId 只保留合法运行 id；agentId 是自填值，只有它本身是合法运行 id
- * 形状时才带（第 255 批续修 2：形状合法但自填的串同样省略，响应结构不变）。
- * 第 255 批续修 3：可选字符串超过 MCP 字段上限（200）时省略该值——不能让一个超长自填值
+ * 形状时才带（形状合法但自填的串同样省略）；host-command 例外允许安全可执行文件名。
+ * 可选字符串超过 MCP 字段上限（200）时省略该值——不能让一个超长自填值
  * 把整段 verificationGate 顶掉；其余持闸事实照常保留。
  * 绝不回显任意串（路径、命令行、注入文本）。
  */
@@ -20,6 +20,7 @@ function holderOwnerKind(owner) {
   return typeof owner === "string" && KNOWN_GATE_LEASE_OWNERS.includes(owner) ? owner : "other";
 }
 const boundedOptionalString = (value) => (typeof value === "string" && value.length <= GATE_HOLDER_OPTIONAL_STRING_MAX ? value : null);
+const HOST_COMMAND_AGENT_ID = /^[A-Za-z0-9._-]{1,128}$/;
 
 /**
  * 2026-10-12 消费者侧反馈：交付验证停在 pending 时，runs delivery 只显示 pending——
@@ -54,7 +55,8 @@ export async function describePendingVerificationGate(view, runId, {
   const holderRunId = boundedOptionalString(h.runId);
   if (holderRunId !== null && isValidRunId(holderRunId)) holder.runId = holderRunId;
   const agentId = boundedOptionalString(h.agentId);
-  if (agentId !== null && isValidRunId(agentId)) holder.agentId = agentId;
+  const displayableAgentId = h.owner === "host-command" ? HOST_COMMAND_AGENT_ID.test(agentId ?? "") : isValidRunId(agentId);
+  if (agentId !== null && displayableAgentId) holder.agentId = agentId;
   if (Number.isFinite(h.startedAt)) holder.startedAt = h.startedAt;
   if (Number.isFinite(h.ageMs)) holder.heartbeatAgeMs = h.ageMs;
   return { lease: h.runId === runId ? "held_by_this_run" : "held_by_other", holder };
@@ -182,6 +184,7 @@ const HOLDER_OWNER_LABELS = Object.freeze({
   runDeliveryReverify: "a delivery re-verification",
   runDeliveryRepackage: "a delivery repackage",
   "cli/runs-gate": "another WAO process",
+  "host-command": "a host command",
   other: "another WAO process",
 });
 

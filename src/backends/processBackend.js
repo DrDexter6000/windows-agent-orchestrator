@@ -1,5 +1,5 @@
 import { spawn } from "node:child_process";
-import { appendFileSync } from "node:fs";
+import { appendFileSync, statSync } from "node:fs";
 import path from "node:path";
 import { doneEvent, DONE_MARKERS, runEventIsUsableEffect, runtimeActivityEvent } from "../runEvent.js";
 import {
@@ -818,34 +818,48 @@ export class ProcessBackend {
   // 共享编排层只认这个方法，不按 backend 名分支。
   async dispose() {}
 
-  /**
-   * 探测真实可执行路径。解决 Windows 上 codex 是 codex.cmd、
-   * child_process.spawn 不自动补 .cmd 扩展名的问题。
-   * where 可能返回多个（codex shell 脚本 + codex.cmd），优先选有扩展名的。
-   * 非 Windows 直接返回 name（走 PATH）。
-   */
   async resolveBinary(agent) {
-    const name = this.defaultBinary(agent);
-    if (process.platform !== "win32") return name;
-    try {
-      const { execSync } = await import("node:child_process");
-      const out = execSync(`where ${name}`, { encoding: "utf8", windowsHide: true });
-      const paths = out.split(/\r?\n/).filter(Boolean);
-      // 优先 .exe > .cmd > .bat > 无扩展名（无扩展名的是 Unix shell 脚本，spawn 跑不了）
-      const ranked = paths.sort((a, b) => {
-        const score = (p) => {
-          if (p.toLowerCase().endsWith(".exe")) return 3;
-          if (p.toLowerCase().endsWith(".cmd")) return 2;
-          if (p.toLowerCase().endsWith(".bat")) return 1;
-          return 0;
-        };
-        return score(b) - score(a);
-      });
-      return ranked[0] || name;
-    } catch {
-      return name;
+    return resolveBinaryOnPath(this.defaultBinary(agent));
+  }
+}
+
+const DIRECT_EXECUTABLE_EXTENSIONS = new Set([".exe", ".com", ".cmd", ".bat"]);
+
+function executableExtensions(env) {
+  const extensions = [];
+  const seen = new Set();
+  for (const raw of String(env.PATHEXT ?? ".COM;.EXE;.BAT;.CMD").split(";")) {
+    const extension = raw.trim().toLowerCase();
+    if (!DIRECT_EXECUTABLE_EXTENSIONS.has(extension) || seen.has(extension)) continue;
+    seen.add(extension);
+    extensions.push(extension);
+  }
+  return extensions;
+}
+
+export function hasExecutableExtension(name, env = process.env) {
+  const lower = String(name).toLowerCase();
+  return executableExtensions(env).some((extension) => lower.endsWith(extension));
+}
+
+/**
+ * 按 PATH 目录顺序、目录内 PATHEXT 顺序找第一个可直接启动的实际文件。
+ * 非 Windows 直接返回 name（spawn 自己走 PATH）；找不到也原样返回，由调用方决定失败形状。
+ */
+export async function resolveBinaryOnPath(name, { env = process.env, platform = process.platform, cwd = process.cwd() } = {}) {
+  if (platform !== "win32" || typeof name !== "string" || name.length === 0 || /[\\/]/.test(name)) return name;
+  const extensions = executableExtensions(env);
+  const candidateNames = hasExecutableExtension(name, env) ? [name] : extensions.map((extension) => `${name}${extension}`);
+  for (const rawDir of String(env.PATH ?? "").split(path.delimiter)) {
+    const dir = rawDir.length >= 2 && rawDir.startsWith('"') && rawDir.endsWith('"') ? rawDir.slice(1, -1) : rawDir;
+    for (const candidateName of candidateNames) {
+      const candidate = path.resolve(dir || cwd, candidateName);
+      try {
+        if (statSync(candidate).isFile()) return candidate;
+      } catch { /* try the next PATHEXT/PATH candidate */ }
     }
   }
+  return name;
 }
 
 /**
