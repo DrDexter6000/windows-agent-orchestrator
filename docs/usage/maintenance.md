@@ -34,7 +34,7 @@ npm run cli -- runs lineage-close --run-id <id> --reason-file <f> [--apply]   # 
 
 `runs settle` 的进程扫描也认前台 `wao resume <runId>`：带 `--run-id`、`--resume-run-id` 或 `resume <runId>` 的进程都算 runner 还活着，结算即拒。后台运行的扫描对读不到命令行的 node 进程按创建时间收窄（早于派发 5 秒以上的不计），前台运行不收窄。会话取不出本机 pid 时，本机开机晚于该运行最后可见活动即放行（`session_rebooted`）。
 
-`runs prune --older-than` 的删除判龄只读本 run 自身信封绑定事件（transcript 文件名 stem 即权威 runId）的末条 `ts`。尾部追加的外 run 或伪造旧 `ts` 的行翻不动在役 run；无信封的旧转录按末事件 `ts` 判龄。处置顺序：先删除或归档转录文件（`--archive` 时若目标转录已存在则跳过，附属不动）；转录处置成功后再处置 runDir 下的 `.runner-<runId>.stderr` 与 `<runs>/outputs/<runId>/` 产出目录（含半途留下的残余文件），附属处置失败或目标冲突不回滚转录，只在输出里报告。下次 `runs prune` 发现 `<runs>/outputs/` 下没有对应活转录（已被删除或归档）的 `<runId>` 目录时，按本次同一模式补处置（删除模式删掉，归档模式搬到归档里该运行转录所在的同月目录）。清理产出前按原始枚举（根层与全部桶）确认该 runId 在盘面上已无任何 `.jsonl` 副本，任一桶读不出时跳过孤儿补处置并报告原因（读不出不当作没有）。超龄运行里，未收尾失败所在**整件事**的全部运行（同一谱系/同一场会审，含根，只留失败那个会让关线永远 root_missing）与读不出、孪生冲突的运行都不清（删除与归档两种模式一样，转录与它的 `.runner-<runId>.stderr`、产出目录都不动；`wao runs lineage-close` 带原因关线之后才可清）。只有真有超龄运行要清时才读这份清单；清单取不出来时整次拒绝清理、一份文件都不动并带上原因，不把读不出当成没有。
+`runs prune --older-than` 的删除判龄只读本 run 自身信封绑定事件（transcript 文件名 stem 即权威 runId）的末条 `ts`。尾部追加的外 run 或伪造旧 `ts` 的行翻不动在役 run；无信封的旧转录按末事件 `ts` 判龄。处置顺序：先删除或归档转录文件（`--archive` 时若目标转录已存在则跳过，附属不动）；转录处置成功后再处置 runDir 下的 `.runner-<runId>.stderr` 与 `<runs>/outputs/<runId>/` 产出目录（含半途留下的残余文件），附属处置失败或目标冲突不回滚转录，只在输出里报告。每次 `runs prune` 处置完转录后，还会查 `<runs>/outputs/` 下没有对应活转录（已被删除或归档）的 `<runId>` 目录，按本次的模式补处置：删除模式删掉；归档模式只在归档里找得到该运行的转录时搬到同月目录，找不到就跳过并报告，产出仍留在原处。清理产出前按原始枚举（根层与全部桶）确认该 runId 在盘面上已无任何 `.jsonl` 副本，任一桶读不出时跳过孤儿补处置并报告原因（读不出不当作没有）。超龄运行里，未收尾失败所在**整件事**的全部运行（同一谱系/同一场会审，含根，只留失败那个会让关线永远 root_missing）与读不出、孪生冲突的运行都不清（删除与归档两种模式一样，转录与它的 `.runner-<runId>.stderr`、产出目录都不动；`wao runs lineage-close` 带原因关线之后才可清）。只有真有超龄运行要清时才读这份清单；清单取不出来时整次拒绝清理、一份文件都不动并带上原因，不把读不出当成没有。
 
 `--archive` 把超龄 transcript 移动（而非删除）到与 runDir 同级的 `runs-archive/<yyyy-mm>/<原文件名>`。文件名原样保留——别处的记录多以 runId 文件名为引用锚，改名会断引用。`<yyyy-mm>` 按判龄所用 `ts` 的月份分层，`ts` 无效或为 0 时按文件 mtime 的月份兜底。目标同名文件已存在时不移动、不覆盖，输出冲突行并计入 skipped——宁可不动，不可丢数据。判龄、扫描面、legacy 语义与不带 `--archive` 时完全一致。
 
@@ -97,7 +97,7 @@ wao dashboard --port 8123 [--run-dir DIR]           # 固定端口 / 自定义 r
 - 旧版（v0.12.0 之前）用 `wao dashboard` 起的前台看板没有实例记录，新命令看不见也停不了它，关掉那个窗口即可。
 - `/` 与 `/index.html` 302 到 `/v2/`。`runs dashboard --web` 已退役：带 `--web` 时报固定文案并指向 `wao dashboard`；不带 `--web` 的文本仪表盘不变。
 
-看板三页：车道、项目、历史，中英文。看板不催人："等主控处理"只列真在等主控收尾的事，主控已在处理的单列，已进默认分支但没记裁决的只在历史页；卡片上的状态文字说明原因。详情的动态、交付、任务书三个页签中，动态经 `/api/worker/stream` 实时接收新事件，连不上时退回 5 秒轮询。页面只调只读接口（清单见架构 §1 的可观测性条），不做语义进度判断。看板开着时（每页）每 10 分钟读各家额度（共用一份的车道合成一格；挂 `dispatchHold`/`hideOnDashboard` 的车道不读；花费见[车道](lanes.md)的 `--quota`）。
+看板三页：车道、项目、历史，中英文。看板不催人："等主控处理"只列真在等主控收尾的事，主控已在处理的单列，已进默认分支但没记裁决的只在历史页；卡片上的状态文字说明原因。详情的动态、交付、任务书三个页签中，动态经 `/api/worker/stream` 实时接收新事件，连不上时退回 5 秒轮询。页面只调只读接口（清单见架构 §1 的可观测性条），不做语义进度判断。看板开着时（每页）每 10 分钟读各家额度（共用一份的车道合成一格；挂 `dispatchHold`/`hideOnDashboard` 的车道不读；读额度的花费见[车道](lanes.md)「registry 配置详解」）。
 
 安全边界：loopback + Host（每个请求）+ `Sec-Fetch-Site`（数据接口）+ GET-only、固定静态资源与 no-store/nosniff/no-referrer/严格 CSP/无 CORS opt-in、页面无 mutation 控件（不会 stop/retry/continue/repackage/decide，也不写 transcript、worktree 或配置）；没有口令，也不设 CORS 或回显客户端输入。动态文本先脱敏、清控制字符、限长；工作树外的路径不显示。分层合同见[架构](../02-architecture.md) §1 的可观测性条。
 

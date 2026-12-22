@@ -27,7 +27,7 @@ registry 自动加 `--dangerously-skip-permissions`，否则 claude 的 Write �
 
 ## 手动对一条车道做 smoke
 
-车道名和各自的 backend 见 `npm run cli -- wao lanes`（一屏列出，来自 `config/lanes.json`）。各车道的前提（kimi 的 worker serve、deepseek 的目录权限、zcode 的环境桥）见 `docs/usage/lanes.md`。
+车道名见 `npm run cli -- wao lanes`，各自的 backend 见 `wao lanes <车道>`（来自 `config/lanes.json`）。各车道的前提（kimi 的 worker serve、deepseek 的目录权限、zcode 的环境桥）见 `docs/usage/lanes.md`。
 
 车道还没在本机启用时，先启用它（写 `config/agents.json` 的 `laneOverrides`）：
 

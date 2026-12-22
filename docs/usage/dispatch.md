@@ -55,7 +55,7 @@ npm run cli -- run glm-flash --prompt "..." --format json
 - 有界观察用 `runs wait <runId>` 自身的窗口（到期只结束观察、exit 0）；要 worker 脱离派发进程存活用 `--background`。
 - 前台 `run` 等到失败终态时不抛裸错误，返回 `{runId, completed:false, failed:true, timedOut:false, error, transcript, diagnosis?}`：`error` 超过 500 字符时截断并注明总长，`diagnosis` 是同一 runId 的诊断（同 `runs diagnose`）。
 
-派发时按路线核对（注册表写了该用途的 `routes` 才做；续修、纠偏、重试与不带 `--purpose` 的只读派发不做）：用途 `--purpose worker|frontend-design|image`（MCP `purpose`，缺省 worker）；所选车道在 `wao lanes` 那一行所指的格里照派，否则路线 firm 或选了 escalate 车道时要 `--why "<理由>"`（MCP `why`），没带就拒派 `lane_off_route`、零副作用；理由脱敏限长后进 `run.started.route`。某个用途的路线写坏只作废那个用途（`registry validate` 指出位置），派它照派并提示未核对。
+派发时按路线核对（注册表写了该用途的 `routes` 才做；续修、纠偏、重试与不带 `--purpose` 的只读派发不做）：用途 `--purpose worker|frontend-design|image`（MCP `purpose`，缺省 worker）；所选车道在 `wao lanes` 那一行所指的格里照派，否则路线 firm（这次挑选用到的车道额度都读得到；有读不出额度的车道时选择不算数，偏离只提示）或选了不富余的 escalate 车道时要 `--why "<理由>"`（MCP `why`），没带就拒派 `lane_off_route`、零副作用；理由脱敏限长后进 `run.started.route`。某个用途的路线写坏只作废那个用途（`registry validate` 指出位置），派它照派并提示未核对。
 
 各后端什么时候会被控制面自动收口，判据、读数与边界见[监督](supervise.md)与 [troubleshooting §6.9](../troubleshooting.md#69-zcode-运行什么时候会被控制面自动收口生命体征口径)；转录静默时的提示与去留判断见[监督的安静监督节](supervise.md#lead-quiet-supervision)。工具证据随轮询节拍增量落盘（CLI 缺省 5s）；纯思考段落有界 thinking 正文与 streaming 采样，在途监督靠体征与终态。kimi-web 失败的轮会留下在途已落的命令、工具调用及其结果，诊断可能因此是 `no_effect` 而非 `crash`；写文件证据仍只在整轮带着正文完成时落。
 
@@ -145,7 +145,7 @@ npm run cli -- run glm-flash --prompt "审查这个函数" --background
 npm run cli -- runs wait <runId1> <runId2> --until-settled
 ```
 
-同一车道同时派 2–4 个相互独立的任务通常没有问题；本机并发取样见 `wao lanes` 的 `concurrency` 行，那不是服务方承诺的限额，长任务、大上下文下可能更低。出现超时或限流（诊断指向 provider）就按事实降并发重派，WAO 不设上限也不代为排队。同一个复用会话不能重叠派发；写同一个检出会互相踩，写任务用隔离工作树；交付验证在本机串行（见[交付](delivery.md)「同机验证串行化闸」）。
+同一车道同时派 2–4 个相互独立的任务通常没有问题；本机并发取样见 `wao lanes <车道>` 的 `concurrency` 行，那不是服务方承诺的限额，长任务、大上下文下可能更低。出现超时或限流（诊断指向 provider）就按事实降并发重派，WAO 不设上限也不代为排队。同一个复用会话不能重叠派发；写同一个检出会互相踩，写任务用隔离工作树；交付验证在本机串行（见[交付](delivery.md)「同机验证串行化闸」）。
 
 ## 场景 4：worktree 隔离（每个 run 独立工作树）
 
@@ -280,7 +280,7 @@ WAO 不推断语义：要不要修、修多大、怎么验、重试与接受都�
 
 资格检查只读、先于任何变更（认领续谱槽、转换 worktree、写转录、fork 之前），静态 argv/凭据检查也在变更前；不合格以闭集 `rejectionReason` 拒绝（全集见生成层）。容易误读的几个：`parent_stop_unverified` = `aborted` 已不再收尾但停止未核验（收尾未完成的按 `busy`；其余终态不因此拒绝）；`not_continuable` = 父档属于不了可证明的谱系（没有谱系标记，或根档、身份材料无法证明；合法的续修子 run 可以再作父档）——**会审席位**（`consult_lineage` 谱系，或本席任务类型为 `plan_review`/`delivery_review` 的会审扇出）拒的也是它，回执另带 `nextStep` 指向重开这一席的写法（MCP `run_consult` 的 `follows`；CLI `wao consult run <briefFile> --seats <席位> --follows <consultId>`，会审 id 从那场会审的回执里取）；`busy` = 同一谱系已有非终态 owner 在跑，或上一轮的树处置还没落定（稍后重试）；`read_only_delivery_conflict` = 只读谱系父运行不能带 `delivery`（去掉交付规格，或另派带交付的运行）。除输入/合同类拒绝外，闭集拒绝都带一句 `nextStep`：说清这是哪类运行（只读 / 交付 / 普通）、为什么续不了、该怎么做——CLI 与 MCP 取同一份文案来源。这些拒绝是正常结构化结果（`accepted:false` + `rejectionReason`），不是 MCP error；环境/内部执行错误仍走固定安全错误文案。转换开始后失败的回滚，以及外部漂移只报告不覆盖，见[架构](../02-architecture.md) §1 的 `run_continue` 行。
 
-`no_provider_session`：先查本次传入的父档，再复核续谱槽实际选中的上一轮，任一没有可续接的会话（父转录缺绑定会话事实，或过不了后端钩子：如 codex 只有 `proc_<pid>` 占位、没有 `run.provider_session_bound`；claude-code 凭 opaque UUID 续接，不受这一条限制）就零副作用拒绝；判定与 spawn 权威共用读取器（[架构](../02-architecture.md) §4.10），症状与处置见 `docs/troubleshooting.md` §1.6。
+`no_provider_session`：先查本次传入的父档，再复核续谱槽实际选中的上一轮，任一没有可续接的会话（父转录缺绑定会话事实，或过不了后端钩子：如 codex 只有 `proc_<pid>` 占位、没有 `run.provider_session_bound`；claude-code 凭 opaque UUID 续接，不受这一条限制）就零副作用拒绝；选中的上一轮是续接时在启动阶段就失败、没留下任何会话事实的子轮，先沿它记下的 `priorRunId` 往回找到真正用过的会话，找不到才拒绝；判定与 spawn 权威共用读取器（[架构](../02-architecture.md) §4.10），症状与处置见 `docs/troubleshooting.md` §1.6。
 
 输出（成功/拒绝同形，字段见生成层）：成功返回新 child 的派发身份（可带 `label`）与谱系事实（`parentRunId`、`continuation:true`、`rootRunId`）。拒绝时 `accepted:false`，仍保留 `parentRunId` 与 `continuation:true`，子运行结果字段为 `null`；继承合同复验失败与 `missing_worktree` 带 `guidance`，输入/合同类以外的闭集拒绝带一句 `nextStep`（说清哪类运行、为什么、怎么做；`parent_resumed` 与会审席位各有自己的写法）。只有 `continuation_scope_incomplete` 额外带上文六个累计范围字段，畸形或不安全路径整体省略（reason 保留）。`busy` 不带 `label` 也不带 active runId；opaque provider uuid、Lead id、workspace 路径、转录路径永不出现在 MCP 输出。
 

@@ -347,7 +347,7 @@ git -C <worktreeRoot> diff HEAD --output="$env:TEMP\<runId>-wip.patch"
 
 - **症状**：在 `config/agents.json` 改车道的 model 或 effort 报错或不生效；或 `--lane` 报 `lane_not_enabled`
 - **根因**：车道的四轴、默认接线与认证档位只取 `config/lanes.json`；`laneOverrides` 只放本机差异，车道 id 不在里面就是本机没启用
-- **修复**：改车道表（runbook「改一条车道」）；`wao onboarding --agent <车道> --apply` 启用；`wao lanes` 看四轴与是否启用
+- **修复**：改车道表（runbook「改一条车道」）；`wao onboarding --agent <车道> --apply` 启用；`wao lanes <车道>` 看四轴与启用
 
 ### 7.10 backend 最后失败，但 retained worktree 里已有候选改动
 

@@ -9,7 +9,7 @@ read_when: 配置一条车道、写 Owner 的个人设定、kimi / deepseek / mi
 
 | 要做的事 | 最常用的写法 | 细节在 |
 |---|---|---|
-| 看有哪些车道、能不能用 | `wao lanes`（一屏参考；出处加 `--evidence`；各车道额度余量加 `--quota`，读不到的显示未知）；`wao doctor` 做环境体检 | 「registry 配置详解」 |
+| 看有哪些车道、能不能用 | `wao lanes`（一屏：派工路线与各车道额度，额度缺省就读）；一条车道的画像、认证、就绪与额度看 `wao lanes <车道>`（出处加 `--evidence`）；`wao doctor` 做环境体检 | 「registry 配置详解」 |
 | 在本机启用一条车道 | `wao onboarding --agent <车道>` 预览，加 `--apply` 写进 `config/agents.json` 的 `laneOverrides`。zcode 要找得到本机 `binary`；kimi 不能只靠 onboarding——先拉起 serve，再在覆盖里写 `serveUrl` 等本机值 | 「本机值（覆盖里写什么）」 |
 | 报 `registry_migration_required` | 旧格式（没有 `laneOverrides`，车道键还在 `agents` 里）：先预览、再加 `--apply` 跑 `scripts/migration/registry-lane-overrides.mjs`（自定义注册表带报错给出的 `--registry FILE`）。新格式（已有 `laneOverrides`）里 `agents` 的试验条目与车道同名：给试验条目和认证矩阵里对应的 `agentId` 改名 | 「旧格式迁移」 |
 | deepseek 车道报目录权限错（`SetNamedSecurityInfoW failed`） | 车道默认接线已关掉 harness 的写入沙箱（`DSH_PERMISSION_MODE=danger-full-access`），通常碰不到；想保留沙箱就在 `laneOverrides.<车道>` 写 `"env": {}`，并对每个项目目录跑 harness 自带的修复脚本（它会改目录权限，影响见该节） | 「deepseek 车道的目录权限前提」 |
@@ -55,7 +55,7 @@ read_when: 配置一条车道、写 Owner 的个人设定、kimi / deepseek / mi
 - **zcode**：`binary` = 桌面捆绑 `zcode.cjs` 的绝对路径，标准位置 `%LOCALAPPDATA%\Programs\ZCode\resources\glm\zcode.cjs`（装在别处就手写；桌面更新会漂移）。
   - 承重环境桥 `ZCODE_BUILTIN_PROVIDER_CONFIG_FILE`、`ZCODE_PERSONAL_PROVIDER_CONFIG_FILE` 须解析到真实文件，顺序与子进程一致：覆盖的 `env` → 进程环境 → Windows User 作用域。能解析到就别在覆盖里写（会盖掉有效值）；解析不到也别写占位，就绪面会点名缺哪个。文件在 `%USERPROFILE%\.zcode\v2\`（`provider_config.json`；`runtime\provider\windows-x86_64\<桌面版本>\...\zcode-builtin.json`，桌面装新版后要先启动一次才会生成）。
   - 桌面端应用内更新在安装前会结束所有跑 `zcode.cjs` 的进程，包括 WAO worker（运行以 `zcode app-server transport closed` 失败）：有 worker 在跑时别点更新。
-- **kimi**：`serveUrl` 须是你自己拉起的本地回环端点（见下文「kimi 车道的 worker serve」），`kimiHome`、`serveWorkspaceDir` 同属本机值。没有可信端点就显示未启用，onboarding 也不替你编端口，kimi 要手工启用：拉起 serve，在 `laneOverrides.kimi` 写 `serveUrl`，再跑 `npm run cli -- registry validate`。
+- **kimi**：`serveUrl` 须是你自己拉起的本地回环端点（见下文「kimi 车道的 worker serve」），`kimiHome`、`serveWorkspaceDir` 同属本机值。没有可信端点就显示未启用，onboarding 也不替你编端口，kimi 要手工启用：拉起 serve，在 `laneOverrides.<kimi 车道>`（`kimi` 或 `kimi-flash`，两条共用同一个 serve）写 `serveUrl`，再跑 `npm run cli -- registry validate`。
 - **deepseek-acp**：凭据名 `DEEPSEEK_API_KEY` 在车道表，值设在 Windows User 环境变量，不写进覆盖。覆盖里写 `env` 会整键替换默认的 `DSH_PERMISSION_MODE`，要保留就一并写上。
 - **minimax**：`env` 里写 `MINIMAX_DATA_DIR`（私有数据目录的绝对路径）与 `MCODE_REGION`（如 `cn`）；`binary` 可选，写"装包时用的那个 node"的绝对路径（没写用 PATH 上的 `node`）。一次性启用（装包、建目录、`set-minimax-key`）见下文「minimax 车道的一次性启用」。
 - **antigravity**：`binary` 可选，写 `agy.exe` 的绝对路径（没写用 PATH 上的 `agy`）；认证与 Antigravity 桌面 App 共用登录态，没有凭据 env，覆盖里不需要写 `env`。一次性启用（装 CLI、登录）见下文「antigravity 车道的一次性启用」。
@@ -63,7 +63,9 @@ read_when: 配置一条车道、写 Owner 的个人设定、kimi / deepseek / mi
 
 会审席位怎么判定见[会审](consult.md)。
 
-车道画像、认证简表与就绪探测一屏见 `npm run cli -- wao lanes`；开工时 `lead_preflight` 带一份紧凑表，证据与样本出处看 `wao lanes --evidence`，各车道的额度余量与重置时间看 `wao lanes --quota`（显式才读；读 Claude 会发一条约 900 token 的 haiku，配了 `serveWorkspaceDir` 的 kimi 会拉起没在跑的 serve，GLM 要有 `ZHIPU_API_KEY`）。
+`npm run cli -- wao lanes` 一屏给派工路线与各车道额度；一条车道的画像、认证简表、就绪探测与额度看 `wao lanes <车道>`，出处加 `--evidence`；开工时 `lead_preflight` 带同一份 `lanePlan`。额度缺省就读，30 分钟内的读数直接用快照；真读时有两处动作：读 Claude 会发一条约 900 token 的 haiku，配了 `serveWorkspaceDir` 的 kimi 会拉起没在跑的 serve（GLM 要有 `ZHIPU_API_KEY`）。`--quota` 只为旧脚本保留，不改变行为。
+
+worker 不带你的个人技能、插件与连接器，你自己的 harness 配置不动：codex 按次关掉个人技能说明、插件与连接器；antigravity 在私有主目录里排除自带技能，写不进就拒派；zcode 按次拒掉 Skill 工具，连项目自己的 `.agents/skills` 也看不到（`AGENTS.md` 照常带进来）；kimi、minimax 的做法见下面各自一节。
 
 ### Owner 的个人设定：潮汐派工（Tide Routing）路线与车道政策
 
@@ -81,7 +83,7 @@ read_when: 配置一条车道、写 Owner 的个人设定、kimi / deepseek / mi
 }
 ```
 
-都可不写（没启用的车道也能写）。`routes` 就是潮汐派工的路线，驱动 `wao lanes`、预检 `lanePlan` 与派发核对（见[派发](dispatch.md)）；`escalate` 里的车道额度富余（照平均速度用到重置还多出一天以上的量）时自动进轮换、排最前、免理由；`lanePolicy` 不进派发解析/运行记录，`dispatchHold`/`use` 在 `wao lanes`、`lead_preflight` 里提示，CLI 派发时 `dispatchHold` 另打一行；会审写了该用途路线时，暂停的席位要 `--why` 才放行。旧键 `ownerRules` 与 `lanePolicy` 的 `costTier`、`ratings`、`ratedAgainst` 已退役：读到不报错、不生效，`wao registry validate` 每类提示一行可删。认证跳过 `dispatchHold` 车道；看板读额度两者都跳过：`hideOnDashboard` 车道照常可派，车道页无卡、历史页「按订阅」不列，同一订阅要全藏才不少算 token。写错只作废那一处，`wao registry validate` 指出位置；写进 `laneOverrides` 整表报错。
+都可不写（没启用的车道也能写）。`routes` 就是潮汐派工的路线，驱动 `wao lanes`、预检 `lanePlan` 与派发核对（见[派发](dispatch.md)）；`escalate` 里的车道额度富余（带重置时刻的订阅：照平均速度用到重置还多出至少一天的量）时自动进候选、排最前；进了当前首选格的富余加码车道派发免理由；`lanePolicy` 不进派发解析/运行记录，`dispatchHold`/`use` 在 `wao lanes`、`lead_preflight` 里提示，CLI 派发时 `dispatchHold` 另打一行；会审写了该用途路线时，暂停的席位要 `--why` 才放行。旧键 `ownerRules` 与 `lanePolicy` 的 `costTier`、`ratings`、`ratedAgainst` 已退役：读到不报错、不生效，`wao registry validate` 每类提示一行可删。认证跳过 `dispatchHold` 车道；看板读额度两者都跳过：`hideOnDashboard` 车道照常可派，车道页无卡；历史页「按订阅」的 WAO token 小计不含它（同一订阅全藏时整行不列），「按车道」「按项目」照常算它。写错只作废那一处，`wao registry validate` 指出位置；写进 `laneOverrides` 整表报错。
 
 ### 车道画像的维护
 
@@ -151,17 +153,17 @@ minimax 车道驱动 MiniMax 官方 CLI「MiniMax Code」（npm 包 `@minimax-ai
          user-codex: { enabled: false }
          user-agents: { enabled: false }
    ```
-7. `npm run cli -- registry validate`，再看 `wao lanes` 是否就绪。`wao lanes` 的就绪只看 PATH 上有没有 `mcode` 与 `MINIMAX_API_KEY` 在不在；数据目录由 onboarding 与 `wao doctor` 查。只存这个变量不会让 MiniMax 认证成功，key 要按第 4 步记进数据目录。
+7. `npm run cli -- registry validate`，再看 `wao lanes minimax` 是否就绪。这里的就绪只看 PATH 上有没有 `mcode` 与 `MINIMAX_API_KEY` 在不在；数据目录由 onboarding 与 `wao doctor` 查。只存这个变量不会让 MiniMax 认证成功，key 要按第 4 步记进数据目录。
 
 权限档位固定 `--permission smart`：工作目录外的写入被运行时自己的权限门拒绝（`full` 会放行树外写入，WAO 不用）。这不是 OS 级沙箱——交付运行时 WAO 仍按上报的写入与写入意图做事后越界判定。
 
 ## antigravity 车道的一次性启用
 
-antigravity 车道（`carbon`/`neon`/`helium` 用 Gemini 额度，`sonnet-agy`/`opus-agy` 用 Claude 额度，两组互不共用，也不占 Claude 订阅或 codex 订阅的额度，看板与 `wao lanes` 各占一格）驱动官方 CLI `agy`（单个 exe）。认证在系统凭据库里、与 Antigravity 桌面 App 共用登录：WAO 不读、也不传任何 API key，不需要设置凭据 env。worker 用 WAO 自己的主目录（`~/.wao/runtimes/antigravity-cli/home`），看不到你在 Antigravity 里装的 MCP 与插件；这次改动之前开始的会话不能续接，要重新派发。
+antigravity 车道（`carbon`/`neon`/`helium` 用 Gemini 额度，`sonnet-agy`/`opus-agy` 用 Claude 额度，两组互不共用，也不占 Claude 订阅或 codex 订阅的额度，看板与 `wao lanes` 各占一格）驱动官方 CLI `agy`（单个 exe）。认证在系统凭据库里、与 Antigravity 桌面 App 共用登录：WAO 不读、也不传任何 API key，不需要设置凭据 env。worker 用 WAO 自己的主目录（`~/.wao/runtimes/antigravity-cli/home`），看不到你在 Antigravity 里装的 MCP 与插件。
 
 1. 装官方 CLI（PowerShell）：`irm https://antigravity.google/cli/install.ps1 | iex`（也可先下载、读过再执行）；再用 Antigravity 桌面 App 或 `agy` 交互式登录一次（WAO 从不替你登录，也不读凭据）。
 2. 要固定可执行文件时，在 `laneOverrides.<车道>` 写 `binary` = `agy.exe` 的绝对路径（安装器默认装在 `%LOCALAPPDATA%\agy\bin`；在 Claude 桌面这类 MSIX 打包应用里装，可能落进应用包、后台 runner 看不见——判读与做法见[排障](../troubleshooting.md) §3.2 判读二）；不写就用 PATH 上的 `agy`（官方安装器之后另需把安装目录加进 PATH）。
-3. `npm run cli -- registry validate`，再看 `wao lanes` 是否就绪。WAO 的就绪检查只看 `agy` 在不在（缺省按 PATH 名探测；注册表写了绝对 `binary` 时派发直接用它），不运行它、不读凭据。
+3. `npm run cli -- registry validate`，再看 `wao lanes <车道>` 是否就绪。WAO 的就绪检查只看 `agy` 在不在（缺省按 PATH 名探测；注册表写了绝对 `binary` 时派发直接用它），不运行它、不读凭据。
 
 **git 与沙箱**：命令跑在 Windows AppContainer 里，只能读工作区与系统目录，**没有网络**（模型自带的网页搜索工具 `search_web` 不走 shell，不受影响，Lead 实测可用）。WAO 在派发前自动给主仓库的 git 公共目录与合格的依赖目录 `<仓库根>\node_modules` 授沙箱读权限（链接工作树时在工作区外，工作区真实路径须在仓库根内且依赖目录非链接/重解析点；只读私有克隆只授借用的对象库 `<公共目录>\objects`；只读文件、按真实路径反向核对，不信工作树自己的说法）；**授权失败**时转录里的事实附手动执行命令，照抄即可（命令太长没写进转录时，对上面说的那个目录跑 `icacls "<目录>" /grant "*S-1-15-2-1:(OI)(CI)RX"`），**核对不符**时只记事实、不授权、也不给手动命令（事实里写明对不上的是哪一项；不要手动补授）；两种情况都不阻止派发。曾见从 Antigravity 桌面应用的内置终端里起认证时，agy 的沙箱子进程以 0xC0000142 起不来（车道被认证成 draft-only）；认证与派发请从普通终端或别的宿主起。授权对象是全部 AppContainer 应用（`S-1-15-2-1`），一直保留，WAO 不撤回。确认这个 SID 的允许条目都是 WAO 加的，才用 `icacls "<当时授的目录，见转录>" /remove:g "*S-1-15-2-1"` 撤回（`/remove` 不带 `:g` 会连拒绝条目一起删）；之后 agy 车道在链接工作树里读不了主仓 git 与 `node_modules`，下一次派发还会重新授权。`.agents` 的钩子在沙箱外运行；WAO 每轮启动前和结束后都把工作区 `.agents` 与主仓库比对，不一致就拒绝启动或判本轮失败；交付里出现 `.agents` 改动时不要采纳（见[交付](delivery.md)「MCP `run_delivery_review`」）。
 
@@ -217,9 +219,9 @@ serve 为每个会话在创建时拉起 6-8 个助手进程（datasource/analyze
 
 助手进程是主目录里的插件与 `mcp.json` 拉起的。不装它们的私有主目录（`KIMI_CODE_HOME`）下，serve 不拉任何助手进程——这是根治办法。声明了它，WAO 每次派发前还会在这个 serve 上停用你的个人技能（写进私有主目录的 `config.toml`），worker 只带 kimi 自带的与项目自己的技能；停用失败不拦派发，worker 可能仍看得到你的个人技能，转录里留一句说明。没声明、或它就是你自己的 `~/.kimi-code` 时，WAO 不停用技能，免得改到你自己的 kimi 配置。
 
-车道覆盖（`laneOverrides.kimi`）写 `"kimiHome": "<私有主目录绝对路径>"` 即指向它：
+车道覆盖（`laneOverrides.kimi`、`laneOverrides.kimi-flash`）写 `"kimiHome": "<私有主目录绝对路径>"` 即指向它：
 
-- token 取自 `<kimiHome>/server.token`（不读环境变量）。文件缺失或为空时，`lead_preflight` 报 `missing`、`wao lanes` 报 `key_only_missing`、`wao doctor` 报 FAIL。
+- token 取自 `<kimiHome>/server.token`（不读环境变量）。文件缺失或为空时，`lead_preflight` 报 `missing`、`wao lanes <车道>` 报 `key_only_missing`、`wao doctor` 报 FAIL。
 - `serve status|sweep|recycle` 以它为缺省主目录。
 - 换主目录要换端口（清扫按 `serveUrl` 分家）；旧主目录的会话不会跟过来。
 

@@ -94,6 +94,7 @@ npm link           # 可选，每台机器一次：暴露全局 `wao` 命令（�
   node scripts/wao-node.cjs scripts/migration/registry-lane-overrides.mjs           # 预览
   node scripts/wao-node.cjs scripts/migration/registry-lane-overrides.mjs --apply   # 已是新格式时什么都不做
   npm ci
+  npm run cli -- registry validate
   npm run cli -- wao doctor --cwd <目标项目>
   ```
   检出有未提交改动时 `install.ps1` 直接拒绝——先自行 commit / stash / discard 再跑。
@@ -103,12 +104,13 @@ npm link           # 可选，每台机器一次：暴露全局 `wao` 命令（�
   git checkout <新 tag>
   node scripts/wao-node.cjs scripts/migration/registry-lane-overrides.mjs --apply
   npm ci
+  npm run cli -- registry validate
   npm run cli -- wao doctor --cwd <目标项目>
   ```
   （checkout 后重跑 `install.ps1` 也行：它跳过 pull，照样查进程、迁移注册表、`npm ci` + doctor。）
 - **回滚**：`git checkout <上一个 tag 或提交>`（目标不在本地就先 `git fetch --tags`），之后同样 `npm ci` 再 doctor——依赖随版本变，`node_modules/` 虽不入库也要重装。
 - **升级或回滚之后重启已打开的 MCP 宿主和看板（`npm run cli -- dashboard restart`）**：MCP 服务进程只在启动时加载代码（见 `docs/usage/host.md`），只换检出不会改变已在运行的服务。
-- **从 v0.16.0 及以前升级，先抄出个人设定**：写在 `config/lanes.json` 的 `dispatchHold` 不再生效，也不会自动搬，升级后写进 `config/agents.json`；旧的成本档、`ownerRules` 与自己的评分已退役，派活规矩改写成 `routes`。两者见 `docs/usage/lanes.md`「Owner 的个人设定」。
+- **从 v0.17.x 及以前升级，先抄出派活规矩**：私有注册表里的 `ownerRules` 与 `lanePolicy` 的成本档、评分已退役（读到不报错、不生效，`registry validate` 各提示一行），派活规矩改写成 `routes`；不写 `routes` 时 `wao lanes` 没有派工路线、派发也不核对。从 v0.16.0 及以前升级的，另外把写在 `config/lanes.json` 的 `dispatchHold` 搬进 `config/agents.json`（不会自动搬）。写法见 `docs/usage/lanes.md`「Owner 的个人设定」。
 - **升级换了车道表里的型号、effort 或默认接线，不用改私有注册表**：这些只写在 `config/lanes.json`。旧格式注册表由升级时的自动迁移转换（见 `docs/usage/lanes.md`「旧格式迁移」）；迁移把原文件逐字节备份成同目录的 `agents.json.bak-<时间>`。回滚到注册表改成只放本机差异之前的版本时，先停掉 WAO 进程，再用这份备份换回 `config/agents.json`——旧代码读不了新格式。升级后跑过可靠性测试的，认证台账 `runs/reliability-summary.json` 的 caseId 也换了形状：升级前自己备份一份，回滚时一并换回。有意自己改车道，按 `docs/certification-runbook.md` 的「改一条车道」改。
 - **数据目录不受 checkout 影响**：`runs/`（transcript）与 `config/agents.json`（你的私人 registry）都在 `.gitignore` 里，pull / checkout 不碰它们；`.wao/` 同样被忽略。只有 `-Uninstall` 才动它们（默认先备份到同级 `<Dest>-backup-<时间戳>` 再删仓）。
 
@@ -122,7 +124,7 @@ npm run cli -- skill link --host <host> --apply  # 创建 junction
 ```
 
 - 各宿主的槽位路径与核实证据的家是**宿主表**（`src/hostAdapters/hostDescriptors.js` 的 `skillSlot` 字段）——本文档不再逐个列路径，`--apply` 会建在核实过的槽位里；不读目录链接的宿主（如 antigravity）命令会给出要并入它技能配置的条目，其余没有核实槽位的宿主**按该宿主的文档安装**；WAO 不写宿主配置文件。
-- 共享槽位（如 codex 与 kimi-code 都读的用户级目录）只链接一次，两个宿主同时受益——`wao doctor` 的逐槽位报告会列出每个槽位被哪些宿主读。
+- 共享槽位（如 codex、zcode 与 kimi-code 都读的用户级目录）只链接一次，读同一槽位的宿主同时受益——`wao doctor` 的逐槽位报告会列出每个槽位被哪些宿主读。
 - 摘链接用 `npm run cli -- skill unlink --host <host> --apply`：只删链接本身（非递归 rmdir），目标检出不动；物理拷贝（把整仓复制进槽位）是漂移源，`wao doctor` 会如实报告，收敛方式=改为链接或删除，**不维护拷贝同步**。
 - "链接在"不等于"宿主已加载"：槽位读不读以宿主表的核实证据为准。
 
@@ -144,10 +146,10 @@ npm run cli -- skill link --host <host> --apply  # 创建 junction
 | zcode 桌面版（已登录） | glm-pro / glm-flash | 无需 API key（登录态与桌面共享）；需在本机设好 `binary`（见 `docs/usage/lanes.md`） |
 | codex | sol / astra | `codex login` |
 | claude-code + 官方 Claude OAuth | opus / fable / sonnet | `claude login`（原生 OAuth）；fable 需 CLI 2.1.321+ |
-| Kimi web 通道 | kimi | `KIMI_WEB_TOKEN`（本地 serve bearer；token 来源/注入/引号纪律与 serve 启动见 `docs/usage/lanes.md`「kimi 车道的 worker serve」） |
+| Kimi web 通道 | kimi、kimi-flash | `KIMI_WEB_TOKEN`（本地 serve bearer；token 来源/注入/引号纪律与 serve 启动见 `docs/usage/lanes.md`「kimi 车道的 worker serve」） |
 | DeepSeek key | deepseek-flash / deepseek-pro | `DEEPSEEK_API_KEY`（deepseek-acp 通道，Windows User 环境变量）；另需 `dsh` 在 PATH 与 containment 资产（见 `docs/certification-runbook.md`） |
 | MiniMax Code（`mcode`） | minimax | `MINIMAX_API_KEY`；一次性启用（装包、私有数据目录、`set-minimax-key`、注册表覆盖）见 `docs/usage/lanes.md`「minimax 车道的一次性启用」 |
-| Google Antigravity CLI（`agy`） | 全部 antigravity 车道（清单见 `wao lanes`） | 与 Antigravity 桌面 App 共用的系统登录态（**不需要也不接受 API key env**）；一次性启用（装 CLI、登录、可选 `binary`）见 `docs/usage/lanes.md`「antigravity 车道的一次性启用」。git 的沙箱读权限由 WAO 派发时自动授予，也见该节 |
+| Google Antigravity CLI（`agy`） | 全部 antigravity 车道（`carbon`、`neon`、`helium`、`sonnet-agy`、`opus-agy`） | 与 Antigravity 桌面 App 共用的系统登录态（**不需要也不接受 API key env**）；一次性启用（装 CLI、登录、可选 `binary`）见 `docs/usage/lanes.md`「antigravity 车道的一次性启用」。git 的沙箱读权限由 WAO 派发时自动授予，也见该节 |
 
 **写配置前，先问用户三件事**。每一问都能跳过；只问服务名和登录状态，不要 key 的值，用户主动给也别写进配置、别复述：
 
@@ -216,7 +218,7 @@ npm run cli -- run <agentId> --prompt "Read package.json and report the package 
 npm run cli -- run glm-flash --prompt-file <任务书> --delivery-spec-file <交付规格> --isolate --background --cwd <目标项目> --registry <WAO目录>/config/agents.json --format json
 ```
 
-改文件的活一定带 `--isolate` 和交付规格，不带就直接改你的检出；规格怎么写见 `npm run cli -- wao manual delivery "场景 4b"`。命令里的 `glm-flash` 换成你接好的车道；各车道擅长什么、有什么限制，看 `npm run cli -- wao lanes`。
+改文件的活一定带 `--isolate` 和交付规格，不带就直接改你的检出；规格怎么写见 `npm run cli -- wao manual delivery "场景 4b"`。命令里的 `glm-flash` 换成你接好的车道；各车道的限制与注意事项看 `npm run cli -- wao lanes <车道>`。
 
 ### 记录状态
 

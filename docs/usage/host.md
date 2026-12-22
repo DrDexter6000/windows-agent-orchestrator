@@ -11,7 +11,7 @@ read_when: 把 MCP 服务注册进表内宿主（宿主表见该页），绑定�
 
 | 要做的事 | 最常用的写法 | 细节在 |
 |---|---|---|
-| 把 WAO 注册进一个宿主 | `wao onboarding --host <id>` 给出该宿主的一站式步骤；表内非 codex 宿主用 `wao mcp bind --host <host>` 打印精确的注册命令或片段（WAO 不写它们的配置），表外宿主只得到未经验证的通用 stdio 片段；片段里 WAO 的文件与目录参数是绝对路径 | 「各宿主怎么注册」 |
+| 把 WAO 注册进一个宿主 | `wao onboarding --host <id>` 给出该宿主的一站式步骤（注册后还要装 WAO 技能，见 `AGENT_ONBOARDING.md` §4b 的 `skill link`）；表内非 codex 宿主用 `wao mcp bind --host <host>` 打印精确的注册命令或片段（WAO 不写它们的配置），表外宿主只得到未经验证的通用 stdio 片段；片段里 WAO 的文件与目录参数是绝对路径 | 「各宿主怎么注册」 |
 | 给 codex 做用户级注册 | `codex mcp add wao -- <argv>`（带本机绝对路径的完整命令见 `wao onboarding --host codex` 的输出） | 「各宿主怎么注册」 |
 | 让 codex 在某个项目里默认绑定 | `wao mcp bind --host codex --cwd <项目 Git 根>`（写该项目的 `.codex/config.toml`；省略 `--cwd` 会先取环境变量 `WAO_TARGET_CWD`、再取当前目录，可能绑错项目，比如 WAO 安装仓本身）。项目要被 Codex 信任，Codex 才会加载这份配置；撤销用 `wao mcp unbind --host codex --cwd <项目 Git 根>` | 「Codex 项目级 bind（autoBind）」 |
 | 查 WAO 在宿主里注册上了没有 | `wao mcp status`（不带 `--host` 看全部表内宿主；查单个加 `--host`，查 codex 项目配置加 `--cwd <项目 Git 根>`）。`configured` 只对应 codex 项目级绑定，其他宿主还有 `registered_other_target`、`unknown` 等状态；`registered: true` 也可能指向另一份 WAO 检出 | 「三类宿主与 `mcp status`」「`configured` 不等于 `active`」 |

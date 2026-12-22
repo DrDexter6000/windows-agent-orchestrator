@@ -11,7 +11,7 @@ read_when: delivery 模式派发、审查、重验证、验收或拒收、重打
 |---|---|---|
 | 派一个带交付的 worker | CLI：`wao run <agentId> --prompt-file F --isolate --delivery-spec-file spec.json`（后台再加 `--background --cwd <项目根>`）；MCP：`run_dispatch` 带 `delivery` 与 `expectedWorkspaceRoot` | 场景 4b；MCP 见 `wao manual dispatch "MCP run_dispatch（受监督的后台派发）"` |
 | 看交付到哪一步、验证结果 | `wao runs delivery <runId> --format json`，以 `effectiveVerification.status` 为准（重验证之后默认文本仍显示原始结果；MCP 看 `effectiveVerificationStatus`）；要等加 `--wait-ms N` | 「MCP `run_delivery`（只读 delivery 查询）」 |
-| 审改动 | MCP `run_delivery_review` 逐文件、逐页读；CLI `wao runs delivery review <runId> --all` 一次读完（同一服务与安全投影；续修子运行加 `--since-parent` 只看增量）。binary 或超限才走只读 Git 备用 | 「MCP `run_delivery_review`（安全 delivery diff 审查）」 |
+| 审改动 | MCP `run_delivery_review` 逐文件、逐页读；CLI `wao runs delivery review <runId> --all` 一次读完（同一服务与安全投影；续修子运行加 `--since-parent` 只看增量，答复 worker 提问的子运行除外）。binary 或超限才走只读 Git 备用 | 「MCP `run_delivery_review`（安全 delivery diff 审查）」 |
 | 接受或拒收 | `wao runs delivery <runId> --accept --reason-file F`（或 `--reject`，同样要非空的 `--reason-file`；MCP `run_delivery_decide`） | 场景 4c、「MCP `run_delivery_decide`（持久 Lead 决策）」 |
 | 工件真有缺陷，让 worker 修 | `wao runs continue <runId> --prompt-file F`（MCP `run_continue`；只对终态、可续的交付；已接受的也可续，新一轮从那个交付提交起、单独裁决） | `wao manual dispatch "MCP run_continue（Lead 授权修正续跑）"` |
 | 验证因环境或工具失败、工件没变 | `wao runs delivery reverify <runId> --reason <tooling_invalid / environment_contaminated / dependency_setup_missing>` | 「MCP `run_delivery_reverify`（未变工件重验证）」 |
@@ -102,7 +102,7 @@ Lead 验收通过 transcript-backed 原子 first-decision-wins 写入 `run.deliv
 
 ### worker_question（worker 停下等你决定）
 
-worker 最终回复首行是 `LEAD_DECISION_REQUIRED: <问题>` 或 `SCOPE_EXPANSION_REQUIRED: <路径> — <理由>` 时，WAO 不打包、不验证、不动工作树，终态 `failed`（`worker_question`），并投影 `workerQuestion:{kind}`。读问题用 `run_collect`，答复用 `run_continue`（同一会话、同一棵树，交付合同须覆盖已留下的改动），然后审子轮的完整候选，不用 `--since-parent`。子轮启动或 `runs lineage-close` 之前，树与转录不会被回收。已改到许可范围外时按 `disallowed_path` 记失败，不算提问。
+worker 最终回复的第一条非空行以 `LEAD_DECISION_REQUIRED: <问题>` 或 `SCOPE_EXPANSION_REQUIRED: <路径> — <理由>` 开头时（类别只看这一行），WAO 不打包、不验证、不动工作树，终态 `failed`（`worker_question`），并投影 `workerQuestion:{kind}`。读问题用 `run_collect`，答复用 `run_continue`（同一会话、同一棵树，交付合同须覆盖已留下的改动），然后审子轮的完整候选，不用 `--since-parent`。子轮启动或 `runs lineage-close` 之前，树与转录不会被回收。已改到许可范围外时按 `disallowed_path` 记失败，不算提问。
 
 ### 无交付、packaging failure 与 candidate inventory
 

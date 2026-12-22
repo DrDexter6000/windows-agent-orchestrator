@@ -1,6 +1,6 @@
 {
   "schemaVersion": 2,
-  "_comment": "车道画像：只给 Lead 看（wao lanes 全量、lead_preflight 紧凑表），不进派发解析、门禁、认证与运行时，WAO 不排序或推荐。每条车道只写硬事实：cost 是成本口径；quotaPool 是额度池名（同名车道共用一份额度，一条限流或用尽时同池其他车道多半也不行）；caveats 是注意事项；contextWindow 与 multimodal 是上下文窗口与输入能力（image/video/source）；concurrencyNote 是并发实测；effortNote 是 effort 下发口径；peak 是高峰时段口径（北京时间 UTC+8、工作日周一至周五；法定节假日不识别、按工作日算）。派发受理时回显所选车道一行事实（只陈列，不推荐）。维护口径见 docs/usage/lanes.md「车道画像的维护」。",
+  "_comment": "车道画像：硬事实，供 wao lanes、lead_preflight 展示，也供派工路线的计算与派发核对读取（quotaPool、peak），不进派发解析、认证与运行时。每条车道只写硬事实：cost 是成本口径；quotaPool 是额度池名（同名车道共用一份额度，一条限流或用尽时同池其他车道多半也不行）；caveats 是注意事项；contextWindow 与 multimodal 是上下文窗口与输入能力（image/video/source）；concurrencyNote 是并发实测；effortNote 是 effort 下发口径；peak 是高峰时段口径（北京时间 UTC+8、工作日周一至周五；法定节假日不识别、按工作日算）。维护口径见 docs/usage/lanes.md「车道画像的维护」。",
   "traits": {
     "sol": {
       "cost": "codex 订阅额度，触顶后到点恢复；触顶只在 --json 输出里报 usage limit，WAO 诊断为 provider_capacity",
