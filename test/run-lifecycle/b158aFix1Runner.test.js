@@ -44,7 +44,7 @@ function makeRepo() {
 const lanesDocOf = (lanes, sha = "a".repeat(64)) => ({
   ok: true, path: "<fixture>", sha256: sha, lanes, issues: [], rolesHint: [],
 });
-const OPUS_LANE = { id: "opus", backend: "claude-code", model: { id: "claude-opus-5-5" }, reasoning: { effort: "high" }, aliases: {} };
+const OPUS_LANE = { id: "opus", backend: "claude-code", model: { id: "claude-opus-5-6" }, reasoning: { effort: "high" }, aliases: {} };
 const OPUS_DOC = lanesDocOf([OPUS_LANE]);
 
 function fakeBackend(capture = []) {
@@ -134,7 +134,7 @@ test("160 runner：路径注册表的 off 拒绝（off 只留对象注入缝）�
     });
     assert.equal(r2.completed, true, `sha 一致起跑（error: ${r2.error}）`);
     const s2 = (await readTranscript(join(runDir2, `${r2.runId}.jsonl`))).find((e) => e.type === "run.started");
-    assert.equal(s2.model.id, "claude-opus-5-5", "sha 一致=车道表四轴生效");
+    assert.equal(s2.model.id, "claude-opus-5-6", "sha 一致=车道表四轴生效");
   } finally { cleanupDir(dir); }
 });
 // ── 2b. 后台 resume：表坏 fork 前具名拒；四轴变化持久记录带原因码 ─────────────
@@ -212,7 +212,7 @@ test("修复二 runner：启用的表校验后复用（显式解析不再读第�
     assert.equal(lanesLoads, 1, "车道表恰读一次（哈希校验通过后复用同一对象）");
     assert.equal(registryReads, 1, "注册表恰读一次（显式解析与 RunManager.start 共用句柄）");
     const started = (await readTranscript(join(runDir, `${result.runId}.jsonl`))).find((e) => e.type === "run.started");
-    assert.equal(started.model.id, "claude-opus-5-5", "复用的表仍是生效四轴");
+    assert.equal(started.model.id, "claude-opus-5-6", "复用的表仍是生效四轴");
   } finally { cleanupDir(dir); }
 });
 
@@ -257,7 +257,7 @@ test("修复一 retry：私有条目去四轴 → 重派按车道表四轴（run
     // 父转录：普通完成轮（无 override）。
     const runId = "run_f1_retry_src";
     writeFileSync(join(runDir, `${runId}.jsonl`), [
-      ev({ type: "run.started", runId, agentId: "opus", backend: "claude-code", cwd: dir, model: { id: "claude-opus-5-5" }, reasoning: { effort: "high" }, providerKey: null, ts: "2026-11-28T00:00:00.000Z", seq: 1 }),
+      ev({ type: "run.started", runId, agentId: "opus", backend: "claude-code", cwd: dir, model: { id: "claude-opus-5-6" }, reasoning: { effort: "high" }, providerKey: null, ts: "2026-11-28T00:00:00.000Z", seq: 1 }),
       ev({ type: "session.created", runId, agentId: "opus", backend: "claude-code", backendSessionId: "s0", ts: "2026-11-28T00:00:00.100Z", seq: 2 }),
       ev({ type: "prompt.sent", runId, agentId: "opus", prompt: "first", ts: "2026-11-28T00:00:00.200Z", seq: 3 }),
       ev({ type: "run.state_change", runId, agentId: "opus", from: "pending", to: "completed", reason: "done", ts: "2026-11-28T00:00:00.300Z", seq: 4 }),
@@ -283,7 +283,7 @@ test("修复一 retry：私有条目去四轴 → 重派按车道表四轴（run
     // retry 输出带 newRunId + transcript 绝对路径（派发后的新转运）。
     const started = (await readTranscript(payload.transcript)).find((e) => e.type === "run.started");
     assert.equal(started.backend, "claude-code");
-    assert.deepEqual(started.model, { id: "claude-opus-5-5" }, "retry 的四轴来自车道表");
+    assert.deepEqual(started.model, { id: "claude-opus-5-6" }, "retry 的四轴来自车道表");
     assert.deepEqual(started.reasoning, { effort: "high" });
   } finally { cleanupDir(dir); }
 });
@@ -350,7 +350,7 @@ test("修复一 CLI runs continue：私有条目去四轴 + 生效四轴与 run.
     writeFileSync(join(runDir, `${runId}.jsonl`), [
       ev({ type: "run.background_submitted", runId, agentId: "opus", background: true, cwd: repo, deliveryRequested: true, ts: "2026-11-28T00:00:00.000Z", seq: 1 }),
       ev({ type: "run.state_change", runId, agentId: "opus", from: null, to: "pending", reason: "background_spawned", ts: "2026-11-28T00:00:00.001Z", seq: 2 }),
-      ev({ type: "run.started", runId, agentId: "opus", backend: "claude-code", cwd: repo, worktreePath: wt, worktreeBranch: `wao/${runId}`, model: { id: "claude-opus-5-5" }, reasoning: { effort: "high" }, providerKey: null, delivery: { mode: "git_commit_v1", baseCommit: base, allowedPaths: ["keep.txt"], verificationCommands: ["node --test"] }, ts: "2026-11-28T00:00:00.002Z", seq: 3 }),
+      ev({ type: "run.started", runId, agentId: "opus", backend: "claude-code", cwd: repo, worktreePath: wt, worktreeBranch: `wao/${runId}`, model: { id: "claude-opus-5-6" }, reasoning: { effort: "high" }, providerKey: null, delivery: { mode: "git_commit_v1", baseCommit: base, allowedPaths: ["keep.txt"], verificationCommands: ["node --test"] }, ts: "2026-11-28T00:00:00.002Z", seq: 3 }),
       ev({ type: "run.session_reuse", runId, agentId: "opus", mode: "run_lineage", turn: "first", rootRunId: runId, ts: "2026-11-28T00:00:00.003Z", seq: 4 }),
       ev({ type: "session.created", runId, agentId: "opus", backend: "claude-code", backendSessionId: "provider-session-1", serveUrl: null, ts: "2026-11-28T00:00:00.004Z", seq: 5 }),
       ev({ type: "run.delivery_created", runId, agentId: "opus", deliveryCommit, delivery: { schemaVersion: 1, kind: "git_commit", runId, baseCommit: base, deliveryCommit, branch: `wao/${runId}`, worktreePath: wt, allowedPaths: ["keep.txt"], changedFiles: ["keep.txt"], verification: { commands: ["node --test"] }, acceptance: { status: "pending", reviewerType: "lead_agent" }, integration: { status: "pending", targetCommit: null } }, ts: "2026-11-28T00:00:00.005Z", seq: 6 }),
@@ -426,14 +426,14 @@ test("160 并排：车道合成与自包含条目（等价接线）→ run.start
     backend: a.backend, modelId: a.model?.id ?? null,
     providerID: a.model?.providerID ?? null, providerKey: null,
   });
-  const privFull = { backend: "claude-code", cwd: "D:/w", model: { id: "claude-opus-5-5" }, reasoning: { effort: "high" } };
+  const privFull = { backend: "claude-code", cwd: "D:/w", model: { id: "claude-opus-5-6" }, reasoning: { effort: "high" } };
   const privStripped = { cwd: "D:/w" };
   const merged = mergeLaneAxes(privStripped, OPUS_LANE);
   const mergedConsistent = mergeLaneAxes(privFull, OPUS_LANE);
 
   // 台账身份 + matchedCertRecord
   const { matchedCertRecord } = await import("../../src/runManager.js");
-  const record = { backend: "claude-code", modelId: "claude-opus-5-5", status: "certified" };
+  const record = { backend: "claude-code", modelId: "claude-opus-5-6", status: "certified" };
   const norm = (a) => normalizeAgent("opus", a);
   assert.equal(matchedCertRecord(norm(merged), record), record);
   assert.equal(matchedCertRecord(norm(privFull), record), record);

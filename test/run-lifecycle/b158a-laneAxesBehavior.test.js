@@ -62,7 +62,7 @@ const lanesDocOf = (lanes) => ({
 const ROLE_LIBRARY = ["coder", "reviewer"];
 const LANES = lanesDocOf([
   {
-    id: "opus", backend: "claude-code", model: { id: "claude-opus-5-5" },
+    id: "opus", backend: "claude-code", model: { id: "claude-opus-5-6" },
     reasoning: { effort: "high" },
     aliases: { reviewer: { role: "reviewer" } },
   },
@@ -148,12 +148,12 @@ test("b158a 后台 e2e：私有条目去四轴 + lanesMergeDoc → run.started �
     });
     assert.equal(result.completed, true, `run completes (error: ${result.error})`);
     assert.equal(spawned[0].backend, "claude-code", "spawn 收到合并后的 backend");
-    assert.equal(spawned[0].model.id, "claude-opus-5-5", "spawn 收到车道表 model.id");
+    assert.equal(spawned[0].model.id, "claude-opus-5-6", "spawn 收到车道表 model.id");
     assert.equal(spawned[0].reasoning.effort, "high", "spawn 收到车道表 effort");
     const events = await readTranscript(join(runDir, `${result.runId}.jsonl`));
     const started = events.find((e) => e.type === "run.started");
     assert.equal(started.backend, "claude-code");
-    assert.deepEqual(started.model, { id: "claude-opus-5-5" });
+    assert.deepEqual(started.model, { id: "claude-opus-5-6" });
     assert.deepEqual(started.reasoning, { effort: "high" });
   } finally {
     cleanupDir(dir);
@@ -188,7 +188,7 @@ test("b158a 续修 e2e：run.started.model 与当前 model 值同键序不同 �
       ev({
         type: "run.started", runId, agentId: "opus", backend: "claude-code", cwd: repo,
         worktreePath: wt, worktreeBranch: `wao/${runId}`,
-        model: { id: "claude-opus-5-5", providerID: null },
+        model: { id: "claude-opus-5-6", providerID: null },
         reasoning: { effort: "high" },
         delivery: { mode: "git_commit_v1", baseCommit: base, allowedPaths: ["keep.txt"], verificationCommands: ["node --test"] },
         providerKey: null,
@@ -275,7 +275,7 @@ test("b158a resume：生效四轴与 run.started 不一致（backend 换了）�
   try {
     // run.started 记 claude-code；车道表（生效）已换 codex。
     writeFileSync(registryPath, JSON.stringify({ laneOverrides: { opus: { cwd: dir } } }), "utf8");
-    writePlainTranscript(dir, "run_resume_drift", "opus", { id: "claude-opus-5-5" });
+    writePlainTranscript(dir, "run_resume_drift", "opus", { id: "claude-opus-5-6" });
     const manager = makeResumeManager(dir, registryPath);
     await assert.rejects(
       () => manager.resume("run_resume_drift", {
@@ -295,7 +295,7 @@ test("b158a resume：生效四轴与 run.started 一致（私有去四轴）→ 
   try {
     // 私有条目只有本机接线；生效四轴来自车道表，与 run.started 记录一致。
     writeFileSync(registryPath, JSON.stringify({ laneOverrides: { opus: { cwd: dir } } }), "utf8");
-    writePlainTranscript(dir, "run_resume_ok", "opus", { id: "claude-opus-5-5" });
+    writePlainTranscript(dir, "run_resume_ok", "opus", { id: "claude-opus-5-6" });
     const manager = makeResumeManager(dir, registryPath);
     const resumed = await manager.resume("run_resume_ok", {
       runDir: join(dir, "runs"), registry: registryPath,
@@ -314,9 +314,9 @@ test("160 resume：自包含条目（不在车道表的自定义 id）照常恢�
     // 第 160 批：冲突只在"agents 键与车道 id 撞名"。自定义 id 的条目自包含，
     // 永不与车道表合并——它的四轴就是生效值。
     writeFileSync(registryPath, JSON.stringify({
-      agents: { solo_probe: { backend: "claude-code", cwd: dir, model: { id: "claude-opus-5-5" }, reasoning: { effort: "high" } } },
+      agents: { solo_probe: { backend: "claude-code", cwd: dir, model: { id: "claude-opus-5-6" }, reasoning: { effort: "high" } } },
     }), "utf8");
-    writePlainTranscript(dir, "run_resume_plain", "solo_probe", { id: "claude-opus-5-5" });
+    writePlainTranscript(dir, "run_resume_plain", "solo_probe", { id: "claude-opus-5-6" });
     const manager = makeResumeManager(dir, registryPath);
     const resumed = await manager.resume("run_resume_plain", { runDir: join(dir, "runs"), registry: registryPath });
     assert.ok(resumed, "自包含条目的四轴照常生效");
@@ -334,7 +334,7 @@ test("160 resume：自包含条目（不在车道表的自定义 id）照常恢�
 const SPAWN_LANE = {
   id: "opus",
   backend: "claude-code",
-  model: { id: "claude-opus-5-5" },
+  model: { id: "claude-opus-5-6" },
   reasoning: { effort: "high" },
   wiring: { args: ["--dangerously-skip-permissions"], env: { WAO_LANE_ENV: "from-lane-table" } },
   certification: { profile: "delta" },
@@ -400,7 +400,7 @@ test("160 spawn 层：CLI 前台 / 恢复 读到同一份生效条目（binary/a
     assert.equal(fake.seen.length, 1, "CLI 派发进入 spawn 一次");
     const first = fake.seen[0];
     assert.equal(first.backend, "claude-code");
-    assert.equal(first.modelId, "claude-opus-5-5");
+    assert.equal(first.modelId, "claude-opus-5-6");
     assert.equal(first.binary, "C:/z/claude.js", "binary 来自本机覆盖（机器相关）");
     assert.deepEqual(first.args, ["--dangerously-skip-permissions"], "args 来自车道表默认接线");
     assert.deepEqual(first.envKeys, ["WAO_LANE_ENV"], "env 键名=车道表默认接线");
@@ -410,7 +410,7 @@ test("160 spawn 层：CLI 前台 / 恢复 读到同一份生效条目（binary/a
     const runId = "run_160_resume_spawn";
     mkdirSync(runDir, { recursive: true });
     writeFileSync(join(runDir, `${runId}.jsonl`), [
-      ev({ type: "run.started", runId, agentId: "opus", backend: "claude-code", cwd: dir, model: { id: "claude-opus-5-5" }, reasoning: { effort: "high" }, ts: "2026-11-29T00:00:00.000Z", seq: 1 }),
+      ev({ type: "run.started", runId, agentId: "opus", backend: "claude-code", cwd: dir, model: { id: "claude-opus-5-6" }, reasoning: { effort: "high" }, ts: "2026-11-29T00:00:00.000Z", seq: 1 }),
       ev({ type: "session.created", runId, agentId: "opus", backend: "claude-code", backendSessionId: "s_old", ts: "2026-11-29T00:00:00.100Z", seq: 2 }),
       ev({ type: "prompt.sent", runId, agentId: "opus", prompt: "t", ts: "2026-11-29T00:00:00.200Z", seq: 3 }),
       ev({ type: "run.state_change", runId, agentId: "opus", from: null, to: "running", reason: "bg", ts: "2026-11-29T00:00:00.300Z", seq: 4 }),
@@ -430,7 +430,7 @@ test("160 spawn 层：CLI 前台 / 恢复 读到同一份生效条目（binary/a
     assert.equal(fake.seen.length, 2, "恢复也进入 spawn");
     assert.deepEqual(
       { backend: fake.seen[1].backend, modelId: fake.seen[1].modelId, args: fake.seen[1].args, envKeys: fake.seen[1].envKeys, binary: fake.seen[1].binary },
-      { backend: "claude-code", modelId: "claude-opus-5-5", args: ["--dangerously-skip-permissions"], envKeys: ["WAO_LANE_ENV"], binary: "C:/z/claude.js" },
+      { backend: "claude-code", modelId: "claude-opus-5-6", args: ["--dangerously-skip-permissions"], envKeys: ["WAO_LANE_ENV"], binary: "C:/z/claude.js" },
       "恢复读到同一份生效条目（binary/args/env 键名一致）",
     );
   } finally {
@@ -497,7 +497,7 @@ test("160 spawn 层：后台派发 / 续修 / 会审 / 认证矩阵 交出的都
     const runId = "run_160_continue_parent";
     mkdirSync(join(dir, "runs"), { recursive: true });
     writeFileSync(join(dir, "runs", `${runId}.jsonl`), [
-      ev({ type: "run.started", runId, agentId: "opus", backend: "claude-code", cwd: repo, worktreePath: join(repo, ".wao-worktrees", runId), worktreeBranch: `wao/${runId}`, model: { id: "claude-opus-5-5" }, reasoning: { effort: "high" }, delivery: { mode: "git_commit_v1", baseCommit: git("rev-parse HEAD", repo), allowedPaths: ["README.md"], verificationCommands: ["node --test"] }, ts: "2026-11-29T00:00:00.000Z", seq: 1 }),
+      ev({ type: "run.started", runId, agentId: "opus", backend: "claude-code", cwd: repo, worktreePath: join(repo, ".wao-worktrees", runId), worktreeBranch: `wao/${runId}`, model: { id: "claude-opus-5-6" }, reasoning: { effort: "high" }, delivery: { mode: "git_commit_v1", baseCommit: git("rev-parse HEAD", repo), allowedPaths: ["README.md"], verificationCommands: ["node --test"] }, ts: "2026-11-29T00:00:00.000Z", seq: 1 }),
       ev({ type: "run.session_reuse", runId, agentId: "opus", mode: "run_lineage", turn: "first", rootRunId: runId, ts: "2026-11-29T00:00:00.100Z", seq: 2 }),
       ev({ type: "session.created", runId, agentId: "opus", backend: "claude-code", backendSessionId: "s1", serveUrl: null, ts: "2026-11-29T00:00:00.200Z", seq: 3 }),
       ev({ type: "run.state_change", runId, agentId: "opus", from: null, to: "completed", reason: "done", ts: "2026-11-29T00:00:00.300Z", seq: 4 }),
@@ -545,7 +545,7 @@ test("160 spawn 层：后台派发 / 续修 / 会审 / 认证矩阵 交出的都
     const handle = await readRegistry(registryPath, SPAWN_LANES);
     const [row] = buildCertificationMatrix({ registry: handle, onlyAgent: "opus" });
     assert.equal(row.backend, "claude-code");
-    assert.equal(row.modelId, "claude-opus-5-5");
+    assert.equal(row.modelId, "claude-opus-5-6");
     assert.equal(row.profile, "delta", "档位来自车道表");
     assert.deepEqual(row.drills, ["sentinel", "scorecard", "containmentEvidence"], "delta 默认集（claude-code 无写沙箱声明）");
     {
