@@ -118,7 +118,7 @@ read_when: 配置一条车道、写 Owner 的个人设定、kimi / deepseek / mi
 
 ## minimax 车道的一次性启用
 
-minimax 车道驱动 MiniMax 官方 CLI「MiniMax Code」（npm 包 `@minimax-ai/code`）。MiniMax CLI 从车道数据目录认证，WAO 不把 key 传给它、也不写进数据目录——下面是一次性动作，**全部在同一个 PowerShell 窗口里做完**（`setx` 不改变当前窗口；`set-minimax-key` 只认当前窗口的变量，key 会写进 `MINIMAX_DATA_DIR` 那个目录）：
+minimax 车道驱动 MiniMax 官方 CLI「MiniMax Code」（npm 包 `@minimax-ai/code`）。MiniMax CLI 从车道数据目录认证，WAO 不把 key 传给它、也不写进数据目录——下面是一次性动作，**全部在同一个 PowerShell 窗口里做完**（`wao key set` 不改变当前窗口；`set-minimax-key` 只认当前窗口的变量，key 会写进 `MINIMAX_DATA_DIR` 那个目录）：
 
 1. 用**以后派发时用的那个 node** 装包：`npm i -g @minimax-ai/code`（Node 22.19+ 或 24–26）。包里的原生模块按这个 node 的 ABI 编译——换一个 node 起 `cli.js` 会报 `NODE_MODULE_VERSION` 不匹配。
 2. 在同一个窗口设好数据目录与区域（值与写进注册表覆盖的完全一致），并建目录：
@@ -150,7 +150,7 @@ minimax 车道驱动 MiniMax 官方 CLI「MiniMax Code」（npm 包 `@minimax-ai
          user-codex: { enabled: false }
          user-agents: { enabled: false }
    ```
-7. `npm run cli -- registry validate`，再看 `wao lanes` 是否就绪。`wao lanes` 的就绪只看 PATH 上有没有 `mcode` 与 `MINIMAX_API_KEY` 在不在；数据目录由 onboarding 与 `wao doctor` 查。只 `setx` 这个变量不会让 MiniMax 认证成功，key 要按第 4 步记进数据目录。
+7. `npm run cli -- registry validate`，再看 `wao lanes` 是否就绪。`wao lanes` 的就绪只看 PATH 上有没有 `mcode` 与 `MINIMAX_API_KEY` 在不在；数据目录由 onboarding 与 `wao doctor` 查。只存这个变量不会让 MiniMax 认证成功，key 要按第 4 步记进数据目录。
 
 权限档位固定 `--permission smart`：工作目录外的写入被运行时自己的权限门拒绝（`full` 会放行树外写入，WAO 不用）。这不是 OS 级沙箱——交付运行时 WAO 仍按上报的写入与写入意图做事后越界判定。
 
