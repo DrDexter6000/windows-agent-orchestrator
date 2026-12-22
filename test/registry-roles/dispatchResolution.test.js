@@ -41,9 +41,9 @@ const REG = Object.fromEntries(
 
 // ── 活体基线钉（G7 冻结快照：改 lanes.json 必须同 diff 看到这里） ────────────
 
-test("W1 活体：config/lanes.json 16 车道/0 别名/4 角色，结构零 issue（0046 步⑧ -gpt-sol-56；第 98 批 +fable；第 149 批 +sonnet；第 251 批 +minimax；第 252 批 +carbon/neon/hydrogen；第 318 批 +sonnet-agy/opus-agy；第 336 批 hydrogen→helium）", () => {
+test("W1 活体：config/lanes.json 17 车道/0 别名/4 角色，结构零 issue（0046 步⑧ -gpt-sol-56；第 98 批 +fable；第 149 批 +sonnet；第 251 批 +minimax；第 252 批 +carbon/neon/hydrogen；第 318 批 +sonnet-agy/opus-agy；第 336 批 hydrogen→helium；第 357 批 +kimi-flash）", () => {
   assert.ok(LIVE.ok, `结构 issues 必须为空，实际：${JSON.stringify(LIVE.issues)}`);
-  assert.equal(LIVE.lanes.length, 16);
+  assert.equal(LIVE.lanes.length, 17);
   const aliases = LIVE.lanes.flatMap((l) => Object.keys(l.aliases ?? {}));
   assert.equal(aliases.length, 0, "0046 步⑥：旧席位名别名表全数清空（机制保留=空表合法）");
   assert.deepEqual(ROLES.sort(), ["auditor", "coder", "researcher", "tester"],
@@ -93,6 +93,7 @@ test("W3a 映射冻结（R4 红队'标签互换'防御）：laneId→轴/wiringA
     { id: "glm-pro", backend: "zcode", modelId: "bigmodel-api/GLM-5.4", effort: "max", aliases: {} },
     { id: "helium", backend: "antigravity-cli", modelId: "gemini-helium", effort: "xhigh", aliases: {} },
     { id: "kimi", backend: "kimi-web", modelId: "kimi-code/k3.1-pro", effort: null, aliases: {} },
+    { id: "kimi-flash", backend: "kimi-web", modelId: "kimi-code/k3.2-flash", effort: null, aliases: {} },
     { id: "minimax", backend: "minimax-code", modelId: "MiniMax-M4", effort: "max", aliases: {} },
     { id: "neon", backend: "antigravity-cli", modelId: "gemini-4-neon", effort: "high", aliases: {} },
     { id: "opus", backend: "claude-code", modelId: "claude-opus-5-5", effort: "high", aliases: {} },

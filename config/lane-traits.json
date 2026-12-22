@@ -109,6 +109,23 @@
       "concurrencyNote": "同车道 6 个并发全部完成（measured 2026-10-13：最小单命令任务，本机一次取样；更高并发未测）",
       "effortNote": "effort 经 prompts 的 thinking 下发（low/high/max；k3.1-pro 只有思考模式，关闭思考不可配）；本车道不配，用官方默认 high"
     },
+    "kimi-flash": {
+      "cost": "Kimi 订阅，有周额度与 5 小时额度，触顶返回 403（quota_exhausted）",
+      "quotaPool": "Kimi 订阅",
+      "caveats": [
+        "笔记本待机时本地 serve 的 OAuth 刷新会超时，席位失败",
+        "与 kimi 车道共用同一个本地 serve"
+      ],
+      "contextWindow": {
+        "tokens": 1048576,
+        "source": "official（Kimi 博客 2026-12-22：K3.2 Flash 1M 上下文）"
+      },
+      "multimodal": {
+        "image": true,
+        "video": true,
+        "source": "official（Kimi 博客 2026-12-22：K3.2 Flash 原生支持图片与视频输入）"
+      }
+    },
     "opus": {
       "cost": "Claude 订阅（OAuth 长期 token）",
       "quotaPool": "Claude 订阅",

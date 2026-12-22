@@ -822,14 +822,14 @@ test("275 真实数据：校验与投影零 issue 零观察；个人设定三字
   assert.deepEqual(proj.notices, [], "真实投影零 notices");
 });
 
-test("真实画像：videoInput 为 true 的车道是 kimi 与 minimax（0089：其余车道要先抽帧截图）", () => {
+test("真实画像：videoInput 为 true 的车道是 kimi、kimi-flash 与 minimax（0089：其余车道要先抽帧截图）", () => {
   const r = readLaneTraits();
   assert.equal(r.state, "ok");
   const proj = projectLaneProfiles({ lanesDoc: loadLanesConfig(), traitsResult: r });
   assert.ok(proj, "真实画像可投影");
   const videoTrue = proj.rows.filter((x) => x.videoInput === true).map((x) => x.id);
-  // kimi：官方文档（输入支持图片、视频）；minimax：mcode 0.8.7 自带模型配置（MiniMax-M4
+  // kimi：官方文档（输入支持图片、视频）；kimi-flash：Kimi 博客 2026-12-22（K3.2 Flash 原生支持图片与视频输入）；minimax：mcode 0.8.7 自带模型配置（MiniMax-M4
   // 输入支持 text/image/video，source=package）。其余车道 videoInput 均为 false。
-  assert.deepEqual(videoTrue, ["kimi", "minimax"], "原生理解视频的车道是 kimi 与 minimax");
+  assert.deepEqual(videoTrue, ["kimi", "kimi-flash", "minimax"], "原生理解视频的车道是 kimi、kimi-flash 与 minimax");
   assert.ok(proj.rows.length > 2, "其余车道在列（它们的 videoInput 均为 false）");
 });

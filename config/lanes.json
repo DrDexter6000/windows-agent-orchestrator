@@ -52,6 +52,23 @@
       "aliases": {}
     },
     {
+      "id": "kimi-flash",
+      "backend": "kimi-web",
+      "model": {
+        "id": "kimi-code/k3.2-flash"
+      },
+      "reasoning": {
+        "effort": null
+      },
+      "wiring": {
+        "tokenEnv": "KIMI_WEB_TOKEN"
+      },
+      "certification": {
+        "profile": "delta"
+      },
+      "aliases": {}
+    },
+    {
       "id": "astra",
       "backend": "codex",
       "model": {

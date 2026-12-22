@@ -446,7 +446,7 @@ test("152 真实数据：四条车道的 peak 合法；cost 无时段与 UTC 换
   }
   assert.deepEqual(pools, {
     "GLM Coding Plan": ["glm-flash", "glm-pro"],
-    "Kimi 订阅": ["kimi"],
+    "Kimi 订阅": ["kimi", "kimi-flash"],
     "codex 订阅": ["astra", "sol"],
     "DeepSeek API 余额": ["deepseek-pro", "deepseek-flash"],
     "Claude 订阅": ["opus", "fable", "sonnet"],
