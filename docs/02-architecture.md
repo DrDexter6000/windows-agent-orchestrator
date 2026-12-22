@@ -109,7 +109,7 @@ adapters ──→ application ──→ core ──→ backends ──→ share
   | `run_status` / `run_collect` / `run_diagnose` | 只读 / 非只读非幂等 / 只读安全诊断 | 均委托共享 application service。 |
   | `run_delivery` | 只读查询 | 可选 `waitMs`（`[1000,300000]` ms）触发 bounded readiness wait，返回闭集 `readiness`（`waiting_for_packaging\|waiting_for_verification\|reviewable\|packaging_failed\|isolation_failed\|worker_question\|not_requested\|ambiguous`，规范 §4.9）；CLI 与 MCP 共用 `getRunDeliveryReadiness`，review 的 exact-proof 不因等待放松；省略时 point-in-time 兼容。 |
   | `run_delivery_decide` | destructive | 持久 Lead 决策，first-decision-wins。 |
-  | `lead_preflight` | 只读聚合 | advisory 预检（工作区绑定事实、worker 清单、active runs、车道画像）；workers[] 为完整 `AGENT_ENTRY`（含 `costTier`；`use` 设了才带；默认值省略，细则见 `docs/usage/host.md`），全部有效席位不设上限；可选 `detail:"certificationEvidence"`（证据服务失败整次 fail-closed）、`recentRuns`（`{limit≤100,activeOnly}`，`runList.js` 含 `unresolvedCount`）、`expectedWorkspaceRoot` 仅本次调用（`call_target`），不写共享状态。 |
+  | `lead_preflight` | 只读聚合 | advisory 预检（工作区绑定事实、worker 清单、active runs、车道画像）；workers[] 为完整 `AGENT_ENTRY`（`use` 设了才带；默认值省略，细则见 `docs/usage/host.md`），全部有效席位不设上限；可选 `detail:"certificationEvidence"`（证据服务失败整次 fail-closed）、`recentRuns`（`{limit≤100,activeOnly}`，`runList.js` 含 `unresolvedCount`）、`expectedWorkspaceRoot` 仅本次调用（`call_target`），不写共享状态。 |
   | `run_stop` | destructive / workspace-bound | 停止失控 worker，委托 `runStop.js`（CLI/MCP 共用）。 |
   | `run_await_result` | 只读 composite | 终态/活性等待 + compact（窗口见 `docs/usage/supervise.md` 的 MCP 等待节；CLI `runs wait` 走 `runWait.js`）。 |
   | `run_delivery_reverify` | 审计式重验证 | 委托 `runDeliveryReverify.js`（CLI `runs delivery reverify` 与 MCP 共用）：同一未变 commit 重跑原始 assertion（逐字节不可改），Lead 只能追加 setup；可重入/崩溃安全，每链至多一条 outcome，每交付至多两条链（第二条须 `attempt: 2` 且第一条以可重验码失败）；永不自动 accept/reject；原始/effective verification 与 reverify 链事实保留。 |
@@ -245,7 +245,7 @@ interface AgentDef {
 **生效条目**：任何路径的注册表都与本安装 `config/lanes.json` 合成——车道四轴
 （backend、model.id、model.providerID、reasoning.effort）与默认接线（wiring）来自车道表，
 `laneOverrides[id]` 的顶层键整键替换；`agents` 里的自包含条目永不合并；
-`ownerRules`/`lanePolicy` 只进车道视图/名册 join（`docs/usage/lanes.md`）。撞车道 id 报 `registry_migration_required`。表不可用即抛
+`lanePolicy` 只进车道视图/名册 join，`routes` 另进派工路线与派发核对（`docs/usage/lanes.md`）。撞车道 id 报 `registry_migration_required`。表不可用即抛
 `lanes_merge_unavailable`，不回退旧值。一次请求只读一次车道表；后台 runner 只认派发方传的
 `--lanes-merge sha256:<hex>`，缺参或表已变就在起跑前拒绝。只读面与执行链（派发/续接/
 纠偏/停止/会审/会话释放）都在入口合成一次句柄往下传；暂停说明来自 `dispatchHolds()`。

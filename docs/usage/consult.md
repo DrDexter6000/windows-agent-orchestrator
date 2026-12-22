@@ -115,7 +115,7 @@ npm run cli -- consult show <consultId> --out-dir final/
 
 ### 名字与车道规则
 
-结果与 MCP 回执带 `label`（`[席位A+席位B] <任务书标题>`，随组记录保存）；`laneRules` 同[派发](dispatch.md)（MCP 回执超过 8 KiB 时先去掉高峰快照），stderr 另打每席一行车道事实。派席位前按同一路线核对：有 `--reviewed-run` 按交付审查、否则按方案会审；席位被暂停、不在该用途路线里，或交付审查时与作者或彼此同族系（族系未知不拦），没带 `--why`（MCP `why`）就整场拒派 `lane_off_route`；结果带 `route`。
+结果与 MCP 回执带 `label`（`[席位A+席位B] <任务书标题>`，随组记录保存）。派席位前按同一路线核对：有 `--reviewed-run` 按交付审查、否则按方案会审；席位被暂停、不在该用途路线里，或交付审查时与作者或彼此同族系（族系未知不拦），没带 `--why`（MCP `why`）就整场拒派 `lane_off_route`；结果带 `route`。
 
 ## 场景 4e：审计席测试协议（WAO_ALLOW_NESTED_DISPATCH 命令级授权）
 

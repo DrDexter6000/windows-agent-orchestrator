@@ -248,7 +248,7 @@ verification 环境合同：可选 `verificationSetupCommands: string[]` 在 ass
 
 返回时 transcript 已可读且为 `pending`；关闭 MCP host 后，detached runner 独立驱动 worker 到自然终态（token 闸门、等待窗到期通知、兜底 abort 都生效，到期不杀），写入共享 transcript。Lead 结束回合前按返回的 `nextStep` 挂好等待，`run_status` 只做即时查询。
 
-**派发结果带 `label` 与 `laneRules`**：`label` 是 `[<车道>] <任务名>`，给宿主的后台任务命名用（MCP `nextStep`、CLI 后台 `note` 末尾），续修也带。`laneRules` 是 Owner 车道规则的条数、全文去向（`lead_preflight` 的 `lanes.ownerRules` 与 `wao lanes`）与此刻各额度池高峰：CLI 派发前打到 stderr 并随 `--format json` 带，MCP 随回执带，续修不带；`ruleCount` 为 `0` 是没设，`null` 是读不出。
+**派发结果带 `label`**：`[<车道>] <任务名>`，给宿主的后台任务命名用（MCP `nextStep`、CLI 后台 `note` 末尾），续修也带。
 
 车道的 `scorecard.rules.requireCommands` 与该 backend 类的能力不符（`reportsCommandExitCode` 非 true：命令跑没跑看得到、过没过看不到）时，派发面也提示：CLI `run` 打一行 stderr（与 `registry validate` 的 ⚠ 同一句），MCP 受理回执的 `nextStep` 附同一判定的短版（事实相同、措辞更短，保证真实 runId 加合同提醒时仍放得下）；只提示、不改变受理与退出码。
 

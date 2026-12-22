@@ -27,7 +27,7 @@ read_when: 配置一条车道、写 Owner 的个人设定、kimi / deepseek / mi
 - **`config/agents.json`（gitignored）**：这台机器的差异与 Owner 的个人设定——
   - `laneOverrides`：键=车道 id（`{}` 即启用；zcode、kimi 另需本机值）；值的顶层键**整键替换**车道默认值（`"args": []` 清空默认参数，`"env": {}` 同理）；不能写四轴与档位；WAO 不读的键 `registry validate` 会提示。
   - `agents`：自包含试验条目，永不与车道表合并；键不能与车道 id 撞名。
-  - `ownerRules`、`lanePolicy`（可选）：见「Owner 的个人设定」。
+  - `routes`、`lanePolicy`（可选）：见「Owner 的个人设定」。
 
 任何路径的 `--registry` 都这样与本安装车道表合成。默认接线有两项放宽权限：claude-code 的 `--dangerously-skip-permissions`、deepseek-acp 的 `DSH_PERMISSION_MODE=danger-full-access`（worker 无人值守，答不了权限提示）。某台机器要保留权限提示或沙箱，就用 `[]`/`{}` 覆盖（deepseek 先看下文「deepseek 车道的目录权限前提」）。
 
@@ -67,24 +67,24 @@ read_when: 配置一条车道、写 Owner 的个人设定、kimi / deepseek / mi
 ### Owner 的个人设定
 
 ```jsonc
-"ownerRules": ["选车道规则，前面优先"], // ≤8 条、合计 ≤1000 字
+"routes": { // 派工路线：用途 worker、frontend-design、image、plan-review、delivery-review
+  "worker": { "order": ["glm-flash", ["deepseek-flash", "kimi"]], "mode": "first", "escalate": ["sonnet"] }, // 数组=同组；mode first|rotate；可加 fallback
+  "notes": ["选车道准则，至多 5 句、每句 ≤200 字"]
+},
 "lanePolicy": {
   "<车道>": {
-    "costTier": 1.5, // 0.5–5、步长 0.5，越小越便宜
     "dispatchHold": "暂停原话", // ≤200 字
     "hideOnDashboard": true,
     "use": "只做会审", // ≤24 字
-    "ratings": { "design": { "stars": 4, "note": "可选" } }, // 公开实测优先
-    "ratedAgainst": { "backend": "codex", "modelId": "…", "providerID": null, "effort": "high" } // 有 ratings 必填（评分车道）
   }
 }
 ```
 
-都可不写（没启用的车道也能写）。不进派发解析/运行记录；`dispatchHold`/`use` 在 `wao lanes`、`lead_preflight`、派发回执里提示。认证跳过 `dispatchHold` 车道；看板读额度两者都跳过：`hideOnDashboard` 车道照常可派，车道页无卡、历史页「按订阅」不列，同一订阅要全藏才不少算 token。写错只作废那一处，`wao registry validate` 指出位置；写进 `laneOverrides` 整表报错。
+都可不写（没启用的车道也能写）。`routes` 驱动 `wao lanes`、预检 `lanePlan` 与派发核对（见[派发](dispatch.md)）；`lanePolicy` 不进派发解析/运行记录，`dispatchHold`/`use` 在 `wao lanes`、`lead_preflight`、派发回执里提示。认证跳过 `dispatchHold` 车道；看板读额度两者都跳过：`hideOnDashboard` 车道照常可派，车道页无卡、历史页「按订阅」不列，同一订阅要全藏才不少算 token。写错只作废那一处，`wao registry validate` 指出位置；写进 `laneOverrides` 整表报错。
 
 ### 车道画像的维护
 
-画像在 `config/lane-traits.json`。measured 格由 Lead 凭证据维护并向 Owner 汇报（在役事实看 `npm run lane-stats`）；成本档与 Owner 自己的评分只有 Owner 改。能由画像推出的结论不另写成 Owner 规则；Owner 口头给的选车道规矩当场写进 `ownerRules`；Owner 原话被事实推翻时可改写或删除，动手前向 Owner 确认。
+画像在 `config/lane-traits.json`，Lead 只看其中的硬事实（额度池、高峰、上下文、注意事项）；在役实测看 `npm run lane-stats`。Owner 口头给的选车道规矩当场写进 `routes`（顺序、加码车道或 `notes`）；被事实推翻时可改，动手前向 Owner 确认。
 
 ### 旧格式迁移
 
