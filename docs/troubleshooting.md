@@ -372,7 +372,7 @@ git -C <worktreeRoot> diff HEAD --output="$env:TEMP\<runId>-wip.patch"
 - **症状**：native 车道启动即 `OAuth session expired and could not be refreshed`，重新登录只管几小时；`~/.claude/.credentials.json` 周期性被清空。
 - **根因**：CLI 在副本内续期后，新 refresh token 只落副本随目录销毁，原件留下已作废旧令牌——下次拷贝续期失败、CLI 清空登录。
 - **修复**：`CLAUDE_CODE_OAUTH_TOKEN` 可解析（进程 env 或 Windows 用户环境，无需重启服务器）时目录保持空、不拷贝凭据、认证走 env（CLI 2.1.289 实测空配置目录认此变量）。缺席回退旧拷贝路径（轮换缺陷仍在）。空值视为缺席（若 CLI 把空串当已设置是可见 401，非静默毁登录）。token 值不进 argv/转录（名字经 inheritedNames 进脱敏器）。
-- **迁移（Owner 一次性）**：`claude setup-token` 生成长期令牌 → `npm run cli -- wao key set CLAUDE_CODE_OAUTH_TOKEN`；`wao doctor` 的 `claude_oauth_token_mode` 显示"长期令牌模式"即生效；迁移后跑一次全量 `npm test` 复验。迁移前勿派 native run——副本内续期会作废当前登录。
+- **迁移（Owner 一次性）**：`claude setup-token` 生成长期令牌 → `wao key set CLAUDE_CODE_OAUTH_TOKEN`；`wao doctor` 的 `claude_oauth_token_mode` 显示"长期令牌模式"即生效；迁移后跑一次全量 `npm test` 复验。迁移前勿派 native run——副本内续期会作废当前登录。
 - **残留清理**：run 终态会删除本 run 创建的临时目录；进程崩溃等残留由 `npm run cli -- wao sweep-claude-config` 清扫（先不带 `--apply` 看清单）。
 
 ### 7.14 启动期退出：进程起来不久就退出，worker 一件事都没做
