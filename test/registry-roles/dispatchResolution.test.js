@@ -96,10 +96,10 @@ test("W3a 映射冻结（R4 红队'标签互换'防御）：laneId→轴/wiringA
     { id: "kimi-flash", backend: "kimi-web", modelId: "kimi-code/k3.2-flash", effort: null, aliases: {} },
     { id: "minimax", backend: "minimax-code", modelId: "MiniMax-M4", effort: "max", aliases: {} },
     { id: "neon", backend: "antigravity-cli", modelId: "gemini-4-neon", effort: "high", aliases: {} },
-    { id: "opus", backend: "claude-code", modelId: "claude-opus-5-5", effort: "high", aliases: {} },
+    { id: "opus", backend: "claude-code", modelId: "claude-opus-5-6", effort: "high", aliases: {} },
     { id: "opus-agy", backend: "antigravity-cli", modelId: "claude-opus-5-5", effort: "high", aliases: {} },
     { id: "sol", backend: "codex", modelId: "gpt-6.2-sol", effort: "high", aliases: {} },
-    { id: "sonnet", backend: "claude-code", modelId: "claude-sonnet-5-5", effort: "xhigh", aliases: {} },
+    { id: "sonnet", backend: "claude-code", modelId: "claude-sonnet-5-6", effort: "xhigh", aliases: {} },
     { id: "sonnet-agy", backend: "antigravity-cli", modelId: "claude-sonnet-5-5", effort: "high", aliases: {} },
   ]);
   // 0046 §5 步②（2026-10-06）：车道键模型名化重键（kimi-k3→kimi/gpt-astra→astra/
@@ -115,6 +115,7 @@ test("W3a 映射冻结（R4 红队'标签互换'防御）：laneId→轴/wiringA
   // 第 251 批：+minimax 车道（minimax-code 后端/MiniMax-M4/effort=max——Owner 12-09 定最高档）。
   // 第 252 批：+carbon/neon/hydrogen（第 336 批换成 helium）三条车道（antigravity-cli 后端，effort medium/high/xhigh）。
   // 第 318 批：+sonnet-agy/opus-agy（antigravity-cli 后端，Claude 模型，effort high）。
+  // 第 358 批：opus、sonnet 换到 claude-opus-5-6 / claude-sonnet-5-6（Claude Code 2.1.354 起可用）。
   // 第 357 批：+kimi-flash（kimi-web 后端/kimi-code/k3.2-flash，effort 不配，与 kimi 共用本地 serve）。
 });
 

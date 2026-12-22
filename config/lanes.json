@@ -144,7 +144,7 @@
       "id": "opus",
       "backend": "claude-code",
       "model": {
-        "id": "claude-opus-5-5"
+        "id": "claude-opus-5-6"
       },
       "reasoning": {
         "effort": "high"
@@ -182,7 +182,7 @@
       "id": "sonnet",
       "backend": "claude-code",
       "model": {
-        "id": "claude-sonnet-5-5"
+        "id": "claude-sonnet-5-6"
       },
       "reasoning": {
         "effort": "xhigh"
