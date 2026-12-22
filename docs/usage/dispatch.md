@@ -16,7 +16,7 @@ read_when: 派出一个 worker：前台或后台、并行、工作树隔离、�
 | 并行派多个 | 每个都 `--background`，再 `wao runs wait <id1> <id2> --until-settled`（多个 id 必须带 `--until-settled`，先收口的先返回） | 场景 3 |
 | 在独立工作树里跑 | CLI `--isolate`（MCP 不收 `isolate`） | 场景 4 |
 | 派只读审查 | CLI `--read-only`，MCP `readOnly: true` | 「只读声明（`readOnly`）」 |
-| 重跑一次 | `wao retry <runId> --wait`（不加 `--wait` 只派出不等，也不走终态与 token 预算检查）：新开一轮，只继承任务文本与单次覆盖 | 场景 5 |
+| 重跑一次 | `wao retry <runId> --wait`（不加 `--wait` 只派出不等，也不走终态与 token 预算检查）：新开一轮，继承任务文本、单次覆盖与任务类型；交付、只读声明、隔离方式都不继承，要完整形状就用 `run` 重发 | 场景 5 |
 | 接着跑崩掉的运行 | `wao resume <runId>`：只接还没记为终态、有恢复依据的运行 | 场景 5 |
 | 从 MCP 派 | `run_dispatch`，必传 `expectedWorkspaceRoot`（项目 Git 顶层的绝对路径） | 「MCP `run_dispatch`（受监督的后台派发）」 |
 | 派带交付的 | CLI `--isolate --delivery-spec-file F`（后台再加 `--cwd <项目根>`）；MCP 带 `delivery` | `wao manual delivery` 场景 4b；MCP 见「交付（`delivery`）」 |
@@ -55,7 +55,7 @@ npm run cli -- run glm-flash --prompt "..." --format json
 - 有界观察用 `runs wait <runId>` 自身的窗口（到期只结束观察、exit 0）；要 worker 脱离派发进程存活用 `--background`。
 - 前台 `run` 等到失败终态时不抛裸错误，返回 `{runId, completed:false, failed:true, timedOut:false, error, transcript, diagnosis?}`：`error` 超过 500 字符时截断并注明总长，`diagnosis` 是同一 runId 的诊断（同 `runs diagnose`）。
 
-派发时按路线核对（注册表写了 `routes` 才做；只读、续修、纠偏不做）：用途 `--purpose worker|frontend-design|image`（MCP `purpose`，缺省 worker）；所选车道在 `wao lanes` 首选那一格里照派，否则路线 firm 或选了 escalate 车道时要 `--why "<理由>"`（MCP `why`），没带就拒派 `lane_off_route`、零副作用；理由脱敏限长后进 `run.started.route`。
+派发时按路线核对（注册表写了该用途的 `routes` 才做；续修、纠偏、重试与不带 `--purpose` 的只读派发不做）：用途 `--purpose worker|frontend-design|image`（MCP `purpose`，缺省 worker）；所选车道在 `wao lanes` 那一行所指的格里照派，否则路线 firm 或选了 escalate 车道时要 `--why "<理由>"`（MCP `why`），没带就拒派 `lane_off_route`、零副作用；理由脱敏限长后进 `run.started.route`。
 
 各后端什么时候会被控制面自动收口，判据、读数与边界见[监督](supervise.md)与 [troubleshooting §6.9](../troubleshooting.md#69-zcode-运行什么时候会被控制面自动收口生命体征口径)；转录静默时的提示与去留判断见[监督的安静监督节](supervise.md#lead-quiet-supervision)。工具证据随轮询节拍增量落盘（CLI 缺省 5s）；纯思考段落有界 thinking 正文与 streaming 采样，在途监督靠体征与终态。kimi-web 失败的轮会留下在途已落的命令、工具调用及其结果，诊断可能因此是 `no_effect` 而非 `crash`；写文件证据仍只在整轮带着正文完成时落。
 
