@@ -987,20 +987,16 @@ button.row:hover { background: var(--accent-soft); }
 .file-stats, .cmd-result { flex: none; color: var(--mute); white-space: nowrap; }
 
 /* Review seats (the Deliverable tab's list): ONE grid for the whole list, every row's cells in its columns
-   (batch 354) — the name column is as wide as the longest name in THIS list (a cap, then an ellipsis; the whole
-   id is the cell's title), so every row's verdict starts at the same line and so does every row's state. The
-   first column holds the arrow of the reviewer on screen and is as wide without it, so the names stay in line.
-   A list too narrow for the four columns — its own width, not the window's — puts the state on a second line
-   under the name, as the old flex wrap did; the state column keeps a minimum width, so its words are never
-   squeezed to one character per line.
-   The state column takes the width that is left, so the table — and the line under every row — fills the
-   column it sits in; its words still start at the same line.
-   A row's height has ONE source: the row's own minimum. A button row borrows the same columns and adds no
-   minimum of its own, so a button row and a plain row are exactly as tall as each other. */
+   (batch 354). The name is capped, then shrinks with an ellipsis (the whole id stays in its title); the verdict
+   keeps its full word and the state takes what is left, down to its own minimum. The first column holds the
+   current reviewer's arrow and is as wide without it, so the names stay in line.
+   A list too narrow for those words on one line — its own width, not the window's — puts the state on a second
+   line under the name and drops that minimum. The row owns the common minimum height; in one-line mode the
+   button gives its track the full content height and centres its text, while two-line tracks stay content-sized. */
 .seats-notes, ul.seats { --seat-mark: 12px; --seat-gap: 12px; }
 ul.seats {
   display: grid;
-  grid-template-columns: [mark] var(--seat-mark) [name] max-content [verdict] max-content [state] minmax(max-content, 1fr) [end];
+  grid-template-columns: [mark] var(--seat-mark) [name] minmax(0, max-content) [verdict] max-content [state] minmax(0, 1fr) [end];
   column-gap: var(--seat-gap);
   --seat-name-max: 180px;
   margin: 4px 0;
@@ -1015,15 +1011,19 @@ ul.seats {
   align-items: baseline;
   align-content: center;
   row-gap: 2px;
-  min-height: 50px; /* 41px of line (an odd height: the text then sits on whole pixels) under the row's own padding and border */
+  min-height: 50px;
+  padding: 0;
 }
-.seat-mark { grid-column: mark; }
+.seat-mark { grid-column: mark; grid-row: 1; align-self: center; }
 .seat-mark .chev { width: 6px; height: 6px; vertical-align: 1.25px; border-color: var(--accent); } /* as tall as the name's capitals, on their middle line */
 .seat-btn {
   display: grid;
   grid-template-columns: subgrid;
   grid-column: name / end;
-  align-items: baseline;
+  align-self: stretch;
+  align-content: center;
+  align-items: center;
+  min-height: 49px;
   row-gap: 2px;
   padding: 0;
   background: none;
@@ -1051,8 +1051,9 @@ ul.seats {
 .seats-notes { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 8px; padding-inline-start: calc(var(--seat-mark) + var(--seat-gap)); }
 .seats-notes .tag { margin-left: 0; }
 
-@container (max-width: 440px) {
+@container (max-width: 520px) {
   .seat-state { grid-column: name / end; grid-row: 2; min-width: 0; }
+  .seat-btn { min-height: 0; align-content: normal; }
 }
 
 .image-row { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 12px; }

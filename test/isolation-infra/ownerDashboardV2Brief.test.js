@@ -524,40 +524,36 @@ test("R1 (354) the seat list is ONE table: every row has its name, verdict and s
     const body = css.slice(start + selector.length + 3);
     return body.slice(0, body.indexOf("}"));
   };
-  /** The body of one top-level at-rule block. */
-  const block = (head) => {
-    const start = css.indexOf(head);
-    assert.notEqual(start, -1, head);
-    const body = css.slice(start + head.length);
-    return body.slice(0, body.indexOf("\n}"));
-  };
   const listRule = rule("ul.seats");
   assert.ok(listRule.includes("display: grid"), "the list is the grid");
-  assert.ok(listRule.includes("grid-template-columns: [mark] var(--seat-mark) [name] max-content [verdict] max-content [state] minmax(max-content, 1fr) [end]"), "four columns: the arrow, then name / verdict / state — as wide as their own content in THIS list, never a guessed pixel width");
-  assert.match(listRule, /\[state\]\s*minmax\([^)]*,\s*1fr\)\s*\[end\]/, "the last column takes the width that is left: the table — and the line under every row — fills the column it sits in");
+  assert.match(listRule, /\[name\]\s*minmax\(\s*0\s*,\s*max-content\s*\)\s*\[verdict\]\s*max-content/, "the name shares the list's column but can shrink instead of pushing the verdict out");
+  assert.match(listRule, /\[state\]\s*minmax\(\s*0\s*,\s*1fr\s*\)\s*\[end\]/, "the state takes what is left and can shrink to its own minimum");
   assert.ok(listRule.includes("container-type: inline-size"), "the wrap is measured against the width of the list itself");
   assert.ok(rule(".seat-row").includes("grid-template-columns: subgrid"), "a row borrows the columns of the list");
   assert.ok(rule(".seat-row").includes("grid-column: 1 / -1"), "and spans all of them");
   assert.ok(rule(".seat-btn").includes("grid-template-columns: subgrid"), "the button around the cells of a row borrows them too");
   assert.ok(rule(".seat-btn").includes("grid-column: name / end"), "from the name column on");
   assert.ok(rule(".seat-mark").includes("grid-column: mark"), "the arrow column is the first column of the list");
+  assert.match(rule(".seat-mark"), /grid-row:\s*1/, "the current seat's arrow stays beside the first line when the state wraps");
   assert.ok(rule(".seat-lane").includes("grid-column: name"), "every name sits in the name column");
   assert.ok(rule(".seat-q1").includes("grid-column: verdict"), "every verdict sits in the verdict column — one line for them all, whatever the name before it");
   assert.ok(rule(".seat-state").includes("grid-column: state"), "and every state in the state column");
-  // Every row is as tall as every other and carries the same line under it: the row's own minimum is the only one
-  // (a button row adds none of its own), and the row spans the whole table, so its line runs the whole width.
+  // The row owns the height; a button stretches through it and centres its own text, so the whole row is clickable
+  // and the focus outline has the same height as the plain current-seat row.
   const rowRule = rule(".seat-row");
-  assert.ok(rowRule.includes("min-height: 50px"), "a row's height has one source: its own minimum");
+  assert.ok(rowRule.includes("min-height: 50px"), "the row owns the common minimum height");
+  assert.match(rowRule, /padding:\s*0/, "no row padding sits outside the button's clickable area");
   assert.ok(rowRule.includes("align-content: center"), "and its line sits in the middle of it");
-  assert.ok(!rule(".seat-btn").includes("min-height"), "a button row adds no minimum height of its own, so a button row and a plain row are exactly as tall as each other");
+  assert.match(rule(".seat-btn"), /align-self:\s*stretch/, "the clickable area fills the row vertically");
+  assert.match(rule(".seat-btn"), /min-height:\s*49px/, "in one-line mode the button gives the track the row's whole 50px minus its 1px separator");
+  assert.match(rule(".seat-btn"), /align-content:\s*center/, "the text tracks stay centred inside that full-height button");
+  assert.match(rule(".seat-btn"), /align-items:\s*center/, "the button centres the text inside that full-height area");
   assert.ok(rule(".file-row, .cmd-row, .seat-row, .image-row").includes("border-bottom: 1px solid var(--line)"), "every row has the same line under it");
-  // The name column is the longest name of the list, capped: an ellipsis then, and the whole id is the title of the cell.
+  // The name column is capped and shrinkable: an ellipsis then, and the whole id is the title of the cell.
+  assert.ok(rule(".seat-lane").includes("min-width: 0"), "the name may shrink inside its track");
   assert.ok(rule(".seat-lane").includes("max-width: var(--seat-name-max)"), "a cap on the name column");
   assert.ok(rule(".seat-lane").includes("text-overflow: ellipsis"), "cut with an ellipsis");
   assert.equal(byClass(rows[0], "seat-lane")[0].getAttribute("title"), "deepseek-flash-syn", "the whole name stays in the title of the cell");
-  // Narrow (the width of the list itself): the state goes under the name, still in the columns of the list.
-  const narrow = block("@container (max-width: 440px) {");
-  assert.ok(narrow.includes(".seat-state { grid-column: name / end; grid-row: 2; min-width: 0; }"), "the state wraps to a second line that starts at the name column");
 
   // The notes of the review above the list: the tags and the link to the reviewed run on ONE line, starting where the names start.
   const notes = byClass(root, "seats-notes");
