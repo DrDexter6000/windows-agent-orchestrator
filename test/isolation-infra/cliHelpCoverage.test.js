@@ -224,6 +224,7 @@ const INTERNAL_FLAGS = [
   "--install-root",
   "--example-registry",
   "--reliability-summary",
+  "--route-no-rotation",
 ];
 
 function internalFlagsLine() {

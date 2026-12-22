@@ -261,6 +261,82 @@ test("--purpose 闭集外具名拒绝；--purpose 合法成员覆盖缺省用途
   } finally { h.cleanup(); }
 });
 
+test("--route-no-rotation：照常核对并记 run.started.route，受理后不写轮换状态（前台/后台；不带照旧记）", async () => {
+  const seed = JSON.stringify({
+    version: 1,
+    rotation: { worker: { lane: "glm-b", runId: "run_before", at: "2023-11-14T22:13:20.000Z" } },
+    regenTight: {},
+  });
+  const h = await makeEnv();
+  try {
+    writeFileSync(h.routeStatePath, seed, "utf8");
+    const { stdout } = await withCapturedConsole(async () => {
+      await runCommand(["exp-z", "--prompt", "t", "--format", "json", "--why", "cert", "--route-no-rotation"], h.cfg);
+    });
+    const parsed = JSON.parse(stdout.join("\n"));
+    assert.equal(parsed.route.verdict, "off_route_why", "照常核对路线");
+    const started = await readStartedFact(h.cfg, parsed.runId);
+    assert.equal(started?.route?.verdict, "off_route_why");
+    assert.equal(started?.route?.why, "cert", "run.started.route 照常记录");
+    assert.equal(readFileSync(h.routeStatePath, "utf8"), seed, "带旗标时已有轮换状态文件逐字不变");
+    assert.equal(h.capture.spawned, 1);
+
+    const plainOut = await withCapturedConsole(async () => {
+      await runCommand(["glm-a", "--prompt", "t", "--format", "json"], h.cfg);
+    });
+    const plain = JSON.parse(plainOut.stdout.join("\n"));
+    const afterDoc = JSON.parse(readFileSync(h.routeStatePath, "utf8"));
+    assert.equal(afterDoc.rotation.worker.runId, plain.runId, "不带旗标时照旧记轮换");
+
+    let bgCalled = 0;
+    const bgPath = join(h.dir, "route-state-bg.json");
+    const bgOut = await withCapturedConsole(async () => {
+      await runCommand(["glm-a", "--prompt", "t", "--background", "--route-no-rotation"], {
+        ...h.cfg,
+        routeStatePath: bgPath,
+        dispatchRunFn: async () => {
+          bgCalled += 1;
+          return { accepted: true, runId: "run_bg_norot", state: "pending", providerSessionRouting: "not_used", continuable: false };
+        },
+      });
+    });
+    assert.equal(bgCalled, 1, "后台照常受理派发");
+    assert.equal(JSON.parse(bgOut.stdout.join("\n")).route, "ok");
+    assert.ok(!existsSync(bgPath), "后台带旗标也不写轮换文件");
+
+    await assert.rejects(
+      () => runCommand(["glm-a", "--prompt", "t", "--route-no-rotation", "yes"], h.cfg),
+      (error) => {
+        assert.ok(error.message.includes("--route-no-rotation takes no value"));
+        return true;
+      },
+    );
+  } finally { h.cleanup(); }
+});
+
+test("CLI 缺省用途 lane_off_route 拒派末尾带说明；显式 --purpose worker 不带", async () => {
+  const NOTE = "（没写 --purpose，按 worker 算；会审请用 wao consult run，其他用途写 --purpose）";
+  const h = await makeEnv();
+  try {
+    await assert.rejects(
+      () => runCommand(["exp-z", "--prompt", "t"], h.cfg),
+      (error) => {
+        assert.equal(error.name, "LaneOffRouteError");
+        assert.ok(error.message.endsWith(NOTE), `缺省用途拒派带说明：${error.message}`);
+        return true;
+      },
+    );
+    await assert.rejects(
+      () => runCommand(["exp-z", "--prompt", "t", "--purpose", "worker"], h.cfg),
+      (error) => {
+        assert.equal(error.name, "LaneOffRouteError");
+        assert.ok(!error.message.includes(NOTE), "显式 --purpose worker 不带说明");
+        return true;
+      },
+    );
+  } finally { h.cleanup(); }
+});
+
 // ── CLI 读轮换状态（rotate 路线）──────────────────────────────────────────────
 
 test("CLI rotate 路线读轮换状态：上一单是 glm-a → 选 glm-b 放行、选 glm-a 拒派", async () => {

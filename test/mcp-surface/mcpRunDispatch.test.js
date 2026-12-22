@@ -2276,6 +2276,15 @@ test("route gate: run_dispatch refuses an off-route lane (lane_off_route) before
       assert.ok(text.includes("lane_off_route"), "具名码在场");
       assert.ok(text.includes("glm_a"), "该派谁（路线期望）");
       assert.ok(text.includes("why"), "怎么坚持");
+      const MCP_NOTE = "（没写 purpose，按 worker 算；会审请用 run_consult，其他用途写 purpose）";
+      assert.ok(text.endsWith(MCP_NOTE), "缺省用途拒派末尾带 MCP 说明");
+      assert.ok(!text.includes("没写 --purpose"), "MCP 文案不带 CLI 的 --purpose 说法");
+      // 显式 purpose: "worker"：拒派文案不带缺省用途说明。
+      const resExplicit = await client.callTool({ name: "run_dispatch", arguments: { agentId: "exp_z", prompt: "y", expectedWorkspaceRoot: dir, purpose: "worker" } });
+      assert.equal(resExplicit.isError, true, "显式 worker 同样按路线拒派");
+      const explicitText = resExplicit.content.find((b) => b.type === "text").text;
+      assert.ok(explicitText.includes("lane_off_route"));
+      assert.ok(!explicitText.includes("（没写 purpose"), "显式 purpose 拒派不带说明");
       assert.equal(callCount, 0, "dispatcher 未被调用（零副作用）");
       // 带特殊值 why：照派（off_route_why）——原文只按合同出现在 route.why 一处
       // （拒派文案与 nextStep 都不回显它；秘密值的遮蔽在放行用例里断言）。

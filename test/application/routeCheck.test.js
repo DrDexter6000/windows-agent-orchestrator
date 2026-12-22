@@ -103,13 +103,51 @@ async function makeHandle({ routes = ROUTES_RAW, holds = {} } = {}) {
 // ── worker 类核对 ────────────────────────────────────────────────────────────
 
 test("用途缺省推导：普通派发与带交付都按 worker 算；只读派发不核对；显式 --purpose 优先", () => {
-  assert.equal(resolveDispatchPurpose({}), "worker");
-  assert.equal(resolveDispatchPurpose({ readOnly: false }), "worker");
+  assert.deepEqual(resolveDispatchPurpose({}), { purpose: "worker", defaulted: true });
+  assert.deepEqual(resolveDispatchPurpose({ readOnly: false }), { purpose: "worker", defaulted: true });
   assert.equal(resolveDispatchPurpose({ readOnly: true }), null);
-  assert.equal(resolveDispatchPurpose({ purposeFlag: "image", readOnly: true }), "image", "显式用途压过只读缺省");
+  assert.deepEqual(resolveDispatchPurpose({ purposeFlag: "image", readOnly: true }), { purpose: "image", defaulted: false }, "显式用途压过只读缺省");
+  assert.deepEqual(resolveDispatchPurpose({ purposeFlag: "worker" }), { purpose: "worker", defaulted: false }, "显式写 worker 不是缺省");
   assert.equal(resolveDispatchPurpose({ purposeFlag: "no-such" }), null, "闭集外 → 不核对（边界另有拒绝面）");
   assert.deepEqual(WORKER_ROUTE_PURPOSES, ["worker", "frontend-design", "image"]);
   assert.deepEqual(CONSULT_ROUTE_PURPOSES, ["plan-review", "delivery-review"]);
+});
+
+test("lane_off_route 缺省用途说明：仅 worker 缺省用途带 purposeDefaulted；显式用途与会审席位不带", async () => {
+  const CLI_NOTE = "（没写 --purpose，按 worker 算；会审请用 wao consult run，其他用途写 --purpose）";
+  const h = await makeHandle();
+  try {
+    await assert.rejects(
+      () => checkWorkerDispatchRoute({
+        ...checkBase(h.dir), purpose: "worker", purposeDefaulted: true,
+        lane: "exp-z", laneHandle: h.handle, lanesDoc: h.lanesDoc,
+      }),
+      (error) => {
+        assert.ok(error instanceof LaneOffRouteError);
+        assert.equal(error.purposeDefaulted, true);
+        assert.ok(error.message.endsWith(CLI_NOTE), `缺省用途拒派末尾带说明：${error.message}`);
+        return true;
+      },
+    );
+    await assert.rejects(
+      () => checkWorkerDispatchRoute({
+        ...checkBase(h.dir), purpose: "worker",
+        lane: "exp-z", laneHandle: h.handle, lanesDoc: h.lanesDoc,
+      }),
+      (error) => {
+        assert.equal(error.purposeDefaulted, false);
+        assert.ok(!error.message.includes(CLI_NOTE), "未标缺省时不带说明");
+        return true;
+      },
+    );
+  } finally { h.cleanup(); }
+
+  const consultErr = new LaneOffRouteError({
+    purpose: "plan-review", lane: "glm-a", expected: ["rev-1"], reason: "r",
+    seats: ["glm-a 不在 plan-review 路线的 order/escalate 里"], purposeDefaulted: true,
+  });
+  assert.equal(consultErr.purposeDefaulted, false, "会审席位拒派不标缺省用途");
+  assert.ok(!consultErr.message.includes(CLI_NOTE), "会审席位拒派文案不变");
 });
 
 test("符合路线：pick 本身照派（verdict ok、回执值为字符串 \"ok\"、无提示行）", async () => {

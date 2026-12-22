@@ -150,9 +150,13 @@ export function createDrills(deps) {
   function runCli(cmdArgs, options = {}) {
     // 认证要逐条车道派发：私有注册表写了派工路线（routes）时，不在此刻首选格的
     // 车道会被路线核对拒派（lane_off_route）。派发一律带一句理由，走核对的放行
-    // 口子（理由照常进 run.started.route）；调用方自己写了 --why 的不动。
-    if (cmdArgs[0] === "run" && !cmdArgs.includes("--why")) {
-      cmdArgs = [...cmdArgs, "--why", RELIABILITY_ROUTE_WHY];
+    // 口子（理由照常进 run.started.route）；同时带 --route-no-rotation，认证派发
+    // 照常核对路线但不推进派工轮换。调用方自己写了的都不重复。
+    if (cmdArgs[0] === "run") {
+      cmdArgs = [...cmdArgs,
+        ...(!cmdArgs.includes("--why") ? ["--why", RELIABILITY_ROUTE_WHY] : []),
+        ...(!cmdArgs.includes("--route-no-rotation") ? ["--route-no-rotation"] : []),
+      ];
     }
     // 用 spawnSync 而非 execFileSync：execFileSync 在 Windows 上退出时会清理整个进程树，
     // 连 detached background runner（run --background 路径）都被回收，stop drill 拿不到 transcript。
