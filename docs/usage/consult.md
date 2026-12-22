@@ -113,9 +113,9 @@ npm run cli -- consult show <consultId> --out-dir final/
 
 每次扇出后即在 `<项目根>/.wao/runs/consults/<consultId>.json`（默认路径）落一份组记录（席位-runId 映射，意见到决策的回链锚点，供 decisions/declare 引用），收集结束后覆盖为完整观察；链接工作树时落主工作树。组记录不写 `runs/`（防 metrics 聚合双计）、不写认证台账、不产生任何 delivery 事件。席位子 run 是普通只读 run（`readOnly` 声明 + 强制隔离），回复正文的唯一权威在各 run 转录，经 runId 回链。呈现尾部附独立性三块砖（厂族 / 非作者 / 会话独立性），都是 advisory 事实、不下结论：厂族直读 registry 原始字段（`backend` + `model.providerID`），不做族系归类；会话独立性按席写 `providerSessionRelation`，旧记录没有路由事实显示"未提供"。
 
-### 名字与车道规则
+### 名字与路线核对
 
-结果与 MCP 回执带 `label`（`[席位A+席位B] <任务书标题>`，随组记录保存）；`laneRules` 同[派发](dispatch.md)（MCP 回执超过 8 KiB 时先去掉高峰快照），stderr 另打每席一行车道事实。派席位前按同一路线核对：有 `--reviewed-run` 按交付审查、否则按方案会审；席位被暂停、不在该用途路线里，或交付审查时与作者或彼此同族系（族系未知不拦），没带 `--why`（MCP `why`）就整场拒派 `lane_off_route`；结果带 `route`。
+结果与 MCP 回执带 `label`（`[席位A+席位B] <任务书标题>`，随组记录保存）。派席位前按同一路线核对：有 `--reviewed-run` 按交付审查、否则按方案会审；席位被暂停、不在该用途路线里，或交付审查时与作者或彼此同族系（族系未知不拦），没带 `--why`（MCP `why`）就整场拒派 `lane_off_route`；结果的 `route`：该用途没写路线就省略，路线不可用是 `unchecked`，核对过就是核对结果。
 
 ## 场景 4e：审计席测试协议（WAO_ALLOW_NESTED_DISPATCH 命令级授权）
 
@@ -159,7 +159,7 @@ npm run cli -- wao stage --cwd <目标项目>
 
 `run_consult` 与 CLI consult 同一 service（语义见场景 4d），三种用法：
 
-- **创建** `{expectedWorkspaceRoot, brief, seats, perspectives?, fields?, reviewedRunId?, follows?, fresh?, waitMs?}`：`expectedWorkspaceRoot` 必填，是目标项目的 Git 工作树顶层（席位在各自的隔离树里执行）；`brief` 是内联文本（编号问题 Q1..Qn + 输出格式契约），MCP 面不接受文件路径；`perspectives` 同理内联（每席 `{agentId, text}`，只写"答题姿势"，不列期望结论）。服务端有界等待 `waitMs`（区间与缺省见生成层；`0` 合法 = 扇出后立即取观察快照）；到期是观察截止（席位照跑、状态如实 running、`budgetExpired:true`），永不杀进程、永不重发。返回机械回执 `view:"receipt"`：每席 `{runId, runState, formatState, chars, pages, textFinal, dispatchError?}`，零正文、零摘要、零预览（视角全文与组记录在 `recordPath`）；回执以 8 KiB 为目标（降级与例外见「名字与车道规则」）。任一席 malformed（纯散文即 `formatState:unstructured`）、缺席、派发失败或到期，都组装降级视图（部分成功），不中断其余席位。按席嵌套字段与三块砖（如 `bricks.runtimeFacts`）的完整形状，生成层只展开到类型，以 `src/mcp/tools/run_consult.js` 的输出 schema 为准。
+- **创建** `{expectedWorkspaceRoot, brief, seats, perspectives?, fields?, reviewedRunId?, follows?, fresh?, waitMs?}`：`expectedWorkspaceRoot` 必填，是目标项目的 Git 工作树顶层（席位在各自的隔离树里执行）；`brief` 是内联文本（编号问题 Q1..Qn + 输出格式契约），MCP 面不接受文件路径；`perspectives` 同理内联（每席 `{agentId, text}`，只写"答题姿势"，不列期望结论）。服务端有界等待 `waitMs`（区间与缺省见生成层；`0` 合法 = 扇出后立即取观察快照）；到期是观察截止（席位照跑、状态如实 running、`budgetExpired:true`），永不杀进程、永不重发。返回机械回执 `view:"receipt"`：每席 `{runId, runState, formatState, chars, pages, textFinal, dispatchError?}`，零正文、零摘要、零预览（视角全文与组记录在 `recordPath`）；回执以 8 KiB 为目标（席位多、逐问声明字段多或元数据长时仍可能超出）。任一席 malformed（纯散文即 `formatState:unstructured`）、缺席、派发失败或到期，都组装降级视图（部分成功），不中断其余席位。按席嵌套字段与三块砖（如 `bricks.runtimeFacts`）的完整形状，生成层只展开到类型，以 `src/mcp/tools/run_consult.js` 的输出 schema 为准。
 - **读取** `{consultId}`：从该项目的组记录（与 CLI `--cwd <工作区>` 同一落点；扇出后即可读）重渲染同一回执形状，零派发、不碰派发通道；runState / formatState 按当前转录重导出。
 - **按席分页** `{consultId, seat, page?}`：返回该席最终正文的一页（`view:"seatPage"`，`page` 默认 1）。每页整个响应 ≤12KiB（序列化 UTF-8 字节，含外壳与转义）；优先在行边界切页，单行超帽按码点硬切（不拆代理对）；各页按序拼接逐字节等于该席最终正文；每页带全文 `textSha256` 版本锚——跨页不一致说明正文在读取间隙变了，从第 1 页重读，不跨版本拼接；`textFinal:false`（非终态席）时分页边界会漂移。
 

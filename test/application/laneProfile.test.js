@@ -19,29 +19,26 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { validateTraitEntry } from "../../src/application/laneProfile.js";
-import { loadLanesConfig } from "../../src/dispatchResolution.js";
 import {
-  readLaneTraits,
-  makeLaneFactsHandle,
-} from "../../src/registry.js";
-import {
-  ratingsState,
+  validateTraitEntry,
   projectLaneProfiles,
-  buildScaleLine,
   LANE_DETAIL_POINTER,
-  RATING_DIMENSIONS,
-  DIMENSION_LABELS,
   PROJECTION_ROWS_CAP,
   CAVEATS_CAP,
   CAVEAT_MAX_CHARS,
   COST_MAX_CHARS,
   QUOTA_POOL_MAX_CHARS,
-  PROJECTED_NOTE_MAX_CHARS,
-  REVIEW_REASON_MAX_CHARS,
-  REVIEW_REASONS_CAP,
-  SCALE_MAX_CHARS,
+  QUOTA_POOL_NOTE,
+  PROJECTION_NOTICES_CAP,
 } from "../../src/application/laneProfile.js";
+import { loadLanesConfig } from "../../src/dispatchResolution.js";
+import {
+  readLaneTraits,
+  makeLaneFactsHandle,
+  COST_TIER_SCALE_MAX_CHARS,
+  SCORE_LABEL_MAX_CHARS,
+  SCORED_DIMENSIONS,
+} from "../../src/registry.js";
 import { aggregateLeadPreflight } from "../../src/application/leadPreflight.js";
 
 function cleanupDir(dir) {
@@ -278,7 +275,7 @@ test("readLaneTraits：schemaVersion/scale 顶层三态", () => {
     assert.equal(ok.state, "ok");
     assert.ok(ok.traits.a);
     assert.equal(ok.invalidIds.length, 0);
-    assert.ok(buildScaleLine(ok.scale).includes("5 最强"));
+    assert.equal(ok.scale["5"], "最强");
 
     writeFileSync(p, JSON.stringify(validDoc({ a: validEntry() }, { schemaVersion: 1 })), "utf8");
     assert.equal(readLaneTraits(p).state, "invalid", "schemaVersion 1");
@@ -319,91 +316,6 @@ test("readLaneTraits：坏 JSON——unreadable 态的 issue 只有固定文案�
   } finally { cleanupDir(dir); }
 });
 
-// ── ratingsState ─────────────────────────────────────────────────────────────
-
-test("ratingsState：四种状态", () => {
-  // unrated：七格全未评。
-  assert.deepEqual(ratingsState(validated(validEntry()), LANE_A), { state: "unrated", reasons: [] });
-  // current：已评且身份一致。
-  assert.deepEqual(ratingsState(validated(entryWithRating()), LANE_A), { state: "current", reasons: [] });
-  // review：身份不一致（见下）。159 批起没有手写来源。
-  // unknown：车道条目缺失（车道表不可读同形——调用方传不进条目）。
-  const u = ratingsState(validated(entryWithRating()), null);
-  assert.equal(u.state, "unknown");
-  assert.equal(u.reasons.length, 1);
-});
-
-test("ratingsState：backend/modelId/providerID/effort 各自不一致各产生一条 reason", () => {
-  const cases = [
-    [{ backend: "codex" }, /backend：打分时 codex，现为 zcode/],
-    [{ modelId: "m9" }, /modelId：打分时 m9，现为 m1/],
-    [{ providerID: "px" }, /providerID：打分时 px，现为 null/],
-    [{ effort: "low" }, /effort：打分时 low，现为 max/],
-  ];
-  for (const [over, re] of cases) {
-    const rs = ratingsState(validated(entryWithRating({}, over)), LANE_A);
-    assert.equal(rs.state, "review", `不一致（${JSON.stringify(over)}）=review`);
-    assert.equal(rs.reasons.length, 1, `恰好一条 reason（${JSON.stringify(over)}）`);
-    assert.match(rs.reasons[0], re);
-  }
-});
-
-test("ratingsState：一侧缺省（undefined）、另一侧 null 不算不同（空值归一）", () => {
-  // ratedAgainst.providerID=undefined vs 车道声明 null：归一后相等。
-  const ra = { backend: "zcode", modelId: "m1", effort: "max" };
-  const entry = validated(entryWithRating({}, ra));
-  assert.equal((entry.ratedAgainst ?? {}).providerID, null, "校验器已归一 undefined→null");
-  assert.deepEqual(ratingsState(entry, LANE_A), { state: "current", reasons: [] });
-  // 车道侧 reasoning 缺 effort（laneAxes 归一 null）vs 打分 null。
-  const laneNoEffort = { id: "la", backend: "zcode", model: { id: "m1" } };
-  const rs = ratingsState(validated(entryWithRating({}, { effort: null })), laneNoEffort);
-  assert.deepEqual(rs, { state: "current", reasons: [] }, "两侧都归一成 null=一致");
-});
-
-// 159 批：待复核的唯一来源是 ratedAgainst 与车道表的身份不一致——手写
-// reviewPending 已撤（harness 是否健康由认证状态说话，不再挂无触发条件、
-// 无负责人、不到期的自由文本标记）。
-test("159 ratingsState：只有身份不一致才是待复核；全未评恒 unrated（无手写来源）", () => {
-  const rs = ratingsState(validated(entryWithRating()), LANE_A);
-  assert.equal(rs.state, "current", "身份一致=current");
-  assert.equal(ratingsState(validated(validEntry()), LANE_A).state, "unrated",
-    "全未评=unrated（待复核不再有手写来源）");
-
-  const driftNoPending = entryWithRating({}, { modelId: "m-changed" });
-  const rs4 = ratingsState(validated(driftNoPending), LANE_A);
-  assert.equal(rs4.state, "review", "身份不一致=review");
-  assert.deepEqual(rs4.reasons, ["modelId：打分时 m-changed，现为 m1"], "原因=身份不一致串");
-});
-
-// 277 批：条目带 ownerRatedAgainst（私有评分的打分身份）时一并比对——不一致同样
-// 待复核，原因句加"Owner 评分："前缀与公开身份的原因区分；一致不影响 current。
-test("277 ratingsState：ownerRatedAgainst 一并比对，原因句带「Owner 评分：」前缀", () => {
-  // 公开身份一致、私有身份不一致：review，只有带前缀的一条。
-  const ownerOnly = validated(entryWithRating());
-  ownerOnly.ownerRatedAgainst = { backend: "zcode", modelId: "m-old", providerID: null, effort: "max" };
-  const rs = ratingsState(ownerOnly, LANE_A);
-  assert.equal(rs.state, "review");
-  assert.deepEqual(rs.reasons, ["Owner 评分：modelId：打分时 m-old，现为 m1"]);
-
-  // 私有身份一致：不影响 current，也不产生原因句。
-  const ownerSame = validated(entryWithRating());
-  ownerSame.ownerRatedAgainst = { backend: "zcode", modelId: "m1", providerID: null, effort: "max" };
-  assert.deepEqual(ratingsState(ownerSame, LANE_A), { state: "current", reasons: [] });
-
-  // 公开身份也不一致：两份原因都在，只有私有的带前缀。
-  const both = validated(entryWithRating({}, { modelId: "m-changed" }));
-  both.ownerRatedAgainst = { backend: "zcode", modelId: "m-old", providerID: null, effort: "max" };
-  const rs2 = ratingsState(both, LANE_A);
-  assert.equal(rs2.state, "review");
-  assert.deepEqual(rs2.reasons, [
-    "modelId：打分时 m-changed，现为 m1",
-    "Owner 评分：modelId：打分时 m-old，现为 m1",
-  ]);
-
-  // 没有 ownerRatedAgainst 的条目行为不变（undefined 不比对）。
-  assert.deepEqual(ratingsState(validated(entryWithRating()), LANE_A), { state: "current", reasons: [] });
-});
-
 // ── 投影 ─────────────────────────────────────────────────────────────────────
 
 test("projectLaneProfiles：行序=lanes.json 声明序；只含有画像的车道", () => {
@@ -415,7 +327,7 @@ test("projectLaneProfiles：行序=lanes.json 声明序；只含有画像的车�
   assert.deepEqual(proj.rows.map((r) => r.id), ["lb", "la"], "行序=声明序（B 先声明）");
 });
 
-test("projectLaneProfiles：caveats 全部投影；未评格不投影、不折算；null 原样保留", () => {
+test("projectLaneProfiles：caveats 全部投影；cost null 原样保留；评分与成本档不投影", () => {
   const entry = validEntry({
     cost: null,
     caveats: ["一", "二", "三", "四"],
@@ -427,15 +339,20 @@ test("projectLaneProfiles：caveats 全部投影；未评格不投影、不折�
   const row = proj.rows[0];
   assert.deepEqual(row.caveats, ["一", "二", "三", "四"], "caveats 全部投影，不截条数");
   assert.equal(row.cost, null, "cost null 原样");
-  assert.equal(row.ratingsState, "unrated", "未评不折算");
-  assert.deepEqual(row.ratings, {}, "七格全未评 → 一格都不投影");
-  assert.ok(proj.scale.endsWith("未列出的维度＝未评"), "刻度行说明缺席即未评");
+  assert.equal("ratings" in row, false, "评分退出投影");
+  assert.equal("ratingsState" in row, false, "ratingsState 退出投影");
+  assert.equal("reviewReasons" in row, false, "reviewReasons 退出投影");
+  assert.equal("costTier" in row, false, "costTier 退出投影");
+  assert.equal("scale" in proj, false, "scale 退出投影");
+  assert.equal("dimensionLabels" in proj, false, "dimensionLabels 退出投影");
+  assert.equal("costTierScale" in proj, false, "costTierScale 退出投影");
+  assert.equal("ownerRules" in proj, false, "ownerRules 退出投影");
 
   const half = projectLaneProfiles({
     lanesDoc: laneDoc([LANE_A]),
     traitsResult: { state: "ok", path: "t.json", sha256: "b".repeat(64), scale: validDoc({}).scale, traits: { la: entryWithRating() }, invalidIds: [], issues: [] },
   });
-  assert.deepEqual(Object.keys(half.rows[0].ratings), ["research"], "只投影已评的维度");
+  assert.equal("ratings" in half.rows[0], false, "已评维度也不进投影");
 });
 
 test("projectLaneProfiles：每行带推断族系（决定 0090），由车道表的 backend 与 modelId 推断", () => {
@@ -471,7 +388,7 @@ test("projectLaneProfiles：每行带暂停说明、上下文窗口与能否看�
   // laneTraits 的私有层用例里）。
   const handle = makeLaneFactsHandle(laneDoc([LANE_A, LANE_B]), {
     laneTraits: traitsResult,
-    personal: { ownerRules: [], lanePolicy: { la: { dispatchHold: "调试中，暂勿派发" } }, issues: [], infos: [] },
+    personal: { lanePolicy: { la: { dispatchHold: "调试中，暂勿派发" } }, issues: [], infos: [] },
   });
   const proj = projectLaneProfiles({ handle });
   const [a, b] = proj.rows;
@@ -518,25 +435,19 @@ test("153 projectLaneProfiles：行带 quotaPool；没给为 null；注入超长
   assert.ok(clipped.rows[0].quotaPool.endsWith("…"), "超长截成 … 结尾");
 });
 
-test("projectLaneProfiles：每格只投影 {stars,basis,n,note}；超长 note 截成 299+…；evidence 不进投影", () => {
+test("projectLaneProfiles：行键闭集（硬事实）；评分/成本档/证据不进投影", () => {
   const entry = entryWithRating({ note: "字".repeat(310) });
   const proj = projectLaneProfiles({
     lanesDoc: laneDoc([LANE_A]),
     traitsResult: { state: "ok", path: "t.json", sha256: "b".repeat(64), scale: validDoc({}).scale, traits: { la: entry }, invalidIds: [], issues: [] },
   });
-  const cell = proj.rows[0].ratings.research;
-  assert.deepEqual(Object.keys(cell).sort(), ["basis", "n", "note", "stars"], "恰好四键");
-  assert.equal(cell.n, 5);
-  assert.equal(cell.note.length, PROJECTED_NOTE_MAX_CHARS, "截断后总长等于投影上限");
-  assert.ok(cell.note.endsWith("…") && cell.note.startsWith("字".repeat(PROJECTED_NOTE_MAX_CHARS - 1)), "上限减一个字符再加 …");
   assert.ok(!JSON.stringify(proj.rows[0]).includes("提交 abc1234"), "evidence 不进投影");
-  // 行键闭集与维度中文名（153 批起行带 quotaPool）。
+  assert.ok(!JSON.stringify(proj.rows[0]).includes("ratings"), "评分不进投影");
+  // 行键闭集（153 批起行带 quotaPool；347 批起评分/成本档退出）。
   assert.deepEqual(
     Object.keys(proj.rows[0]).sort(),
-    ["caveats", "contextWindowTokens", "cost", "costTier", "dispatchHold", "family", "id", "imageInput", "quotaPool", "ratings", "ratingsState", "reviewReasons", "videoInput"],
+    ["caveats", "contextWindowTokens", "cost", "dispatchHold", "family", "id", "imageInput", "quotaPool", "videoInput"],
   );
-  assert.deepEqual(Object.keys(proj.dimensionLabels), RATING_DIMENSIONS);
-  assert.equal(proj.dimensionLabels.research, DIMENSION_LABELS.research, "中文名来自同一归宿");
 });
 
 test("projectLaneProfiles：invalid 车道省略该行并回传 id；读失败返回 null", () => {
@@ -677,9 +588,7 @@ test("MCP lead_preflight：投影不合子 schema → lanes 置 null + 观察，
   const dir = mkdtempSync(join(tmpdir(), "wao-lp-mcp-bad-"));
   try {
     const badProjection = () => ({
-      scale: "5 x；1 y",
-      dimensionLabels: { ...DIMENSION_LABELS },
-      rows: [{ id: "la", ratings: Object.fromEntries(RATING_DIMENSIONS.map((d) => [d, { stars: 9, basis: "measured", n: 1, note: null }])), ratingsState: "current", reviewReasons: [], caveats: [], cost: null }],
+      rows: [{ id: "la", ratings: { research: { stars: 9, basis: "measured" } }, caveats: [], cost: null }],
       omittedLaneIds: [],
     });
     const { server, client } = await buildServerClient({
@@ -712,24 +621,24 @@ test("MCP lead_preflight：合法投影过整份出参 schema（形状即 LEAD_P
       assert.ok(!res.isError, "出参已通过 LEAD_PREFLIGHT_OUTPUT.parse（此处无错即合规）");
       const lanes = res.structuredContent.lanes;
       assert.ok(lanes != null, "投影在场");
-      assert.equal(typeof lanes.scale, "string");
-      assert.deepEqual(Object.keys(lanes.dimensionLabels), RATING_DIMENSIONS);
+      assert.deepEqual(Object.keys(lanes).sort(), ["detail", "quotaPoolNote", "rows"], "lanes 只含行、固定说明与指针");
       const row = lanes.rows[0];
       assert.equal(lanes.detail, LANE_DETAIL_POINTER, "208 批：顶层 detail 指针指向完整画像出口");
       // 222 批：共用额度固定说明（同一 SSOT 常量；上限也取常量长度——同句入 schema）。
       assert.equal(lanes.quotaPoolNote, QUOTA_POOL_NOTE, "lanes 子对象带共用额度固定说明");
-      // 瘦身（默认值不写）：常态 ratingsState/reviewReasons/caveatCount 不带键；
-      // dispatchHold 移出预检行（名单 workers[] 已带）。
+      // 瘦身（默认值不写）：caveatCount 不带键；dispatchHold 移出预检行（名单
+      // workers[] 已带）；评分/成本档退出视图。
       assert.deepEqual(Object.keys(row).sort(),
-        ["contextWindowTokens", "costTier", "family", "id", "imageInput", "quotaPool", "ratings", "videoInput"]);
-      assert.deepEqual(Object.keys(row.ratings), ["research"], "只含已评维度（夹具只评了 research）");
-      assert.deepEqual(Object.keys(row.ratings.research).sort(), ["basis", "stars"], "208 批：每格只留 stars/basis");
-      assert.equal("ratingsState" in row, false, "常态 current 不带键");
+        ["contextWindowTokens", "family", "id", "imageInput", "quotaPool", "videoInput"]);
+      assert.equal("ratings" in row, false, "评分退出预检行");
+      assert.equal("ratingsState" in row, false, "ratingsState 退出预检行");
+      assert.equal("reviewReasons" in row, false, "reviewReasons 退出预检行");
+      assert.equal("costTier" in row, false, "costTier 退出预检行");
     } finally { await client.close(); await server.close(); }
   } finally { cleanupDir(dir); }
 });
 
-test("MCP 面：只有 lead_preflight 的出参 schema 含画像投影键", async () => {
+test("MCP 面：不再有工具出参 schema 含已删除的评分/成本档投影键", async () => {
   const dir = mkdtempSync(join(tmpdir(), "wao-lp-mcp-only-"));
   try {
     const { server, client } = await buildServerClient({ dir, registryPath: makeRegistry(dir) });
@@ -738,41 +647,26 @@ test("MCP 面：只有 lead_preflight 的出参 schema 含画像投影键", asyn
       const offenders = [];
       for (const t of tools) {
         const schemaText = JSON.stringify(t.outputSchema ?? {});
-        if (/ratingsState|dimensionLabels/.test(schemaText)) offenders.push(t.name);
+        if (/ratingsState|dimensionLabels|costTierScale|ownerRules|laneFacts|laneRules|\"ratings\"/.test(schemaText)) offenders.push(t.name);
       }
-      assert.deepEqual(offenders, ["lead_preflight"], "画像投影键只出现在 lead_preflight 出参");
+      assert.deepEqual(offenders, [], "已删除的评分/成本档/规则/事实投影键不出现在任何工具出参 schema");
     } finally { await client.close(); await server.close(); }
   } finally { cleanupDir(dir); }
 });
 
-test("画像字段上限只在 laneProfile.js 定义一次；改值要有意改这里（0088 修订条；159 批含规则总预算）", () => {
+test("画像字段上限只在 laneProfile.js 定义一次；改值要有意改这里（0088 修订条）", () => {
   assert.deepEqual(
-    { CAVEATS_CAP, CAVEAT_MAX_CHARS, REVIEW_REASON_MAX_CHARS, REVIEW_REASONS_CAP, COST_MAX_CHARS, QUOTA_POOL_MAX_CHARS, PROJECTED_NOTE_MAX_CHARS, SCALE_MAX_CHARS, PROJECTION_ROWS_CAP, OWNER_RULES_TOTAL_MAX_CHARS },
-    { CAVEATS_CAP: 6, CAVEAT_MAX_CHARS: 120, REVIEW_REASON_MAX_CHARS: 160, REVIEW_REASONS_CAP: 4, COST_MAX_CHARS: 200, QUOTA_POOL_MAX_CHARS: 40, PROJECTED_NOTE_MAX_CHARS: 300, SCALE_MAX_CHARS: 240, PROJECTION_ROWS_CAP: 16, OWNER_RULES_TOTAL_MAX_CHARS: 1000 },
+    { CAVEATS_CAP, CAVEAT_MAX_CHARS, COST_MAX_CHARS, QUOTA_POOL_MAX_CHARS, PROJECTION_ROWS_CAP },
+    { CAVEATS_CAP: 6, CAVEAT_MAX_CHARS: 120, COST_MAX_CHARS: 200, QUOTA_POOL_MAX_CHARS: 40, PROJECTION_ROWS_CAP: 16 },
   );
-  // 159 批：单条上限=总预算（规则上限与注意事项的上限脱钩，不再共用 CAVEAT_MAX_CHARS）。
-  assert.equal(OWNER_RULE_MAX_CHARS, OWNER_RULES_TOTAL_MAX_CHARS);
-  assert.notEqual(OWNER_RULE_MAX_CHARS, CAVEAT_MAX_CHARS);
+  assert.notEqual(CAVEAT_MAX_CHARS, QUOTA_POOL_MAX_CHARS);
 });
 
-// ── 0097：costTier / score / ownerRules / costTierScale ─────────────────────
+// ── 275/0097：costTier / score / ownerRules / costTierScale 校验（解析保留）───
 
-import {
-  COST_TIER_MAX,
-  COST_TIER_SCALE_MAX_CHARS,
-  OWNER_RULES_CAP,
-  OWNER_RULE_MAX_CHARS,
-  OWNER_RULES_TOTAL_MAX_CHARS,
-  QUOTA_POOL_NOTE,
-  SCORE_LABEL_MAX_CHARS,
-  SCORED_DIMENSIONS,
-  PROJECTION_NOTICES_CAP,
-  validCostTier,
-} from "../../src/application/laneProfile.js";
-
-test("275 costTier 出画像：条目里的残留只给指路观察（车道照常合法），costTier 归属 lanePolicy；validCostTier 纯函数照旧", () => {
-  // 残留 costTier：画像条目不再读它——合法与否都只给一条说清去处的观察，车道
-  // 照常归一（costTier 键从归一条目消失，归属私有注册表 lanePolicy）。
+test("275 costTier 出画像：条目里的残留只给可删观察（车道照常合法）", () => {
+  // 残留 costTier：画像条目不再读它——合法与否都只给一条已退役观察，车道
+  // 照常归一（costTier 键从归一条目消失）。
   for (const val of [0.5, 1, 2.5, 5, null, 0, 0.25, 5.5, "1", NaN]) {
     const e = validEntry({ costTier: val });
     e.ratings = entryWithRating().ratings;
@@ -782,20 +676,12 @@ test("275 costTier 出画像：条目里的残留只给指路观察（车道照�
     assert.equal("costTier" in r.entry, false, `costTier=${val} 归一条目不再携带该键`);
     assert.equal(r.observations.length, 1, `costTier=${val} 恰一条观察`);
     assert.match(r.observations[0], /costTier 还在画像文件里/);
-    assert.match(r.observations[0], /lanePolicy\["sol"\]\.costTier/);
+    assert.match(r.observations[0], /已退役，可删除/);
   }
   // 缺省 costTier：零观察（新文件形状——本就没有这个键）。
   const plain = validateTraitEntry("x", entryWithRating());
   assert.equal("costTier" in plain.entry, false);
   assert.deepEqual(plain.observations, []);
-  // validCostTier 纯函数直测（lanePolicy 的校验与投影共用，SSOT 不变）。
-  assert.equal(validCostTier(0.5), true);
-  assert.equal(validCostTier(1), true);
-  assert.equal(validCostTier(5), true);
-  assert.equal(validCostTier(null), true);
-  for (const bad of [0, -1, 0.25, 5.5, 6, "1", NaN, undefined]) {
-    assert.equal(validCostTier(bad), false, `validCostTier(${bad})=false`);
-  }
 });
 
 test("0097 score 校验：measured 带合法 score 通过；形状坏/非 measured 格带 score 即整车道 invalid", () => {
@@ -838,30 +724,30 @@ test("0097 score 校验：measured 带合法 score 通过；形状坏/非 measur
   assert.equal(validateTraitEntry("x", writingPlain).ok, true, "同一格不带 score 照常合法");
 });
 
-test("275 顶层 ownerRules 出画像：公开文件里的残留只给指路观察，ownerRules 恒为合法的空；costTierScale 校验照旧", () => {
+test("275 顶层 ownerRules 出画像：公开文件里的残留只给可删观察，画像结果不带 ownerRules；costTierScale 校验照旧", () => {
   const dir = mkdtempSync(join(tmpdir(), "wao-lp-0097-top-"));
   try {
     const p = join(dir, "t.json");
     const write = (over) => writeFileSync(p, JSON.stringify(validDoc({ a: entryWithRating() }, over)), "utf8");
-    // 缺省：ownerRules=[]、costTierScale=null + 一条观察。
+    // 缺省：costTierScale=null + 一条观察；ownerRules 已不在结果里。
     write({});
     let r = readLaneTraits(p);
     assert.equal(r.state, "ok");
-    assert.deepEqual(r.ownerRules, [], "ownerRules 不再来自画像文件——恒为合法的空（私有层的值由句柄合成并进来）");
+    assert.equal("ownerRules" in r, false, "ownerRules 已退役，不在画像读取结果里");
     assert.equal(r.costTierScale, null);
     assert.equal(r.observations.length, 1, "缺 costTierScale 记一条观察");
     assert.match(r.observations[0], /costTierScale 缺失或不合法/);
-    // 残留 ownerRules（用户没搬完的旧文件）：照常可用，只给指路观察——不读值，
+    // 残留 ownerRules（用户没搬完的旧文件）：照常可用，只给可删观察——不读值，
     // 也不因坏形状连累文件。
     const okScale = "成本档：Owner 给的相对档位，0.5–5，数越小越便宜";
     for (const rules of [["规则一", "规则二"], 42, [""], ["a\u0007b"]]) {
       write({ costTierScale: okScale, ownerRules: rules });
       r = readLaneTraits(p);
       assert.equal(r.state, "ok", `ownerRules=${JSON.stringify(rules).slice(0, 30)} 残留不连累文件`);
-      assert.deepEqual(r.ownerRules, [], "画像文件的 ownerRules 不再被读取");
+      assert.equal("ownerRules" in r, false, "画像文件的 ownerRules 不再被读取");
       assert.equal(r.observations.length, 1, "恰一条观察");
       assert.match(r.observations[0], /顶层 ownerRules 还在画像文件里/);
-      assert.match(r.observations[0], /搬到私有注册表顶层 ownerRules/);
+      assert.match(r.observations[0], /已退役，可删除/);
     }
     // 坏 costTierScale（非字符串/超长/控制字符）→ null + 观察。
     for (const bad of [42, "", "x".repeat(COST_TIER_SCALE_MAX_CHARS + 1), "a\u0007b"]) {
@@ -871,7 +757,7 @@ test("275 顶层 ownerRules 出画像：公开文件里的残留只给指路观�
       assert.equal(r.observations.length, 1, "恰一条观察");
       assert.match(r.observations[0], /costTierScale 缺失或不合法/);
     }
-    // 车道级 costTier 残留：指路观察（带车道前缀），归一条目不再携带该键。
+    // 车道级 costTier 残留：可删观察（带车道前缀），归一条目不再携带该键。
     const e = entryWithRating();
     e.costTier = 0;
     writeFileSync(p, JSON.stringify(validDoc({ a: e })), "utf8");
@@ -882,7 +768,7 @@ test("275 顶层 ownerRules 出画像：公开文件里的残留只给指路观�
   } finally { cleanupDir(dir); }
 });
 
-test("0097 投影：行带 costTier、格带 score、顶层带 costTierScale/ownerRules、notices 有界", () => {
+test("347 投影：评分/成本档/规则退出；notices 有界", () => {
   const traits = {
     la: (() => {
       const e = entryWithRating({ score: { hits: 3, total: 5, label: "与终裁一致" } });
@@ -890,55 +776,34 @@ test("0097 投影：行带 costTier、格带 score、顶层带 costTierScale/own
       return e;
     })(),
   };
-  const proj = projectLaneProfiles({
-    lanesDoc: laneDoc([LANE_A]),
-    traitsResult: {
-      state: "ok", path: "t.json", sha256: "b".repeat(64), scale: validDoc({}).scale,
-      costTierScale: "成本档说明", ownerRules: ["规则一"], traits, invalidIds: [], issues: [],
-      observations: ["车道 la 画像：costTier 不合法，按未给（null）处理"],
-    },
-  });
-  assert.equal(proj.costTierScale, "成本档说明");
-  assert.deepEqual(proj.ownerRules, ["规则一"]);
-  assert.equal(proj.rows[0].costTier, 1);
-  const cell = proj.rows[0].ratings.research;
-  assert.deepEqual(cell.score, { hits: 3, total: 5, label: "与终裁一致" }, "score 进投影");
-  assert.deepEqual(proj.notices, ["车道 la 画像：costTier 不合法，按未给（null）处理"]);
-  // 无 score 的格不携带 score 键；costTier 未给为 null；顶层缺省为 null/[]。
-  const projBare = projectLaneProfiles({
-    lanesDoc: laneDoc([LANE_A]),
-    traitsResult: {
-      state: "ok", path: "t.json", sha256: "b".repeat(64), scale: validDoc({}).scale,
-      costTierScale: null, ownerRules: null, traits: { la: entryWithRating() }, invalidIds: [], issues: [],
-      observations: [],
-    },
-  });
-  assert.equal(!("score" in projBare.rows[0].ratings.research), true, "无 score 不带键");
-  assert.equal(projBare.rows[0].costTier, null);
-  assert.equal(projBare.costTierScale, null);
-  assert.equal(projBare.ownerRules, null);
-  assert.deepEqual(projBare.notices, []);
+  const traitsResult = {
+    state: "ok", path: "t.json", sha256: "b".repeat(64), scale: validDoc({}).scale,
+    costTierScale: "成本档说明", traits, invalidIds: [], issues: [],
+    observations: ["旧观察一"],
+  };
+  const proj = projectLaneProfiles({ lanesDoc: laneDoc([LANE_A]), traitsResult });
+  for (const key of ["costTierScale", "ownerRules", "scale", "dimensionLabels", "poolPeaks"]) {
+    assert.equal(key in proj, false, `${key} 退出投影`);
+  }
+  assert.equal("ratings" in proj.rows[0], false, "ratings 退出投影行");
+  assert.equal("costTier" in proj.rows[0], false, "costTier 退出投影行");
+  assert.deepEqual(proj.notices, ["旧观察一"]);
   // notices 上限。
   const many = Array.from({ length: PROJECTION_NOTICES_CAP + 3 }, (_, i) => `观察${i}`);
   const projMany = projectLaneProfiles({
     lanesDoc: laneDoc([LANE_A]),
-    traitsResult: {
-      state: "ok", path: "t.json", sha256: "b".repeat(64), scale: validDoc({}).scale,
-      costTierScale: null, ownerRules: [], traits: { la: entryWithRating() }, invalidIds: [], issues: [],
-      observations: many,
-    },
+    traitsResult: { ...traitsResult, observations: many },
   });
   assert.equal(projMany.notices.length, PROJECTION_NOTICES_CAP);
 });
 
-test("0097 preflight 聚合器：lanes 带 costTierScale/ownerRules；notices 各记一条观察", async () => {
+test("347 preflight 聚合器：lanes 只带 rows/quotaPoolNote/detail；notices 各记一条观察", async () => {
   const projection = projectLaneProfiles({
     lanesDoc: laneDoc([LANE_A]),
     traitsResult: {
       state: "ok", path: "t.json", sha256: "b".repeat(64), scale: validDoc({}).scale,
-      costTierScale: "成本档说明", ownerRules: ["规则一"],
       traits: { la: entryWithRating() }, invalidIds: [], issues: [],
-      observations: ["车道 la 画像：costTier 不合法，按未给（null）处理"],
+      observations: ["旧观察一"],
     },
   });
   const result = await aggregateLeadPreflight({
@@ -949,18 +814,17 @@ test("0097 preflight 聚合器：lanes 带 costTierScale/ownerRules；notices �
     workerContextFn: () => null,
     laneProfilesFn: async () => projection,
   });
-  assert.equal(result.lanes.costTierScale, "成本档说明");
-  assert.deepEqual(result.lanes.ownerRules, ["规则一"]);
-  assert.equal(result.lanes.rows[0].costTier, null);
-  assert.ok(result.observations.some((o) => o.includes("lane profiles: 车道 la 画像：costTier 不合法")));
+  assert.deepEqual(Object.keys(result.lanes).sort(), ["detail", "quotaPoolNote", "rows"]);
+  assert.equal("ownerRules" in result.lanes, false);
+  assert.equal("costTierScale" in result.lanes, false);
+  assert.ok(result.observations.some((o) => o.includes("lane profiles: 旧观察一")));
   assert.equal(result.complete, true, "观察不改 complete");
 });
 
-// 208 批（回执瘦身）：预检行只留选车道时点的关键事实——caveats/cost 原文与每格
-// n/note/score 移出（改带 caveatCount），细节出口是顶层 detail 指针指向的
-// wao lanes；ownerRules 全文仍只在预检一处给全。wao lanes 本身不经此投影
-//（lanesView 直接渲染画像），输出不变。
-test("208 批 preflight lanes：行只带精简事实（caveatCount + detail 指针）；ownerRules 全文仍在", async () => {
+// 208 批（回执瘦身）：预检行只留选车道时点的关键事实——caveats/cost 原文移出
+//（改带 caveatCount），细节出口是顶层 detail 指针指向的 wao lanes；347 批起
+//评分/成本档/ownerRules 全部退出。
+test("208 批 preflight lanes：行只带精简事实（caveatCount + detail 指针）；评分/成本档退出", async () => {
   const entry = entryWithRating({ note: "样本备注", score: { hits: 3, total: 5, label: "与终裁一致" } });
   entry.caveats = ["注意一", "注意二"];
   entry.cost = "按量计费（单价原文）";
@@ -968,7 +832,6 @@ test("208 批 preflight lanes：行只带精简事实（caveatCount + detail 指
     lanesDoc: laneDoc([LANE_A]),
     traitsResult: {
       state: "ok", path: "t.json", sha256: "b".repeat(64), scale: validDoc({}).scale,
-      costTierScale: "成本档说明", ownerRules: ["规则甲", "规则乙"],
       traits: { la: entry }, invalidIds: [], issues: [],
     },
   });
@@ -981,33 +844,29 @@ test("208 批 preflight lanes：行只带精简事实（caveatCount + detail 指
     laneProfilesFn: async () => projection,
   });
   assert.equal(result.lanes.detail, LANE_DETAIL_POINTER, "顶层 detail 指向完整画像出口");
-  assert.deepEqual(result.lanes.ownerRules, ["规则甲", "规则乙"], "规则全文仍在预检一处给全");
   const row = result.lanes.rows[0];
-  // 瘦身（默认值不写）：dispatchHold 移出预检行（名单已带）；
-  // ratingsState current / reviewReasons 空表是常态，不带键。
   assert.deepEqual(Object.keys(row).sort(), [
-    "caveatCount", "contextWindowTokens", "costTier", "family", "id",
-    "imageInput", "quotaPool", "ratings", "videoInput",
-  ], "预检行键集（没有 caveats/cost/dispatchHold；常态 ratingsState/reviewReasons 不带）");
+    "caveatCount", "contextWindowTokens", "family", "id",
+    "imageInput", "quotaPool", "videoInput",
+  ], "预检行键集（没有 caveats/cost/dispatchHold/评分/成本档）");
   assert.equal("caveats" in row, false, "注意事项原文移出预检");
   assert.equal("cost" in row, false, "成本原文移出预检");
   assert.equal("dispatchHold" in row, false, "暂停说明移出预检行（名单 workers[] 已带）");
-  assert.equal("ratingsState" in row, false, "常态 current 不带键");
-  assert.equal("reviewReasons" in row, false, "空表不带键");
+  assert.equal("ratings" in row, false, "评分移出预检行");
+  assert.equal("ratingsState" in row, false, "ratingsState 移出预检行");
+  assert.equal("reviewReasons" in row, false, "reviewReasons 移出预检行");
+  assert.equal("costTier" in row, false, "costTier 移出预检行");
   assert.equal(row.caveatCount, 2, "条数如实（整数）");
-  assert.deepEqual(Object.keys(row.ratings.research).sort(), ["basis", "stars"], "每格只留 stars/basis");
-  assert.equal("note" in row.ratings.research, false, "note 移出预检");
-  assert.equal("n" in row.ratings.research, false, "n 移出预检");
-  assert.equal("score" in row.ratings.research, false, "score 移出预检");
   assert.ok(!JSON.stringify(result.lanes).includes("注意一"), "注意事项原文不出现在预检任何字段");
   assert.ok(!JSON.stringify(result.lanes).includes("单价原文"), "成本原文不出现在预检任何字段");
+  assert.ok(!JSON.stringify(result.lanes).includes("ownerRules"), "ownerRules 不出现在预检任何字段");
 
   // 注意事项 0 条（常态）连 caveatCount 也不带（默认值不写）。
   const zeroProjection = projectLaneProfiles({
     lanesDoc: laneDoc([LANE_A]),
     traitsResult: {
       state: "ok", path: "t.json", sha256: "b".repeat(64), scale: validDoc({}).scale,
-      costTierScale: null, ownerRules: [], traits: { la: entryWithRating() }, invalidIds: [], issues: [],
+      traits: { la: entryWithRating() }, invalidIds: [], issues: [],
     },
   });
   const zeroResult = await aggregateLeadPreflight({
@@ -1031,7 +890,7 @@ test("275 真实数据：校验与投影零 issue 零观察；个人设定三字
   assert.equal(r.state, "ok", "真实画像文件必须可读且顶层合法");
   assert.deepEqual(r.issues, [], "零 issue");
   assert.deepEqual(r.observations, [], "零降级观察（个人设定三字段不残留）");
-  assert.deepEqual(r.ownerRules, [], "ownerRules 不再来自画像文件（合法的空）");
+  assert.equal("ownerRules" in r, false, "ownerRules 已退役，不在画像读取结果里");
   assert.equal(typeof r.costTierScale, "string", "成本档刻度说明在场（它不是个人设定）");
   const lanesDoc = loadLanesConfig();
   for (const lane of lanesDoc.lanes) {
@@ -1041,42 +900,6 @@ test("275 真实数据：校验与投影零 issue 零观察；个人设定三字
   const proj = projectLaneProfiles({ lanesDoc, traitsResult: r });
   assert.ok(proj != null, "真实投影非 null");
   assert.deepEqual(proj.notices, [], "真实投影零 notices");
-});
-
-test("0097 真实数据：进了 score 的那组数字不再出现在同格 note（每格一条断言）", () => {
-  const r = readLaneTraits();
-  assert.equal(r.state, "ok");
-  const proj = projectLaneProfiles({ lanesDoc: loadLanesConfig(), traitsResult: r });
-  const cases = [
-    ["glm-pro", "research", "137/174"],
-    // 写代码一格从第 115 批起计实际交付谱系（一次落地/谱系数），横评数字留在 note。
-    ["glm-pro", "code", "56/159"],
-    ["glm-flash", "research", "68/99"],
-    ["glm-flash", "code", "14/23"],
-    ["glm-flash", "review", "1/8"],
-    ["kimi", "research", "68/99"],
-    // kimi.code：本格数字 26/28 与同轮 deepseek-flash 恰好同分，note 里保留的
-    // 是对照事实（"同轮 deepseek-flash 26/28"）——自报位置（"隐藏测试 26/28"）
-    // 已删。此格断言自报短语，其余各格断言数字本身。
-    ["kimi", "code", "隐藏测试 26/28"],
-    ["kimi", "review", "5/8"],
-    ["deepseek-flash", "research", "277/396"],
-    ["deepseek-flash", "code", "16/45"],
-    ["deepseek-flash", "review", "24/32"],
-    ["opus", "code", "8/14"],
-  ];
-  for (const [laneId, dim, num] of cases) {
-    const row = proj.rows.find((x) => x.id === laneId);
-    assert.ok(row, `${laneId} 行在场`);
-    const cell = row.ratings[dim];
-    assert.ok(cell?.score, `${laneId}.${dim} 带 score`);
-    if (/^\d+\/\d+$/.test(num)) {
-      assert.equal(`${cell.score.hits}/${cell.score.total}`, num,
-        `${laneId}.${dim} score 数字与台账一致`);
-    }
-    assert.equal((cell.note ?? "").includes(num), false,
-      `${laneId}.${dim} note 不再重复 ${num}（数字只留在 score）`);
-  }
 });
 
 test("真实画像：videoInput 为 true 的车道是 kimi 与 minimax（0089：其余车道要先抽帧截图）", () => {

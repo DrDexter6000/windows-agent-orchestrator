@@ -8,17 +8,16 @@
 //      effortNote/concurrencyNote 沿用 v1 规则。不钉具体数据值，不钉中文句子。
 //   ② 隔离铁律（0087 §5 守卫边）——双钉形态：
 //      字体引用白名单（仅 src/registry.js——句柄合成的画像读取/校验唯一归宿）
-//      + 导入边守卫（laneProfile 只准被 lanesView、leadPreflight、laneFactsLine 与
-//      laneRules 引用、lanesView 只准被 commands/lanes.js 引用、lanes.js 只准被
-//      commands/wao.js 引用、leadPreflight 只准被 src/mcp/server.js 引用——派发/
-//      门禁/命令面的间接引入即红，白名单字面钉抓不住的这一跳由导入边钉住，
-//      会审 P1）。反例经夹具输入完成（绝不往 src/ 写临时文件——manifest 分组并行会
-//      互相干扰），会审 P1。
+//      + 导入边守卫（laneProfile 只准被 lanesView、leadPreflight 引用、lanesView
+//      只准被 commands/lanes.js 与 lanePlan 引用、lanes.js 只准被 commands/wao.js
+//      引用、leadPreflight 只准被 mcp/tools/lead_preflight.js 引用——派发/门禁/
+//      命令面的间接引入即红，白名单字面钉抓不住的这一跳由导入边钉住，会审 P1）。
+//      反例经夹具输入完成（绝不往 src/ 写临时文件——manifest 分组并行会互相干扰），会审 P1。
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync, readdirSync, statSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { CAVEATS_CAP, CAVEAT_MAX_CHARS, COST_MAX_CHARS, QUOTA_POOL_MAX_CHARS, OWNER_RULES_CAP, OWNER_RULE_MAX_CHARS, OWNER_RULES_TOTAL_MAX_CHARS } from "../../src/application/laneProfile.js";
+import { CAVEATS_CAP, CAVEAT_MAX_CHARS, COST_MAX_CHARS, QUOTA_POOL_MAX_CHARS } from "../../src/application/laneProfile.js";
 
 const ROOT = resolve(import.meta.dirname, "../..");
 const read = (rel) => readFileSync(join(ROOT, rel), "utf8");
@@ -187,30 +186,23 @@ export function literalOffenders(files) {
 }
 
 /** 导入边扫描（纯函数）：解析相对 import 边，违规引用目标 = 违规。
- *  允许边（0087 §5；0097 修订；156 批再修；229 批 per-tool 拆分追新面；344 批
- *  lanePlan 追两面）：laneProfile ← lanesView/leadPreflight/laneFactsLine/laneRules；
- *  laneFactsLine ← commands/run.js、mcp/server.js、mcp/tools/run_dispatch.js、
- *  application/consultService.js（会审每席一行车道事实）；laneRules（156 批：
- *  laneRules 字段单一构造）← commands/run.js、mcp/server.js、
- *  mcp/tools/run_dispatch.js、mcp/tools/shared.js（LANE_RULES_OUTPUT 回执 schema）、
- *  application/consultService.js；lanesView ← commands/lanes.js、
+ *  允许边（0087 §5；0097 修订；229 批 per-tool 拆分追新面；344 批 lanePlan 追两面；
+ *  347 批：laneFactsLine 与 laneRules 删除后收紧边表）：
+ *  laneProfile ← lanesView/leadPreflight；lanesView ← commands/lanes.js、
  *  application/lanePlan.js（344 批：routeLaneRows 与预检路径的视图自备都归
- *  lanePlan.js）；lanePlan（344 批：派工路线的共用
- *  计算）← commands/lanes.js、application/leadPreflight.js；lanes ←
- *  commands/wao.js；leadPreflight ← mcp/server.js、mcp/tools/lead_preflight.js、
- *  mcp/tools/shared.js（聚合器这一跳同守——第 229 批起 MCP 面拆到 tools/，
- *  server.js 处理函数与拆出的 schema 文件是同一"adapter 面"的边）。 */
+ *  lanePlan.js）；lanePlan（344 批：派工路线的共用计算）← commands/lanes.js、
+ *  application/leadPreflight.js、application/routeCheck.js；lanes ←
+ *  commands/wao.js；leadPreflight ← mcp/tools/lead_preflight.js（聚合器这一跳
+ *  同守——第 229 批起 MCP 面拆到 tools/）。 */
 export function importEdgeOffenders(files) {
   const ALLOWED_IMPORTERS = {
-    "src/application/laneProfile.js": new Set(["src/application/lanesView.js", "src/application/leadPreflight.js", "src/application/laneFactsLine.js", "src/application/laneRules.js"]),
-    "src/application/laneFactsLine.js": new Set(["src/commands/run.js", "src/mcp/server.js", "src/mcp/tools/run_dispatch.js", "src/application/consultService.js"]),
-    "src/application/laneRules.js": new Set(["src/commands/run.js", "src/mcp/server.js", "src/mcp/tools/run_dispatch.js", "src/mcp/tools/shared.js", "src/application/consultService.js"]),
+    "src/application/laneProfile.js": new Set(["src/application/lanesView.js", "src/application/leadPreflight.js"]),
     "src/application/lanesView.js": new Set(["src/commands/lanes.js", "src/application/lanePlan.js"]),
     // 346 批：routeCheck（派发时按路线核对）经 lanePlan 取路线结果；路线数学只用
     // routeLaneRows 的 id/族系/暂停/高峰/额度，不读评分与成本档。
     "src/application/lanePlan.js": new Set(["src/commands/lanes.js", "src/application/leadPreflight.js", "src/application/routeCheck.js"]),
     "src/commands/lanes.js": new Set(["src/commands/wao.js"]),
-    "src/application/leadPreflight.js": new Set(["src/mcp/server.js", "src/mcp/tools/lead_preflight.js", "src/mcp/tools/shared.js"]),
+    "src/application/leadPreflight.js": new Set(["src/mcp/tools/lead_preflight.js"]),
   };
   const byPath = new Map(files.map((f) => [f.path, f]));
   const resolveImport = (fromPath, spec) => {
@@ -325,51 +317,41 @@ test("0087 隔离钉反例（夹具合成清单——不触 src/）：白名单�
     { path: "src/application/laneProfile.js", content: "export { readLaneTraits } from '../registry.js';" },
     { path: "src/application/lanesView.js", content: "import { readLaneTraits } from './laneProfile.js';" },
     { path: "src/application/leadPreflight.js", content: "import { projectLaneProfiles } from './laneProfile.js';" },
-    { path: "src/application/laneFactsLine.js", content: "import { readLaneTraits } from './laneProfile.js';" },
-    // 156 批：laneRules（laneRules 字段单一构造）引用 laneProfile；三个出口引用它；
-    // consultService 引用 laneFactsLine（每席一行车道事实）。
-    { path: "src/application/laneRules.js", content: "import { projectLaneProfiles } from './laneProfile.js';" },
-    { path: "src/commands/run.js", content: "import { laneFactsLine } from '../application/laneFactsLine.js';\nimport { buildLaneRules } from '../application/laneRules.js';" },
-    { path: "src/mcp/server.js", content: "import { aggregateLeadPreflight } from '../application/leadPreflight.js';\nimport { laneFactsLine } from '../application/laneFactsLine.js';\nimport { buildLaneRules } from '../application/laneRules.js';" },
     // 229 批：MCP 面拆到 src/mcp/tools/（同一 adapter 面的合法边，镜像追新）。
     { path: "src/mcp/tools/lead_preflight.js", content: "import { aggregateLeadPreflight } from '../../application/leadPreflight.js';" },
-    { path: "src/mcp/tools/run_dispatch.js", content: "import { laneFactsLine } from '../../application/laneFactsLine.js';\nimport { degradedLaneRules } from '../../application/laneRules.js';" },
-    { path: "src/mcp/tools/shared.js", content: "import { OWNER_RULES_CAP } from '../../application/leadPreflight.js';\nimport { RULES_HINT } from '../../application/laneRules.js';" },
-    { path: "src/application/consultService.js", content: "import { laneFactsLine } from './laneFactsLine.js';\nimport { buildLaneRules } from './laneRules.js';" },
     { path: "src/commands/lanes.js", content: "import { computeLanePlan } from '../application/lanePlan.js';\nimport { buildLanesView } from '../application/lanesView.js';" },
     // 344 批：lanePlan（派工路线的共用计算）被命令层与预检聚合器引用；它自己取
     // lanesView 的 routeLaneRows/buildLanesView（合法边全套的合成镜像）。
     { path: "src/application/lanePlan.js", content: "import { routeLaneRows, buildLanesView } from './lanesView.js';" },
+    { path: "src/application/routeCheck.js", content: "import { preflightLanePlan } from './lanePlan.js';" },
     { path: "src/application/leadPreflight.js", content: "import { preflightLanePlan } from './lanePlan.js';" },
     { path: "src/commands/wao.js", content: "import { lanesCommand } from './lanes.js';" },
     // 反例 1：白名单外文件出现画像文件名字面量。
     { path: "src/runManager.js", content: "// reads config/lane-traits.json\nexport const x = 1;" },
     // 反例 2：派发解析面引用画像加载模块（无字面量——字面钉抓不住，导入边钉必须红）。
     { path: "src/dispatchResolution.js", content: "import { readLaneTraits } from './application/laneProfile.js';" },
-    // 反例 3：应用服务（非 server）引用 preflight 聚合器——聚合器这一跳同守。
+    // 反例 3：应用服务（非 MCP 面）引用 preflight 聚合器——聚合器这一跳同守。
     { path: "src/application/runDispatch.js", content: "import { aggregateLeadPreflight } from './leadPreflight.js';" },
-    // 反例 4（0097）：laneFactsLine 被白名单外的面引用（门禁等——156 批起
-    // consultService 是合法引用方，反例换别的面）。
-    { path: "src/application/runStop.js", content: "import { laneFactsLine } from './laneFactsLine.js';" },
-    // 反例 5（156 批）：laneRules 构造被白名单外的面引用（出口自己拼装就是违规）。
-    { path: "src/commands/consult.js", content: "import { buildLaneRules } from '../application/laneRules.js';" },
+    // 反例 4：lanesView 被命令层/MCP 之外的面引用。
+    { path: "src/application/runStop.js", content: "import { buildLanesView } from './lanesView.js';" },
+    // 反例 5：lanePlan 被白名单外的面引用。
+    { path: "src/commands/consult.js", content: "import { computeLanePlan } from '../application/lanePlan.js';" },
   ];
   const lit = literalOffenders(fixtures);
   assert.ok(lit.includes("src/runManager.js"), "白名单外字面引用被抓");
   assert.equal(lit.filter((p) => p !== "src/runManager.js").length, 0, "白名单内字面引用不误报");
   const edges = importEdgeOffenders(fixtures);
   assert.ok(edges.includes("src/dispatchResolution.js → src/application/laneProfile.js"), "派发路径间接引入被抓");
-  assert.ok(edges.includes("src/application/runDispatch.js → src/application/leadPreflight.js"), "聚合器被 server 之外引用被抓");
-  assert.ok(edges.includes("src/application/runStop.js → src/application/laneFactsLine.js"), "laneFactsLine 被白名单外面引用被抓");
-  assert.ok(edges.includes("src/commands/consult.js → src/application/laneRules.js"), "laneRules 被白名单外面引用被抓（出口不得自己拼装）");
-  assert.equal(edges.length, 4, "合法边（含 156 批 laneRules 三出口边）零误报");
+  assert.ok(edges.includes("src/application/runDispatch.js → src/application/leadPreflight.js"), "聚合器被白名单外引用被抓");
+  assert.ok(edges.includes("src/application/runStop.js → src/application/lanesView.js"), "lanesView 被白名单外面引用被抓");
+  assert.ok(edges.includes("src/commands/consult.js → src/application/lanePlan.js"), "lanePlan 被白名单外面引用被抓");
+  assert.equal(edges.length, 4, "合法边零误报");
 });
 
-// ── 第 275 批：个人设定住私有注册表（ownerRules / lanePolicy） ─────────────────
+// ── 第 275 批：个人设定住私有注册表（lanePolicy）；第 347 批旧键退役 ────────────
 
-import { registryFromDoc, validateRegistryBlocks, validOwnerRules, readLaneTraits, validUse, USE_MAX_CHARS, makeLaneFactsHandle } from "../../src/registry.js";
+import { registryFromDoc, validateRegistryBlocks, readLaneTraits, validUse, USE_MAX_CHARS, makeLaneFactsHandle } from "../../src/registry.js";
 import { lanesDocFromRaw } from "../../src/dispatchResolution.js";
-import { buildLaneRules, RULES_EMPTY_HINT, RULES_UNAVAILABLE_REASON } from "../../src/application/laneRules.js";
 
 test("275 守卫：仓库两个公开文件不含 ownerRules / costTier / dispatchHold（个人设定只在私有注册表）", () => {
   const traits = JSON.parse(read("config/lane-traits.json"));
@@ -394,42 +376,22 @@ const PERSONAL_LANES = lanesDocFromRaw(JSON.stringify({
     { id: "sol", backend: "codex", model: { id: "m1" }, reasoning: { effort: "high" }, aliases: {}, certification: { profile: "strict" } },
   ],
 }), { path: "fixture/lanes.json" });
-const EMPTY_TRAITS = { state: "ok", path: null, sha256: "cd".repeat(32), scale: { "5": "a", "4": "b", "3": "c", "2": "d", "1": "e" }, costTierScale: null, ownerRules: [], traits: {}, invalidIds: [], issues: [], observations: [] };
+const EMPTY_TRAITS = { state: "ok", path: null, sha256: "cd".repeat(32), scale: { "5": "a", "4": "b", "3": "c", "2": "d", "1": "e" }, costTierScale: null, traits: {}, invalidIds: [], issues: [], observations: [] };
 
-test("275 私有层 ownerRules：合法/缺席=合法的空（ruleCount 0 + 空指针句）；坏值=null + 观察 + validate issue", () => {
-  const okHandle = registryFromDoc({ ownerRules: ["规则甲"], laneOverrides: { sol: { cwd: "." } } }, PERSONAL_LANES, { laneTraits: EMPTY_TRAITS });
-  assert.deepEqual(okHandle.laneProfiles().ownerRules, ["规则甲"]);
-  const absentHandle = registryFromDoc({ laneOverrides: { sol: { cwd: "." } } }, PERSONAL_LANES, { laneTraits: EMPTY_TRAITS });
-  assert.deepEqual(absentHandle.laneProfiles().ownerRules, [], "缺席=合法的空（不是读不出）");
-  const emptyRules = buildLaneRules({ handle: absentHandle });
-  assert.equal(emptyRules.ruleCount, 0);
-  assert.equal(emptyRules.rulesHint, RULES_EMPTY_HINT, "空指针句说明还没有设、在哪里设");
-
-  const badRules = [
-    42,
-    Array.from({ length: OWNER_RULES_CAP + 1 }, (_, i) => `r${i}`),
-    [""],
-    ["x".repeat(OWNER_RULE_MAX_CHARS + 1)],
-    ["a\u0007b"],
-    [null],
-    Array.from({ length: 2 }, () => "x".repeat(OWNER_RULES_TOTAL_MAX_CHARS / 2 + 1)),
-  ];
-  for (const rules of badRules) {
-    const handle = registryFromDoc({ ownerRules: rules, laneOverrides: { sol: { cwd: "." } } }, PERSONAL_LANES, { laneTraits: EMPTY_TRAITS });
-    assert.equal(handle.laneProfiles().ownerRules, null, `ownerRules=${JSON.stringify(rules).slice(0, 30)} 置 null（读不出/不合法，不是空）`);
-    assert.ok(handle.laneProfiles().observations.some((o) => o.includes("ownerRules（私有注册表顶层）不合法")), "恰一条降级观察");
-    const degraded = buildLaneRules({ handle });
-    assert.equal(degraded.ruleCount, null);
-    assert.equal(degraded.rulesReason, RULES_UNAVAILABLE_REASON);
-    const v = validateRegistryBlocks({ ownerRules: rules }, PERSONAL_LANES);
-    assert.equal(v.issues.length, 1, "validate 把坏 ownerRules 报成 issue");
-    assert.match(v.issues[0], /ownerRules（私有注册表顶层）不合法/);
+test("347 退役旧键 ownerRules：读到不报错、不生效；validate 给一行可删提示", () => {
+  for (const ownerRules of [["规则甲"], 42, [""], ["a\u0007b"], [null]]) {
+    const handle = registryFromDoc({ ownerRules, laneOverrides: { sol: { cwd: "." } } }, PERSONAL_LANES, { laneTraits: EMPTY_TRAITS });
+    const profiles = handle.laneProfiles();
+    assert.equal("ownerRules" in profiles, false, "ownerRules 不进画像结果（已退役）");
+    assert.equal(profiles.issues.length, 0, "读到 ownerRules 不报错");
+    assert.ok(!profiles.observations.some((o) => o.includes("ownerRules")), "读取面不给 ownerRules 观察");
+    const v = validateRegistryBlocks({ ownerRules }, PERSONAL_LANES);
+    assert.deepEqual(v.issues, [], "坏形状也不报 issue（已退役）");
+    assert.ok(v.retiredInfos.includes("ownerRules 已退役，由 routes 取代，可删除"), "validate 给一行退役提示");
+    assert.ok(!v.infos.some((s) => s.includes("已退役")), "退役提示不混进通用 infos（doctor 读 infos）");
   }
-  // validOwnerRules 纯函数（上限 SSOT 直测）。
-  assert.equal(validOwnerRules([]), true);
-  assert.equal(validOwnerRules(["x"]), true);
-  assert.equal(validOwnerRules("x"), false);
-  assert.equal(validOwnerRules(null), false);
+  const absent = validateRegistryBlocks({}, PERSONAL_LANES);
+  assert.deepEqual(absent.retiredInfos, [], "缺席时不给提示");
 });
 
 test("275 私有层 lanePolicy：坏值只降级那一处 + 观察（不拦派发）；validate 报 issue；孤儿与未知子键 INFO", () => {
@@ -442,16 +404,14 @@ test("275 私有层 lanePolicy：坏值只降级那一处 + 观察（不拦派�
     },
   }, PERSONAL_LANES, { laneTraits: EMPTY_TRAITS });
   assert.deepEqual(handle.dispatchHolds(), { sol: "暂停原话" }, "孤儿/坏值不连累合法车道");
-  assert.deepEqual(handle.laneProfiles().ownerRules, [], "没写 ownerRules=合法的空");
   const obs = handle.laneProfiles().observations;
   assert.ok(obs.some((o) => o.includes('lanePolicy["ghost"] 不在车道表')), "孤儿 id 观察");
   assert.ok(obs.some((o) => o.includes('lanePolicy["weird"].custom 是未知键')), "未知子键观察");
-  assert.ok(obs.some((o) => o.includes('lanePolicy["weird"].costTier 不合法')), "坏 costTier 观察");
+  assert.ok(!obs.some((o) => o.includes("costTier")), "已退役 costTier 即使值坏也不报错、不观察");
   assert.ok(obs.some((o) => o.includes('lanePolicy["weird"].dispatchHold 不合法')), "坏 dispatchHold 观察");
 
   // lanePolicy: null 与缺席不同——null 不是"没给"，走"必须是对象"那条 issue。
   const nullHandle = registryFromDoc({ laneOverrides: { sol: { cwd: "." } }, lanePolicy: null }, PERSONAL_LANES, { laneTraits: EMPTY_TRAITS });
-  assert.deepEqual(nullHandle.laneProfiles().ownerRules, [], "ownerRules 不受连累");
   assert.deepEqual(nullHandle.dispatchHolds(), {}, "null lanePolicy 不产出暂停条目");
   assert.ok(nullHandle.laneProfiles().observations.some((o) => o.includes("lanePolicy（私有注册表顶层）必须是对象")), "null 给一条降级观察");
   const vNull = validateRegistryBlocks({ lanePolicy: null }, PERSONAL_LANES);
@@ -459,18 +419,19 @@ test("275 私有层 lanePolicy：坏值只降级那一处 + 观察（不拦派�
   const v = validateRegistryBlocks({
     lanePolicy: { sol: { costTier: 7, dispatchHold: 42 }, ghost: { dispatchHold: "y" }, weird: { custom: 1 } },
   }, PERSONAL_LANES);
-  assert.ok(v.issues.some((s) => s.includes('lanePolicy["sol"].costTier 不合法')), "坏 costTier 是 issue");
+  assert.ok(!v.issues.some((s) => s.includes('costTier 不合法')), "已退役 costTier 不报 issue");
+  assert.ok(v.retiredInfos.some((s) => s === "lanePolicy 的 costTier 已退役，可删除"), "validate 给 costTier 退役提示");
   assert.ok(v.issues.some((s) => s.includes('lanePolicy["sol"].dispatchHold 不合法')), "坏 dispatchHold 是 issue");
   assert.ok(v.infos.some((s) => s.includes('lanePolicy["ghost"] 不在车道表')), "孤儿 id 是 INFO");
   assert.ok(v.infos.some((s) => s.includes('lanePolicy["weird"].custom 是未知键')), "未知子键是 INFO");
   assert.ok(!v.issues.some((s) => s.includes("ghost")), "孤儿不进 issues");
 
-  // 误写进 laneOverrides 的三个字段：配置错误，报错点名正确位置。
+  // 误写进 laneOverrides 的字段：配置错误，报错点名正确位置。
   for (const key of ["ownerRules", "lanePolicy", "costTier", "dispatchHold"]) {
     const doc = { laneOverrides: { sol: { cwd: ".", [key]: key === "ownerRules" ? [] : "x" } } };
-    assert.throws(() => registryFromDoc(doc, PERSONAL_LANES), /私有注册表/, `${key} 误入覆盖即拒`);
+    assert.throws(() => registryFromDoc(doc, PERSONAL_LANES), /私有注册表|已退役/, `${key} 误入覆盖即拒`);
     const v2 = validateRegistryBlocks(doc, PERSONAL_LANES);
-    assert.ok(v2.issues.some((s2) => s2.includes(key) && s2.includes("私有注册表")), `validate 同报：${key}`);
+    assert.ok(v2.issues.some((s2) => s2.includes(key) && (s2.includes("私有注册表") || s2.includes("已退役"))), `validate 同报：${key}`);
   }
 });
 
@@ -569,13 +530,13 @@ test("327 lanePolicy.hideOnDashboard：字面 true 进句柄藏卡集合；其�
   // 降级车道事实句柄与注册表句柄同一次合成：藏卡集合同形。
   const facts = makeLaneFactsHandle(PERSONAL_LANES, {
     laneTraits: EMPTY_TRAITS,
-    personal: { ownerRules: [], lanePolicy: { sol: { hideOnDashboard: true } }, issues: [], infos: [] },
+    personal: { lanePolicy: { sol: { hideOnDashboard: true } }, issues: [], infos: [] },
   });
   assert.deepEqual([...facts.dashboardHiddenLanes()], ["sol"], "降级句柄同形");
   assert.deepEqual(facts.dispatchHolds(), {});
   const unusable = makeLaneFactsHandle(
     { ok: false, sha256: "00".repeat(32), issues: [], lanes: [{ id: "sol" }] },
-    { laneTraits: EMPTY_TRAITS, personal: { ownerRules: [], lanePolicy: { sol: { hideOnDashboard: true } }, issues: [], infos: [] } },
+    { laneTraits: EMPTY_TRAITS, personal: { lanePolicy: { sol: { hideOnDashboard: true } }, issues: [], infos: [] } },
   );
   assert.deepEqual([...unusable.dashboardHiddenLanes()], [], "车道表不可用：dashboardHiddenLanes() 为空");
 
@@ -599,24 +560,22 @@ test("327 lanePolicy.hideOnDashboard：字面 true 进句柄藏卡集合；其�
   assert.ok(vUnknown.infos.some((s) => s.includes('lanePolicy["sol"].custom 是未知键')), "未知键照旧 INFO");
 });
 
-// ── 第 277 批：Owner 评分（私有评分）住 lanePolicy.ratings ─────────────────────
+// ── 第 347 批：lanePolicy 的 costTier/ratings/ratedAgainst 退役 ────────────────
 
 const UNRATED_CELL = { stars: null, basis: null };
 const RATING_MATCH = { backend: "codex", modelId: "m1", providerID: null, effort: "high" };
-// 两车道：sol 带公开画像、bare 在车道表但无画像（不造假画像的缝）。
-const RATINGS_LANES = lanesDocFromRaw(JSON.stringify({
+const RETIRED_LANES = lanesDocFromRaw(JSON.stringify({
   schema: 2,
   lanes: [
     { id: "sol", backend: "codex", model: { id: "m1" }, reasoning: { effort: "high" }, aliases: {}, certification: { profile: "strict" } },
     { id: "bare", backend: "codex", model: { id: "m2" }, reasoning: { effort: "high" }, aliases: {}, certification: { profile: "delta" } },
   ],
-}), { path: "fixture/lanes-ratings.json" });
-/** sol 一条全未评画像（ratedAgainst null）；over 换 ratings/ratedAgainst。 */
-function ratingTraits(over = {}) {
+}), { path: "fixture/lanes-retired.json" });
+function retiredTraits(over = {}) {
   return {
     state: "ok", path: null, sha256: "ab".repeat(32),
     scale: { "5": "a", "4": "b", "3": "c", "2": "d", "1": "e" },
-    costTierScale: null, ownerRules: [],
+    costTierScale: null,
     traits: {
       sol: {
         ratings: { research: UNRATED_CELL, code: UNRATED_CELL, review: UNRATED_CELL, design: UNRATED_CELL, longHorizon: UNRATED_CELL, writing: UNRATED_CELL, visual: UNRATED_CELL },
@@ -631,146 +590,49 @@ function ratingTraits(over = {}) {
   };
 }
 
-test("277 私有评分合成：公开未评格填成 owner 格（稀疏）；ratedAgainst 公开 null 用私有；身份一致即 current、不另带 ownerRatedAgainst", () => {
+test("347 退役 lanePolicy 旧键：costTier/ratings/ratedAgainst 读到不报错、不生效；validate 各给一行可删提示", () => {
   const handle = registryFromDoc({
     laneOverrides: { sol: { cwd: "." } },
     lanePolicy: {
-      sol: { ratings: { design: { stars: 4, note: "方案 advisor" }, code: { stars: 5 } }, ratedAgainst: RATING_MATCH },
-    },
-  }, RATINGS_LANES, { laneTraits: ratingTraits() });
-  const t = handle.laneProfiles().traits.sol;
-  assert.deepEqual(t.ratings.design, { stars: 4, basis: "owner", note: "方案 advisor" }, "合成 owner 格带 note");
-  assert.deepEqual(t.ratings.code, { stars: 5, basis: "owner" }, "没写 note 就不带");
-  assert.deepEqual(t.ratings.research, UNRATED_CELL, "没写的维度保持未评");
-  assert.deepEqual(t.ratedAgainst, RATING_MATCH, "公开 ratedAgainst 为 null 时用私有的");
-  assert.equal("ownerRatedAgainst" in t, false, "身份相同不另带（输出不变）");
-  assert.equal(handle.laneById("sol").ratingsState, "current", "身份一致无待复核");
-  assert.deepEqual(handle.laneById("sol").reviewReasons, []);
-  assert.ok(!handle.laneProfiles().observations.some((o) => o.includes("私有评分") || o.includes("评分")), "新用户无评分观察");
-});
-
-test("277 没写私有评分：画像条目原样（无 owner 格、无观察）——新用户一切正常", () => {
-  const handle = registryFromDoc({ lanePolicy: { sol: { costTier: 1 } } }, RATINGS_LANES, { laneTraits: ratingTraits() });
-  const t = handle.laneProfiles().traits.sol;
-  assert.deepEqual(t.ratings.design, UNRATED_CELL);
-  assert.equal("ownerRatedAgainst" in t, false);
-  assert.equal(handle.laneById("sol").ratingsState, "unrated", "全未评恒 unrated");
-});
-
-test("277 公开格已评则公开生效：私有格不显示并给 INFO；公开未评的格子照常填入", () => {
-  const traits = ratingTraits({
-    ratings: {
-      research: { stars: 2, basis: "measured", n: 5, evidence: "e" },
-      code: UNRATED_CELL, review: UNRATED_CELL, design: UNRATED_CELL,
-      longHorizon: UNRATED_CELL, writing: UNRATED_CELL, visual: UNRATED_CELL,
-    },
-    ratedAgainst: RATING_MATCH,
-  });
-  const handle = registryFromDoc({
-    lanePolicy: { sol: { ratings: { research: { stars: 5 }, design: { stars: 4 } }, ratedAgainst: RATING_MATCH } },
-  }, RATINGS_LANES, { laneTraits: traits });
-  const t = handle.laneProfiles().traits.sol;
-  assert.equal(t.ratings.research.basis, "measured", "公开实测生效");
-  assert.equal(t.ratings.research.stars, 2);
-  assert.equal(t.ratings.design.basis, "owner", "公开未评格照常填入私有评分");
-  const obs = handle.laneProfiles().observations;
-  assert.ok(obs.some((o) => o.includes('lanePolicy["sol"].ratings["research"] 不生效')),
-    "被覆盖的格子给一条 INFO（实际 " + JSON.stringify(obs) + "）");
-  assert.equal(obs.filter((o) => o.includes("已有评分")).length, 1, "只覆盖 research 一格");
-  // 私有格全被公开实测盖住：旧的打分身份不参与比对，不触发待复核。
-  const covered = registryFromDoc({
-    lanePolicy: { sol: { ratings: { research: { stars: 5 } }, ratedAgainst: { ...RATING_MATCH, modelId: "m-old" } } },
-  }, RATINGS_LANES, { laneTraits: traits });
-  assert.equal("ownerRatedAgainst" in covered.laneProfiles().traits.sol, false);
-  assert.equal(covered.laneById("sol").ratingsState, "current");
-});
-
-test("277 打分身份：公开 null 时私有身份当 ratedAgainst 比对（无前缀）；公开在场且不同才另带 ownerRatedAgainst，原因句带「Owner 评分：」前缀", () => {
-  // 公开 ratedAgainst 为 null：私有的填进去，就是条目自己的打分身份——按
-  // ratedAgainst 比对（原因句不带前缀），不另带 ownerRatedAgainst。
-  const filled = registryFromDoc({
-    lanePolicy: { sol: { ratings: { design: { stars: 4 } }, ratedAgainst: { backend: "codex", modelId: "m-old", providerID: null, effort: "high" } } },
-  }, RATINGS_LANES, { laneTraits: ratingTraits() });
-  const filledT = filled.laneProfiles().traits.sol;
-  assert.deepEqual(filledT.ratedAgainst, { backend: "codex", modelId: "m-old", providerID: null, effort: "high" });
-  assert.equal("ownerRatedAgainst" in filledT, false);
-  assert.deepEqual(filled.laneById("sol").reviewReasons, ["modelId：打分时 m-old，现为 m1"]);
-
-  // 公开 ratedAgainst 在场（与车道一致）且私有身份不同：条目另带 ownerRatedAgainst，
-  // 两份身份都比对，私有那份的原因句带「Owner 评分：」前缀。
-  const both = registryFromDoc({
-    lanePolicy: { sol: { ratings: { design: { stars: 4 } }, ratedAgainst: { backend: "codex", modelId: "m-old", providerID: null, effort: "high" } } },
-  }, RATINGS_LANES, { laneTraits: ratingTraits({ ratedAgainst: RATING_MATCH }) });
-  const bothT = both.laneProfiles().traits.sol;
-  assert.deepEqual(bothT.ratedAgainst, RATING_MATCH, "公开 ratedAgainst 保持原值");
-  assert.deepEqual(bothT.ownerRatedAgainst, { backend: "codex", modelId: "m-old", providerID: null, effort: "high" }, "不同才另带");
-  const row = both.laneById("sol");
-  assert.equal(row.ratingsState, "review");
-  assert.deepEqual(row.reviewReasons, ["Owner 评分：modelId：打分时 m-old，现为 m1"],
-    "公开身份一致、只有私有身份不一致（实际 " + JSON.stringify(row.reviewReasons) + "）");
-});
-
-test("277 私有评分坏值分级：坏格只作废该格并报 issue；缺/坏 ratedAgainst 整块不生效；未知维度 INFO；都不拦派发", () => {
-  const handle = registryFromDoc({
-    lanePolicy: { sol: {
-      ratings: {
-        design: { stars: 6 },            // 坏 stars：该格不生效（issue）
-        code: { stars: 3, basis: "measured" }, // 依据由来源定：写了也按 owner
-        review: { stars: 4, note: "" },  // 坏 note：该格不生效（issue）
-        visual: { stars: 2, note: "ok" }, // 合法：生效
-        ghost: { stars: 5 },             // 未知维度：INFO
+      sol: {
+        costTier: 1.5,
+        ratings: { design: { stars: 4, note: "旧评分" } },
+        ratedAgainst: RATING_MATCH,
+        use: "只做会审",
       },
-      ratedAgainst: RATING_MATCH,
-    } },
-  }, RATINGS_LANES, { laneTraits: ratingTraits() });
-  const t = handle.laneProfiles().traits.sol;
-  assert.deepEqual(t.ratings.design, UNRATED_CELL, "坏 stars 格不生效");
-  assert.deepEqual(t.ratings.code, { stars: 3, basis: "owner" }, "依据恒为 owner");
-  assert.deepEqual(t.ratings.review, UNRATED_CELL, "坏 note 格不生效");
-  assert.deepEqual(t.ratings.visual, { stars: 2, basis: "owner", note: "ok" }, "合法格照常生效");
-  const obs = handle.laneProfiles().observations;
-  assert.ok(obs.some((o) => o.includes('lanePolicy["sol"].ratings["design"] 不合法（stars')), "坏 stars 是 issue");
-  assert.ok(obs.some((o) => o.includes('lanePolicy["sol"].ratings["review"] 不合法（note')), "坏 note 是 issue");
-  assert.ok(obs.some((o) => o.includes("ghost") && o.includes("未知维度")), "未知维度是 INFO");
-  assert.equal(handle.laneById("sol").ratingsState, "current", "坏值不拦派发，合法格照常合成");
+      bare: { costTier: null, ratings: 42, ratedAgainst: "bad" },
+      ghost: { ratings: { design: { stars: 4 } }, ratedAgainst: RATING_MATCH },
+    },
+  }, RETIRED_LANES, { laneTraits: retiredTraits() });
+  const profiles = handle.laneProfiles();
+  assert.equal("ownerRules" in profiles, false, "画像结果不带 ownerRules");
+  assert.equal("costTier" in profiles.traits.sol, false, "costTier 不再并进画像条目");
+  assert.deepEqual(profiles.traits.sol.ratings.design, UNRATED_CELL, "私有评分不再并进画像条目");
+  assert.equal(profiles.traits.sol.ratedAgainst, null, "私有打分身份不再并进画像条目");
+  assert.ok(!profiles.observations.some((o) => /costTier|ratings|ratedAgainst|私有评分/.test(o)),
+    "退役旧键（含坏形状）不产生观察");
+  assert.equal(profiles.issues.length, 0, "读到退役旧键不报错");
+  const row = handle.laneById("sol");
+  assert.equal("costTier" in row.traits, false, "车道视图条目无 costTier");
+  assert.equal("ratings" in row.traits, false, "车道视图条目无 ratings（评分退出视图）");
+  assert.equal("ratedAgainst" in row.traits, false, "车道视图条目无 ratedAgainst");
+  assert.equal("ratingsState" in row, false, "车道视图行无 ratingsState");
+  assert.equal("reviewReasons" in row, false, "车道视图行无 reviewReasons");
+  assert.equal(row.use, "只做会审", "生效键 use 不受连累");
+  assert.deepEqual(handle.laneUsages(), { sol: { use: "只做会审" } }, "laneUsages 只带 use");
+  assert.equal(handle.laneById("bare").traits, null, "无画像车道不造假画像");
+  assert.equal(handle.laneProfiles().traits.ghost, undefined, "孤儿车道不造假画像");
 
-  // 缺 ratedAgainst：整块不生效（issue）。
-  const noRa = registryFromDoc({ lanePolicy: { sol: { ratings: { design: { stars: 4 } } } } }, RATINGS_LANES, { laneTraits: ratingTraits() });
-  assert.deepEqual(noRa.laneProfiles().traits.sol.ratings.design, UNRATED_CELL, "整块不生效");
-  assert.ok(noRa.laneProfiles().observations.some((o) => o.includes("打分身份") && o.includes("私有评分不生效")));
-  // ratings 非对象：整块不生效（issue）。
-  const badRatings = registryFromDoc({ lanePolicy: { sol: { ratings: 42, ratedAgainst: RATING_MATCH } } }, RATINGS_LANES, { laneTraits: ratingTraits() });
-  assert.ok(badRatings.laneProfiles().observations.some((o) => o.includes('lanePolicy["sol"].ratings 必须是对象')));
-  assert.deepEqual(badRatings.laneProfiles().traits.sol.ratings.design, UNRATED_CELL);
-  // 空 ratings、或只写 ratedAgainst：等于没评。
-  for (const policy of [{ ratings: {}, ratedAgainst: RATING_MATCH }, { ratedAgainst: RATING_MATCH }]) {
-    const none = registryFromDoc({ lanePolicy: { sol: policy } }, RATINGS_LANES, { laneTraits: ratingTraits() });
-    assert.equal(none.laneProfiles().traits.sol.ratedAgainst, null);
-    assert.equal(none.laneById("sol").ratingsState, "unrated");
-  }
-
-  // registry validate 同一套判据按通道分报：坏值 issue、未知维度 INFO。
   const v = validateRegistryBlocks({
-    lanePolicy: { sol: { ratings: { design: { stars: 0 }, ghostdim: { stars: 5 } }, ratedAgainst: RATING_MATCH }, bare: { ratings: { design: { stars: 4 } }, ratedAgainst: { backend: "codex" } } },
-  }, RATINGS_LANES);
-  assert.ok(v.issues.some((s) => s.includes('lanePolicy["sol"].ratings["design"] 不合法')), "坏 stars 进 issues");
-  assert.ok(v.issues.some((s) => s.includes('lanePolicy["bare"] 有 ratings 就须带合法的打分身份')), "缺四键的 ratedAgainst 进 issues");
-  assert.ok(v.infos.some((s) => s.includes("ghostdim") && s.includes("未知维度")), "未知维度进 infos");
-});
-
-test("277 没有公开画像的车道不造假画像：lanePolicy.ratings 不产生画像条目", () => {
-  // bare 在车道表里但无画像键。
-  const bare = registryFromDoc({
-    lanePolicy: { bare: { ratings: { design: { stars: 4 } }, ratedAgainst: { backend: "codex", modelId: "m2", providerID: null, effort: "high" } } },
-  }, RATINGS_LANES, { laneTraits: ratingTraits() });
-  const row = bare.laneById("bare");
-  assert.equal(row.traitsState, "absent", "无画像键仍是 absent");
-  assert.equal(row.traits, null);
-  assert.equal(row.ratingsState, null);
-  // ghost 连车道表都不在：孤儿 INFO 照旧，traits 不出现 ghost。
-  const ghost = registryFromDoc({
-    lanePolicy: { ghost: { ratings: { design: { stars: 4 } }, ratedAgainst: RATING_MATCH } },
-  }, RATINGS_LANES, { laneTraits: ratingTraits() });
-  assert.equal(ghost.laneProfiles().traits.ghost, undefined);
-  assert.ok(ghost.laneProfiles().observations.some((o) => o.includes('lanePolicy["ghost"] 不在车道表')));
+    lanePolicy: {
+      sol: { costTier: 7, ratings: { design: { stars: 6 } }, ratedAgainst: { backend: "codex" } },
+      ghost: { costTier: 1 },
+    },
+  }, RETIRED_LANES);
+  assert.deepEqual(v.issues, [], "退役旧键即使形状不对也不报 issue");
+  const costHint = v.retiredInfos.filter((s) => s === "lanePolicy 的 costTier 已退役，可删除");
+  const ratingHint = v.retiredInfos.filter((s) => s === "lanePolicy 的 ratings/ratedAgainst 已退役，可删除");
+  assert.equal(costHint.length, 1, "costTier 每类一行提示");
+  assert.equal(ratingHint.length, 1, "ratings/ratedAgainst 每类一行提示");
+  assert.ok(v.infos.some((s) => s.includes('lanePolicy["ghost"] 不在车道表')), "孤儿 id INFO 照旧");
 });

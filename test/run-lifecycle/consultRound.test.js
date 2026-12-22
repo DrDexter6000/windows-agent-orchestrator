@@ -36,7 +36,6 @@ import { resolveNewConsultRound } from "../../src/application/consultRound.js";
 import { REVIEW_FINDING_RULES, REVIEW_ADOPTION_ADVISORY } from "../../src/application/roleContract.js";
 import { loadRoleContract } from "../../src/application/roleContract.js";
 import { makeLaneFactsHandle } from "../../src/registry.js";
-import { RULES_HINT } from "../../src/application/laneRules.js";
 import { readTranscript } from "../../src/transcript.js";
 import { consultCommand, renderCouncilDiffText, CONSULT_USAGE } from "../../src/commands/consult.js";
 
@@ -126,9 +125,6 @@ function legacyRecord(consultId, createdAt, reviewedRunId, extra = {}) {
 let idCounter = 0;
 const nextId = () => `consult_20261127${String(++idCounter).padStart(8, "0")}r155`;
 
-// 208 批：规则不再逐条打印——开始时的规则行只有一行指针（条数 + 全文去向）。
-const RULES_BLOCK = [`Owner 规则 1 条；${RULES_HINT}`];
-
 function makeServiceInput(world, calls) {
   return {
     briefText: "任务书\n\n## Q1 可行吗\n",
@@ -145,9 +141,6 @@ function makeServiceInput(world, calls) {
       error: null,
       laneFacts: makeLaneFactsHandle(null),
     },
-    // 第 156 批：规则指针行与每席车道事实行注入夹具（不读真实画像；车道事实行恒缺省）。
-    laneRulesFn: () => ({ ruleCount: 1, rulesHint: RULES_HINT, now: null }),
-    laneFactsLineFn: () => null,
     idFn: nextId,
     dispatchFn: async (input) => {
       calls.push(input);
@@ -272,10 +265,10 @@ test("R155-B1: 交付会审——同一谱系第 1、2、3 轮；跨谱系不串
     // 另一条谱系：自己从第 1 轮数起，不被 A 谱系的会审串号；再审同一运行才累加。
     const x1 = await consult(world, { reviewedRunId: "run_other_x" });
     assert.equal(recordOnDisk(world, x1.result.consultId).round, 1);
-    // 第 156 批：advisory 通道恒有规则块两行（夹具）；第 344 批起第 1 轮也带采纳提醒。
+    // 第 344 批起第 1 轮也带采纳提醒；规则块已退出 advisory（第 347 批）。
     assert.equal(x1.result.round, 1);
     assert.equal(x1.result.roundAdvisory, ADOPT, "第 1 轮：只有采纳提醒");
-    assert.deepEqual(x1.advisories, [ADOPT, ...RULES_BLOCK]);
+    assert.deepEqual(x1.advisories, [ADOPT]);
     const x2 = await consult(world, { reviewedRunId: "run_other_x" });
     assert.equal(recordOnDisk(world, x2.result.consultId).round, 2);
     // 被审运行转录读不出：按自己是根，只会少算（不报错、不影响会审）。
@@ -546,8 +539,8 @@ test("R155-C4: 提醒不改退出码、结论与席位派发（同一输入第 1
     const exitBefore = process.exitCode;
     const second = await consult(world, { declaredFields: fields });
     const third = await consult(world, { declaredFields: fields, follows: second.result.consultId });
-    assert.deepEqual(second.advisories, [ADOPT, ...RULES_BLOCK], "第 1 轮：采纳提醒在前、规则块在后");
-    assert.deepEqual(third.advisories, [roundAdvisory(2), ...RULES_BLOCK], "第 2 轮：组合提醒在前、规则块在后");
+    assert.deepEqual(second.advisories, [ADOPT], "第 1 轮：只有采纳提醒");
+    assert.deepEqual(third.advisories, [roundAdvisory(2)], "第 2 轮：组合提醒");
     assert.equal(process.exitCode, exitBefore, "退出码不变");
     assert.equal(third.calls.length, second.calls.length, "席位派发数相同");
     assert.deepEqual(third.calls.map((c) => c.agentId), second.calls.map((c) => c.agentId));
@@ -613,7 +606,7 @@ test("R155-D1: 旧目录里的同谱系会审记录也算进轮次（两个目�
     const merged = await consult(world, { reviewedRunId: "run_cont_f2", fallbackConsultsDir: world.legacyDir });
     // （上一条 blind 自己也是同谱系的一场，已落在状态目录：两份旧记录 + blind = 3，本次第 4 轮。）
     assert.equal(merged.result.round, 4);
-    assert.deepEqual(merged.advisories, [roundAdvisory(4), ...RULES_BLOCK]);
+    assert.deepEqual(merged.advisories, [roundAdvisory(4)]);
     // 同一份记录两个目录里都有：只数一次。
     writeRecord(world, legacyRecord("consult_20261001000000000olda1", "2026-10-01T00:00:00.000Z", "run_root_f", { round: 1 }));
     const deduped = await consult(world, { reviewedRunId: "run_root_f", fallbackConsultsDir: world.legacyDir });
@@ -701,7 +694,7 @@ test("R155-D3: 新记录写 lineageRoot——被审转录之后被删，同谱�
     rmSync(join(world.runDir, "run_cont_i1.jsonl"));
     const c3 = await consult(world, { reviewedRunId: "run_cont_i2" });
     assert.equal(c3.result.round, 3);
-    assert.deepEqual(c3.advisories, [roundAdvisory(3), ...RULES_BLOCK]);
+    assert.deepEqual(c3.advisories, [roundAdvisory(3)]);
     assert.ok(!("roundMayBeLow" in c3.result.record));
   } finally {
     cleanup(world);

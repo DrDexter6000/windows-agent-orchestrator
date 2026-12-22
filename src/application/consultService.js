@@ -86,13 +86,8 @@ import { projectReadOnlyObservation } from "./runReadOnlyObservation.js";
 // runNextStep.js，本模块只提供席位判定并转交）。
 import { buildNextStep } from "./runNextStep.js";
 // 第 156 批：会审结果带 label（[席位A+席位B] 任务书标题——与 Owner 看板同一取
-// 法）与 laneRules（规则条数 + 指针 + 此刻高峰快照，208 批起不再复制规则全文；
-// CLI 面经 advisorySink 打 stderr 的那几行也来自同一构造/渲染）。画像只经
-// laneProfile 的投影——本模块不直接引用 laneProfile（依赖边由
-// test/registry-roles/laneTraits.test.js 钉：laneRules/laneFactsLine ← 本模块）。
-import { buildLaneRules, degradedLaneRules, renderLaneRulesLines, receiptCapacityLaneRules } from "./laneRules.js";
+// 法）。规则摘要与每席车道事实行已退出回执/stderr。
 import { buildConsultLabel, isUsableLabel } from "./dispatchLabel.js";
-import { laneFactsLine } from "./laneFactsLine.js";
 
 function listRoleLibrarySync() { return listRoleLibrary(); }
 
@@ -781,18 +776,13 @@ export async function runConsult({
   onFanOut,
   // TD-283：席位派发 advisory 下沉（服务层零 console——CLI 注入 console.error，
   // MCP 面缺省 no-op）。每席目标车道带 Owner 暂停说明时恰一行，只提示不拦截。
-  // 第 156 批：Owner 规则原文 + 此刻高峰（开始时一次）与每席一行所选车道事实
-  // 也走同一通道——MCP 面不注入 sink，天然零输出（其回执带结构化字段）。
+  // 路线核对提示行也走同一通道。
   advisorySink = () => {},
   // 本次请求的注册表读取结果（**唯一一条车道信息通道**）：入口用合成模块的
   // 入口一次产出 `{registry, error, laneFacts, lanesDoc}`，本服务
   // 只收这一个对象。注册表读不出时 `laneFacts` 仍由合成模块按同一份车道表降级给出
-  // （车道规则/事实行照旧），本服务不在内部合成任何句柄、不另收车道表/读取函数。
+  // （车道视图/暂停/路线照旧），本服务不在内部合成任何句柄、不另收车道表/读取函数。
   registryAttempt,
-  // 第 156 批：laneRules 构造与每席车道事实行的测试缝（缺省=单一构造/单一实现；
-  // 注入夹具，测试不读真实画像）。
-  laneRulesFn = buildLaneRules,
-  laneFactsLineFn = laneFactsLine,
   // 第 163 批（TD-371）：会审席 provider 会话谱系（consult_lineage）的接线面。
   // `workspaceRoot` = 会审目标根（MCP 用 expectedWorkspaceRoot；CLI 用解析后的目标 cwd）：
   // 在这里证明为 Git 顶层并统一成键、记录、克隆与派发共用的唯一根。缺席 = 程序化调用，
@@ -973,7 +963,7 @@ export async function runConsult({
   // 句柄由调用面合成一次；读不出（registry 为 null）不阻断会审——厂族砖如实
   // 降级为 null。
   //
-  // 展示部分（暂停提示/车道事实行/规则摘要）从读取结果里的车道事实句柄投影：
+  // 展示部分（暂停提示/路线核对）从读取结果里的车道事实句柄投影：
   // 注册表可读时它就是注册表句柄本身；读不出时是合成模块按同一份车道表降级出的
   // 车道事实句柄（与 main 的降级同源）。
   const laneFactsHandle = registryAttempt?.laneFacts ?? null;
@@ -982,11 +972,9 @@ export async function runConsult({
   // "席位已不在注册表"与"确无 provider 标识"，独立性判断不因此静默塌成 unknown。
   // 席位别名解析的注册表映射取本次会审同一个句柄（不读第二遍注册表）。
   const consultRegistry = registryHandleOfRequest;
-  // 第 156 批：会审 label（[席位A+席位B] 任务书标题；取不到退 consultId）与
-  // laneRules（规则条数 + 指针 + 此刻高峰快照）。label 随组记录持久（读取模式经
-  // 记录回放）；laneRules 是创建时点的快照，只在结果上携带、不持久。开始时经
-  // advisory 通道打一次（规则指针一行 + 此刻；MCP 面的 sink 是 no-op，零输出）。
-  // label 走 Owner 看板同一条脱敏链（环境秘密值的精确脱敏）。
+  // 第 156 批：会审 label（[席位A+席位B] 任务书标题；取不到退 consultId）。
+  // label 随组记录持久（读取模式经记录回放）。label 走 Owner 看板同一条脱敏链
+  // （环境秘密值的精确脱敏）。
   let label = null;
   try {
     label = buildConsultLabel({
@@ -999,16 +987,6 @@ export async function runConsult({
     label = null;
   }
   if (!isUsableLabel(label)) label = null;
-  // 构造那一跳的意外抛错（生产实现不会抛；防注入/未来改动）只降级本字段——
-  // 会审照常扇出（与 run_dispatch 受理回执同一纪律）。车道事实来自本次会审的
-  // 车道事实句柄（一次请求一份；与暂停提示/席位事实同一份合成）。
-  let laneRules;
-  try {
-    laneRules = laneRulesFn({ handle: laneFactsHandle });
-  } catch {
-    laneRules = degradedLaneRules();
-  }
-  for (const line of renderLaneRulesLines(laneRules)) advisorySink(line);
   // 0045 W4d：席位名可能是车道别名（别名=执行；未入别名表的键原样透传）。每席的
   // 派发目标只解析一次，身份事实与派发共用——注册表键与别名同名时两边同样按
   // 解析器的别名优先。注册表读不到时不解析，原样透传。
@@ -1118,12 +1096,6 @@ export async function runConsult({
       {
         const holdLine = dispatchHoldAdvisoryLine(dispatchAgentId, laneDispatchHold(laneFactsHandle, dispatchAgentId));
         if (holdLine) advisorySink(holdLine);
-      }
-      // 每席一行所选车道事实（laneFactsLine 同一实现，fail-open——返回 null
-      // 不打印；车道不在画像或事实不可用都静默）。
-      {
-        const seatFacts = laneFactsLineFn(dispatchAgentId, { handle: laneFactsHandle });
-        if (seatFacts) advisorySink(seatFacts);
       }
       const seatPolicy = seatPolicies.get(seat.agentId);
 
@@ -1504,11 +1476,10 @@ export async function runConsult({
     recordPath,
     record,
     ...roundFacts,
-    // 第 156 批：label（与记录同一份）与 laneRules（创建时点快照，不持久）。
+    // 第 156 批：label（与记录同一份）。
     ...(label != null ? { label } : {}),
     ...(rootConsultId !== consultId ? { rootConsultId } : {}),
     ...(targetSha ? { targetSha } : {}),
-    laneRules,
     // 第 346 批：路线核对结果（"ok" | 事实对象；没做核对 = 键缺省）与提示行
     // （MCP 面经 nextStep 通道带回；CLI 的行已走 advisorySink，这里不重复）。
     ...(routeCheckResult?.fact ? { route: routeReceiptValue(routeCheckResult.fact) } : {}),
@@ -1921,15 +1892,12 @@ export const CONSULT_PAGE_CAP_BYTES = 12 * 1024;
  * × ≤120 字中文标题 × 短字段值 × 无视角原文（recordPath 取）——正文体积完全
  * 无关；派发失败原因每席至多 400 码元，不在这个成立边界内。
  *
- * 第 156 批起回执还带 label（≤80 字）与 laneRules（规则条数 + 指针 + 此刻高峰
- * 快照；第 208 批起不再复制 Owner 规则全文——同一事实只在 lead_preflight 的
- * lanes.ownerRules 与 wao lanes 给全，回执里只有指向它们的指针）。整份回执
- * 放不下时只把体积大的 laneRules.now 换成具名容量降级形（条数 + 指针保留，
- * 帽不抬、名单不截断）。已知未收紧：
+ * 第 156 批起回执还带 label（≤80 字）；规则摘要与所选车道事实行已退出回执。
+ * 已知未收紧：
  * ① 每席都给每问声明字段时，字段键按问重复整段席位 id——合同边界最坏（5 席 ×
  * 32 字 id × 10 问 × 120 字标题、一字答案）实测约 8.4–8.5 KB，略超帽（第 156 批
  * 交付会审第二轮；MRC-F2 用短键夹具，没覆盖这一形）；② schema 上限超界或字段值
- * 病态长（laneRules 之外的字段）也可破帽。两者都远在宿主约 21 KB 截断线之下。 */
+ * 病态长也可破帽。两者都远在宿主约 21 KB 截断线之下。 */
 export const CONSULT_RECEIPT_CAP_BYTES = 8 * 1024;
 
 /** 席位正文 sha256（hex）——分页版本锚：跨页拼接时调用方比对每页的
@@ -2119,10 +2087,8 @@ export function projectConsultReceipt(result, { pageMeasure } = {}) {
     const suffix = ` [wao] ${routeNotes.join("；")}`;
     if (`${nextStep}${suffix}`.length <= 480) nextStep = `${nextStep}${suffix}`;
   }
-  // 第 156 批：会审 label（创建与读取都经 result 携带；旧记录缺 → 键缺省）与
-  // laneRules（创建时点快照；读取路径 result 不带 → 键缺省）。label 只有
-  // 「非空且 ≤80」才进回执（记录改坏/注入越界按缺省）；laneRules 是构造方给的
-  // 小对象（规则条数 + 指针 + 此刻高峰），208 批起回执不再因规则全文破帽。
+  // 第 156 批：会审 label（创建与读取都经 result 携带；旧记录缺 → 键缺省）。
+  // label 只有「非空且 ≤80」才进回执（记录改坏/注入越界按缺省）。
   const receipt = {
     view: "receipt",
     consultId: result.consultId,
@@ -2132,7 +2098,6 @@ export function projectConsultReceipt(result, { pageMeasure } = {}) {
     // 第 163 批：本轮冻结的目标提交 SHA（整场会审所有席位共用；记录/读取同源）。
     ...(isConsultTargetSha(result.targetSha) ? { targetSha: result.targetSha } : {}),
     ...(isUsableLabel(result.label) ? { label: result.label } : {}),
-    ...(result.laneRules != null ? { laneRules: result.laneRules } : {}),
     // 第 346 批：路线核对结果（"ok" | 事实对象；没做核对 = 键缺省）。过同一道
     // 形状门——坏值只丢这一个键，绝不把已受理的会审回执折成错误。
     ...routeReceiptValueOfRecord(result),
@@ -2146,13 +2111,5 @@ export function projectConsultReceipt(result, { pageMeasure } = {}) {
     fieldValues: result.fieldValues,
     bricks: result.bricks,
   };
-  // 第 156 批修正一（208 批沿用同一裁决点）：8 KiB 帽只在这里裁决。放得下 →
-  // 条数 + 指针 + 此刻快照照带；放不下（病态高峰名单撑破回执）→ 只把体积大的
-  // laneRules.now 换成具名容量降级形（条数 + 指针保留），不抬帽、不截断名单，
-  // 也不影响已受理的会审。
-  if (receipt.laneRules != null
-    && Buffer.byteLength(JSON.stringify(receipt), "utf8") > CONSULT_RECEIPT_CAP_BYTES) {
-    return { ...receipt, laneRules: receiptCapacityLaneRules(receipt.laneRules) };
-  }
   return receipt;
 }

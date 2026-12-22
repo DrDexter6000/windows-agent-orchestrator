@@ -108,7 +108,7 @@ npm link           # 可选，每台机器一次：暴露全局 `wao` 命令（�
   （checkout 后重跑 `install.ps1` 也行：它跳过 pull，照样查进程、迁移注册表、`npm ci` + doctor。）
 - **回滚**：`git checkout <上一个 tag 或提交>`（目标不在本地就先 `git fetch --tags`），之后同样 `npm ci` 再 doctor——依赖随版本变，`node_modules/` 虽不入库也要重装。
 - **升级或回滚之后重启已打开的 MCP 宿主和看板（`npm run cli -- dashboard restart`）**：MCP 服务进程只在启动时加载代码（见 `docs/usage/host.md`），只换检出不会改变已在运行的服务。
-- **从 v0.16.0 及以前升级，先抄出个人设定**：你写在 `config/lane-traits.json` 的成本档、`ownerRules`、自己的评分和写在 `config/lanes.json` 的 `dispatchHold` 不再生效，也不会自动搬；升级后按 `docs/usage/lanes.md`「Owner 的个人设定」写进 `config/agents.json`。
+- **从 v0.16.0 及以前升级，先抄出个人设定**：写在 `config/lanes.json` 的 `dispatchHold` 不再生效，也不会自动搬，升级后写进 `config/agents.json`；旧的成本档、`ownerRules` 与自己的评分已退役，派活规矩改写成 `routes`。两者见 `docs/usage/lanes.md`「Owner 的个人设定」。
 - **升级换了车道表里的型号、effort 或默认接线，不用改私有注册表**：这些只写在 `config/lanes.json`。旧格式注册表由升级时的自动迁移转换（见 `docs/usage/lanes.md`「旧格式迁移」）；迁移把原文件逐字节备份成同目录的 `agents.json.bak-<时间>`。回滚到注册表改成只放本机差异之前的版本时，先停掉 WAO 进程，再用这份备份换回 `config/agents.json`——旧代码读不了新格式。升级后跑过可靠性测试的，认证台账 `runs/reliability-summary.json` 的 caseId 也换了形状：升级前自己备份一份，回滚时一并换回。有意自己改车道，按 `docs/certification-runbook.md` 的「改一条车道」改。
 - **数据目录不受 checkout 影响**：`runs/`（transcript）与 `config/agents.json`（你的私人 registry）都在 `.gitignore` 里，pull / checkout 不碰它们；`.wao/` 同样被忽略。只有 `-Uninstall` 才动它们（默认先备份到同级 `<Dest>-backup-<时间戳>` 再删仓）。
 
@@ -149,18 +149,17 @@ npm run cli -- skill link --host <host> --apply  # 创建 junction
 | MiniMax Code（`mcode`） | minimax | `MINIMAX_API_KEY`；一次性启用（装包、私有数据目录、`set-minimax-key`、注册表覆盖）见 `docs/usage/lanes.md`「minimax 车道的一次性启用」 |
 | Google Antigravity CLI（`agy`） | 全部 antigravity 车道（清单见 `wao lanes`） | 与 Antigravity 桌面 App 共用的系统登录态（**不需要也不接受 API key env**）；一次性启用（装 CLI、登录、可选 `binary`）见 `docs/usage/lanes.md`「antigravity 车道的一次性启用」。git 的沙箱读权限由 WAO 派发时自动授予，也见该节 |
 
-**写配置前，先问用户四件事**。每一问都能跳过；只问服务名和登录状态，不要 key 的值，用户主动给也别写进配置、别复述：
+**写配置前，先问用户三件事**。每一问都能跳过；只问服务名和登录状态，不要 key 的值，用户主动给也别写进配置、别复述：
 
 1. 你登录过哪些 agent 工具，有哪些订阅或 key？——对照上表先启用一条，有两家再配第二条。没答就按裸跑 `wao onboarding` 的探测结果选**一条**，用 key 的车道多按量计费，要告诉用户；一条能用的都没有，就告诉用户怎么按上表补一个（登录或设 key 都由用户自己做）。
-2. 哪些额度宽裕，哪些贵或要省着用？——你给对应车道提 `costTier` 数字（0.5–5，越小越便宜），用户点头再写。
-3. 派活有什么长期规矩，比如默认谁写代码、谁只做审查、一直不用谁？——按用户原话写 `ownerRules`。
-4. 有没有暂时别用的车道？——按用户原话写 `dispatchHold`。
+2. 哪些额度宽裕、哪些要省着用，默认谁写代码、谁做审查、一直不用谁？——据此写 `routes`：每个用途的 `order` 先便宜后贵，贵的放 `escalate`，长期不用的车道不放进路线（`notes` 只供阅读、不参与计算）；用户点头再写。
+3. 有没有暂时别用的车道？——按用户原话写 `dispatchHold`。
 
-跳过的留空，别猜、别编：留空时 Lead 按公开的实测评分选车道。评分不用问，用过再填。
+跳过的留空，别猜、别编：没写 `routes` 就没有派工路线与派发核对，由 Lead 自己选车道。
 
 **启用车道**：`npm run cli -- wao onboarding --agent <车道 id>` 预览，加 `--apply` 写进 `config/agents.json`。它只写本机核实过的值，缺了就拒绝并点名；怎么补、kimi / minimax / antigravity 的一次性启用，见 `docs/usage/lanes.md`「本机值」。不带 `--agent` 只探测并列出各车道，不写配置、不替你选。
 
-**个人设定**：后三问的答案由你直接写进 `config/agents.json`，形状见 `docs/usage/lanes.md`「Owner 的个人设定」。写完按 §4d 校验，再跑 `npm run cli -- wao lanes`，把启用的车道和个人设定念给用户确认。
+**个人设定**：后两问用户确认的路线与暂停说明由你直接写进 `config/agents.json`，形状见 `docs/usage/lanes.md`「Owner 的个人设定」。写完按 §4d 校验，再跑 `npm run cli -- wao lanes`，把启用的车道和个人设定念给用户确认。
 
 `cwd` 缺省 `"."`：CLI 派发时取发起进程的当前目录（`--cwd` 可覆盖），MCP 派发只看本次调用的 `expectedWorkspaceRoot`。
 

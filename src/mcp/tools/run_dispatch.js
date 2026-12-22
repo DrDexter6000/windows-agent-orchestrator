@@ -16,19 +16,15 @@ import {
 import { buildNextStep } from "../../application/runNextStep.js";
 import { CONTRACT_CHECK_ADVISORY_CODES } from "../../application/runDispatchContract.js";
 import { LEAD_ADVISORY_WIRE_MAX_LEN } from "../../application/runQuietAdvisory.js";
-import { LANE_FACTS_LINE_MAX_CHARS } from "../../application/laneFactsLine.js";
-import { buildLaneRules, degradedLaneRules } from "../../application/laneRules.js";
 import { DISPATCH_LABEL_MAX_CHARS, appendLabelHint } from "../../application/dispatchLabel.js";
 import { ALLOWED_PATHS_RULE_TEXT } from "../../delivery.js";
 import {
   RUN_DISPATCH_INPUT,
-  LANE_RULES_OUTPUT,
   REAL_AGENT_ID_SCHEMA,
   appendLeadReminderLine,
   lanesMergeUnavailableTextOf,
   registryMigrationRequiredTextOf,
   proveCallWorkspaceRoot,
-  laneRulesForReceipt,
   dispatchLabelForReceipt,
 } from "./shared.js";
 import { randomUUID } from "node:crypto";
@@ -37,7 +33,6 @@ import { resolveDispatchTarget, listRoleLibrary } from "../../dispatchResolution
 import { isValidCanonicalAgentId } from "../../canonicalAgentId.js";
 import { checkWorkspaceExpectation } from "../../application/workspaceExpectation.js";
 import { resolveDeliveryVerification } from "../../application/executionProfiles.js";
-import { laneFactsLine } from "../../application/laneFactsLine.js";
 import { commitDispatchResourceAdvisory } from "../../dispatchResourceAdvisory.js";
 import { GENERATION_TASK_TYPES } from "../../transcript.js";
 // 第 346 批：派发时路线核对（唯一门控模块 routeCheck；拒派 typed
@@ -303,15 +298,6 @@ export const RUN_DISPATCH_OUTPUT = z.object({
   // 决定 0095：受理成功的后台运行给一句静态模板（结束回合前挂好等待）；
   // accepted:false 不给。
   nextStep: z.string().max(LEAD_ADVISORY_WIRE_MAX_LEN).optional(),
-  // 决定 0097 §4：受理成功时回显所选车道一行事实（同一行文字，只陈列非推荐；
-  // 画像读失败或车道不在画像里时缺省——fail-open，绝不影响派发）。accepted:false
-  // 不给；run_continue 不给。
-  laneFacts: z.string().min(1).max(LANE_FACTS_LINE_MAX_CHARS).optional(),
-  // 第 156 批：受理回执带规则条数 + 指针 + 此刻高峰快照（只陈列非推荐；构造
-  // 失败只降级该字段——{ruleCount:null,rulesReason,now:null}，绝不把受理折成
-  // 错误）。208 批起不再复制 Owner 规则全文（全文见 lead_preflight 的
-  // lanes.ownerRules 或 wao lanes）。accepted:false 不给。
-  laneRules: LANE_RULES_OUTPUT.optional(),
   // 决定 0129：就地预检（原 run_dispatch_contract_check 的承接）给出的 advisory
   // 码 + 固定说明——只是提醒、从不拦截；零提醒 = 键缺省。accepted:false 不给。
   contractAdvisories: z.array(CONTRACT_ADVISORY_ENTRY)
@@ -403,8 +389,6 @@ export function registerRunDispatch(ctx) {
     globalWaitTimeout,
     resolveUserEnv,
     leadSession,
-    laneFactsLineFn,
-    laneRulesFn,
     dispatchResourceAdvisorySampleFn,
     dispatchResourceAdvisoryCommitFn,
     certGateFailingLanes,
@@ -451,9 +435,8 @@ export function registerRunDispatch(ctx) {
       let resolvedRole;
       let resolvedRoleId;
       let resolvedFrom;
-      // 0097 §4：回显行用解析所得车道键（explicit/alias 都有 laneId；agentId 直派
-      // 时席位键即车道键）。laneFactsLine 只陈列事实，fail-open。
-      let factsLaneId = agentId;
+      // 路线核对用的目标车道键：explicit/alias 解析出 laneId；agentId 直派时席位键即车道键。
+      let routeLaneId = agentId;
       // 一次请求恰读一次车道表——选车道/合同预检/认证门/派发共用同一个
       // 对象（任何路径都合成）。这份表的哈希经 --lanes-merge 交给 detached
       // runner（runDispatch 内部）。
@@ -514,15 +497,10 @@ export function registerRunDispatch(ctx) {
           }
           // 0045 W4b：生效复用策略按执行角色取（别名/显式同一角色值）。
           resolvedRoleId = resolution.roleId ?? undefined;
-          if (typeof resolution.laneId === "string") factsLaneId = resolution.laneId;
+          if (typeof resolution.laneId === "string") routeLaneId = resolution.laneId;
         }
       }
       const agentIdInput = effectiveAgentId;
-      // 派发回执的车道事实来源：入口那次读取结果里的车道事实句柄（第 266 批：
-      // 注册表可读时就是同一个注册表句柄；读不出时是合成模块按同一份车道表降级的
-      // 车道事实句柄）。事实行与规则摘要共用这一个对象（各读一次画像=两倍读盘的
-      // 回归点）。
-      const laneFactsSource = () => ({ handle: registryAttempt.laneFacts ?? null });
       // 0046 §5 步⑨（D10 认证清单门禁——部署级开关，默认关）：
       // WAO_MCP_REQUIRE_CERTIFIED=1 时，MCP 边界的 run_dispatch 只放行认证清单
       // 成员（成员资格=selectCertRecord 双空间命中且 status ∈ {certified,
@@ -786,7 +764,7 @@ export function registerRunDispatch(ctx) {
         try {
           routeInfo = await (checkDispatchRouteFn ?? checkWorkerDispatchRoute)({
             purpose: routePurpose,
-            lane: factsLaneId,
+            lane: routeLaneId,
             ...(typeof why === "string" && why.trim().length > 0 ? { why: why.trim() } : {}),
             // why 在边界先过脱敏链（与 CLI 同一条 createSecretRedactor），再截断进事实。
             redactString: createSecretRedactor(process.env).redactString,
@@ -1071,7 +1049,7 @@ export function registerRunDispatch(ctx) {
           : null;
         // 第 156 批（TD-384）：受理回执带 label（车道段=解析后的绑定身份）；无法
         // 构造（连 runId 都没有）→ 键缺省，绝不影响受理。修正一：构造抛错与越界
-        // 值同样只让字段缺省（与 laneRules 同一降级纪律），命名提示随之不加。
+        // 值同样只让字段缺省，命名提示随之不加。
         const dispatchLabelValue = result.accepted === true
           ? dispatchLabelForReceipt({ lane: result.agentId, prompt, fallbackId: result.runId })
           : null;
@@ -1113,36 +1091,12 @@ export function registerRunDispatch(ctx) {
           ...(result.accepted === true && contractAdvisories != null
             ? { contractAdvisories }
             : {}),
-          // 决定 0097 §4：受理成功附所选车道一行事实（无 [wao] 前缀）。回显失败
-          // =laneFactsLine 返回 null → 键缺省，绝不把受理折成错误。b158a 修复二：
-          // 复用本次请求的注册表句柄（车道事实唯一合成入口；句柄合成失败时退回
-          // 本次请求的车道表——同一合成纪律，不再另读一版）。
-          ...(() => {
-            if (result.accepted !== true) return {};
-            const facts = (laneFactsLineFn ?? laneFactsLine)(factsLaneId, laneFactsSource());
-            return facts == null ? {} : { laneFacts: facts };
-          })(),
-          // 第 156 批：受理回执带 label 与 laneRules（规则条数 + 指针 + 此刻高峰
-          // 快照；单一构造，任何失败只降级该字段）。accepted:false 都不给。
-          // 修正一：laneRules 在整份回执校验前先按 LANE_RULES_OUTPUT 严格预校验——
-          // 畸形换共享降级形，绝不让已受理的派发回成 isError。
+          // 第 156 批：受理回执带 label（规则摘要/所选车道事实行已退出回执）。
+          // accepted:false 不给。
           ...(dispatchLabelValue != null ? { label: dispatchLabelValue } : {}),
           // 第 346 批：受理回执带路线核对结果（"ok" | 事实对象）；没做核对 =
           // 键缺省。fact 已按输出 schema 的形状构造（同源 SSOT），直接带出。
           ...(result.accepted === true && routeInfo?.fact ? { route: routeReceiptValue(routeInfo.fact) } : {}),
-          ...(() => {
-            if (result.accepted !== true) return {};
-            // 构造那一跳的意外抛错（含注入缝）也只降级本字段——受理绝不折成错误。
-            let value;
-            try {
-              // b158a 修复二：同 run_dispatch 请求的句柄/表（laneRules/ownerRules 与
-              // 派发同源，不再另读）。
-              value = (laneRulesFn ?? buildLaneRules)(laneFactsSource());
-            } catch {
-              value = degradedLaneRules();
-            }
-            return { laneRules: laneRulesForReceipt(value) };
-          })(),
         });
         // 第 147 批修正一：只有这行提示真正进了受理回执（advisoryIncluded）才把
         // 采样计数记成"已展示"；派发被拒、提示放不下、输出校验失败都不记账。

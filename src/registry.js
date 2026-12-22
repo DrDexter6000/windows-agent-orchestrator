@@ -238,12 +238,12 @@ function normalizeModelPolicy(id, agent) {
  * 另给 certificationMatrix：本机启用的每条车道一个 case（profile 取车道表，drills 由
  * 档位推出）+ 自包含条目的矩阵行（原样）。
  *
- * 车道信息的唯一合成入口（个人设定住私有层顶层 ownerRules/lanePolicy/routes 三键）：
+ * 车道信息的唯一合成入口（个人设定住私有层顶层 lanePolicy/routes 两键）：
  * 同一次合成里，
  * 句柄同时携带
  *   - laneView()      —— 车道表 × 画像 × 本机覆盖 的每条车道事实（四轴、是否启用、
- *     接线条目、暂停说明、画像条目与校验结果、ratingsState）；
- *   - laneProfiles()  —— 画像文件读取/形状校验结果（scale/costTierScale/ownerRules/
+ *     接线条目、暂停说明、画像条目与校验结果）；
+ *   - laneProfiles()  —— 画像文件读取/形状校验结果（scale/costTierScale/
  *     issues/observations/invalidIds/sha256），首次调用时读一次并缓存；
  *   - laneById(id) / dispatchHolds() —— 按车道的投影与暂停映射（每条车道一个值）；
  *     dashboardHiddenLanes() 给看板额度面要藏掉的车道 id 集合；
@@ -311,7 +311,7 @@ export async function readRegistryAttempt(filePath, lanesDoc, options = {}, read
     return { registry, error: null, laneFacts: registry, lanesDoc: resolvedLanesDoc };
   } catch (error) {
     // 降级句柄也带私有层个人设定（按 registryPath 宽松读一次原文）：注册表合成
-    // 失败只挡执行条目，不挡车道视图的暂停说明与 Owner 规则。
+    // 失败只挡执行条目，不挡车道视图的暂停说明与用途。
     return {
       registry: null,
       error,
@@ -850,43 +850,38 @@ export function pairedDefaultRegistryPath(codeRoot = CODE_ROOT) {
   }
 }
 
-/** lanePolicy.<车道> 的合法键（单一清单：未知键判定与下面的覆盖禁止键共用）。 */
-const LANE_POLICY_KEYS = Object.freeze(["costTier", "dispatchHold", "hideOnDashboard", "ratings", "ratedAgainst", "use"]);
+/** lanePolicy.<车道> 的生效键（未知键判定用，不含已退役键）。 */
+const LANE_POLICY_KEYS = Object.freeze(["dispatchHold", "hideOnDashboard", "use"]);
+/** 已退役的 lanePolicy 子键：读到时不报错、不生效，validate 各给一行可删提示。 */
+const LANE_POLICY_RETIRED_KEYS = Object.freeze(["costTier", "ratings", "ratedAgainst"]);
+/** 已退役的私有层顶层键（由 routes 取代）：读到时不报错、不生效。 */
+const OWNER_RULES_RETIRED_HINT = "ownerRules 已退役，由 routes 取代，可删除";
 
 /** 本机覆盖里禁止出现的键：写进覆盖即配置错误（报错点名正确位置）。 */
 export const LANE_OVERRIDE_FORBIDDEN_KEYS = Object.freeze([
-  "backend", "model", "reasoning", "certification", "ownerRules", "lanePolicy", ...LANE_POLICY_KEYS,
+  "backend", "model", "reasoning", "certification", "ownerRules", "lanePolicy",
+  ...LANE_POLICY_KEYS, ...LANE_POLICY_RETIRED_KEYS,
 ]);
 
 /** 禁止键的归属一句话（配置错误文案共用：registryFromDoc 的抛错与 validate 的 issue）。 */
 function laneOverrideKeyHomeText(key) {
-  if (key === "ownerRules") return "Owner 规则只从私有注册表顶层 ownerRules 来";
+  if (key === "ownerRules" || LANE_POLICY_RETIRED_KEYS.includes(key)) return `${key} 已退役，不该写在 laneOverrides`;
   if (key === "lanePolicy" || LANE_POLICY_KEYS.includes(key)) return `${key} 只从私有注册表顶层 lanePolicy 来`;
   return "四轴与认证档位只从车道表来";
 }
 
-// ===== 个人设定：私有注册表顶层 ownerRules / lanePolicy / routes =====
+// ===== 个人设定：私有注册表顶层 lanePolicy / routes =====
 //
-//   "ownerRules": ["…"]  （可选；条数 ≤上限、每条非空、无控制字符、合计 ≤总预算）
-//   "lanePolicy": { "<laneId>": { "costTier": 1.5, "dispatchHold": "原话", "hideOnDashboard": true,
-//                                  "use": "只做会审", "ratings": { "design": { "stars": 4, "note": "…" } },
-//                                  "ratedAgainst": { "backend": "…", "modelId": "…",
-//                                                    "providerID": null, "effort": "high" } } }
+//   "lanePolicy": { "<laneId>": { "dispatchHold": "原话", "hideOnDashboard": true,
+//                                  "use": "只做会审" } }
 //                        （可选；每条车道每个字段都可缺席）
+//   "ownerRules" / lanePolicy 的 costTier、ratings、ratedAgainst 已退役：
+//   读到时不报错、不生效，validate 各给一行可删提示（routes 取代 ownerRules）。
 // 只进车道视图与名册 join——composeLaneEntry、后端输入、运行记录、认证指纹都
 // 看不到它（hideOnDashboard 只给看板 Lanes 页的额度面挑车道，藏卡不暂停）；
 // 车道是否启用仍只看 laneOverrides 的键，未启用的车道也能有
 // lanePolicy。坏值只降级那一处 + 一条说清位置的话，不拦派发；validate 按
 // issues/infos 分报。
-// ratings 稀疏（只写要评的维度），依据恒为 owner、不写；须带 ratedAgainst（四键与
-// 公开画像同一判据），缺了或坏了整块不生效，某格坏了只作废那一格。
-
-/** ownerRules 的形状纪律（提取与消费面共用）。 */
-export function validOwnerRules(value) {
-  return Array.isArray(value) && value.length <= OWNER_RULES_CAP
-    && value.every((r) => isStr(r, 1, OWNER_RULE_MAX_CHARS) && !traitHasControlChars(r))
-    && value.reduce((sum, r) => sum + r.length, 0) <= OWNER_RULES_TOTAL_MAX_CHARS;
-}
 
 /**
  * 从（已解析的）注册表文档提取个人设定——同一套判据只走一遍（纯函数，坏值不抛）。
@@ -895,31 +890,27 @@ export function validOwnerRules(value) {
  *   句柄的宽松读取路径没有可靠的表）
  * @param {Set<string>|null} [routeLaneIds] 路线表的车道归属判定集（车道表 ∪ 私有
  *   车道；null=不做归属判定）；缺席时与 laneIds 同值
- * @returns {{ownerRules:(string[]|null), lanePolicy:object, routes:object|null,
- *   routesIssues:string[], routesInfos:string[], issues:string[], infos:string[]}}
- *   ownerRules：缺席=合法的空 `[]`；不合法=null（"读不出/不合法"与"没设"分开）。
- *   lanePolicy：条目只带通过校验的值（读取面/暂停映射直接取用，不再二次校验）；
- *   ratings 已归一成 owner 格，恒与归一的 ratedAgainst 同在。
+ * @returns {{lanePolicy:object, routes:object|null,
+ *   routesIssues:string[], routesInfos:string[], issues:string[], infos:string[],
+ *   retiredInfos:string[]}}
+ *   lanePolicy：条目只带通过校验的生效值（读取面/暂停映射直接取用，不再二次校验）。
  *   routes/routesIssues/routesInfos：派工路线表的解析结果（routesFromDoc）——独立
  *   通道，不进 laneProfiles 的观察面。
  *   issues+infos：读取面合并当观察；`registry validate` 分别进 issues 与 infos。
+ *   retiredInfos：已退役旧键的 validate 提示（每类一行；读取面不显示、不报错）。
  */
 function personalFromDoc(doc, laneIds = null, routeLaneIds = laneIds) {
   const issues = [];
   const infos = [];
-  let ownerRules = [];
-  if (doc.ownerRules !== undefined) {
-    ownerRules = validOwnerRules(doc.ownerRules) ? [...doc.ownerRules] : null;
-    if (ownerRules === null) {
-      issues.push("ownerRules（私有注册表顶层）不合法——须为至多 "
-        + `${OWNER_RULES_CAP} 条、每条 1–${OWNER_RULE_MAX_CHARS} 字、合计 ≤${OWNER_RULES_TOTAL_MAX_CHARS} 字且无控制字符的字符串数组，按未给（null）处理`);
-    }
-  }
+  const retiredInfos = [];
+  if (doc.ownerRules !== undefined) retiredInfos.push(OWNER_RULES_RETIRED_HINT);
   const lanePolicy = {};
   if (doc.lanePolicy !== undefined) {
     if (!isPlainObjectValue(doc.lanePolicy)) {
       issues.push(`lanePolicy（私有注册表顶层）必须是对象（键=车道 id，值={${LANE_POLICY_KEYS.join(", ")}}），按未给处理`);
     } else {
+      let sawCostTier = false;
+      let sawRatings = false;
       for (const [id, entry] of Object.entries(doc.lanePolicy)) {
         const shownId = escapeControlChars(id);
         if (laneIds !== null && !laneIds.has(id)) {
@@ -931,14 +922,12 @@ function personalFromDoc(doc, laneIds = null, routeLaneIds = laneIds) {
         }
         const policy = {};
         for (const key of Object.keys(entry)) {
-          if (!LANE_POLICY_KEYS.includes(key)) {
+          if (!LANE_POLICY_KEYS.includes(key) && !LANE_POLICY_RETIRED_KEYS.includes(key)) {
             infos.push(`lanePolicy["${shownId}"].${escapeControlChars(key)} 是未知键（只认 ${LANE_POLICY_KEYS.join("/")}），不生效`);
           }
         }
-        if (entry.costTier !== undefined) {
-          if (validCostTier(entry.costTier)) policy.costTier = entry.costTier;
-          else issues.push(`lanePolicy["${shownId}"].costTier 不合法（null 或 0.5–${COST_TIER_MAX}、步长 0.5），按未给处理`);
-        }
+        if (entry.costTier !== undefined) sawCostTier = true;
+        if (entry.ratings !== undefined || entry.ratedAgainst !== undefined) sawRatings = true;
         // 原话只读一次（来源可能是带 getter 的对象——每条车道全链路恰一次校验）。
         const rawHold = entry.dispatchHold;
         if (rawHold !== undefined) {
@@ -958,50 +947,39 @@ function personalFromDoc(doc, laneIds = null, routeLaneIds = laneIds) {
           if (use !== null) policy.use = use;
           else issues.push(`lanePolicy["${shownId}"].use 不合法（去首尾空白后 1–${USE_MAX_CHARS} 字、无控制字符），按未给处理`);
         }
-        if (entry.ratings !== undefined) {
-          const raErrors = ratedAgainstFieldErrors(entry.ratedAgainst);
-          if (!isPlainObjectValue(entry.ratings)) {
-            issues.push(`lanePolicy["${shownId}"].ratings 必须是对象（键=维度，值={stars, note}），私有评分不生效`);
-          } else if (raErrors.length > 0) {
-            issues.push(`lanePolicy["${shownId}"] 有 ratings 就须带合法的打分身份（${raErrors.join("、")}），私有评分不生效`);
-          } else {
-            policy.ratings = {};
-            policy.ratedAgainst = ratedAgainstNormalized(entry.ratedAgainst);
-            for (const [dim, raw] of Object.entries(entry.ratings)) {
-              const where = `lanePolicy["${shownId}"].ratings["${escapeControlChars(dim)}"]`;
-              if (!RATING_DIMENSIONS.includes(dim)) {
-                infos.push(`${where} 是未知维度（只认 ${RATING_DIMENSIONS.join("/")}），不生效`);
-                continue;
-              }
-              const v = validateRatingCell(isPlainObjectValue(raw) ? { ...raw, basis: "owner" } : raw);
-              if (v.ok) policy.ratings[dim] = v.cell;
-              else issues.push(`${where} 不合法（${v.field}），该格不生效`);
-            }
-          }
-        }
         lanePolicy[id] = policy;
       }
+      if (sawCostTier) retiredInfos.push("lanePolicy 的 costTier 已退役，可删除");
+      if (sawRatings) retiredInfos.push("lanePolicy 的 ratings/ratedAgainst 已退役，可删除");
     }
   }
   const routes = routesFromDoc(doc.routes, { laneIds: routeLaneIds });
-  return { ownerRules, lanePolicy, routes: routes.routes, routesIssues: routes.issues, routesInfos: routes.infos, issues, infos };
+  return {
+    lanePolicy,
+    routes: routes.routes,
+    routesIssues: routes.issues,
+    routesInfos: routes.infos,
+    issues,
+    infos,
+    retiredInfos,
+  };
 }
 
-/** 读不出时降级句柄用的固定形：ownerRules=null（"读不出"≠"没设"），读取面不得
- *  显示成"没有暂停/没有规则"。话进 issues 通道（与提取共用同一形状）。 */
+/** 读不出时降级句柄用的固定形：读取面不得显示成"没有暂停/没有承诺"。
+ *  话进 issues 通道（与提取共用同一形状）。 */
 function personalUnreadable() {
   return {
-    ownerRules: null, lanePolicy: {},
+    lanePolicy: {},
     routes: null, routesIssues: [], routesInfos: [],
-    issues: ["私有注册表读不出：ownerRules/lanePolicy 个人设定不可用"], infos: [],
+    issues: ["私有注册表读不出：lanePolicy 个人设定不可用"], infos: [], retiredInfos: [],
   };
 }
 
 /**
  * 私有层个人设定的一次宽松读取（注册表合成失败时的降级路径用）：原文能解析就
- * 提取两键；读不出不抛，给上面的固定降级形。
+ * 提取生效键；读不出不抛，给上面的固定降级形。
  * @param {string} filePath 注册表路径
- * @returns {{ownerRules:(string[]|null), lanePolicy:object, issues:string[], infos:string[]}}
+ * @returns {{lanePolicy:object, issues:string[], infos:string[]}}
  */
 function readPersonalLanePolicy(filePath) {
   try {
@@ -1479,16 +1457,18 @@ export function validateEffectiveEntryIssues(id, entry) {
  * 注册表两块的形状/归属校验（纯函数；`registry validate` 与 doctor 的退役覆盖
  * 诊断共用，不造第二套）。返回 {issues, infos}：
  *   - issues（配置错误）：两块不是对象、覆盖值不是对象、覆盖里出现四轴/认证字段
- *     或个人设定（ownerRules/lanePolicy 及其子键）、agents 键
- *     与车道 id 撞名（registry_migration_required）、ownerRules/lanePolicy 两键
- *     坏值、认证矩阵行指向车道或不在 agents 里、一个自包含条目多行；
+ *     或个人设定（lanePolicy 及其子键，含已退役旧键）、agents 键
+ *     与车道 id 撞名（registry_migration_required）、lanePolicy 坏值、认证矩阵行
+ *     指向车道或不在 agents 里、一个自包含条目多行；
  *   - infos（不生效、可删）：laneOverrides 键不在车道表——今天它不生效，派发它
  *     得 unknown_lane；写了该条目 backend 键清单（TD-388，见
  *     COMMON_ENTRY_KEYS/BACKEND_EXTRA_ENTRY_KEYS）之外的键（注释键、
  *     已有专门提示的四轴/档位/seatRole 与 id 不一致除外）。
+ *   - retiredInfos：已退役旧键 ownerRules / lanePolicy 的 costTier、ratings、
+ *     ratedAgainst 各一行可删提示——只给 `registry validate`，doctor 不报。
  * @param {object} doc 注册表文档
  * @param {object} [lanesDoc] 车道表（缺席 = 本安装 config/lanes.json）
- * @returns {{issues: string[], infos: string[]}}
+ * @returns {{issues: string[], infos: string[], retiredInfos: string[]}}
  */
 export function validateRegistryBlocks(doc, lanesDoc, options = {}) {
   const lanes = resolveLanesDoc(lanesDoc);
@@ -1532,8 +1512,9 @@ export function validateRegistryBlocks(doc, lanesDoc, options = {}) {
   if (colliding.length > 0) {
     issues.push(registryMigrationRequiredError(colliding, !Object.prototype.hasOwnProperty.call(root, "laneOverrides"), options.registryPath).message);
   }
-  // 私有层个人设定两键（ownerRules/lanePolicy/routes）：同一套判据的提取结果按通道
-  // 分报——坏值进 issues，孤儿 id 与未知子键进 INFO（不生效，与孤儿覆盖同类）。
+  // 私有层个人设定（lanePolicy/routes）：同一套判据的提取结果按通道分报——坏值进
+  // issues，孤儿 id 与未知子键进 INFO（不生效，与孤儿覆盖同类）；已退役旧键只给
+  // 一行可删提示（读到不报错、不生效）。
   const personal = personalFromDoc(
     root,
     laneIds,
@@ -1603,7 +1584,7 @@ export function validateRegistryBlocks(doc, lanesDoc, options = {}) {
       issues.push(`自包含条目 "${escapeControlChars(id)}" 有 ${count} 行 certification.matrix（每个自包含条目至多一行）`);
     }
   }
-  return { issues, infos };
+  return { issues, infos, retiredInfos: personal.retiredInfos ?? [] };
 }
 
 /**
@@ -1762,13 +1743,9 @@ export const RATING_DIMENSIONS = Object.freeze([
 export const SCORED_DIMENSIONS = Object.freeze(["research", "code", "review"]);
 
 /** 每格依据闭集：measured=Lead 实测（带 n 与 evidence）、official=官方出处、
- *  owner=使用者自己的评分——只来自私有注册表 lanePolicy.ratings，公开画像里的
- *  owner 格按未评处理（validateTraitEntry）。 */
+ *  owner=使用者自己的评分——lanePolicy.ratings 已退役，公开画像里的 owner 格按
+ *  未评处理（validateTraitEntry）。 */
 export const RATING_BASES = Object.freeze(["measured", "official", "owner"]);
-
-/** ratingsState 闭集：unrated=七格全未评；current=已评且身份一致无待复核；
- *  review=身份不一致；unknown=车道侧事实不可得。 */
-export const RATINGS_STATES = Object.freeze(["unrated", "current", "review", "unknown"]);
 
 /** 每条车道的注意事项条数（lead_preflight 全部投影；取值见 0088 修订条）。 */
 export const CAVEATS_CAP = 6;
@@ -1778,18 +1755,10 @@ export const CAVEAT_MAX_CHARS = 120;
 export const COST_MAX_CHARS = 200;
 /** quotaPool（额度池名：同名车道共用一份额度）的字符数。 */
 export const QUOTA_POOL_MAX_CHARS = 40;
-/** costTier 上限（Owner 相对档 0.5–5、步长 0.5；只有 Owner 改）。 */
-export const COST_TIER_MAX = 5;
 /** use（车道用途一句话，Owner 写在 lanePolicy）的字符数。 */
 export const USE_MAX_CHARS = 24;
 /** costTierScale 说明串的字符数。 */
 export const COST_TIER_SCALE_MAX_CHARS = 160;
-/** ownerRules 的条数上限（有序，排在前面的优先）。 */
-export const OWNER_RULES_CAP = 8;
-/** Owner 规则的总字数预算（159 批）：所有规则合计至多 1000 字。 */
-export const OWNER_RULES_TOTAL_MAX_CHARS = 1000;
-/** 单条 Owner 规则的字符数上限（=总预算：单条最长 1000；总量由总预算把关）。 */
-export const OWNER_RULE_MAX_CHARS = OWNER_RULES_TOTAL_MAX_CHARS;
 /** score.label 的字符数（只给同样本的实测格）。 */
 export const SCORE_LABEL_MAX_CHARS = 16;
 // 152 批（车道高峰结构化）：peak 字段的上限与时区口径。
@@ -1799,7 +1768,7 @@ export const PEAK_EFFECT_MAX_CHARS = 40;
 export const PEAK_HOURS_CAP = 4;
 
 /** 车道级键闭集（schemaVersion 2）。出现未知键即该车道 invalid；例外键另行
- *  处理（costTier 残留在条目里=指路观察；159 批退役的 reviewPending 已除名）。 */
+ *  处理（costTier 残留在条目里=可删观察；159 批退役的 reviewPending 已除名）。 */
 const LANE_ENTRY_KEYS = new Set([
   "ratings", "ratedAgainst", "cost", "quotaPool",
   "caveats", "contextWindow", "multimodal", "concurrencyNote", "effortNote",
@@ -1840,15 +1809,9 @@ function ratedAgainstNormalized(value) {
 }
 
 const isStr = (v, min, max) => typeof v === "string" && v.length >= min && v.length <= max;
-// 0097：ownerRules/score.label 不含控制字符（磁盘上的不可信文本，同 TD-318 的
-// 纪律——不让控制字节混进投影）。
+// score.label 等文本不含控制字符（磁盘上的不可信文本，同 TD-318 的纪律——
+// 不让控制字节混进投影）。
 const traitHasControlChars = (v) => typeof v === "string" && /[\u0000-\u001f\u007f-\u009f\u2028\u2029]/.test(v);
-
-/** costTier 合法形（0097）：null，或 0.5–5、步长 0.5 的有限数。 */
-export function validCostTier(v) {
-  return v === null
-    || (Number.isFinite(v) && v > 0 && v <= COST_TIER_MAX && Number.isInteger(v * 2));
-}
 
 /** use 合法形：去首尾空白后 1–USE_MAX_CHARS 字、无控制字符；合法返回去首尾
  *  空白后的值（存的即展示的），否则 null。 */
@@ -1962,20 +1925,20 @@ function validateRatingCell(cell) {
 
 /** traits 单车道形状校验（schemaVersion 2）。任一项不合规即整条车道降级
  *  invalid——不造默认值（与 v1 同纪律）。例外：peak 不合法只把该格降级（缺席）
- *  并记一条观察，车道照常投影；costTier 不属于画像（个人设定在私有注册表
- *  lanePolicy），残留只给指路观察；owner 格同理按未评处理。纯函数：
+ *  并记一条观察，车道照常投影；costTier 已退役，残留只给可删观察；owner 格
+ *  同理按未评处理（个人评分已退役）。纯函数：
  *  返回 {ok:true, entry, observations:[...]} 或 {ok:false, fields:[...]}。 */
 export function validateTraitEntry(id, entry) {
   const bad = [];
   const observations = [];
   if (!isPlainObjectValue(entry)) return { ok: false, fields: ["(非对象)"] };
   for (const k of Object.keys(entry)) {
-    if (k === "costTier") continue; // 残留个人设定：下方给指路观察，不当未知键拒车道
+    if (k === "costTier") continue; // 残留个人设定：下方给可删观察，不当未知键拒车道
     if (!LANE_ENTRY_KEYS.has(k)) bad.push(`未知键 ${k}`);
   }
   // ratings：恰好七个维度键。
   const ratings = {};
-  const ownerDims = []; // 残留的个人评分：按未评处理 + 指路观察
+  const ownerDims = []; // 残留的个人评分：按未评处理 + 可删观察
   if (!isPlainObjectValue(entry.ratings)) bad.push("ratings");
   else {
     const keys = Object.keys(entry.ratings);
@@ -1999,7 +1962,7 @@ export function validateTraitEntry(id, entry) {
     }
   }
   if (ownerDims.length > 0) {
-    observations.push(`ratings.${ownerDims.join("/")} 的 owner 评分还在画像文件里——搬到私有注册表 lanePolicy["${escapeControlChars(id)}"].ratings，这里按未评处理`);
+    observations.push(`ratings.${ownerDims.join("/")} 的 owner 评分还在画像文件里——该评分已退役，这里按未评处理`);
   }
   const anyRated = isPlainObjectValue(entry.ratings) && RATING_DIMENSIONS.some(
     (d) => isPlainObjectValue(entry.ratings[d]) && entry.ratings[d].stars !== null
@@ -2029,10 +1992,10 @@ export function validateTraitEntry(id, entry) {
   if (entry.effortNote !== undefined && typeof entry.effortNote !== "string") bad.push("effortNote");
   if (entry.concurrencyNote !== undefined && typeof entry.concurrencyNote !== "string") bad.push("concurrencyNote");
   if (bad.length > 0) return { ok: false, fields: bad };
-  // costTier 属于私有注册表 lanePolicy（个人设定），画像不携带；残留只给指路
+  // costTier 已退役（原住私有注册表 lanePolicy），画像不携带；残留只给可删
   // 观察（车道照常可用），这里不读它的值。
   if (entry.costTier !== undefined) {
-    observations.push(`costTier 还在画像文件里——搬到私有注册表 lanePolicy["${escapeControlChars(id)}"].costTier，这里不再读`);
+    observations.push(`costTier 还在画像文件里——该键已退役，可删除，这里不再读`);
   }
   // peak（152 批）：不合法只降级为缺席（无高峰）+ 一条观察，车道不消失。
   const peakOk = entry.peak === undefined || validPeak(entry.peak);
@@ -2079,10 +2042,9 @@ export function validLaneScale(scale) {
  * invalid + issue + invalidIds）/ unreadable（缺失或 JSON 不可解析）/ invalid
  * （可解析但顶层形状坏——schemaVersion/scale/traits）。只读展示面：任何失败都不抛。
  * ok 时额外携带 scale（五档刻度原文）与 costTierScale（坏值只降级自身并记观察）；
- * observations 携带全部降级观察（peak/costTierScale/残留个人设定一类，供视图与
- * 投影上报）。ownerRules/costTier 属于私有注册表（顶层 ownerRules / lanePolicy），
- * 本读取面不读它们，残留只给指路观察；ownerRules 字段恒为合法的空 []（句柄合成
- * 会把私有层的值并进来）。
+ * observations 携带全部降级观察（peak/costTierScale/残留旧键一类，供视图与投影
+ * 上报）。ownerRules/costTier 已退役（原住私有注册表），本读取面不读它们，残留
+ * 只给可删观察。
  */
 export function readLaneTraits(explicitPath, readFileFn = null) {
   const path = typeof explicitPath === "string"
@@ -2093,7 +2055,7 @@ export function readLaneTraits(explicitPath, readFileFn = null) {
   try {
     raw = read(path);
   } catch {
-    return { state: "unreadable", path, sha256: null, scale: null, costTierScale: null, ownerRules: [], traits: {}, invalidIds: [], issues: [`画像文件不可读：${path}`], observations: [] };
+    return { state: "unreadable", path, sha256: null, scale: null, costTierScale: null, traits: {}, invalidIds: [], issues: [`画像文件不可读：${path}`], observations: [] };
   }
   const text = typeof raw === "string" ? raw : String(raw);
   const sha256 = createHash("sha256").update(text, "utf8").digest("hex");
@@ -2103,12 +2065,12 @@ export function readLaneTraits(explicitPath, readFileFn = null) {
     // Y 列）"，不携带源文本。
     doc = safeJsonParse(text, "lane-traits.json");
   } catch (e) {
-    return { state: "unreadable", path, sha256, scale: null, costTierScale: null, ownerRules: [], traits: {}, invalidIds: [], issues: [e.message], observations: [] };
+    return { state: "unreadable", path, sha256, scale: null, costTierScale: null, traits: {}, invalidIds: [], issues: [e.message], observations: [] };
   }
   if (!isPlainObjectValue(doc) || doc.schemaVersion !== 2 || !validLaneScale(doc.scale)
     || !isPlainObjectValue(doc.traits)) {
     return {
-      state: "invalid", path, sha256, scale: null, costTierScale: null, ownerRules: [], traits: {}, invalidIds: [],
+      state: "invalid", path, sha256, scale: null, costTierScale: null, traits: {}, invalidIds: [],
       issues: ["画像文件顶层形状错误（应含 schemaVersion 2、五档 scale、traits 对象）"],
       observations: [],
     };
@@ -2119,10 +2081,9 @@ export function readLaneTraits(explicitPath, readFileFn = null) {
     ? doc.costTierScale
     : null;
   if (costTierScale === null) observations.push("costTierScale 缺失或不合法，按未给（null）处理");
-  // ownerRules 属于私有注册表顶层——画像文件不读该键；残留只给指路观察，私有
-  // 层的值由句柄合成并进来。
+  // ownerRules 已退役——画像文件不读该键；残留只给可删观察。
   if (doc.ownerRules !== undefined) {
-    observations.push("顶层 ownerRules 还在画像文件里——搬到私有注册表顶层 ownerRules，这里不再读");
+    observations.push("顶层 ownerRules 还在画像文件里——该键已退役，可删除，这里不再读");
   }
   const traits = {};
   const invalidIds = [];
@@ -2137,42 +2098,7 @@ export function readLaneTraits(explicitPath, readFileFn = null) {
       issues.push(`车道 ${id} 画像形状错误（${v.fields.join("/")}）`);
     }
   }
-  return { state: "ok", path, sha256, scale: doc.scale, costTierScale, ownerRules: [], traits, invalidIds, issues, observations };
-}
-
-/**
- * 判定一条（已校验的）画像条目相对当前车道声明的评分状态。纯函数。
- * @param {object} entry validateTraitEntry 归一后的条目
- * @param {object|null} lane config/lanes.json 的车道条目（null/undefined=车道侧
- *   事实不可得——条目缺失或车道表不可读，由调用方在能区分时另行报告）
- * @returns {{state:("unrated"|"current"|"review"|"unknown"), reasons:string[]}}
- *   待复核的唯一来源是身份不一致（159 批：手写 reviewPending 已撤——全未评的
- *   车道恒 unrated，不参与身份比对）。条目带 ownerRatedAgainst（私有评分的
- *   打分身份，与公开的不同）时一并比对，原因句加"Owner 评分："前缀。
- */
-export function ratingsState(entry, lane) {
-  if (!isPlainObjectValue(entry) || !isPlainObjectValue(entry.ratings)) {
-    return { state: "unknown", reasons: ["画像条目形状不可用——无法判定评分状态"] };
-  }
-  const anyRated = RATING_DIMENSIONS.some((d) => entry.ratings[d]?.stars !== null && entry.ratings[d]?.stars !== undefined);
-  // 全未评的车道不参与身份比对（159 批起也没有手写待复核来源）→ 恒 unrated。
-  if (!anyRated) return { state: "unrated", reasons: [] };
-  if (!isPlainObjectValue(lane)) {
-    return { state: "unknown", reasons: ["车道表条目缺失或不可读——无法比对打分身份"] };
-  }
-  const reasons = [];
-  const declared = laneAxes(lane);
-  const norm = (v) => (v === undefined ? null : v);
-  const compareIdentity = (rated, prefix) => {
-    for (const axis of RATED_AGAINST_KEYS) {
-      const a = norm(rated?.[axis]);
-      const b = declared[axis];
-      if (a !== b) reasons.push(`${prefix}${axis}：打分时 ${a === null ? "null" : a}，现为 ${b === null ? "null" : b}`);
-    }
-  };
-  compareIdentity(entry.ratedAgainst ?? {}, "");
-  if (isPlainObjectValue(entry.ownerRatedAgainst)) compareIdentity(entry.ownerRatedAgainst, "Owner 评分：");
-  return reasons.length > 0 ? { state: "review", reasons } : { state: "current", reasons: [] };
+  return { state: "ok", path, sha256, scale: doc.scale, costTierScale, traits, invalidIds, issues, observations };
 }
 
 /** 没有画像事实时的空结果（对象注入缝的"无画像"；永不读盘）。 */
@@ -2182,7 +2108,6 @@ export const EMPTY_LANE_TRAITS = Object.freeze({
   sha256: null,
   scale: null,
   costTierScale: null,
-  ownerRules: Object.freeze([]),
   traits: Object.freeze({}),
   invalidIds: Object.freeze([]),
   issues: Object.freeze([]),
@@ -2209,45 +2134,19 @@ function lanePolicyEntryOf(lanePolicy, id) {
 }
 
 /**
- * 把私有层个人设定并进画像读取结果（句柄合成时一次）：ownerRules 换成私有层的
- * 值、各画像条目并上 lanePolicy 的 costTier（恒在场，未给=null——投影形状不因键
- * 缺席改变）与私有评分：公开格未评才填入私有格，已评则以公开为准并给一条 INFO；
- * 打分身份公开的为 null 时用私有的，两者不同则另带 ownerRatedAgainst。没有画像
- * 条目的车道不造假画像。issues+infos 追加在画像自己的观察后面。不改输入对象。
+ * 把私有层个人设定的读取观察并进画像结果（句柄合成时一次）：旧 ownerRules /
+ * lanePolicy 的 costTier、ratings、ratedAgainst 已退役，不并入任何字段；画像
+ * 条目原样保留（解析/校验下一批再瘦身）。issues+infos 追加在画像自己的观察后面。
+ * 不改输入对象。
  * @private
  */
 function mergePersonalIntoTraits(base, personal) {
-  const sourceTraits = isPlainObjectValue(base?.traits) ? base.traits : {};
-  const traits = {};
-  const mergeInfos = [];
-  for (const [id, entry] of Object.entries(sourceTraits)) {
-    const policy = lanePolicyEntryOf(personal.lanePolicy, id);
-    const costTier = policy.costTier;
-    const merged = { ...entry, costTier: costTier === undefined ? null : costTier };
-    let filled = false;
-    for (const [dim, cell] of Object.entries(policy.ratings ?? {})) {
-      if ((entry.ratings?.[dim]?.stars ?? null) !== null) {
-        mergeInfos.push(`lanePolicy["${id}"].ratings["${dim}"] 不生效：公开画像该格已有评分`);
-        continue;
-      }
-      merged.ratings = { ...merged.ratings, [dim]: cell };
-      filled = true;
-    }
-    if (filled && merged.ratedAgainst == null) merged.ratedAgainst = policy.ratedAgainst;
-    else if (filled && RATED_AGAINST_KEYS.some((k) => merged.ratedAgainst[k] !== policy.ratedAgainst[k])) {
-      merged.ownerRatedAgainst = policy.ratedAgainst;
-    }
-    traits[id] = merged;
-  }
   return {
     ...base,
-    ownerRules: personal.ownerRules,
-    traits,
     observations: [
       ...(Array.isArray(base?.observations) ? base.observations : []),
       ...(personal.issues ?? []),
       ...(personal.infos ?? []),
-      ...mergeInfos,
     ],
   };
 }
@@ -2266,7 +2165,7 @@ function mergePersonalIntoTraits(base, personal) {
 function attachLaneFacts(handle, lanesDoc, overrides, options, personal = null) {
   const traitsReader = makeLaneTraitsReader(options);
   const lanePolicy = isPlainObjectValue(personal?.lanePolicy) ? personal.lanePolicy : null;
-  // 暂停原话、"成本档+用途"与藏卡集合按 id 各一份（自有属性取）：车道视图的行
+  // 暂停原话、用途与藏卡集合按 id 各一份（自有属性取）：车道视图的行
   // 与各读取面共用同一次逐行取值。
   const holdsById = new Map();
   const usagesById = new Map();
@@ -2276,10 +2175,7 @@ function attachLaneFacts(handle, lanesDoc, overrides, options, personal = null) 
     const policyEntry = lanePolicyEntryOf(lanePolicy, lane.id);
     if (policyEntry.dispatchHold != null) holdsById.set(lane.id, policyEntry.dispatchHold);
     if (policyEntry.hideOnDashboard === true) hiddenById.add(lane.id);
-    const usage = {};
-    if (policyEntry.costTier !== undefined) usage.costTier = policyEntry.costTier;
-    if (policyEntry.use != null) usage.use = policyEntry.use;
-    if (usage.costTier !== undefined || usage.use !== undefined) usagesById.set(lane.id, usage);
+    if (policyEntry.use != null) usagesById.set(lane.id, { use: policyEntry.use });
   }
   // 暂停映射读取面（laneDispatchHold/onboarding/doctor/名册 join）只在车道表可用时
   // 给出条目（表结构坏/缺失=空映射，不猜）。
@@ -2307,15 +2203,13 @@ function attachLaneFacts(handle, lanesDoc, overrides, options, personal = null) 
     return laneViewCache;
   };
   return Object.assign(handle, {
-    // 车道画像文件读取/形状校验结果 + 私有层个人设定（同一次并合）：scale/
-    // costTierScale/ownerRules（私有层）/issues/observations（含降级观察）/
-    // invalidIds/sha256/traits（条目已并上 lanePolicy 的 costTier）。
+    // 车道画像文件读取/形状校验结果 + 私有层个人设定观察（同一次并合）：
+    // scale/costTierScale/issues/observations（含降级观察）/invalidIds/sha256/traits。
     laneProfiles() {
       return laneProfilesOf();
     },
     // 车道表 × 画像 × 本机覆盖 × 个人设定的每条车道事实（声明序）：{id, lane,
-    // axes, enabled, wiring, dispatchHold, traits, traitsState, ratingsState,
-    // reviewReasons}。
+    // axes, enabled, wiring, dispatchHold, use, traits, traitsState}。
     laneView() {
       return laneViewOf();
     },
@@ -2346,9 +2240,8 @@ function attachLaneFacts(handle, lanesDoc, overrides, options, personal = null) 
       if (hiddenCache === null) hiddenCache = lanesUsable ? hiddenById : new Set();
       return hiddenCache;
     },
-    // 按车道的成本档与用途（lanePolicy 子投影，值 {costTier, use} 只带给过的键；
-    // 车道表不可用时为空对象）——名册 join（registryInventory）与 dispatchHolds
-    // 同一条路取。
+    // 按车道的用途（lanePolicy 子投影，值 {use} 只带给过的车道；车道表不可用时
+    // 为空对象）——名册 join（registryInventory）与 dispatchHolds 同一条路取。
     laneUsages() {
       return lanesUsable ? Object.fromEntries(usagesById) : {};
     },
@@ -2373,9 +2266,8 @@ function attachLaneFacts(handle, lanesDoc, overrides, options, personal = null) 
  * 同一个合成函数，输出与"注册表可读"时一致。容忍不可用的车道表文档（不抛：
  * 结构坏/缺失时行尽量列出，画像/暂停仍可用）。
  * 个人设定：`options.personal` 显式注入优先；否则按 `options.registryPath` 现读
- * 一次私有层原文（读不出/解析失败如实给"读不出"形——ownerRules=null + 观察，
- * 绝不显示成"没有暂停/没有规则"）。两者都没有=对象注入缝（无注册表概念），
- * ownerRules 保持注入画像的原值、无 lanePolicy。
+ * 一次私有层原文（读不出/解析失败如实给"读不出"形 + 观察，绝不显示成"没有
+ * 暂停/没有用途"）。两者都没有=对象注入缝（无注册表概念），不并私有设定。
  * @param {object} [lanesDoc] 车道表（缺席=本安装 config/lanes.json；null=无表缝）
  * @param {object} [options] `laneTraits` 注入本次请求已读到的画像结果；
  *   `registryPath` 注册表路径（降级句柄带个人设定用）；`personal` 已提取的个人设定
@@ -2399,15 +2291,14 @@ export function makeLaneFactsHandle(lanesDoc, options = {}) {
  *   - traitsState：present（画像在场）/ absent（无该车道键）/ invalid（该条形状
  *     错误——invalidIds 或 issue 点名）/ unreadable（整文件读不出）——不用默认值
  *     冒充观察事实；
- *   - ratingsState/reviewReasons 只在画像在场时计算（与车道表声明身份比对）。
+ *   - traits 只带展示用硬事实（ratings/ratedAgainst/costTier 已退出视图）。
  * @param {object} lanesDoc 车道表（loadLanesConfig 形状）
- * @param {object} traitsResult readLaneTraits 形状（读数/校验结果；ownerRules 与
- *   条目 costTier 已由句柄合成并上私有层取值）
+ * @param {object} traitsResult readLaneTraits 形状（读数/校验结果）
  * @param {object} [overrides] laneOverrides 原文
  * @param {Map<string,string>} [holdsById] 按车道的暂停原话（attachLaneFacts 与
  *   dispatchHolds() 共用的同一张 Map）。缺席（测试/嵌入缝，无注册表概念）=各行为
  *   null。
- * @param {Map<string,object>} [usagesById] 按车道的 {costTier, use}（同 holdsById）。缺席=null。
+ * @param {Map<string,object>} [usagesById] 按车道的 {use}（同 holdsById）。缺席=null。
  * @returns {object[]} 每条车道一行
  */
 export function composeLaneView(lanesDoc, traitsResult, overrides = {}, holdsById = null, usagesById = null) {
@@ -2432,7 +2323,13 @@ export function composeLaneView(lanesDoc, traitsResult, overrides = {}, holdsByI
       traitsState = "invalid";
     } else traitsState = "absent";
     const entry = hasTraits ? traitEntries[id] : null;
-    const rating = entry === null ? null : ratingsState(entry, lane);
+    // 评分与成本档已退出视图：展示条目只留硬事实（peak/cost/
+    // quotaPool/caveats/contextWindow/multimodal/effortNote/concurrencyNote）。
+    let displayTraits = null;
+    if (entry !== null) {
+      const { ratings: _ratings, ratedAgainst: _ratedAgainst, ownerRatedAgainst: _ownerRatedAgainst, costTier: _costTier, ...rest } = entry;
+      displayTraits = rest;
+    }
     // TD-283：Owner 的暂停派发说明（lanePolicy 原话），只告知不拦截；与
     // dispatchHolds() 同一张按 id 的 Map（重复 id 的两行同取一份原话）。
     const dispatchHold = holdsById?.get(id) ?? null;
@@ -2446,10 +2343,8 @@ export function composeLaneView(lanesDoc, traitsResult, overrides = {}, holdsByI
       wiring: enabled ? composeLaneEntry(lane, overridesOf[id]) : null,
       dispatchHold,
       use,
-      traits: entry,
+      traits: displayTraits,
       traitsState,
-      ratingsState: rating === null ? null : rating.state,
-      reviewReasons: rating === null ? [] : rating.reasons,
     });
   }
   return rows;

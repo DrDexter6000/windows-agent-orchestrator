@@ -1,8 +1,8 @@
 // src/application/lanesView.js
 //
-// 车道画像读取面（wao lanes，决定 0064、0087）的纯投影层。画像的读取、形状校验
-// 与 ratingsState 判定归注册表句柄（core：src/registry.js 的 laneView/
-// laneProfiles——车道信息的唯一合成入口）；本模块只做视图投影。
+// 车道画像读取面（wao lanes，决定 0064、0087）的纯投影层。画像的读取与形状
+// 校验归注册表句柄（core：src/registry.js 的 laneView/laneProfiles——车道信息
+// 的唯一合成入口）；本模块只做视图投影。
 //
 // 契约（会审 consult_202610121021490657ur8lp 双席 P1 全采纳；0087 增补）：
 //   - 事实陈列，零排序零推荐：行序恒=lanes.json 声明序（不按 readyState 重排）。
@@ -24,21 +24,17 @@
 import { composeLaneView, EMPTY_LANE_TRAITS } from "../registry.js";
 import { laneAxes } from "../dispatchResolution.js";
 import {
-  buildScaleLine,
   laneFamilyLabelOfAxes,
-  DIMENSION_LABELS,
   // 152 批：对照表的"此刻"列与表头行共用的计算（WAO 只算现状，不算"该派谁"）。
   peakNowAt,
   beijingNowLabel,
-  // 156 批修正一：节假日口径的文字形式（唯一家在 laneProfile）。
-  HOLIDAYS_NOTE,
   // 222 批：共用额度的固定说明（唯一家在 laneProfile）。
   QUOTA_POOL_NOTE,
 } from "./laneProfile.js";
 
 // 命令层（src/commands/lanes.js）经本模块取"此刻"计算与展示常量——它不准直接
 // 引用 laneProfile.js（0087 §5 守卫边）。画像读取/校验已归句柄（core），不再转出。
-export { peakNowAt, beijingNowLabel, HOLIDAYS_NOTE, QUOTA_POOL_NOTE };
+export { peakNowAt, beijingNowLabel, QUOTA_POOL_NOTE };
 
 /** 画布常量：derived issues 上限（诚实截断标志，防 registry 异常膨胀刷屏）。 */
 const DERIVED_ISSUE_CAP = 16;
@@ -128,11 +124,11 @@ export function buildLanesView({ handle = null, lanesDoc = null, traitsResult = 
     });
 
   const rows = [];
-  // 车道视图行（声明序）与车道表一一对应；画像三态与 ratingsState 已由合成器
-  // 判定（句柄的核心合成，唯一实现）——这里只排成视图形状。**按行**配对（不用
-  // id 做键）：手改出重复 id 时两行各显示自己的型号与暂停原话（旧版行为）。
-  // 找不到对应行时按车道表原值兜底：四轴走现有 laneAxes、暂停说明走
-  // validDispatchHold（不手写四轴、不把暂停写死成 null）。
+  // 车道视图行（声明序）与车道表一一对应；画像三态已由合成器判定（句柄的核心
+  // 合成，唯一实现）——这里只排成视图形状。**按行**配对（不用 id 做键）：手改出
+  // 重复 id 时两行各显示自己的型号与暂停原话（旧版行为）。找不到对应行时按车道表
+  // 原值兜底：四轴走现有 laneAxes、暂停说明走 validDispatchHold（不手写四轴、
+  // 不把暂停写死成 null）。
   const laneEntries = laneList.filter((lane) => lane && typeof lane.id === "string");
   for (let index = 0; index < laneEntries.length; index++) {
     const lane = laneEntries[index];
@@ -141,8 +137,6 @@ export function buildLanesView({ handle = null, lanesDoc = null, traitsResult = 
       axes: laneAxes(lane),
       traits: null,
       traitsState: "absent",
-      ratingsState: null,
-      reviewReasons: [],
       dispatchHold: null,
     };
     const declared = laneRow.axes;
@@ -156,8 +150,7 @@ export function buildLanesView({ handle = null, lanesDoc = null, traitsResult = 
     else if (agent) wiring = "wired";
 
     // 画像轴三态（sol P1-4）：上一步已由合成器区分 present/absent/invalid/
-    // unreadable（present 时附评分状态与待复核原因；159 批起待复核只有身份不一致
-    // 这一个来源，全文不截断）。
+    // unreadable。评分与成本档已退出视图，traits 只带硬事实。
     const inv = invAgents.get(id) ?? null;
     const wiredForAxes = wiring === "wired";
     rows.push({
@@ -171,11 +164,7 @@ export function buildLanesView({ handle = null, lanesDoc = null, traitsResult = 
       family: laneFamilyLabelOfAxes(declared),
       wiring,
       traitsState: laneRow.traitsState,
-      ...(laneRow.traits ? {
-        traits: laneRow.traits,
-        ratingsState: laneRow.ratingsState,
-        reviewReasons: laneRow.reviewReasons,
-      } : {}),
+      ...(laneRow.traits ? { traits: laneRow.traits } : {}),
       // 认证轴：inventory 简表口径原样透传（null=未取得匹配认证，原因未区分）
       certification: wiredForAxes ? (inv?.certification ?? null) : null,
       certificationLastHealthyAt: wiredForAxes ? (inv?.certificationLastHealthyAt ?? null) : null,
@@ -201,8 +190,7 @@ export function buildLanesView({ handle = null, lanesDoc = null, traitsResult = 
     for (const key of Object.keys(traits.traits ?? {})) {
       if (!laneIds.has(key)) pushIssue(`画像孤儿键：${key}（不在 lanes.json 车道表）`);
     }
-    // 0097：降级观察（costTier/ownerRules/costTierScale 一类）如实上报——降级
-    // 不吞掉，也不连累行面。
+    // 画像降级观察如实上报——降级不吞掉，也不连累行面。
     for (const obs of (traits.observations ?? [])) pushIssue(`画像观察：${obs}`);
   }
   // inventory 侧没有落到某一行上的 issue 在这里报。
@@ -226,23 +214,13 @@ export function buildLanesView({ handle = null, lanesDoc = null, traitsResult = 
     registryError: registryError === null ? null : String(registryError),
     traitsSha256: traits.sha256 ?? null,
     traitsPath: traits.path ?? null,
-    // 0087：表头刻度行（一次）与七个维度的中文名（视图层从 laneProfile 取，
-    // 中文名只有一个归宿）。
-    traitsScale: traits.state === "ok" ? buildScaleLine(traits.scale) : null,
-    // 0097：顶层两键原样投影（costTierScale 来自画像文件；ownerRules 来自私有
-    // 注册表顶层，由句柄合成并进画像结果）。读不出/不合法时 null/[]——不造
-    // 默认值冒充观察事实。
-    costTierScale: traits.state === "ok" ? traits.costTierScale ?? null : null,
-    ownerRules: traits.state === "ok" ? traits.ownerRules ?? null : null,
     // 222 批：共用额度的固定说明（laneProfile SSOT 同一句；--json 顶层与 wao
     // lanes 共用额度块共用）——固定事实，不随车道表状态变化。
     quotaPoolNote: QUOTA_POOL_NOTE,
-    dimensionLabels: { ...DIMENSION_LABELS },
     // 头部事实来源（人读面与 --json 同源；渲染层只投影不加工）。153 批：order
     // 删除（对照表标题已说行序）、panel 删除（会审对抗性是 wao stage 的事，其
     // 帮助自己说明）；"只陈列、不推荐"只在标题行说一次。
     sourceNotes: {
-      profile: "画像=分项星级与依据（measured 是 Lead 实测，owner 是 Owner 写在私有注册表的评分；有实测的维度以实测为准）；与车道表身份不一致即待复核",
       certification: "认证=reliability 台账简表口径（不比较 effort，非当前执行画像适用性结论）；无匹配记录的原因未区分：无记录/身份不匹配/台账缺失或不可读",
       readyState: "就绪=环境探测（口径同 wao onboarding；未接线/条目无效=跳过探测）",
       dispatchHold: "暂停说明=私有注册表 lanePolicy 的 dispatchHold（Owner 原话；只告知不拦截，派发决定权在 Lead）",

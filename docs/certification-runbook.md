@@ -7,7 +7,7 @@
 ## 认证结果用于派发选择的边界
 
 当前派发策略：
-- 选车道看 Owner 规则与画像；认证只说可靠性，不定派谁。**本行不定名单**：哪些车道经认证，查 `registry list`（当前配置 × 历史认证的**匹配投影**，不重验运行时；简表把台账缺失/不可读折叠成"无认证记录"，且**投影不含 certificationScope**——delta/full 只在 summary 磁盘层，双指针互补，勿把 `registry list` 当充分条件；需判适用性时用 `registry list --cert-evidence` 与"认证证据绑定执行画像"节）与当前 runDir 下的 `reliability-summary.json` 的 `workers` 字段（认证台账权威）（席位名单是活配置，写进本文必漂移——负向守卫钉住本节不得出现席位 id）。
+- 选车道看 `wao lanes` 的派工路线；认证只说可靠性，不定派谁。**本行不定名单**：哪些车道经认证，查 `registry list`（当前配置 × 历史认证的**匹配投影**，不重验运行时；简表把台账缺失/不可读折叠成"无认证记录"，且**投影不含 certificationScope**——delta/full 只在 summary 磁盘层，双指针互补，勿把 `registry list` 当充分条件；需判适用性时用 `registry list --cert-evidence` 与"认证证据绑定执行画像"节）与当前 runDir 下的 `reliability-summary.json` 的 `workers` 字段（认证台账权威）（席位名单是活配置，写进本文必漂移——负向守卫钉住本节不得出现席位 id）。
 - 角色合同以 `config/roles/*.md` 为准（Lead 的职责与派工见 `SKILL.md`），车道的仓库事实（四轴、默认接线、认证档位）在 `config/lanes.json`、本机差异在私有注册表（见 `docs/usage/lanes.md`），车道用法见车道画像（`config/lane-traits.json`）。
 - runtime/model 是否可进入 strict dispatch，以 `npm run reliability` 生成的 `runs/reliability-summary.json.workers` 为准（本行是**参考**；认证的门禁语义——MCP 默认 advisory、可选认证清单门禁，CLI `--require-certified`——见"认证与当前就绪"节，两回事不混写）。
 - 组合层认证的对象是车道（身份四元组 `{backend, model.id, providerID, providerKey}`），证明的是下文「能力轴分层骨架」所列组合层轴在该车道上走通；角色内容与对新角色的胜任不在认证面内，换角色不触发整套认证，角色适合与否由 Lead 判断（角色合同能否送达模型由组件层探针验证，见「组件层验证」第 3 条）。`reliability-summary.json` 的 `workers` 按车道指纹键（`lane:<16hex>`）聚合，同四元组的多条接线合成一条记录；没有身份事实的 legacy case 归入同一 agentId 最近一次声明的车道键，该 agentId 的 case 全都没有身份事实时才落 `seat:<agentId>` 键。

@@ -1,6 +1,6 @@
 {
   "lanes": {
-    "text": "wao lanes — 此刻 北京 周四 15:00（UTC 07:00）\n\n  车道          额度池  已用（5小时 / 每周）或余额  高峰      状态\n  alpha         —       —                           至 18:00\n  paused（停）  —       —                           —         暂停\n  free-agent    —       —                           —\n另有 3 条未启用\n\nissues（5）:\n  - 车道 broken 画像形状错误（cost）\n  - 画像孤儿键：orphan（不在 lanes.json 车道表）\n  - 画像观察：车道 disabled 画像：peak 不合法，按未给（无高峰）处理\n  - 画像观察：lanePolicy[\"disabled\"].costTier 不合法（null 或 0.5–5、步长 0.5），按未给处理\n  - 画像观察：lanePolicy[\"dup\"] 不在车道表 config/lanes.json（不生效，可删）\n\n详情：wao lanes <车道>",
+    "text": "wao lanes — 此刻 北京 周四 15:00（UTC 07:00）\n\n  车道          额度池  已用（5小时 / 每周）或余额  高峰      状态\n  alpha         —       —                           至 18:00\n  paused（停）  —       —                           —         暂停\n  free-agent    —       —                           —\n另有 3 条未启用\n\nissues（4）:\n  - 车道 broken 画像形状错误（cost）\n  - 画像孤儿键：orphan（不在 lanes.json 车道表）\n  - 画像观察：车道 disabled 画像：peak 不合法，按未给（无高峰）处理\n  - 画像观察：lanePolicy[\"dup\"] 不在车道表 config/lanes.json（不生效，可删）\n\n详情：wao lanes <车道>",
     "json": {
       "state": "ok",
       "lanes": [
@@ -14,59 +14,6 @@
           "wiring": "wired",
           "traitsState": "present",
           "traits": {
-            "ratings": {
-              "research": {
-                "stars": 3,
-                "basis": "measured",
-                "n": 99,
-                "evidence": "夹具证据",
-                "score": {
-                  "hits": 68,
-                  "total": 99,
-                  "label": "与终裁一致"
-                }
-              },
-              "code": {
-                "stars": 3,
-                "basis": "measured",
-                "n": 2,
-                "evidence": "夹具证据",
-                "score": {
-                  "hits": 27,
-                  "total": 28,
-                  "label": "隐藏测试通过"
-                }
-              },
-              "review": {
-                "stars": 3,
-                "basis": "measured",
-                "n": 19,
-                "evidence": "夹具证据"
-              },
-              "design": {
-                "stars": 4,
-                "basis": "owner",
-                "note": "夹具方案评"
-              },
-              "longHorizon": {
-                "stars": null,
-                "basis": null
-              },
-              "writing": {
-                "stars": null,
-                "basis": null
-              },
-              "visual": {
-                "stars": null,
-                "basis": null
-              }
-            },
-            "ratedAgainst": {
-              "backend": "zcode",
-              "modelId": "p1/m1",
-              "providerID": null,
-              "effort": "max"
-            },
             "cost": "夹具订阅价",
             "quotaPool": "夹具池甲",
             "peak": {
@@ -88,17 +35,15 @@
               "image": true,
               "video": false,
               "source": "official（夹具）"
-            },
-            "costTier": 1
+            }
           },
-          "ratingsState": "current",
-          "reviewReasons": [],
           "certification": "certified",
           "certificationLastHealthyAt": "2026-11-01T00:00:00.000Z",
           "certificationNote": null,
           "readyState": "unknown",
           "readyTokenFile": null,
           "dispatchHold": null,
+          "use": "夹具用途",
           "quota": {
             "status": "no_source",
             "reasonCode": null,
@@ -120,37 +65,6 @@
           "wiring": "wired",
           "traitsState": "present",
           "traits": {
-            "ratings": {
-              "research": {
-                "stars": null,
-                "basis": null
-              },
-              "code": {
-                "stars": null,
-                "basis": null
-              },
-              "review": {
-                "stars": null,
-                "basis": null
-              },
-              "design": {
-                "stars": null,
-                "basis": null
-              },
-              "longHorizon": {
-                "stars": null,
-                "basis": null
-              },
-              "writing": {
-                "stars": null,
-                "basis": null
-              },
-              "visual": {
-                "stars": null,
-                "basis": null
-              }
-            },
-            "ratedAgainst": null,
             "cost": null,
             "caveats": [],
             "contextWindow": {
@@ -161,11 +75,8 @@
               "image": false,
               "video": false,
               "source": "owner（夹具）"
-            },
-            "costTier": 4
+            }
           },
-          "ratingsState": "unrated",
-          "reviewReasons": [],
           "certification": null,
           "certificationLastHealthyAt": null,
           "certificationNote": "unmatched_reason_unspecified",
@@ -245,42 +156,6 @@
           "wiring": "unwired",
           "traitsState": "present",
           "traits": {
-            "ratings": {
-              "research": {
-                "stars": null,
-                "basis": null
-              },
-              "code": {
-                "stars": 5,
-                "basis": "owner"
-              },
-              "review": {
-                "stars": null,
-                "basis": null
-              },
-              "design": {
-                "stars": null,
-                "basis": null
-              },
-              "longHorizon": {
-                "stars": null,
-                "basis": null
-              },
-              "writing": {
-                "stars": null,
-                "basis": null
-              },
-              "visual": {
-                "stars": null,
-                "basis": null
-              }
-            },
-            "ratedAgainst": {
-              "backend": "claude-code",
-              "modelId": "claude-old",
-              "providerID": null,
-              "effort": "low"
-            },
             "cost": "夹具按量计费",
             "caveats": [
               "夹具注意丙"
@@ -293,13 +168,8 @@
               "image": true,
               "video": true,
               "source": "official（夹具）"
-            },
-            "costTier": null
+            }
           },
-          "ratingsState": "review",
-          "reviewReasons": [
-            "modelId：打分时 claude-old，现为 claude-disabled"
-          ],
           "certification": null,
           "certificationLastHealthyAt": null,
           "certificationNote": null,
@@ -345,31 +215,14 @@
         "车道 broken 画像形状错误（cost）",
         "画像孤儿键：orphan（不在 lanes.json 车道表）",
         "画像观察：车道 disabled 画像：peak 不合法，按未给（无高峰）处理",
-        "画像观察：lanePolicy[\"disabled\"].costTier 不合法（null 或 0.5–5、步长 0.5），按未给处理",
         "画像观察：lanePolicy[\"dup\"] 不在车道表 config/lanes.json（不生效，可删）"
       ],
       "lanesSha256": "b0907fc921a43af9a0257633a34a04ed0a33e11ec8e7387b875528e5a7338dc2",
       "registryError": null,
       "traitsSha256": "7e2ed5780ede10a63324a90b7a9e3d553273181ef8958bff0ee6649a02db3c3b",
       "traitsPath": "<repo>/test/fixtures/lane-read-surfaces/lane-traits.json",
-      "traitsScale": "5 最强；4 强；3 堪用；2 弱；1 不适合；null 未评",
-      "costTierScale": "成本档：Owner 给的相对档位，0.5–5，数越小越便宜；不是价格倍数",
-      "ownerRules": [
-        "夹具规则一：非高峰优先派低价车道",
-        "夹具规则二：越级要写理由"
-      ],
       "quotaPoolNote": "同一 quotaPool 的车道共用一份额度：派其中一条会消耗同池其它车道的额度，限流或用尽时多半一起受限；不同池互不影响；各池的消耗倍数未测。",
-      "dimensionLabels": {
-        "research": "调研整理",
-        "code": "写代码",
-        "review": "抓 bug/把关",
-        "design": "方案设计",
-        "longHorizon": "长程自主",
-        "writing": "文案",
-        "visual": "视觉设计"
-      },
       "sourceNotes": {
-        "profile": "画像=分项星级与依据（measured 是 Lead 实测，owner 是 Owner 写在私有注册表的评分；有实测的维度以实测为准）；与车道表身份不一致即待复核",
         "certification": "认证=reliability 台账简表口径（不比较 effort，非当前执行画像适用性结论）；无匹配记录的原因未区分：无记录/身份不匹配/台账缺失或不可读",
         "readyState": "就绪=环境探测（口径同 wao onboarding；未接线/条目无效=跳过探测）",
         "dispatchHold": "暂停说明=私有注册表 lanePolicy 的 dispatchHold（Owner 原话；只告知不拦截，派发决定权在 Lead）"
@@ -400,7 +253,7 @@
           "credentialAvailability": "not_required"
         },
         "dispatchHold": null,
-        "costTier": 1
+        "use": "夹具用途"
       },
       {
         "id": "paused",
@@ -421,8 +274,7 @@
           "liveCheckStatus": "not_checked",
           "credentialAvailability": "not_required"
         },
-        "dispatchHold": "夹具：暂停派发（Owner 原话）",
-        "costTier": 4
+        "dispatchHold": "夹具：暂停派发（Owner 原话）"
       },
       {
         "id": "free-agent",
@@ -443,8 +295,7 @@
           "liveCheckStatus": "not_checked",
           "credentialAvailability": "not_required"
         },
-        "dispatchHold": null,
-        "costTier": null
+        "dispatchHold": null
       }
     ]
   },
@@ -458,7 +309,7 @@
         "certification": "certified",
         "certificationLastHealthyAt": "2026-11-01T00:00:00.000Z",
         "credentialAvailability": "not_required",
-        "costTier": 1
+        "use": "夹具用途"
       },
       {
         "id": "paused",
@@ -468,8 +319,7 @@
         "certification": null,
         "certificationLastHealthyAt": null,
         "credentialAvailability": "not_required",
-        "dispatchHold": "夹具：暂停派发（Owner 原话）",
-        "costTier": 4
+        "dispatchHold": "夹具：暂停派发（Owner 原话）"
       },
       {
         "id": "free-agent",
@@ -478,42 +328,18 @@
         "reasoningEffort": null,
         "certification": null,
         "certificationLastHealthyAt": null,
-        "credentialAvailability": "not_required",
-        "costTier": null
+        "credentialAvailability": "not_required"
       }
     ],
     "lanes": {
-      "ownerRules": [
-        "夹具规则一：非高峰优先派低价车道",
-        "夹具规则二：越级要写理由"
-      ],
-      "costTierScale": "成本档：Owner 给的相对档位，0.5–5，数越小越便宜；不是价格倍数",
       "rows": [
         {
           "id": "alpha",
           "family": "未知族系",
-          "costTier": 1,
+          "use": "夹具用途",
           "peakNow": {
             "state": "peak",
             "untilLocal": "18:00"
-          },
-          "ratings": {
-            "research": {
-              "stars": 3,
-              "basis": "measured"
-            },
-            "code": {
-              "stars": 3,
-              "basis": "measured"
-            },
-            "review": {
-              "stars": 3,
-              "basis": "measured"
-            },
-            "design": {
-              "stars": 4,
-              "basis": "owner"
-            }
           },
           "caveatCount": 2,
           "quotaPool": "夹具池甲",
@@ -524,9 +350,6 @@
         {
           "id": "paused",
           "family": "未知族系",
-          "costTier": 4,
-          "ratings": {},
-          "ratingsState": "unrated",
           "quotaPool": null,
           "contextWindowTokens": 262144,
           "imageInput": false,
@@ -535,17 +358,6 @@
         {
           "id": "disabled",
           "family": "Claude",
-          "costTier": null,
-          "ratings": {
-            "code": {
-              "stars": 5,
-              "basis": "owner"
-            }
-          },
-          "ratingsState": "review",
-          "reviewReasons": [
-            "modelId：打分时 claude-old，现为 claude-disabled"
-          ],
           "caveatCount": 1,
           "quotaPool": null,
           "contextWindowTokens": 200000,
@@ -553,18 +365,8 @@
           "videoInput": true
         }
       ],
-      "scale": "5 最强；4 强；3 堪用；2 弱；1 不适合；未列出的维度＝未评",
-      "dimensionLabels": {
-        "research": "调研整理",
-        "code": "写代码",
-        "review": "抓 bug/把关",
-        "design": "方案设计",
-        "longHorizon": "长程自主",
-        "writing": "文案",
-        "visual": "视觉设计"
-      },
       "quotaPoolNote": "同一 quotaPool 的车道共用一份额度：派其中一条会消耗同池其它车道的额度，限流或用尽时多半一起受限；不同池互不影响；各池的消耗倍数未测。",
-      "detail": "完整画像（注意事项、成本、评分出处）见 wao lanes"
+      "detail": "完整画像（注意事项、成本）见 wao lanes"
     },
     "now": {
       "beijing": "周四 15:00",
@@ -576,47 +378,14 @@
       "verification gate: free",
       "lane broken profile is invalid — row omitted from lanes; see wao lanes",
       "lane profiles: 车道 disabled 画像：peak 不合法，按未给（无高峰）处理",
-      "lane profiles: lanePolicy[\"disabled\"].costTier 不合法（null 或 0.5–5、步长 0.5），按未给处理",
       "lane profiles: lanePolicy[\"dup\"] 不在车道表 config/lanes.json（不生效，可删）"
     ],
     "warnings": [],
     "registryIssues": []
   },
-  "laneFacts": {
-    "alpha": "所选车道事实（只陈列，不是推荐）：alpha · 成本档 1（Owner 相对档 0.5–5，非价格倍数） · 此刻高峰（至 18:00，非高峰消耗减半） · 调研整理 3★（n=99，68/99） · 写代码 3★（n=2，27/28） · 抓 bug/把关 3★（n=19） · 方案设计 4★（Owner） · 评分当前；Owner 规则见 lead_preflight 的 lanes.ownerRules",
-    "paused": "所选车道事实（只陈列，不是推荐）：paused · 成本档 4（Owner 相对档 0.5–5，非价格倍数） · 评分未评；Owner 规则见 lead_preflight 的 lanes.ownerRules",
-    "bare": null,
-    "missing_lane": null
-  },
-  "laneRules": {
-    "ruleCount": 2,
-    "rulesHint": "规则全文见 lead_preflight 的 lanes.ownerRules 或 wao lanes",
-    "now": {
-      "beijing": "周四 15:00",
-      "holidaysRecognized": false,
-      "peaks": [
-        {
-          "pool": "夹具池甲",
-          "lanes": [
-            "alpha"
-          ],
-          "peakNow": {
-            "state": "peak",
-            "until": "2026-11-26T18:00:00+08:00",
-            "untilLocal": "18:00"
-          }
-        }
-      ]
-    }
-  },
-  "laneRulesLines": [
-    "Owner 规则 2 条；规则全文见 lead_preflight 的 lanes.ownerRules 或 wao lanes",
-    "此刻（北京时间 周四 15:00；法定节假日不识别，按工作日算）：",
-    "额度池 夹具池甲（alpha）：此刻高峰（至 18:00）"
-  ],
   "badInputs": {
     "laneTableInvalid": {
-      "text": "wao lanes — 此刻 北京 周四 15:00（UTC 07:00）\n\n  注册表: 不可用——lanes_merge_unavailable: 车道表 config/lanes.json 不可用（结构校验未过（1 项 issue））——未知顶层键 \"un\n  expectedTopLevelKey\"（白名单 schema/lanes/_comment）。车道条目的四轴（backend/model.id/model.providerID/reasoning.effo\n  rt）只从车道表取，不能回退私有注册表里的旧值；修复 config/lanes.json 后重试\n  （车道表本身照常渲染；派发/认证会以上述原因拒绝，先修复注册表）\n\n车道表不可用（结构非法）——不渲染正常车道面：\n  - lanes.json 结构非法：未知顶层键 \"unexpectedTopLevelKey\"（白名单 schema/lanes/_comment）\n  - lanes.json 观察：lane \"paused\" 的 dispatchHold 还在车道表里——搬到私有注册表 lanePolicy[\"paused\"].dispatchHold，这里不再读\n  - 车道 broken 画像形状错误（cost）\n  - 画像孤儿键：disabled（不在 lanes.json 车道表）\n  - 画像孤儿键：orphan（不在 lanes.json 车道表）\n  - 画像观察：车道 disabled 画像：peak 不合法，按未给（无高峰）处理\n  - 画像观察：lanePolicy[\"disabled\"].costTier 不合法（null 或 0.5–5、步长 0.5），按未给处理\n\n详情：wao lanes <车道>",
+      "text": "wao lanes — 此刻 北京 周四 15:00（UTC 07:00）\n\n  注册表: 不可用——lanes_merge_unavailable: 车道表 config/lanes.json 不可用（结构校验未过（1 项 issue））——未知顶层键 \"un\n  expectedTopLevelKey\"（白名单 schema/lanes/_comment）。车道条目的四轴（backend/model.id/model.providerID/reasoning.effo\n  rt）只从车道表取，不能回退私有注册表里的旧值；修复 config/lanes.json 后重试\n  （车道表本身照常渲染；派发/认证会以上述原因拒绝，先修复注册表）\n\n车道表不可用（结构非法）——不渲染正常车道面：\n  - lanes.json 结构非法：未知顶层键 \"unexpectedTopLevelKey\"（白名单 schema/lanes/_comment）\n  - lanes.json 观察：lane \"paused\" 的 dispatchHold 还在车道表里——搬到私有注册表 lanePolicy[\"paused\"].dispatchHold，这里不再读\n  - 车道 broken 画像形状错误（cost）\n  - 画像孤儿键：disabled（不在 lanes.json 车道表）\n  - 画像孤儿键：orphan（不在 lanes.json 车道表）\n  - 画像观察：车道 disabled 画像：peak 不合法，按未给（无高峰）处理\n\n详情：wao lanes <车道>",
       "json": {
         "state": "lanes_invalid",
         "lanes": [
@@ -630,59 +399,6 @@
             "wiring": "unwired",
             "traitsState": "present",
             "traits": {
-              "ratings": {
-                "research": {
-                  "stars": 3,
-                  "basis": "measured",
-                  "n": 99,
-                  "evidence": "夹具证据",
-                  "score": {
-                    "hits": 68,
-                    "total": 99,
-                    "label": "与终裁一致"
-                  }
-                },
-                "code": {
-                  "stars": 3,
-                  "basis": "measured",
-                  "n": 2,
-                  "evidence": "夹具证据",
-                  "score": {
-                    "hits": 27,
-                    "total": 28,
-                    "label": "隐藏测试通过"
-                  }
-                },
-                "review": {
-                  "stars": 3,
-                  "basis": "measured",
-                  "n": 19,
-                  "evidence": "夹具证据"
-                },
-                "design": {
-                  "stars": 4,
-                  "basis": "owner",
-                  "note": "夹具方案评"
-                },
-                "longHorizon": {
-                  "stars": null,
-                  "basis": null
-                },
-                "writing": {
-                  "stars": null,
-                  "basis": null
-                },
-                "visual": {
-                  "stars": null,
-                  "basis": null
-                }
-              },
-              "ratedAgainst": {
-                "backend": "zcode",
-                "modelId": "p1/m1",
-                "providerID": null,
-                "effort": "max"
-              },
               "cost": "夹具订阅价",
               "quotaPool": "夹具池甲",
               "peak": {
@@ -704,17 +420,15 @@
                 "image": true,
                 "video": false,
                 "source": "official（夹具）"
-              },
-              "costTier": 1
+              }
             },
-            "ratingsState": "current",
-            "reviewReasons": [],
             "certification": null,
             "certificationLastHealthyAt": null,
             "certificationNote": null,
             "readyState": null,
             "readyTokenFile": null,
             "dispatchHold": null,
+            "use": "夹具用途",
             "quota": {
               "status": "no_source",
               "reasonCode": null,
@@ -736,37 +450,6 @@
             "wiring": "unwired",
             "traitsState": "present",
             "traits": {
-              "ratings": {
-                "research": {
-                  "stars": null,
-                  "basis": null
-                },
-                "code": {
-                  "stars": null,
-                  "basis": null
-                },
-                "review": {
-                  "stars": null,
-                  "basis": null
-                },
-                "design": {
-                  "stars": null,
-                  "basis": null
-                },
-                "longHorizon": {
-                  "stars": null,
-                  "basis": null
-                },
-                "writing": {
-                  "stars": null,
-                  "basis": null
-                },
-                "visual": {
-                  "stars": null,
-                  "basis": null
-                }
-              },
-              "ratedAgainst": null,
               "cost": null,
               "caveats": [],
               "contextWindow": {
@@ -777,11 +460,8 @@
                 "image": false,
                 "video": false,
                 "source": "owner（夹具）"
-              },
-              "costTier": 4
+              }
             },
-            "ratingsState": "unrated",
-            "reviewReasons": [],
             "certification": null,
             "certificationLastHealthyAt": null,
             "certificationNote": null,
@@ -807,31 +487,14 @@
           "车道 broken 画像形状错误（cost）",
           "画像孤儿键：disabled（不在 lanes.json 车道表）",
           "画像孤儿键：orphan（不在 lanes.json 车道表）",
-          "画像观察：车道 disabled 画像：peak 不合法，按未给（无高峰）处理",
-          "画像观察：lanePolicy[\"disabled\"].costTier 不合法（null 或 0.5–5、步长 0.5），按未给处理"
+          "画像观察：车道 disabled 画像：peak 不合法，按未给（无高峰）处理"
         ],
         "lanesSha256": "252a82b3c102882961efa846e4d7e1796eee665f59b5a0d52ba69f4f10fd4532",
         "registryError": "lanes_merge_unavailable: 车道表 config/lanes.json 不可用（结构校验未过（1 项 issue））——未知顶层键 \"unexpectedTopLevelKey\"（白名单 schema/lanes/_comment）。车道条目的四轴（backend/model.id/model.providerID/reasoning.effort）只从车道表取，不能回退私有注册表里的旧值；修复 config/lanes.json 后重试",
         "traitsSha256": "7e2ed5780ede10a63324a90b7a9e3d553273181ef8958bff0ee6649a02db3c3b",
         "traitsPath": "<repo>/test/fixtures/lane-read-surfaces/lane-traits.json",
-        "traitsScale": "5 最强；4 强；3 堪用；2 弱；1 不适合；null 未评",
-        "costTierScale": "成本档：Owner 给的相对档位，0.5–5，数越小越便宜；不是价格倍数",
-        "ownerRules": [
-          "夹具规则一：非高峰优先派低价车道",
-          "夹具规则二：越级要写理由"
-        ],
         "quotaPoolNote": "同一 quotaPool 的车道共用一份额度：派其中一条会消耗同池其它车道的额度，限流或用尽时多半一起受限；不同池互不影响；各池的消耗倍数未测。",
-        "dimensionLabels": {
-          "research": "调研整理",
-          "code": "写代码",
-          "review": "抓 bug/把关",
-          "design": "方案设计",
-          "longHorizon": "长程自主",
-          "writing": "文案",
-          "visual": "视觉设计"
-        },
         "sourceNotes": {
-          "profile": "画像=分项星级与依据（measured 是 Lead 实测，owner 是 Owner 写在私有注册表的评分；有实测的维度以实测为准）；与车道表身份不一致即待复核",
           "certification": "认证=reliability 台账简表口径（不比较 effort，非当前执行画像适用性结论）；无匹配记录的原因未区分：无记录/身份不匹配/台账缺失或不可读",
           "readyState": "就绪=环境探测（口径同 wao onboarding；未接线/条目无效=跳过探测）",
           "dispatchHold": "暂停说明=私有注册表 lanePolicy 的 dispatchHold（Owner 原话；只告知不拦截，派发决定权在 Lead）"
@@ -840,7 +503,7 @@
       }
     },
     "laneTableMissing": {
-      "text": "wao lanes — 此刻 北京 周四 15:00（UTC 07:00）\n\n  注册表: 不可用——lanes_merge_unavailable: 车道表 config/lanes.json 不可用（文件缺失或不可读）。车道条目的四轴（backend/\n  model.id/model.providerID/reasoning.effort）只从车道表取，不能回退私有注册表里的旧值；修复 config/lanes.json 后重试\n  （车道表本身照常渲染；派发/认证会以上述原因拒绝，先修复注册表）\n\n车道表不可用（不可读）——不渲染正常车道面：\n  - lanes.json 不可读\n  - 车道 broken 画像形状错误（cost）\n  - 画像孤儿键：alpha（不在 lanes.json 车道表）\n  - 画像孤儿键：paused（不在 lanes.json 车道表）\n  - 画像孤儿键：disabled（不在 lanes.json 车道表）\n  - 画像孤儿键：orphan（不在 lanes.json 车道表）\n  - 画像观察：车道 disabled 画像：peak 不合法，按未给（无高峰）处理\n  - 画像观察：lanePolicy[\"disabled\"].costTier 不合法（null 或 0.5–5、步长 0.5），按未给处理\n\n详情：wao lanes <车道>",
+      "text": "wao lanes — 此刻 北京 周四 15:00（UTC 07:00）\n\n  注册表: 不可用——lanes_merge_unavailable: 车道表 config/lanes.json 不可用（文件缺失或不可读）。车道条目的四轴（backend/\n  model.id/model.providerID/reasoning.effort）只从车道表取，不能回退私有注册表里的旧值；修复 config/lanes.json 后重试\n  （车道表本身照常渲染；派发/认证会以上述原因拒绝，先修复注册表）\n\n车道表不可用（不可读）——不渲染正常车道面：\n  - lanes.json 不可读\n  - 车道 broken 画像形状错误（cost）\n  - 画像孤儿键：alpha（不在 lanes.json 车道表）\n  - 画像孤儿键：paused（不在 lanes.json 车道表）\n  - 画像孤儿键：disabled（不在 lanes.json 车道表）\n  - 画像孤儿键：orphan（不在 lanes.json 车道表）\n  - 画像观察：车道 disabled 画像：peak 不合法，按未给（无高峰）处理\n\n详情：wao lanes <车道>",
       "json": {
         "state": "lanes_unreadable",
         "lanes": [],
@@ -852,31 +515,14 @@
           "画像孤儿键：paused（不在 lanes.json 车道表）",
           "画像孤儿键：disabled（不在 lanes.json 车道表）",
           "画像孤儿键：orphan（不在 lanes.json 车道表）",
-          "画像观察：车道 disabled 画像：peak 不合法，按未给（无高峰）处理",
-          "画像观察：lanePolicy[\"disabled\"].costTier 不合法（null 或 0.5–5、步长 0.5），按未给处理"
+          "画像观察：车道 disabled 画像：peak 不合法，按未给（无高峰）处理"
         ],
         "lanesSha256": null,
         "registryError": "lanes_merge_unavailable: 车道表 config/lanes.json 不可用（文件缺失或不可读）。车道条目的四轴（backend/model.id/model.providerID/reasoning.effort）只从车道表取，不能回退私有注册表里的旧值；修复 config/lanes.json 后重试",
         "traitsSha256": "7e2ed5780ede10a63324a90b7a9e3d553273181ef8958bff0ee6649a02db3c3b",
         "traitsPath": "<repo>/test/fixtures/lane-read-surfaces/lane-traits.json",
-        "traitsScale": "5 最强；4 强；3 堪用；2 弱；1 不适合；null 未评",
-        "costTierScale": "成本档：Owner 给的相对档位，0.5–5，数越小越便宜；不是价格倍数",
-        "ownerRules": [
-          "夹具规则一：非高峰优先派低价车道",
-          "夹具规则二：越级要写理由"
-        ],
         "quotaPoolNote": "同一 quotaPool 的车道共用一份额度：派其中一条会消耗同池其它车道的额度，限流或用尽时多半一起受限；不同池互不影响；各池的消耗倍数未测。",
-        "dimensionLabels": {
-          "research": "调研整理",
-          "code": "写代码",
-          "review": "抓 bug/把关",
-          "design": "方案设计",
-          "longHorizon": "长程自主",
-          "writing": "文案",
-          "visual": "视觉设计"
-        },
         "sourceNotes": {
-          "profile": "画像=分项星级与依据（measured 是 Lead 实测，owner 是 Owner 写在私有注册表的评分；有实测的维度以实测为准）；与车道表身份不一致即待复核",
           "certification": "认证=reliability 台账简表口径（不比较 effort，非当前执行画像适用性结论）；无匹配记录的原因未区分：无记录/身份不匹配/台账缺失或不可读",
           "readyState": "就绪=环境探测（口径同 wao onboarding；未接线/条目无效=跳过探测）",
           "dispatchHold": "暂停说明=私有注册表 lanePolicy 的 dispatchHold（Owner 原话；只告知不拦截，派发决定权在 Lead）"
@@ -885,7 +531,7 @@
       }
     },
     "registryInvalid": {
-      "text": "wao lanes — 此刻 北京 周四 15:00（UTC 07:00）\n\n  车道  额度池  已用（5小时 / 每周）或余额  高峰  状态\n另有 5 条未启用\n\n  注册表: 不可用——registry 文件不是合法的 JSON（第 1 行第 22 列）\n  （车道表本身照常渲染；派发/认证会以上述原因拒绝，先修复注册表）\n\nissues（4）:\n  - 车道 broken 画像形状错误（cost）\n  - 画像孤儿键：orphan（不在 lanes.json 车道表）\n  - 画像观察：车道 disabled 画像：peak 不合法，按未给（无高峰）处理\n  - 画像观察：私有注册表读不出：ownerRules/lanePolicy 个人设定不可用\n\n详情：wao lanes <车道>",
+      "text": "wao lanes — 此刻 北京 周四 15:00（UTC 07:00）\n\n  车道  额度池  已用（5小时 / 每周）或余额  高峰  状态\n另有 5 条未启用\n\n  注册表: 不可用——registry 文件不是合法的 JSON（第 1 行第 22 列）\n  （车道表本身照常渲染；派发/认证会以上述原因拒绝，先修复注册表）\n\nissues（4）:\n  - 车道 broken 画像形状错误（cost）\n  - 画像孤儿键：orphan（不在 lanes.json 车道表）\n  - 画像观察：车道 disabled 画像：peak 不合法，按未给（无高峰）处理\n  - 画像观察：私有注册表读不出：lanePolicy 个人设定不可用\n\n详情：wao lanes <车道>",
       "json": {
         "state": "ok",
         "lanes": [
@@ -899,58 +545,6 @@
             "wiring": "unwired",
             "traitsState": "present",
             "traits": {
-              "ratings": {
-                "research": {
-                  "stars": 3,
-                  "basis": "measured",
-                  "n": 99,
-                  "evidence": "夹具证据",
-                  "score": {
-                    "hits": 68,
-                    "total": 99,
-                    "label": "与终裁一致"
-                  }
-                },
-                "code": {
-                  "stars": 3,
-                  "basis": "measured",
-                  "n": 2,
-                  "evidence": "夹具证据",
-                  "score": {
-                    "hits": 27,
-                    "total": 28,
-                    "label": "隐藏测试通过"
-                  }
-                },
-                "review": {
-                  "stars": 3,
-                  "basis": "measured",
-                  "n": 19,
-                  "evidence": "夹具证据"
-                },
-                "design": {
-                  "stars": null,
-                  "basis": null
-                },
-                "longHorizon": {
-                  "stars": null,
-                  "basis": null
-                },
-                "writing": {
-                  "stars": null,
-                  "basis": null
-                },
-                "visual": {
-                  "stars": null,
-                  "basis": null
-                }
-              },
-              "ratedAgainst": {
-                "backend": "zcode",
-                "modelId": "p1/m1",
-                "providerID": null,
-                "effort": "max"
-              },
               "cost": "夹具订阅价",
               "quotaPool": "夹具池甲",
               "peak": {
@@ -972,11 +566,8 @@
                 "image": true,
                 "video": false,
                 "source": "official（夹具）"
-              },
-              "costTier": null
+              }
             },
-            "ratingsState": "current",
-            "reviewReasons": [],
             "certification": null,
             "certificationLastHealthyAt": null,
             "certificationNote": null,
@@ -1004,37 +595,6 @@
             "wiring": "unwired",
             "traitsState": "present",
             "traits": {
-              "ratings": {
-                "research": {
-                  "stars": null,
-                  "basis": null
-                },
-                "code": {
-                  "stars": null,
-                  "basis": null
-                },
-                "review": {
-                  "stars": null,
-                  "basis": null
-                },
-                "design": {
-                  "stars": null,
-                  "basis": null
-                },
-                "longHorizon": {
-                  "stars": null,
-                  "basis": null
-                },
-                "writing": {
-                  "stars": null,
-                  "basis": null
-                },
-                "visual": {
-                  "stars": null,
-                  "basis": null
-                }
-              },
-              "ratedAgainst": null,
               "cost": null,
               "caveats": [],
               "contextWindow": {
@@ -1045,11 +605,8 @@
                 "image": false,
                 "video": false,
                 "source": "owner（夹具）"
-              },
-              "costTier": null
+              }
             },
-            "ratingsState": "unrated",
-            "reviewReasons": [],
             "certification": null,
             "certificationLastHealthyAt": null,
             "certificationNote": null,
@@ -1129,37 +686,6 @@
             "wiring": "unwired",
             "traitsState": "present",
             "traits": {
-              "ratings": {
-                "research": {
-                  "stars": null,
-                  "basis": null
-                },
-                "code": {
-                  "stars": null,
-                  "basis": null
-                },
-                "review": {
-                  "stars": null,
-                  "basis": null
-                },
-                "design": {
-                  "stars": null,
-                  "basis": null
-                },
-                "longHorizon": {
-                  "stars": null,
-                  "basis": null
-                },
-                "writing": {
-                  "stars": null,
-                  "basis": null
-                },
-                "visual": {
-                  "stars": null,
-                  "basis": null
-                }
-              },
-              "ratedAgainst": null,
               "cost": "夹具按量计费",
               "caveats": [
                 "夹具注意丙"
@@ -1172,11 +698,8 @@
                 "image": true,
                 "video": true,
                 "source": "official（夹具）"
-              },
-              "costTier": null
+              }
             },
-            "ratingsState": "unrated",
-            "reviewReasons": [],
             "certification": null,
             "certificationLastHealthyAt": null,
             "certificationNote": null,
@@ -1200,27 +723,14 @@
           "车道 broken 画像形状错误（cost）",
           "画像孤儿键：orphan（不在 lanes.json 车道表）",
           "画像观察：车道 disabled 画像：peak 不合法，按未给（无高峰）处理",
-          "画像观察：私有注册表读不出：ownerRules/lanePolicy 个人设定不可用"
+          "画像观察：私有注册表读不出：lanePolicy 个人设定不可用"
         ],
         "lanesSha256": "b0907fc921a43af9a0257633a34a04ed0a33e11ec8e7387b875528e5a7338dc2",
         "registryError": "registry 文件不是合法的 JSON（第 1 行第 22 列）",
         "traitsSha256": "7e2ed5780ede10a63324a90b7a9e3d553273181ef8958bff0ee6649a02db3c3b",
         "traitsPath": "<repo>/test/fixtures/lane-read-surfaces/lane-traits.json",
-        "traitsScale": "5 最强；4 强；3 堪用；2 弱；1 不适合；null 未评",
-        "costTierScale": "成本档：Owner 给的相对档位，0.5–5，数越小越便宜；不是价格倍数",
-        "ownerRules": null,
         "quotaPoolNote": "同一 quotaPool 的车道共用一份额度：派其中一条会消耗同池其它车道的额度，限流或用尽时多半一起受限；不同池互不影响；各池的消耗倍数未测。",
-        "dimensionLabels": {
-          "research": "调研整理",
-          "code": "写代码",
-          "review": "抓 bug/把关",
-          "design": "方案设计",
-          "longHorizon": "长程自主",
-          "writing": "文案",
-          "visual": "视觉设计"
-        },
         "sourceNotes": {
-          "profile": "画像=分项星级与依据（measured 是 Lead 实测，owner 是 Owner 写在私有注册表的评分；有实测的维度以实测为准）；与车道表身份不一致即待复核",
           "certification": "认证=reliability 台账简表口径（不比较 effort，非当前执行画像适用性结论）；无匹配记录的原因未区分：无记录/身份不匹配/台账缺失或不可读",
           "readyState": "就绪=环境探测（口径同 wao onboarding；未接线/条目无效=跳过探测）",
           "dispatchHold": "暂停说明=私有注册表 lanePolicy 的 dispatchHold（Owner 原话；只告知不拦截，派发决定权在 Lead）"
@@ -1229,7 +739,7 @@
       }
     },
     "duplicateLaneIds": {
-      "text": "wao lanes — 此刻 北京 周四 15:00（UTC 07:00）\n\n  车道        额度池  已用（5小时 / 每周）或余额  高峰  状态\n  free-agent  —       —                           —\n另有 2 条未启用\n\nissues（10）:\n  - 车道 broken 画像形状错误（cost）\n  - 画像孤儿键：alpha（不在 lanes.json 车道表）\n  - 画像孤儿键：paused（不在 lanes.json 车道表）\n  - 画像孤儿键：disabled（不在 lanes.json 车道表）\n  - 画像孤儿键：orphan（不在 lanes.json 车道表）\n  - 画像观察：车道 disabled 画像：peak 不合法，按未给（无高峰）处理\n  - 画像观察：lanePolicy[\"disabled\"].costTier 不合法（null 或 0.5–5、步长 0.5），按未给处理\n  - 画像观察：lanePolicy[\"alpha\"] 不在车道表 config/lanes.json（不生效，可删）\n  - 画像观察：lanePolicy[\"paused\"] 不在车道表 config/lanes.json（不生效，可删）\n  - 画像观察：lanePolicy[\"disabled\"] 不在车道表 config/lanes.json（不生效，可删）\n\n详情：wao lanes <车道>",
+      "text": "wao lanes — 此刻 北京 周四 15:00（UTC 07:00）\n\n  车道        额度池  已用（5小时 / 每周）或余额  高峰  状态\n  free-agent  —       —                           —\n另有 2 条未启用\n\nissues（9）:\n  - 车道 broken 画像形状错误（cost）\n  - 画像孤儿键：alpha（不在 lanes.json 车道表）\n  - 画像孤儿键：paused（不在 lanes.json 车道表）\n  - 画像孤儿键：disabled（不在 lanes.json 车道表）\n  - 画像孤儿键：orphan（不在 lanes.json 车道表）\n  - 画像观察：车道 disabled 画像：peak 不合法，按未给（无高峰）处理\n  - 画像观察：lanePolicy[\"alpha\"] 不在车道表 config/lanes.json（不生效，可删）\n  - 画像观察：lanePolicy[\"paused\"] 不在车道表 config/lanes.json（不生效，可删）\n  - 画像观察：lanePolicy[\"disabled\"] 不在车道表 config/lanes.json（不生效，可删）\n\n详情：wao lanes <车道>",
       "json": {
         "state": "ok",
         "lanes": [
@@ -1316,7 +826,6 @@
           "画像孤儿键：disabled（不在 lanes.json 车道表）",
           "画像孤儿键：orphan（不在 lanes.json 车道表）",
           "画像观察：车道 disabled 画像：peak 不合法，按未给（无高峰）处理",
-          "画像观察：lanePolicy[\"disabled\"].costTier 不合法（null 或 0.5–5、步长 0.5），按未给处理",
           "画像观察：lanePolicy[\"alpha\"] 不在车道表 config/lanes.json（不生效，可删）",
           "画像观察：lanePolicy[\"paused\"] 不在车道表 config/lanes.json（不生效，可删）",
           "画像观察：lanePolicy[\"disabled\"] 不在车道表 config/lanes.json（不生效，可删）"
@@ -1325,24 +834,8 @@
         "registryError": null,
         "traitsSha256": "7e2ed5780ede10a63324a90b7a9e3d553273181ef8958bff0ee6649a02db3c3b",
         "traitsPath": "<repo>/test/fixtures/lane-read-surfaces/lane-traits.json",
-        "traitsScale": "5 最强；4 强；3 堪用；2 弱；1 不适合；null 未评",
-        "costTierScale": "成本档：Owner 给的相对档位，0.5–5，数越小越便宜；不是价格倍数",
-        "ownerRules": [
-          "夹具规则一：非高峰优先派低价车道",
-          "夹具规则二：越级要写理由"
-        ],
         "quotaPoolNote": "同一 quotaPool 的车道共用一份额度：派其中一条会消耗同池其它车道的额度，限流或用尽时多半一起受限；不同池互不影响；各池的消耗倍数未测。",
-        "dimensionLabels": {
-          "research": "调研整理",
-          "code": "写代码",
-          "review": "抓 bug/把关",
-          "design": "方案设计",
-          "longHorizon": "长程自主",
-          "writing": "文案",
-          "visual": "视觉设计"
-        },
         "sourceNotes": {
-          "profile": "画像=分项星级与依据（measured 是 Lead 实测，owner 是 Owner 写在私有注册表的评分；有实测的维度以实测为准）；与车道表身份不一致即待复核",
           "certification": "认证=reliability 台账简表口径（不比较 effort，非当前执行画像适用性结论）；无匹配记录的原因未区分：无记录/身份不匹配/台账缺失或不可读",
           "readyState": "就绪=环境探测（口径同 wao onboarding；未接线/条目无效=跳过探测）",
           "dispatchHold": "暂停说明=私有注册表 lanePolicy 的 dispatchHold（Owner 原话；只告知不拦截，派发决定权在 Lead）"

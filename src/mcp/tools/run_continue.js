@@ -110,7 +110,7 @@ export const RUN_CONTINUE_OUTPUT = z.object({
   // Refusal-only (non-null iff accepted === false).
   rejectionReason: z.enum(CONTINUE_REJECTION_REASONS).nullable(),
   // 第 156 批（TD-384）：`[<车道>] <任务名>`（车道=谱系固定的父装配身份）。
-  // accepted:false 不给。laneRules 不带（车道随谱系固定，规则快照归新派发面）。
+  // accepted:false 不给。
   label: z.string().min(1).max(DISPATCH_LABEL_MAX_CHARS).optional(),
   // 决定 0095：受理成功的后台运行给一句静态模板（结束回合前挂好等待）；
   // accepted:false 不给。

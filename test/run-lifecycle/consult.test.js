@@ -51,8 +51,6 @@ import {
 import { buildNextStep } from "../../src/application/runNextStep.js";
 // 第 344 批：采纳提醒原文唯一一份——命令输出断言引用常量。
 import { REVIEW_ADOPTION_ADVISORY } from "../../src/application/roleContract.js";
-// 208 批：规则行只剩一行指针（条数 + 全文去向）——夹具与断言共用同一固定句。
-import { RULES_HINT } from "../../src/application/laneRules.js";
 
 test("会审还在等待预算之内被读取时，没到终态的席位不标预算到期；预算过了才标", async () => {
   const record = {
@@ -1999,11 +1997,10 @@ test("组记录收尾：改名换不上去时退回就地覆盖并清掉临时�
 
 // ── TD-283：席位目标车道带 Owner 暂停说明 → 每席一行 advisory（不拦截） ────────
 
-test("TD-283: 会审席位目标是带 dispatchHold 的车道 → 每席一行；第 156 批另有规则指针与车道事实行", async () => {
+test("TD-283: 会审席位目标是带 dispatchHold 的车道 → 每席一行（347 批：旧规则/车道事实行已退出）", async () => {
   const { laneDispatchHold } = await import("../../src/dispatchResolution.js");
   // 夹具车道表（lanesDocFn 测试缝注入——不读真实 config/lanes.json，解除暂停
-  // 改表后这里不红；Owner 原话不抄第二份）。第 156 批：laneRules/laneFactsLine
-  // 同为注入夹具（不读真实画像）。
+  // 改表后这里不红；Owner 原话不抄第二份）。
   const lanesDoc = {
     ok: true, path: "fixture", sha256: "ab".repeat(32), issues: [], rolesHint: [],
     lanes: [
@@ -2012,7 +2009,7 @@ test("TD-283: 会审席位目标是带 dispatchHold 的车道 → 每席一行�
     ],
   };
   // 275 批：暂停原话住私有注册表 lanePolicy——降级句柄经 personal 注入同形状。
-  const heldPersonal = { ownerRules: [], lanePolicy: { "held-lane": { dispatchHold: "夹具：暂停说明" } }, issues: [], infos: [] };
+  const heldPersonal = { lanePolicy: { "held-lane": { dispatchHold: "夹具：暂停说明" } }, issues: [], infos: [] };
   const heldLane = lanesDoc.lanes[0];
   const advisories = [];
   let now = 0;
@@ -2030,28 +2027,22 @@ test("TD-283: 会审席位目标是带 dispatchHold 的车道 → 每席一行�
     pollIntervalMs: 600000,
     writeFileFn: async () => {},
     mkdirFn: async () => {},
-    // 第 266 批（恢复 main 场景）：**不给可读注册表**，车道规则/事实仍按夹具车道表出；
+    // 第 266 批（恢复 main 场景）：**不给可读注册表**，暂停说明仍按夹具车道表出；
     // 车道事实由入口读取结果里的 laneFacts 承载（合成模块按同一份表降级）。
     registryAttempt: { registry: null, error: new Error("ENOENT stub registry"), laneFacts: makeLaneFactsHandle(lanesDoc, { personal: heldPersonal }) },
     advisorySink: (line) => advisories.push(line),
-    // 156 批夹具：规则指针（一行）+ 每席车道事实行（只有 held-lane 给一行）。
-    laneRulesFn: () => ({ ruleCount: 2, rulesHint: RULES_HINT, now: null }),
-    laneFactsLineFn: (laneId) => (laneId === heldLane.id ? `所选车道事实（只陈列，不是推荐）：${laneId} · 夹具` : null),
   }));
   assert.equal(calls.length, 2, "两席都照常派发（advisory 不拦截）");
   assert.equal(result.seats.filter((s) => s.runState === "completed").length, 2, "派发照常完成");
-  // 第 156 批顺序钉：采纳提醒（第 344 批起每轮都带，第 1 轮在前）→ 规则指针（开始时一次），
-  // 每席 hold 行 + 车道事实行随后。
-  assert.equal(advisories.length, 4, "采纳提醒 1 行 + 规则指针 1 行 + 带说明席位的 hold/事实各一行；其余席位零行");
+  // 第 344 批起每轮都带采纳提醒；347 批起规则行与每席车道事实行不再出现。
+  assert.equal(advisories.length, 2, "采纳提醒 1 行 + 带说明席位的 hold 一行；其余席位零行");
   assert.equal(advisories[0], REVIEW_ADOPTION_ADVISORY, "第一行是采纳提醒（第 1 轮只有这句）");
-  assert.deepEqual(advisories.slice(1, 2), [
-    `Owner 规则 2 条；${RULES_HINT}`,
-  ], "规则只一行指针（208 批起不再逐条打印）");
-  assert.ok(advisories[2].startsWith(`[wao] advisory: lane ${heldLane.id} dispatchHold=`), "advisory 行形制同资源计数行");
+  assert.ok(advisories[1].startsWith(`[wao] advisory: lane ${heldLane.id} dispatchHold=`), "advisory 行形制同资源计数行");
   // 暂停映射只从句柄取（车道事实句柄与服务的合成同源）。
-  assert.ok(advisories[2].includes(laneDispatchHold(makeLaneFactsHandle(lanesDoc, { personal: heldPersonal }), heldLane.id)), "夹具说明原文入行");
-  assert.ok(advisories[2].includes("照常进行"), "文案明示派发照常进行");
-  assert.equal(advisories[3], `所选车道事实（只陈列，不是推荐）：${heldLane.id} · 夹具`, "席位车道事实行紧跟 hold 行");
+  assert.ok(advisories[1].includes(laneDispatchHold(makeLaneFactsHandle(lanesDoc, { personal: heldPersonal }), heldLane.id)), "夹具说明原文入行");
+  assert.ok(advisories[1].includes("照常进行"), "文案明示派发照常进行");
+  assert.ok(!advisories.some((l) => l.includes("Owner 规则") || l.includes("此刻（北京时间") || l.includes("所选车道事实")),
+    "旧规则/此刻/车道事实行不再打印");
 });
 
 // ── 275 批收口：registryAttempt 是内部契约（缺了具名拒绝）；读取结果恒带实际用的表 ──
@@ -2075,8 +2066,9 @@ test("275 收口：runConsult 缺 registryAttempt → 内部契约错误（不�
   assert.equal(attempt.lanesDoc, attempt.laneFacts.lanesDoc, "与降级句柄合成用的是同一份");
 });
 
-test("第 266 批：注册表坏 JSON + 真实车道表 → laneRules 与提示行仍按车道表出（与 main 同）", async () => {
-  const { buildLaneRules, renderLaneRulesLines } = await import("../../src/application/laneRules.js");
+// ── 347 批：旧规则块退出，注册表坏 JSON 时降级句柄仍在 ──────────────────────────
+
+test("347：注册表坏 JSON + 真实车道表 → 降级句柄仍在，会审提示无旧规则块", async () => {
   const { loadLanesConfig } = await import("../../src/dispatchResolution.js");
   const dir = mkdtempSync(join(tmpdir(), "wao-consult-badreg-"));
   try {
@@ -2103,33 +2095,17 @@ test("第 266 批：注册表坏 JSON + 真实车道表 → laneRules 与提示�
       writeFileFn: async () => {},
       mkdirFn: async () => {},
     }));
-    // 275 批：Owner 规则住私有注册表——坏 JSON 注册表读不出规则 → laneRules 如实
-    // 降级（ruleCount:null + 原因；绝不把"读不出"说成"没设规则"），此刻快照不丢
-    //（peak 来自公开画像文件，与注册表无关）。
-    const expectedRules = buildLaneRules({ handle: registryAttempt.laneFacts });
-    assert.equal(expectedRules.ruleCount, null, "坏 JSON：规则如实降级（ownerRules 在注册表里，读不出）");
-    assert.equal(typeof expectedRules.rulesReason, "string", "带固定原因串");
-    assert.equal(result.laneRules?.ruleCount, expectedRules.ruleCount, "laneRules.ruleCount 与 main 同");
-    assert.equal(result.laneRules?.rulesReason, expectedRules.rulesReason, "原因串同 main");
-    assert.notEqual(result.laneRules?.now, null, "此刻快照在（不丢）");
-    assert.equal(result.laneRules?.now?.peaks?.length, expectedRules.now.peaks.length, "高峰快照行数与 main 同");
-    // "此刻"取服务那次的快照：两次读时钟可能跨分钟，规则部分仍由合成器独立核对。
-    const expectedLines = renderLaneRulesLines({ ...expectedRules, now: result.laneRules.now });
-    // 第 344 批：采纳提醒在最前（第 1 轮），其后才是规则行。
-    assert.equal(advisories.length, expectedLines.length + 1, "提示行数 = 采纳提醒 1 行 + 规则行（与 main 同）");
-    assert.equal(advisories[0], REVIEW_ADOPTION_ADVISORY, "第一行是采纳提醒");
-    assert.equal(advisories[1], expectedLines[0], "规则不可用行同 main");
-    assert.equal(advisories[2], expectedLines[1], "此刻行同 main");
+    assert.equal("laneRules" in result, false, "laneRules 不再进结果");
+    assert.deepEqual(advisories, [REVIEW_ADOPTION_ADVISORY], "只有采纳提醒；旧规则/此刻行不再打印");
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
 });
 
-// ── 第 156 批：会审 label（席位列表）与 laneRules（结果携带、记录持久、回放） ──
+// ── 第 156 批：会审 label（席位列表、记录持久、回放）；347 批旧规则块已删 ──────
 
-test("156: 会审 label 进结果与组记录；laneRules 进结果（创建时点快照）；读取模式经记录回放 label", async () => {
+test("156: 会审 label 进结果与组记录；读取模式经记录回放 label；无 laneRules", async () => {
   const writes = [];
-  const FAKE_RULES = { ruleCount: 1, rulesHint: RULES_HINT, now: { beijing: "周四 15:00", holidaysRecognized: false, peaks: [] } };
   const { dispatchFn } = makeDispatchStub();
   const { readTranscriptFn } = makeTranscriptStub(new Map([
     ["run_stub_seat_a", makeTranscript("run_stub_seat_a", { finalText: "Q1: 意见\n" })],
@@ -2141,17 +2117,16 @@ test("156: 会审 label 进结果与组记录；laneRules 进结果（创建时�
     dispatchFn,
     readTranscriptFn,
     writeFileFn: async (p, data) => { writes.push({ p: String(p), data }); },
-    laneRulesFn: () => FAKE_RULES,
   });
   const result = await runConsult(input);
   assert.equal(result.label, "[seat_a+seat_b] 第 156 批方案会审", "席位列表 label（标题取法与看板同源）");
-  assert.deepEqual(result.laneRules, FAKE_RULES, "laneRules 上结果（单一构造产物原样）");
+  assert.equal("laneRules" in result, false, "laneRules 不再进结果");
   // 组记录持久 label（扇出与收尾两份都带）；读取模式据此回放。
   assert.ok(writes.length >= 2, "扇出与收尾各落一次盘");
   for (const w of writes) {
     const doc = JSON.parse(w.data);
     assert.equal(doc.label, "[seat_a+seat_b] 第 156 批方案会审", `${w.p}: 记录带 label`);
-    assert.equal("laneRules" in doc, false, "laneRules 不持久（创建时点快照只在结果上）");
+    assert.equal("laneRules" in doc, false, "记录不带 laneRules");
   }
   const { rerenderConsultFromRecord } = await import("../../src/application/consultService.js");
   const record = JSON.parse(writes[writes.length - 1].data);
@@ -2159,11 +2134,10 @@ test("156: 会审 label 进结果与组记录；laneRules 进结果（创建时�
     record, runDir: input.runDir, consultsDir: input.consultsDir, lineageDirs: [], readTranscriptFn,
   });
   assert.equal(reread.label, "[seat_a+seat_b] 第 156 批方案会审", "读取模式经记录回放 label");
-  assert.equal("laneRules" in reread, false, "读取模式不带 laneRules（时点快照归创建）");
+  assert.equal("laneRules" in reread, false, "读取模式不带 laneRules");
 });
 
-test("156: 取不到标题的会审 label 退回 consultId；laneRulesFn 抛错 → 会审照常、字段降级", async () => {
-  const FAKE_RULES = { ruleCount: null, rulesReason: "ownerRules 读不出或不合法", now: null };
+test("156: 取不到标题的会审 label 退回 consultId", async () => {
   const { dispatchFn } = makeDispatchStub();
   const { readTranscriptFn } = makeTranscriptStub(new Map([
     ["run_stub_seat_a", makeTranscript("run_stub_seat_a", { finalText: "Q1: 意见\n" })],
@@ -2174,12 +2148,11 @@ test("156: 取不到标题的会审 label 退回 consultId；laneRulesFn 抛错 
     dispatchFn,
     readTranscriptFn,
     writeFileFn: async () => {},
-    laneRulesFn: () => { throw new Error("boom"); },
     advisorySink: () => {},
   }));
   // consultId 由 fake clock 决定——只钉形状：`[seat_a] consult_…`。
   assert.match(result.label, /^\[seat_a\] consult_\S+$/, "无标题退回 consultId");
-  assert.deepEqual(result.laneRules, FAKE_RULES, "构造抛错 → 降级形（会审照常受理完成）");
+  assert.equal("laneRules" in result, false, "laneRules 不再进结果");
   assert.equal(result.seats.filter((s) => s.runState === "completed").length, 1, "席位照常收口");
 });
 

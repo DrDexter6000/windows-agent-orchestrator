@@ -255,7 +255,7 @@ export async function runsContinueCommand(args, config, hostDeps = {}) {
   if (wire.accepted && !isValidRunId(wire.runId)) throw new Error("runs continue bad child runId");
   // 第 156 批修正一：CLI `runs continue` 与 MCP run_continue 同一操作同一面——
   // label 用同一个构造函数与同一条脱敏链；构造抛错/越界按缺省（字段省略、命名
-  // 提示不加）。不带 laneRules（车道随谱系固定）。
+  // 提示不加）。
   let label = null;
   if (wire.accepted) {
     try {

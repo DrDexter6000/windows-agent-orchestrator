@@ -36,20 +36,6 @@ import {
 } from "../../application/runSemanticsNotes.js";
 import { proveWorkspace } from "../../application/workspaceBinding.js";
 import { EXPECTED_GIT_HEAD_RE } from "../../application/workspaceExpectation.js";
-import {
-  OWNER_RULES_CAP,
-  PROJECTION_ROWS_CAP,
-  QUOTA_POOL_MAX_CHARS,
-} from "../../application/leadPreflight.js";
-import {
-  RULES_EMPTY_HINT,
-  RULES_HINT,
-  RULES_RECEIPT_CAPACITY_REASON,
-  RULES_UNAVAILABLE_REASON,
-  BEIJING_LABEL_MAX_CHARS,
-  PEAK_LANE_ID_MAX_CHARS,
-  degradedLaneRules,
-} from "../../application/laneRules.js";
 import { buildDispatchLabel, isUsableLabel } from "../../application/dispatchLabel.js";
 import { createSecretRedactor } from "../../secretRedaction.js";
 import { renderErrorText } from "../../safeText.js";
@@ -309,45 +295,6 @@ export const RUN_DISPATCH_INPUT = z.object({
   reasoning: z.enum([...REASONING_EFFORTS]).optional(),
 }).strict();
 
-// 第 156 批：laneRules——Owner 规则入口 + "此刻"高峰快照（结构化；单一构造
-// buildLaneRules 的产物）。上限全部取自 laneProfile SSOT（经 laneRules 转出），
-// 两层不各写一份。208 批：规则全文不再随回执走——只给 ruleCount 与指针
-// rulesHint（全文在 lead_preflight 的 lanes.ownerRules 或 wao lanes）；规则不可用
-// 时 ruleCount:null + 闭集原因 rulesReason（绝不静默省略）。now=null 是整字段
-// 降级（画像/车道表不可用）。peaks 两形：{pool,lanes,peakNow}=同池声明一致合并行、
-// {lane,peakNow}=不一致/无池的逐车道行——peakNow 与 lanes 投影行同一格式。
-// run_dispatch 与 run_consult 回执带；run_continue 不带（车道随谱系固定）。
-const LANE_RULES_PEAK_NOW = z.object({
-  state: z.enum(["peak", "off_peak"]),
-  until: z.string().min(1).max(32),
-  untilLocal: z.string().min(1).max(16),
-}).strict();
-export const LANE_RULES_OUTPUT = z.object({
-  ruleCount: z.number().int().nonnegative().max(OWNER_RULES_CAP).nullable(),
-  // 固定指针句闭集：有规则=全文去向（规则全文在 lead_preflight 的
-  // lanes.ownerRules 或 wao lanes）；没设规则=空指针句（ruleCount:0 也回执，
-  // 绝不把"没设"降级成"读不出"）。两条都是本模块引用的固定串，不收自由文本。
-  rulesHint: z.enum([RULES_HINT, RULES_EMPTY_HINT]).optional(),
-  // 闭集：构造函数的固定"不可用"串，或会审回执容量的第二固定串（整份回执
-  // 放不下此刻高峰快照时，now 置 null 并给具名原因）。
-  rulesReason: z.enum([RULES_UNAVAILABLE_REASON, RULES_RECEIPT_CAPACITY_REASON]).optional(),
-  now: z.object({
-    beijing: z.string().min(1).max(BEIJING_LABEL_MAX_CHARS),
-    holidaysRecognized: z.literal(false),
-    peaks: z.array(z.union([
-      z.object({
-        pool: z.string().min(1).max(QUOTA_POOL_MAX_CHARS),
-        lanes: z.array(z.string().min(1).max(PEAK_LANE_ID_MAX_CHARS)).min(1),
-        peakNow: LANE_RULES_PEAK_NOW,
-      }).strict(),
-      z.object({
-        lane: z.string().min(1).max(PEAK_LANE_ID_MAX_CHARS),
-        peakNow: LANE_RULES_PEAK_NOW,
-      }).strict(),
-    ])).max(PROJECTION_ROWS_CAP),
-  }).nullable(),
-}).strict();
-
 // ===== M12-8B: shared bounded progressive-disclosure metadata schema =====
 //
 // `availableDrilldowns` is the ADDITIVE metadata field carried by EXACTLY six
@@ -570,15 +517,6 @@ export function proveCallWorkspaceRoot(expectedWorkspaceRoot) {
   } catch {
     return { error: CALL_TARGET_INVALID_TEXT };
   }
-}
-
-// 第 156 批修正一：laneRules 的出口纪律——先按本 schema 严格预校验。构造函数
-// 正常实现产出的值必过；注入缝/未来改动返回越界值（车道 id 超长、规则条数超限、
-// peakNow:null 等）时换成共享降级形。绝不出现"run/会审已受理、宿主却收到
-// isError、结构化回执里没有 runId/consultId"（contractAdvisories 同一先例）。
-export function laneRulesForReceipt(value) {
-  const parsed = LANE_RULES_OUTPUT.safeParse(value);
-  return parsed.success ? parsed.data : degradedLaneRules();
 }
 
 // 第 156 批修正一：label 的出口纪律——构造抛错、越界值一律按缺省（字段省略、

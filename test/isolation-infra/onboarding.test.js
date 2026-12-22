@@ -299,19 +299,17 @@ test("runOnboarding --apply: 已有新格式 → 追加车道并保留其他覆�
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
-// 275 批：私有注册表顶层的个人设定两键（ownerRules / lanePolicy）在 onboarding
-// 改写（--apply 追加车道）后必须原样保留——它们是 Owner 的个人设定，改写不丢。
-test("runOnboarding --apply: ownerRules/lanePolicy 两键原样保留（275 批）", async () => {
+// 275 批：私有注册表顶层的个人设定（lanePolicy）在 onboarding 改写（--apply
+// 追加车道）后必须原样保留——它是 Owner 的个人设定，改写不丢。
+test("runOnboarding --apply: lanePolicy 原样保留（275 批）", async () => {
   const dir = tempDir("apply-personal-keys");
   try {
     const target = join(dir, "agents.json");
-    const ownerRules = ["规则一：非高峰优先", "规则二：越级写理由"];
     const lanePolicy = {
-      sol: { costTier: 0.5, dispatchHold: "调试中，暂勿派发" },
-      kimi: { costTier: 4 },
+      sol: { dispatchHold: "调试中，暂勿派发", use: "只做会审" },
+      kimi: { hideOnDashboard: true },
     };
     writeFileSync(target, JSON.stringify({
-      ownerRules,
       lanePolicy,
       laneOverrides: { sol: { cwd: "D:/work" } },
       agents: {},
@@ -324,7 +322,6 @@ test("runOnboarding --apply: ownerRules/lanePolicy 两键原样保留（275 批�
     });
     assert.equal(result.outcome, "applied", result.reason ?? "");
     const after = JSON.parse(readFileSync(target, "utf8"));
-    assert.deepEqual(after.ownerRules, ownerRules, "ownerRules 原样保留");
     assert.deepEqual(after.lanePolicy, lanePolicy, "lanePolicy 原样保留");
     assert.deepEqual(after.laneOverrides.astra, {}, "追加的车道照常写入");
     // 已启用车道再跑 --apply（不改写文件）同样不碰两键：原文件逐字节不动。

@@ -38,8 +38,7 @@
 //       semantic guards, NOT a drilldown carrier.
 //   F — receipt capacity boundary: metadata-max shape ≤ receipt cap (8KiB,
 //       Chinese headings + populated field values); body independence
-//       (5 seats × 100KB replies → still within cap). 第 208 批：laneRules 不再
-//       复制规则全文（只有 ruleCount + 指针 + 此刻高峰），回执帽与规则体量无关。
+//       (5 seats × 100KB replies → still within cap).
 //   G — pure pager edges (paginateConsultText): empty text; envelope-over-cap
 //       throws; tiny-cap hard split is code-point safe and lossless.
 //
@@ -66,11 +65,10 @@ import {
 } from "../../src/application/consultService.js";
 import { canonicalizeWorkspacePath } from "../../src/application/workspaceBinding.js";
 import { DRILLDOWN_TOOLS } from "../../src/application/runDrilldowns.js";
-// 第 156 批修正一：label 脱敏与看板同源；容量降级的两个固定原因来自 laneRules SSOT。
+// 第 156 批修正一：label 脱敏与看板同源。
 import { deriveOwnerTitle } from "../../src/application/ownerReadModel.js";
 import { createSecretRedactor } from "../../src/secretRedaction.js";
 import { buildConsultLabel } from "../../src/application/dispatchLabel.js";
-import { OWNER_RULES_CAP, RULES_EMPTY_HINT, RULES_HINT, RULES_RECEIPT_CAPACITY_REASON, RULES_UNAVAILABLE_REASON } from "../../src/application/laneRules.js";
 
 // ---- harness ----
 
@@ -278,11 +276,8 @@ test("MRC-A1: create mode fans out read-only per-seat runs and returns a capped 
   }
 });
 
-// 275 续修二收口：注册表没设个人设定（ownerRules/lanePolicy 两键缺席）→ 真实
-// buildLaneRules 给 ruleCount:0 + 空指针句——它必须原样过 run_consult 的回执
-// schema（rulesHint 是两固定话的闭集），绝不把"没设规则"降级成"读不出"、也绝不
-// 连累此刻高峰快照。
-test("MRC-A2: 没设 ownerRules → create 回执 laneRules 带 ruleCount:0 + 空指针句，now 在场", async () => {
+// 347 批：规则摘要已退出会审回执（laneRules 不再在 wire 上）。
+test("347: create 回执不含 laneRules；label 照常", async () => {
   const dir = mkdtempSync(join(tmpdir(), "wao-mrc-a2-"));
   try {
     makeGitRepo(dir);
@@ -303,11 +298,8 @@ test("MRC-A2: 没设 ownerRules → create 回执 laneRules 带 ruleCount:0 + �
       assert.notEqual(res.isError, true, `create mode is not an error: ${errText(res)}`);
       const p = res.structuredContent;
       assert.equal(p.view, "receipt", "0051：create 成功 → 机械回执");
-      assert.ok(p.laneRules, "laneRules 在回执里");
-      assert.equal(p.laneRules.ruleCount, 0, "没设规则=合法的空，ruleCount 是 0（不是 null）");
-      assert.equal(p.laneRules.rulesHint, RULES_EMPTY_HINT, "指针=空指针句（固定话闭集）");
-      assert.equal("rulesReason" in p.laneRules, false, "不带不可用原因");
-      assert.notEqual(p.laneRules.now, null, "此刻高峰快照不被连累");
+      assert.equal("laneRules" in p, false, "laneRules 已退出回执");
+      assert.equal(typeof p.label, "string", "label 照常在场");
     } finally {
       await client.close();
       await server.close();
@@ -1030,27 +1022,8 @@ test("MRC-E1: run_consult sits between run_dispatch_contract_check and run_conti
 
 // 第 156 批修正一：F1/F2 的输入按帽合同边界重做——120 字中文题名 + 恰好 32 字
 // 席位 id + 10 问，label 经真实构造函数（buildConsultLabel，与 Owner 看板同一条
-// 链），不再用"恰好 80 字"的合成串。第 208 批：laneRules 只带规则条数 + 指针 +
-// 此刻高峰行（不再复制规则全文）——回执体积与 Owner 规则体量无关；高峰行仍按
-// 池合并/逐车道的两形夹具（当前 4 行、0097 配置上限 16 行）。
+// 链）。347 批起 laneRules 已退出回执。
 const TITLE_156_120 = "题".repeat(120);
-const PEAK_NOW_156 = { state: "off_peak", until: "2026-11-26T18:00:00+08:00", untilLocal: "周五 09:00" };
-const peaksFixture156 = (rows) => Array.from({ length: rows }, (_, i) => (i % 2 === 0
-  ? { pool: "池".repeat(20), lanes: ["a".repeat(20), "b".repeat(20)], peakNow: PEAK_NOW_156 }
-  : { lane: "c".repeat(20), peakNow: PEAK_NOW_156 }));
-const laneRulesFixture156 = (count, rows) => ({
-  ruleCount: count,
-  rulesHint: RULES_HINT,
-  now: { beijing: "周四 15:00", holidaysRecognized: false, peaks: peaksFixture156(rows) },
-});
-/** 现有规则条数（6 条）+ 4 行高峰——合同边界用。 */
-const LANE_RULES_156_CURRENT = laneRulesFixture156(6, 4);
-/** 0097 配置上限全量（8 条规则 + 16 行高峰）。 */
-const LANE_RULES_156_CONFIG_MAX = laneRulesFixture156(8, 16);
-/** 现有真实规模（6 条规则、2 行高峰）。 */
-const LANE_RULES_156_REAL = laneRulesFixture156(6, 2);
-/** 159 批：规则条数压上限（OWNER_RULES_CAP 条）；208 批起规则体量不影响回执。 */
-const LANE_RULES_159_TOTAL_BUDGET = laneRulesFixture156(OWNER_RULES_CAP, 4);
 const seatId156 = (i) => (i === 0 ? "s".repeat(32) : "s".repeat(31) + String(i));
 const heading120 = (i) => `问题标题第${i}号`.repeat(18).slice(0, 120);
 const heading70 = (i) => `问题标题第${i}号`.repeat(10);
@@ -1059,7 +1032,7 @@ const heading70 = (i) => `问题标题第${i}号`.repeat(10);
  * 156 边界夹具：120 字题名经真实 label 构造；5 席 ×32 字 id；10 问 ×120 字标题；
  * 短字段值在场；无视角原文；正文 100KB（必须不进回执）。
  */
-function boundaryFixture156({ laneRules, withNextStep = false }) {
+function boundaryFixture156({ withNextStep = false } = {}) {
   const ids = Array.from({ length: 5 }, (_, i) => seatId156(i));
   const questions = Array.from({ length: 10 }, (_, i) => ({ q: i + 1, heading: heading120(i) }));
   const body = "正文不应进回执。".repeat(8000); // ~100KB
@@ -1076,7 +1049,6 @@ function boundaryFixture156({ laneRules, withNextStep = false }) {
       brief: `# ${TITLE_156_120}\n\n正文`,
       fallbackId: "consult_20260101000000000aaaaaa",
     }),
-    laneRules,
     questions,
     brief: { path: null, sha256: "a".repeat(64) },
     budgetMs: 600000,
@@ -1113,16 +1085,13 @@ function boundaryFixture156({ laneRules, withNextStep = false }) {
   return { result, body, measure };
 }
 
-test("MRC-F1: 合同边界（120 字题名×真实 label×5 席×32 字 id×10 问）回执 ≤8KiB；laneRules 只带条数+指针", () => {
-  const { result, body, measure } = boundaryFixture156({ laneRules: LANE_RULES_156_CURRENT });
+test("MRC-F1: 合同边界（120 字题名×真实 label×5 席×32 字 id×10 问）回执 ≤8KiB；无 laneRules", () => {
+  const { result, body, measure } = boundaryFixture156();
   const receipt = projectConsultReceipt(result, { pageMeasure: measure });
   const serialized = Buffer.byteLength(JSON.stringify(receipt), "utf8");
   assert.ok(serialized <= CONSULT_RECEIPT_CAP_BYTES,
     `合同边界回执 ≤${CONSULT_RECEIPT_CAP_BYTES}B（实测 ${serialized}B）`);
-  assert.deepEqual(receipt.laneRules, LANE_RULES_156_CURRENT, "laneRules 原样（条数 + 指针 + 此刻）");
-  assert.equal("rules" in receipt.laneRules, false, "208 批：回执不再复制规则全文");
-  assert.deepEqual(Object.keys(receipt.laneRules).sort(), ["now", "ruleCount", "rulesHint"],
-    "laneRules 恰三键（无 rules 数组）");
+  assert.equal("laneRules" in receipt, false, "laneRules 已退出回执");
   assert.equal(receipt.label, result.label, "label 经真实构造进回执");
   assert.ok(receipt.label.length <= 80, `label ≤80（实测 ${receipt.label.length}）`);
   assert.ok(receipt.label.endsWith("…"), "120 字题名被截断（省略号收尾）");
@@ -1137,35 +1106,7 @@ test("MRC-F1: 合同边界（120 字题名×真实 label×5 席×32 字 id×10 �
   }
 });
 
-test("MRC-F1b: 配置上限全量（8 条规则计 + 16 行高峰）→ 帽内：只把此刻快照换成具名容量降级，条数+指针保留", () => {
-  const { result, measure } = boundaryFixture156({ laneRules: LANE_RULES_156_CONFIG_MAX, withNextStep: true });
-  const receipt = projectConsultReceipt(result, { pageMeasure: measure });
-  const serialized = Buffer.byteLength(JSON.stringify(receipt), "utf8");
-  assert.ok(serialized <= CONSULT_RECEIPT_CAP_BYTES, `配置上限全量回执 ≤${CONSULT_RECEIPT_CAP_BYTES}B（实测 ${serialized}B）`);
-  assert.deepEqual(receipt.laneRules, {
-    ruleCount: LANE_RULES_156_CONFIG_MAX.ruleCount,
-    rulesHint: RULES_HINT,
-    rulesReason: RULES_RECEIPT_CAPACITY_REASON,
-    now: null,
-  }, "放不下时只略去体积大的此刻快照（条数 + 指针保留，帽不抬、名单不截断）");
-  assert.equal("rules" in receipt.laneRules, false, "不复制规则全文");
-  assert.equal(typeof receipt.nextStep, "string", "未终态席位仍带 nextStep");
-});
-
-// 159 批：Owner 规则按总字数预算把关（单条上限=总预算 1000）；208 批起回执只带
-// 规则条数 + 指针——规则体量再大也不进回执，帽与规则无关。
-test("MRC-F1c: 规则条数压上限（OWNER_RULES_CAP 条）→ 回执 ≤8KiB；laneRules 仍是条数+指针", () => {
-  const { result, measure } = boundaryFixture156({ laneRules: LANE_RULES_159_TOTAL_BUDGET, withNextStep: true });
-  assert.equal(LANE_RULES_159_TOTAL_BUDGET.ruleCount, OWNER_RULES_CAP, "夹具条数=Owner 规则条数上限");
-  const receipt = projectConsultReceipt(result, { pageMeasure: measure });
-  const serialized = Buffer.byteLength(JSON.stringify(receipt), "utf8");
-  assert.ok(serialized <= CONSULT_RECEIPT_CAP_BYTES, `条数压线回执 ≤${CONSULT_RECEIPT_CAP_BYTES}B（实测 ${serialized}B）`);
-  assert.deepEqual(receipt.laneRules, LANE_RULES_159_TOTAL_BUDGET, "条数 + 指针原样");
-  assert.equal("rules" in receipt.laneRules, false, "规则原文不进回执");
-  assert.equal(typeof receipt.nextStep, "string", "未终态席位仍带 nextStep");
-});
-
-test("MRC-F3: 现有真实规模（6 条规则 + 2 行高峰 + 2 席 + 7 问）只带条数 + 指针", () => {
+test("MRC-F3: 现有真实规模（2 席 + 7 问 + 未终态 nextStep）回执 ≤8KiB，无 laneRules", () => {
   const ids = [seatId156(0), seatId156(1)];
   const questions = Array.from({ length: 7 }, (_, i) => ({ q: i + 1, heading: heading70(i) }));
   const body = "正文不应进回执。".repeat(100);
@@ -1173,7 +1114,6 @@ test("MRC-F3: 现有真实规模（6 条规则 + 2 行高峰 + 2 席 + 7 问）�
     consultId: "consult_20260101000000000aaaaaa",
     recordPath: "x".repeat(80),
     label: buildConsultLabel({ seats: ids, brief: `# ${TITLE_156_120}\n\n正文`, fallbackId: "c" }),
-    laneRules: LANE_RULES_156_REAL,
     questions,
     brief: { path: null, sha256: "a".repeat(64) },
     budgetMs: 600000,
@@ -1205,7 +1145,7 @@ test("MRC-F3: 现有真实规模（6 条规则 + 2 行高峰 + 2 席 + 7 问）�
   const receipt = projectConsultReceipt(result, { pageMeasure: measure });
   const serialized = Buffer.byteLength(JSON.stringify(receipt), "utf8");
   assert.ok(serialized <= CONSULT_RECEIPT_CAP_BYTES, `真实规模回执 ≤${CONSULT_RECEIPT_CAP_BYTES}B（实测 ${serialized}B）`);
-  assert.deepEqual(receipt.laneRules, LANE_RULES_156_REAL, "回执只带条数 + 指针（不复制规则原文）");
+  assert.equal("laneRules" in receipt, false, "laneRules 已退出回执");
   assert.equal(typeof receipt.nextStep, "string", "未终态席位 → nextStep 在场");
 });
 
@@ -1509,13 +1449,12 @@ test("MRC-A3: create 与 read 两条路径都带 nextStep；席位到终态后�
   }
 });
 
-test("MRC-F2: 合同边界 + 未终态席位（nextStep）回执仍 ≤8KiB；laneRules 保留指针与此刻", () => {
-  const { result, measure } = boundaryFixture156({ laneRules: LANE_RULES_156_CURRENT, withNextStep: true });
+test("MRC-F2: 合同边界 + 未终态席位（nextStep）回执仍 ≤8KiB", () => {
+  const { result, measure } = boundaryFixture156({ withNextStep: true });
   const receipt = projectConsultReceipt(result, { pageMeasure: measure });
   assert.equal(typeof receipt.nextStep, "string", "有未终态席位 → 带 nextStep");
   assert.equal(typeof receipt.label, "string", "label 在回执里（真实构造）");
-  assert.deepEqual(receipt.laneRules, LANE_RULES_156_CURRENT, "laneRules 原样（条数 + 指针 + 此刻）");
-  assert.equal("rules" in receipt.laneRules, false, "208 批：不复制规则全文");
+  assert.equal("laneRules" in receipt, false, "laneRules 已退出回执");
   const serialized = Buffer.byteLength(JSON.stringify(receipt), "utf8");
   assert.ok(serialized <= CONSULT_RECEIPT_CAP_BYTES,
     `合同边界 + nextStep 回执 ≤${CONSULT_RECEIPT_CAP_BYTES}B（实测 ${serialized}B）；帽不得抬`);
@@ -1523,10 +1462,10 @@ test("MRC-F2: 合同边界 + 未终态席位（nextStep）回执仍 ≤8KiB；la
 });
 
 // =====================================================================
-// 156 修正一 — label 脱敏链、laneRules 出口预校验、越界/坏记录的降级
+// 156 修正一 — label 脱敏链、越界/坏记录的降级
 // =====================================================================
 
-test("156 修正一: run_consult 的 label（创建回执/组记录/读取回放）走 Owner 看板同一条脱敏链；laneRules 越界值只本字段降级", async () => {
+test("156 修正一: run_consult 的 label（创建回执/组记录/读取回放）走 Owner 看板同一条脱敏链", async () => {
   const dir = mkdtempSync(join(tmpdir(), "wao-mrc-redact-"));
   const prev = process.env.WAO_TEST_API_KEY;
   const secret = "plain-secret-15";
@@ -1574,58 +1513,47 @@ test("156 修正一: run_consult 的 label（创建回执/组记录/读取回放
   }
 });
 
-test("156 修正一: run_consult 创建回执的 laneRules 注入越界值 → 会审照常，只该字段换成共享降级形", async () => {
+test("156 修正一: run_consult 创建回执注入越界 label → 会审照常，label 缺省；laneRules 不再进回执", async () => {
   const dir = mkdtempSync(join(tmpdir(), "wao-mrc-over-"));
   try {
     makeGitRepo(dir);
     const registryPath = makeRegistry(dir);
     const runDir = join(dir, "runs");
     const consultsDir = join(dir, ".wao", "runs", "consults");
-    const NOW = { beijing: "周四 15:00", holidaysRecognized: false };
-    const PEAK = { state: "off_peak", until: "2026-11-26T18:00:00+08:00", untilLocal: "18:00" };
-    const OVER_BOUND = [
-      ["车道 id 65 字", { ruleCount: 1, rulesHint: RULES_HINT, now: { ...NOW, peaks: [{ lane: "x".repeat(65), peakNow: PEAK }] } }],
-      ["规则条数超限", { ruleCount: 9, rulesHint: RULES_HINT, now: { ...NOW, peaks: [] } }],
-      ["peakNow: null", { ruleCount: 1, rulesHint: RULES_HINT, now: { ...NOW, peaks: [{ lane: "x", peakNow: null }] } }],
-    ];
-    for (const [label, laneRules] of OVER_BOUND) {
-      const fake = async () => ({
-        consultId: "consult_20260101000000000overbd",
-        recordPath: join(consultsDir, "consult_20260101000000000overbd.json"),
-        // 越界 label（200 字）与越界 laneRules 同时注入：两者都只降级/缺省。
-        label: "长".repeat(200),
-        laneRules,
-        questions: [{ q: 1, heading: "Q1 可行吗" }],
-        brief: { path: null, sha256: "a".repeat(64) },
-        budgetMs: 0,
-        elapsedMs: 0,
-        seats: [{
-          agentId: "seat_a", runId: "run_x", runState: "completed", formatState: "structured",
-          budgetExpired: false, finalText: "", attribution: { ordered: [], unclassified: "", preamble: "" },
-        }],
-        fieldDiff: [],
-        fieldValues: {},
-        bricks: {
-          runtimeFacts: [{ agentId: "seat_a", backend: "claude-code", provider: null }],
-          authorInSeats: null, reviewedAgentId: null, sessionIndependence: "未提供",
-        },
+    const fake = async () => ({
+      consultId: "consult_20260101000000000overbd",
+      recordPath: join(consultsDir, "consult_20260101000000000overbd.json"),
+      // 越界 label（200 字）：只降级/缺省；laneRules 即使注入也不进回执。
+      label: "长".repeat(200),
+      laneRules: { ruleCount: 1, rulesHint: "旧", now: null },
+      questions: [{ q: 1, heading: "Q1 可行吗" }],
+      brief: { path: null, sha256: "a".repeat(64) },
+      budgetMs: 0,
+      elapsedMs: 0,
+      seats: [{
+        agentId: "seat_a", runId: "run_x", runState: "completed", formatState: "structured",
+        budgetExpired: false, finalText: "", attribution: { ordered: [], unclassified: "", preamble: "" },
+      }],
+      fieldDiff: [],
+      fieldValues: {},
+      bricks: {
+        runtimeFacts: [{ agentId: "seat_a", backend: "claude-code", provider: null }],
+        authorInSeats: null, reviewedAgentId: null, sessionIndependence: "未提供",
+      },
+    });
+    const { server, client } = await buildConsultClient({ dir, registryPath, runDir, consultsDir, runConsultFn: fake });
+    try {
+      const { res, threw } = await callConsult(client, {
+        brief: "任务书\n\nQ1: 可行吗", seats: ["seat_a"], expectedWorkspaceRoot: dir, waitMs: 0,
       });
-      const { server, client } = await buildConsultClient({ dir, registryPath, runDir, consultsDir, runConsultFn: fake });
-      try {
-        const { res, threw } = await callConsult(client, {
-          brief: "任务书\n\nQ1: 可行吗", seats: ["seat_a"], expectedWorkspaceRoot: dir, waitMs: 0,
-        });
-        assert.equal(threw, false);
-        assert.notEqual(res.isError, true, `${label}: 会审照常（不是 run_consult failed）`);
-        assert.equal(res.structuredContent.consultId, "consult_20260101000000000overbd", `${label}: consultId 在回执里`);
-        assert.equal("label" in res.structuredContent, false, `${label}: 越界 label 按缺省`);
-        assert.deepEqual(res.structuredContent.laneRules,
-          { ruleCount: null, rulesReason: RULES_UNAVAILABLE_REASON, now: null },
-          `${label}: 只有 laneRules 换成共享降级形`);
-      } finally {
-        await client.close();
-        await server.close();
-      }
+      assert.equal(threw, false);
+      assert.notEqual(res.isError, true, "越界 label: 会审照常（不是 run_consult failed）");
+      assert.equal(res.structuredContent.consultId, "consult_20260101000000000overbd", "consultId 在回执里");
+      assert.equal("label" in res.structuredContent, false, "越界 label 按缺省");
+      assert.equal("laneRules" in res.structuredContent, false, "laneRules 不进回执");
+    } finally {
+      await client.close();
+      await server.close();
     }
   } finally {
     rmSync(dir, { recursive: true, force: true });
@@ -1937,7 +1865,6 @@ test("route gate: a service result carrying the route fact projects it onto the 
     makeGitRepo(dir);
     const makeResult = (routeValue) => ({
       ...receiptFixture([receiptSeat("seat_a", { runId: "run_consult_stub_seat_a", runState: "completed", finalText: "Q1: 采纳" })]),
-      laneRules: { ruleCount: 0, rulesHint: "x", now: null },
       ...(routeValue !== undefined ? { route: routeValue } : {}),
     });
     const ok = await buildConsultClient({
@@ -1981,7 +1908,6 @@ test("route gate: consult route notes ride the nextStep suffix channel (capped, 
     // 未终态席位 → 回执带 nextStep → routeNotes 追加在末尾（帽内）。
     const result = {
       ...receiptFixture([receiptSeat("seat_a", { runId: "run_consult_stub_seat_a", runState: "pending", finalText: "" })]),
-      laneRules: { ruleCount: 0, rulesHint: "x", now: null },
       route: { verdict: "unsure", purpose: "delivery-review", expected: ["rev_1", "rev_2"] },
       routeNotes: ["族系未知，未核对"],
     };

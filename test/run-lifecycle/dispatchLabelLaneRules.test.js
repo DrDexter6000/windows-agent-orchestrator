@@ -1,15 +1,11 @@
 // test/run-lifecycle/dispatchLabelLaneRules.test.js
 //
-// 第 156 批（TD-384）CLI `wao run` 的出口钉：
-//   - stderr：规则一行指针（条数 + 全文去向，[wao] 前缀，与 laneFacts 同一时点、
-//     规则行在车道行之前；208 批起不再逐条打印规则原文）；构造降级 → 恰一行
-//     "不可用"；fail-degrade 不阻塞派发；
-//   - --background 的 JSON：label（[车道] 任务名/退回 runId）+ laneRules + note
-//     末尾的命名短提示（后台任务可命名 <label>）；
-//   - 前台文本：label: 一行；前台 --format json：laneRules 在结果里（label 不进
-//     前台 JSON——归 --background 与 MCP 回执）。
-// 夹具纪律：laneRulesFn/laneFactsLineFn/loadLanesConfigFn 全注入——不读真实画像
-// 与车道表；注册表与 backend 全注入，零真实派发。
+// 第 156 批（TD-384）CLI `wao run` 的 label 出口钉（第 347 批：旧 laneRules/所选
+// 车道事实行已删——stderr 不再打印规则指针/此刻/车道事实行，回执不再带 laneRules）：
+//   - --background 的 JSON：label（[车道] 任务名/退回 runId）+ note 末尾的命名短提示
+//     （后台任务可命名 <label>）；
+//   - 前台文本：label: 一行；前台 --format json 不带 label（归 --background 与 MCP 回执）。
+// 夹具纪律：loadLanesConfigFn 注入——不读真实车道表；注册表与 backend 全注入，零真实派发。
 process.env.WAO_ALLOW_NESTED_DISPATCH = "1";
 
 import { test } from "node:test";
@@ -23,20 +19,11 @@ import { readRegistry } from "../../src/registry.js";
 import { runCommand } from "../../src/commands/run.js";
 import { deriveOwnerTitle } from "../../src/application/ownerReadModel.js";
 import { createSecretRedactor } from "../../src/secretRedaction.js";
-import { HOLIDAYS_NOTE, RULES_HINT } from "../../src/application/laneRules.js";
 
 const LANES = {
   ok: true, path: "fixture", sha256: "ab".repeat(32), issues: [], rolesHint: [],
   lanes: [{ id: "fixture-lane", backend: "claude-code", model: { id: "fixture-m" }, reasoning: {}, aliases: {} }],
 };
-
-const FIXTURE_RULES = ["夹具规则甲：非高峰优先低价车道", "夹具规则乙：越级要写理由"];
-const FAKE_RULES = {
-  ruleCount: FIXTURE_RULES.length,
-  rulesHint: RULES_HINT,
-  now: { beijing: "周四 15:00", holidaysRecognized: false, peaks: [] },
-};
-const DEGRADED_RULES = { ruleCount: null, rulesReason: "ownerRules 读不出或不合法", now: null };
 
 function makeGitRepo(dir) {
   execSync("git init", { cwd: dir, stdio: "pipe" });
@@ -108,98 +95,26 @@ function baseConfig(dir, registryPath, over = {}) {
     // 句柄按本次请求的车道表合成（暂停映射是句柄的一部分）：注入面转发同一份表。
     readRegistry: async (_p, lanesDoc) => readRegistry(registryPath, lanesDoc),
     loadLanesConfigFn: () => LANES,
-    laneRulesFn: () => FAKE_RULES,
-    laneFactsLineFn: () => null,
     ...over,
   };
 }
 
-test("156 CLI stderr：规则一行指针带 [wao] 前缀、在车道事实行之前；派发照常", async () => {
-  const dir = mkdtempSync(join(tmpdir(), "wao-156-cli-err-"));
+test("347 CLI stderr：不再打印 Owner 规则/此刻/所选车道事实行；暂停说明行照旧；派发照常", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "wao-347-cli-err-"));
   try {
     makeGitRepo(dir);
     const registryPath = writeRegistry(dir, ["fixture-lane"]);
     const capture = { spawned: 0 };
     const cfg = baseConfig(dir, registryPath, {
       backendFor: () => fakeBackendFactory(capture),
-      laneFactsLineFn: () => "所选车道事实（只陈列，不是推荐）：fixture-lane · 夹具",
     });
     const { stderr } = await withCapturedConsole(async () => {
       await runCommand(["fixture-lane", "--prompt", "# 夹具任务\n正文"], cfg);
     });
-    const pointerLine = `[wao] Owner 规则 ${FIXTURE_RULES.length} 条；${RULES_HINT}`;
-    assert.ok(stderr.includes(pointerLine), "规则行=一行指针（条数 + 全文去向）");
-    for (const rule of FIXTURE_RULES) {
-      assert.ok(!stderr.some((l) => l.includes(rule)), "规则原文不再逐条打印");
-    }
-    assert.ok(stderr.some((l) => l.includes(`此刻（北京时间 周四 15:00；${HOLIDAYS_NOTE}）`)), "此刻行带节假日口径（同一常量）");
-    const factsIdx = stderr.findIndex((l) => l.includes("所选车道事实"));
-    const rulesIdx = stderr.indexOf(pointerLine);
-    assert.ok(rulesIdx >= 0 && factsIdx > rulesIdx, "规则指针在车道事实行之前");
-    assert.equal(capture.spawned, 1, "派发照常完成（fail-degrade 不拦截）");
-  } finally { rmSync(dir, { recursive: true, force: true }); }
-});
-
-test("156 修正一 CLI stderr：顺序与 consult run 一致——规则指针 → 暂停说明行 → 所选车道事实行", async () => {
-  const dir = mkdtempSync(join(tmpdir(), "wao-156-cli-order-"));
-  try {
-    makeGitRepo(dir);
-    const registryPath = writeRegistry(dir, ["fixture-lane"]);
-    const capture = { spawned: 0 };
-    const cfg = baseConfig(dir, registryPath, {
-      backendFor: () => fakeBackendFactory(capture),
-      // 275 批：暂停原话在注册表 lanePolicy（writeRegistry 写它），车道表不再携带。
-      laneFactsLineFn: () => "所选车道事实（只陈列，不是推荐）：fixture-lane · 夹具",
-    });
-    const { stderr } = await withCapturedConsole(async () => {
-      await runCommand(["fixture-lane", "--prompt", "# 夹具任务\n正文"], cfg);
-    });
-    const rulesIdx = stderr.findIndex((l) => l.includes("Owner 规则"));
-    const holdIdx = stderr.findIndex((l) => l.includes("dispatchHold="));
-    const factsIdx = stderr.findIndex((l) => l.includes("所选车道事实"));
-    assert.ok(rulesIdx >= 0, "规则指针在场");
-    assert.ok(holdIdx > rulesIdx, `暂停说明行在规则指针之后（rules=${rulesIdx}, hold=${holdIdx}）`);
-    assert.ok(factsIdx > holdIdx, `所选车道事实行在暂停说明之后（hold=${holdIdx}, facts=${factsIdx}）`);
-    assert.equal(capture.spawned, 1, "派发照常完成");
-  } finally { rmSync(dir, { recursive: true, force: true }); }
-});
-
-test("156 CLI stderr：构造降级 → 恰一行不可用行；仍不阻塞派发", async () => {
-  const dir = mkdtempSync(join(tmpdir(), "wao-156-cli-deg-"));
-  try {
-    makeGitRepo(dir);
-    const registryPath = writeRegistry(dir, ["fixture-lane"]);
-    const capture = { spawned: 0 };
-    const cfg = baseConfig(dir, registryPath, {
-      backendFor: () => fakeBackendFactory(capture),
-      laneRulesFn: () => DEGRADED_RULES,
-    });
-    const { stderr } = await withCapturedConsole(async () => {
-      await runCommand(["fixture-lane", "--prompt", "t"], cfg);
-    });
-    const degradedLines = stderr.filter((l) => l.includes("车道规则不可用"));
-    assert.equal(degradedLines.length, 1, "恰一行不可用行");
-    assert.ok(degradedLines[0].startsWith("[wao] "), "[wao] 前缀");
-    assert.equal(capture.spawned, 1, "派发照常完成");
-  } finally { rmSync(dir, { recursive: true, force: true }); }
-});
-
-test("156 修正一 CLI stderr：取 laneRules 那一跳抛错 → 共享降级形，派发照常", async () => {
-  const dir = mkdtempSync(join(tmpdir(), "wao-156-cli-boom-"));
-  try {
-    makeGitRepo(dir);
-    const registryPath = writeRegistry(dir, ["fixture-lane"]);
-    const capture = { spawned: 0 };
-    const cfg = baseConfig(dir, registryPath, {
-      backendFor: () => fakeBackendFactory(capture),
-      laneRulesFn: () => { throw new Error("laneRules boom"); },
-    });
-    const { stderr } = await withCapturedConsole(async () => {
-      await runCommand(["fixture-lane", "--prompt", "# 夹具任务\n正文"], cfg);
-    });
-    const degradedLines = stderr.filter((l) => l.includes("车道规则不可用"));
-    assert.equal(degradedLines.length, 1, "恰一行不可用行（共享降级形，不在出口拼装）");
-    assert.ok(degradedLines[0].includes("ownerRules 读不出或不合法"), "同一固定原因串");
+    assert.ok(!stderr.some((l) => l.includes("Owner 规则")), "不再打印 Owner 规则指针行");
+    assert.ok(!stderr.some((l) => l.includes("此刻（北京时间")), "不再打印此刻高峰行");
+    assert.ok(!stderr.some((l) => l.includes("所选车道事实")), "不再打印所选车道事实行");
+    assert.ok(stderr.some((l) => l.includes("dispatchHold=")), "暂停说明行照旧打印");
     assert.equal(capture.spawned, 1, "派发照常完成");
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
@@ -248,7 +163,7 @@ test("第 260 批: CLI 派发面给出 requireCommands × backend 提示（前�
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
-test("156 CLI --background JSON：label + laneRules 进结果；note 末尾带命名短提示", async () => {
+test("156 CLI --background JSON：label 进结果；note 末尾带命名短提示；laneRules 不进 JSON", async () => {
   const dir = mkdtempSync(join(tmpdir(), "wao-156-cli-bg-"));
   try {
     makeGitRepo(dir);
@@ -260,19 +175,17 @@ test("156 CLI --background JSON：label + laneRules 进结果；note 末尾带�
         return { accepted: true, runId: "run_156_bg", agentId: "fixture-lane", transcriptPath: "/x.jsonl" };
       },
     });
-    const { stdout, stderr } = await withCapturedConsole(async () => {
+    const { stdout } = await withCapturedConsole(async () => {
       await runCommand(["fixture-lane", "--background", "--prompt", "# 夹具任务\n正文"], cfg);
     });
     assert.equal(dispatchCalls.length, 1, "后台派发恰好一次");
     const parsed = JSON.parse(stdout.join("\n"));
     assert.equal(parsed.background, true);
     assert.equal(parsed.label, "[fixture-lane] 夹具任务", "label=[车道] 任务名（标题去 # 记号）");
-    assert.deepEqual(parsed.laneRules, FAKE_RULES, "laneRules 进 JSON（与 stderr 同一构造产物）");
+    assert.equal("laneRules" in parsed, false, "laneRules 已退出 JSON 回执");
     assert.ok(parsed.note.includes("wao runs wait <runId> --until-settled"), "note 仍带等待半句");
     assert.ok(parsed.note.endsWith(" （后台任务可命名 [fixture-lane] 夹具任务）"), `note 末尾命名短提示: ${parsed.note}`);
     assert.ok(!/codex|claude\s+code|cursor|zcode/i.test(parsed.note), "提示不写宿主名");
-    // stderr 也带规则指针（启动前，同一时点）。
-    assert.ok(stderr.some((l) => l.includes(`Owner 规则 ${FIXTURE_RULES.length} 条；${RULES_HINT}`)), "stderr 规则指针在场");
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
@@ -292,7 +205,7 @@ test("156 CLI --background JSON：无标题退回 runId", async () => {
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
-test("156 CLI 前台：文本格式带 label: 一行；--format json 带 laneRules 不带 label", async () => {
+test("156 CLI 前台：文本格式带 label: 一行；--format json 不带 label 也不带 laneRules", async () => {
   const dir = mkdtempSync(join(tmpdir(), "wao-156-cli-fg-"));
   try {
     makeGitRepo(dir);
@@ -310,7 +223,7 @@ test("156 CLI 前台：文本格式带 label: 一行；--format json 带 laneRul
       await runCommand(["fixture-lane", "--prompt", "# 夹具任务\n正文", "--format", "json"], cfg);
     });
     const parsed = JSON.parse(jsonOut.join("\n"));
-    assert.deepEqual(parsed.laneRules, FAKE_RULES, "前台 JSON 带 laneRules");
+    assert.equal("laneRules" in parsed, false, "前台 JSON 不带 laneRules");
     assert.equal("label" in parsed, false, "label 不进前台 JSON（归 --background 与 MCP 回执）");
     assert.equal(capture.spawned, 2, "两次前台派发照常完成");
   } finally { rmSync(dir, { recursive: true, force: true }); }

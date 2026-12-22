@@ -2,13 +2,12 @@
 //
 // 车道信息分层（只读投影面）的**等价快照**：同一组代表性夹具（车道表 + 画像 +
 // 私有注册表：**启用的**暂停车道、无画像车道、画像形状坏的车道、未启用车道、
-// 自包含 agents 条目、合法 ownerRules、孤儿画像键、坏 costTier/peak 降级）在
+// 自包含 agents 条目、已退役的 ownerRules、孤儿画像键、坏 costTier/peak 降级）在
 //   - `wao lanes`（文本与 --json；另含车道表结构坏 / 车道表缺失 / 注册表坏 /
 //     重复车道 id 四种坏输入场景——旧代码不论表好坏都单独读画像，画像块与暂停
 //     原话不得丢；重复 id 时两行各显示自己的型号与暂停原话）
 //   - `lead_preflight` 的 lanes 与 workers
 //   - `registry list`（文本与 --json）
-//   - 派发事实行（laneFactsLine）与规则摘要（buildLaneRules + stderr 渲染）
 // 的输出逐字段冻结在 fixtures/lane-read-surfaces/snapshots.json。重构前后逐字段
 // 一致即通过；读取面输出有任何变化都必须在这里显式再生成（有意变更的评审点）。
 //
@@ -27,8 +26,6 @@ import { lanesCommand } from "../../src/commands/lanes.js";
 import { registryCommand } from "../../src/commands/registry.js";
 import { aggregateLeadPreflight } from "../../src/application/leadPreflight.js";
 import { getRegistryInventoryWithIssues } from "../../src/application/registryInventory.js";
-import { laneFactsLine } from "../../src/application/laneFactsLine.js";
-import { buildLaneRules, renderLaneRulesLines } from "../../src/application/laneRules.js";
 import { projectLaneProfiles } from "../../src/application/laneProfile.js";
 import { createQuotaCache } from "../../src/application/laneQuota.js";
 import { lanesDocFromRaw } from "../../src/dispatchResolution.js";
@@ -152,9 +149,8 @@ async function buildSnapshot() {
       lanesMergeDoc: lanesDoc,
     }),
     lanesMergeDoc: lanesDoc,
-    // 新路径：入口一次的读取结果整个传给聚合器（275 批收口——laneFacts 从这里取，
-    // 聚合器不补读）；画像走聚合器的默认投影（从同一句柄，ownerRules/costTier 取
-    // 私有注册表夹具的值）。
+    // 新路径：入口一次的读取结果整个传给聚合器（275 批收口——车道事实从这里取，
+    // 聚合器不补读）；画像走聚合器的默认投影（从同一句柄）。
     registryAttempt: { registry: handle, error: null, laneFacts: handle, lanesDoc },
     laneProfilesFn: () => projectLaneProfiles({ handle, nowMs: CLOCK }),
     nowMsFn: () => CLOCK,
@@ -214,19 +210,6 @@ async function buildSnapshot() {
     duplicateLaneIds: await captureLaneRun(REGISTRY_PATH, duplicateLaneDoc),
   };
 
-  // ── 派发事实行（句柄优先；旧实现回退到显式传入的文档——同一份输出）──
-  const factsOpts = { handle, lanesDoc, traitsResult, nowMsFn: () => CLOCK };
-  const laneFacts = {
-    alpha: laneFactsLine("alpha", factsOpts),
-    paused: laneFactsLine("paused", factsOpts),
-    bare: laneFactsLine("bare", factsOpts),
-    missing_lane: laneFactsLine("no-such-lane", factsOpts),
-  };
-
-  // ── 规则摘要（构造 + stderr 渲染）──
-  const laneRules = buildLaneRules({ handle, lanesDoc, traitsResult, nowMsFn: () => CLOCK });
-  const laneRulesLines = renderLaneRulesLines(laneRules);
-
   return normalizePaths({
     lanes: { text: lanesTextLines.join("\n"), json: lanesJsonCaptured },
     registryList: { text: registryTextLines.join("\n"), json: registryJsonCaptured },
@@ -240,14 +223,11 @@ async function buildSnapshot() {
       warnings: preflight.warnings,
       registryIssues: preflight.registryIssues,
     },
-    laneFacts,
-    laneRules,
-    laneRulesLines,
     badInputs,
   });
 }
 
-test("只读投影面等价快照：wao lanes / lead_preflight / registry list / 派发事实行与规则摘要", async () => {
+test("只读投影面等价快照：wao lanes / lead_preflight / registry list", async () => {
   const snapshot = await buildSnapshot();
   if (process.env.WAO_LANE_READ_SNAPSHOTS === "update") {
     writeFileSync(SNAPSHOT_PATH, `${JSON.stringify(snapshot, null, 2)}\n`, "utf8");
@@ -261,7 +241,7 @@ test("只读投影面等价快照：wao lanes / lead_preflight / registry list /
 // 预检的 lanes 走**生产默认投影**（不注入 laneProfilesFn/laneTraits 替身）：默认
 // 从本次请求的注册表句柄取车道视图与画像结果。旧代码的默认路径读本安装真实配置，
 // 因此这条只在新代码（句柄携带车道事实）上成立——它钉住"默认路径也走句柄"。
-test("预检 lanes 默认投影：句柄车道视图 + 合法 ownerRules + 名册/画像同一份暂停映射", async () => {
+test("预检 lanes 默认投影：句柄车道视图 + 名册/画像同一份暂停映射", async () => {
   const { lanesDoc, handle } = loadFixtureInputs();
   const result = await aggregateLeadPreflight({
     workspaceBinding: { bound: true, source: "call_target", root: "/fixture-workspace", gitHead: "a".repeat(40), dirty: false },
@@ -287,8 +267,9 @@ test("预检 lanes 默认投影：句柄车道视图 + 合法 ownerRules + 名�
   assert.ok(result.lanes != null, "默认投影在场（不注入替身函数）");
   assert.deepEqual(result.lanes.rows.map((row) => row.id), ["alpha", "paused", "disabled"],
     "行序=车道表声明序；坏画像车道省略、无画像车道不出现");
-  assert.deepEqual(result.lanes.ownerRules, ["夹具规则一：非高峰优先派低价车道", "夹具规则二：越级要写理由"],
-    "合法 ownerRules 走完整投影");
+  assert.equal("ownerRules" in result.lanes, false, "ownerRules 已退出预检投影");
+  assert.equal("costTierScale" in result.lanes, false, "costTierScale 已退出预检投影");
+  assert.equal("scale" in result.lanes, false, "scale 已退出预检投影");
   assert.equal(result.now.beijing, "周四 15:00", "固定时钟的北京时间标签");
   // 344 批：夹具注册表没写 routes → lanePlan=null（键在场，"没写"不是失败）。
   assert.equal(result.lanePlan, null, "没写路线表 → lanePlan=null（默认投影同口径）");

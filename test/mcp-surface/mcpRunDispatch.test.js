@@ -46,9 +46,6 @@ import {
 import { KNOWN_BACKENDS } from "../../src/registry.js";
 // TD-168: run_dispatch 输入键集合 SSOT（安全字段边界合同——缺键/多键都该红）。
 import { RUN_DISPATCH_INPUT_KEYS } from "../fixtures/mcpWireKeySets.js";
-// 第 156 批修正一：laneRules 出口预校验的固定降级原因 + 208 批的规则指针句
-//（不在测试里抄第二份）。
-import { RULES_EMPTY_HINT, RULES_HINT, RULES_UNAVAILABLE_REASON } from "../../src/application/laneRules.js";
 import { deriveOwnerTitle } from "../../src/application/ownerReadModel.js";
 import { createSecretRedactor } from "../../src/secretRedaction.js";
 // 第 310 批：四个工具回执末尾的"等 Lead 收口"提醒（用真实工厂 + 注入候选/时钟）。
@@ -245,7 +242,7 @@ test("M9-2B-03: run_dispatch success output has only runId/agentId/accepted/stat
       // M11-8B added agentId; M12-6 (FR-03) adds the additive bounded workspaceProof;
       // M12-25 adds additive providerSessionRouting (routing REQUEST truth).
       assert.deepEqual(Object.keys(parsed).sort(),
-        ["accepted", "agentId", "continuable", "label", "laneRules", "nextStep", "providerSessionRouting", "runId", "state", "workspaceProof"],
+        ["accepted", "agentId", "continuable", "label", "nextStep", "providerSessionRouting", "runId", "state", "workspaceProof"],
         "only runId/agentId/accepted/state + additive workspaceProof + additive providerSessionRouting");
       assert.equal(parsed.accepted, true);
       assert.equal(parsed.runId, "run_ok_m92b03");
@@ -649,7 +646,7 @@ test("M9-7A-04: MCP run_dispatch with delivery passes delivery to service", asyn
     assert.equal(captured.requireCertified, false, "certification advisory on delivery runs too (never forced)");
     const parsed = JSON.parse(res.content.find((b) => b.type === "text").text);
     assert.deepEqual(Object.keys(parsed).sort(),
-      ["accepted", "agentId", "continuable", "label", "laneRules", "nextStep", "providerSessionRouting", "runId", "state", "workspaceProof"],
+      ["accepted", "agentId", "continuable", "label", "nextStep", "providerSessionRouting", "runId", "state", "workspaceProof"],
       "output has agentId (M11-8B) + additive workspaceProof (M12-6) + additive providerSessionRouting (M12-25)");
     } finally {
       await client.close();
@@ -880,7 +877,7 @@ test("M12-25-MCP-ROUT-3: injected dispatcher returning valid routing + leak fiel
       assert.equal(parsed.providerSessionRouting, "not_used", "valid routing threaded through");
       // Only the allowed keys are present — leak fields stripped by the handler + strict parse.
       assert.deepEqual(Object.keys(parsed).sort(),
-        ["accepted", "agentId", "continuable", "label", "laneRules", "nextStep", "providerSessionRouting", "runId", "state", "workspaceProof"]);
+        ["accepted", "agentId", "continuable", "label", "nextStep", "providerSessionRouting", "runId", "state", "workspaceProof"]);
       const dumped = JSON.stringify(res);
       assert.ok(!dumped.includes(OPAQUE), "opaque session id never leaks");
       assert.ok(!dumped.includes("lead-LEAK-mcpr3"), "Lead id never leaks");
@@ -1180,108 +1177,50 @@ test("TD-319: run_dispatch 选择器拒绝经包装层上 wire——多行文本
 });
 
 // ---------------------------------------------------------------------
-// 第 156 批：laneRules（Owner 规则原文 + 此刻高峰快照）与 label 的降级/序列化钉。
-// 夹具纪律：注入 laneRulesFn 夹具——不读真实画像、不钉仓库 6 条规则原文。
+// 347 批：laneRules / selected-lane laneFacts 已退出领域面与回执。
 // ---------------------------------------------------------------------
 
-// ---------------------------------------------------------------------
-// 0097 §4: accepted dispatch carries the additive optional laneFacts field
-// (the selected lane's one-line facts, verbatim from laneFactsLine — facts
-// only, never a recommendation). Not accepted → absent. run_continue does
-// NOT carry it: RUN_CONTINUE_OUTPUT in src/mcp/server.js is strict and has no
-// laneFacts key, so its output validation would reject one. Here we pin the
-// run_dispatch side only.
-// ---------------------------------------------------------------------
-
-// ---------------------------------------------------------------------
-// 第 156 批：laneRules（Owner 规则原文 + 此刻高峰快照）与 label 的降级/序列化钉。
-// 夹具纪律：注入 laneRulesFn 夹具——不读真实画像、不钉仓库 6 条规则原文。
-// ---------------------------------------------------------------------
-
-test("156/208: laneRules 只序列化（注入夹具原样上 wire）；构造抛错 → 受理照常、只该字段降级", async () => {
-  const dir = mkdtempSync(join(tmpdir(), "wao-156-rules-"));
+test("347: accepted run_dispatch 回执不带 laneFacts / laneRules；未受理不带 label/nextStep", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "wao-347-dispatch-receipt-"));
   try {
     makeGitRepo(dir);
     const registryPath = makeRegistry(dir, { x: { backend: "claude-code", cwd: dir } });
-    const FAKE_RULES = {
-      ruleCount: 2,
-      rulesHint: RULES_HINT,
-      now: { beijing: "周四 15:00", holidaysRecognized: false, peaks: [] },
-    };
     const fakeDispatch = async () => ({
-      accepted: true, runId: "run_156_rules", agentId: "x", state: "pending",
+      accepted: true, runId: "run_347_facts", agentId: "x", state: "pending",
       providerSessionRouting: "not_used",
     });
-    // 1) 构造产物原样上 wire（出口只做序列化，不拼装）。
     const server = createWaoMcpServer({
       registryPath, runDir: "/server/runs", workspaceRoot: dir,
       dispatchRunFn: fakeDispatch,
-      laneRulesFn: () => FAKE_RULES,
     });
     const client = await buildInMemoryClient(server);
     try {
       const res = await client.callTool({ name: "run_dispatch", arguments: { agentId: "x", prompt: "t", expectedWorkspaceRoot: dir } });
       assert.equal(res.isError, undefined, "受理成功");
-      assert.deepEqual(res.structuredContent.laneRules, FAKE_RULES, "夹具 laneRules 原样上 wire");
-      assert.equal("rules" in res.structuredContent.laneRules, false, "回执不带规则全文");
-    } finally { await client.close(); await server.close(); }
+      const parsed = res.structuredContent;
+      assert.equal("laneFacts" in parsed, false, "laneFacts 已退出回执");
+      assert.equal("laneRules" in parsed, false, "laneRules 已退出回执");
+      assert.deepEqual(Object.keys(parsed).sort(),
+        ["accepted", "agentId", "continuable", "label", "nextStep", "providerSessionRouting", "runId", "state", "workspaceProof"],
+        "键集钉：label 仍在，旧 laneFacts/laneRules 已删");
 
-    // 2) 构造抛错 → 绝不把受理折成错误回执；字段降级为 ruleCount:null + 固定原因。
-    const serverBoom = createWaoMcpServer({
-      registryPath, runDir: "/server/runs", workspaceRoot: dir,
-      dispatchRunFn: fakeDispatch,
-      laneRulesFn: () => { throw new Error("laneRules boom"); },
-    });
-    const clientBoom = await buildInMemoryClient(serverBoom);
-    try {
-      const res = await clientBoom.callTool({ name: "run_dispatch", arguments: { agentId: "x", prompt: "t", expectedWorkspaceRoot: dir } });
-      assert.equal(res.isError, undefined, "构造抛错 → 受理照常（不是 run_dispatch failed）");
-      assert.equal(res.structuredContent.laneRules.ruleCount, null, "ruleCount:null");
-      assert.equal(res.structuredContent.laneRules.rulesReason, "ownerRules 读不出或不合法", "固定原因串");
-      assert.equal(res.structuredContent.laneRules.now, null, "now:null");
-    } finally { await clientBoom.close(); await serverBoom.close(); }
-  } finally { cleanupDir(dir); }
-});
-
-test("156 修正一: laneRules 注入越界值（车道 id 超长/规则条数超限/peakNow:null）→ 受理照常，只该字段降级", async () => {
-  const dir = mkdtempSync(join(tmpdir(), "wao-156-rules-over-"));
-  try {
-    makeGitRepo(dir);
-    const registryPath = makeRegistry(dir, { x: { backend: "claude-code", cwd: dir } });
-    const fakeDispatch = async () => ({
-      accepted: true, runId: "run_156_rules_over", agentId: "x", state: "pending",
-      providerSessionRouting: "not_used",
-    });
-    const NOW = { beijing: "周四 15:00", holidaysRecognized: false };
-    const PEAK = { state: "off_peak", until: "2026-11-26T18:00:00+08:00", untilLocal: "18:00" };
-    const OVER_BOUND = [
-      ["车道 id 65 字", {
-        ruleCount: 1, rulesHint: RULES_HINT, now: { ...NOW, peaks: [{ lane: "x".repeat(65), peakNow: PEAK }] },
-      }],
-      ["规则条数超限", {
-        ruleCount: 9, rulesHint: RULES_HINT, now: { ...NOW, peaks: [] },
-      }],
-      ["peakNow: null", {
-        ruleCount: 1, rulesHint: RULES_HINT, now: { ...NOW, peaks: [{ lane: "x", peakNow: null }] },
-      }],
-    ];
-    for (const [label, laneRules] of OVER_BOUND) {
-      const server = createWaoMcpServer({
+      // 未受理（accepted:false）→ 不带 label/nextStep。
+      const serverRefused = createWaoMcpServer({
         registryPath, runDir: "/server/runs", workspaceRoot: dir,
-        dispatchRunFn: fakeDispatch,
-        laneRulesFn: () => laneRules,
+        dispatchRunFn: async () => ({
+          accepted: false, runId: "run_347_no", agentId: "x", state: "refused",
+          providerSessionRouting: "not_used",
+        }),
       });
-      const client = await buildInMemoryClient(server);
+      const clientRefused = await buildInMemoryClient(serverRefused);
       try {
-        const res = await client.callTool({ name: "run_dispatch", arguments: { agentId: "x", prompt: "t", expectedWorkspaceRoot: dir } });
-        assert.equal(res.isError, undefined, `${label}: 受理照常（不是 run_dispatch failed）`);
-        assert.equal(res.structuredContent.runId, "run_156_rules_over", `${label}: runId 在结构化回执里`);
-        assert.deepEqual(res.structuredContent.laneRules,
-          { ruleCount: null, rulesReason: RULES_UNAVAILABLE_REASON, now: null },
-          `${label}: 只有 laneRules 换成共享降级形`);
-        assert.equal(res.structuredContent.label, "[x] t", `${label}: label 不受连累`);
-      } finally { await client.close(); await server.close(); }
-    }
+        const resRefused = await clientRefused.callTool({ name: "run_dispatch", arguments: { agentId: "x", prompt: "t", expectedWorkspaceRoot: dir } });
+        const parsedRefused = JSON.parse(resRefused.content.find((b) => b.type === "text").text);
+        assert.equal(parsedRefused.accepted, false);
+        assert.equal("label" in parsedRefused, false, "未受理不带 label");
+        assert.equal("nextStep" in parsedRefused, false, "未受理不带 nextStep");
+      } finally { await clientRefused.close(); await serverRefused.close(); }
+    } finally { await client.close(); await server.close(); }
   } finally { cleanupDir(dir); }
 });
 
@@ -1299,7 +1238,6 @@ test("156 修正一: label 与 Owner 看板同一条脱敏链（无令牌形状�
         accepted: true, runId: "run_156_mcp_redact", agentId: "x", state: "pending",
         providerSessionRouting: "not_used",
       }),
-      laneRulesFn: () => ({ ruleCount: 1, rulesHint: RULES_HINT, now: { beijing: "周四 15:00", holidaysRecognized: false, peaks: [] } }),
     });
     const client = await buildInMemoryClient(server);
     try {
@@ -1330,7 +1268,6 @@ test("156: label 取法与 Owner 看板同源（标题去 # 记号）；无标�
     const server = createWaoMcpServer({
       registryPath, runDir: "/server/runs", workspaceRoot: dir,
       dispatchRunFn: fakeDispatch,
-      laneRulesFn: () => ({ ruleCount: null, rulesReason: "ownerRules 读不出或不合法", now: null }),
     });
     const client = await buildInMemoryClient(server);
     try {
@@ -1345,7 +1282,7 @@ test("156: label 取法与 Owner 看板同源（标题去 # 记号）；无标�
         arguments: { agentId: "x", prompt: "---", expectedWorkspaceRoot: dir },
       });
       assert.equal(bare.structuredContent.label, "[x] run_156_label", "无标题退回 runId");
-      // 未受理（accepted:false）→ 不带 label/laneRules/nextStep。
+      // 未受理（accepted:false）→ 不带 label/nextStep。
       const serverRefused = createWaoMcpServer({
         registryPath, runDir: "/server/runs", workspaceRoot: dir,
         dispatchRunFn: async () => ({ accepted: false, runId: "run_156_no", agentId: "x", state: "refused", providerSessionRouting: "not_used" }),
@@ -1358,7 +1295,7 @@ test("156: label 取法与 Owner 看板同源（标题去 # 记号）；无标�
         });
         const parsedRefused = JSON.parse(refused.content.find((b) => b.type === "text").text);
         assert.equal(parsedRefused.accepted, false);
-        for (const key of ["label", "laneRules", "nextStep"]) {
+        for (const key of ["label", "nextStep"]) {
           assert.equal(key in parsedRefused, false, `未受理不带 ${key}`);
         }
       } finally { await clientRefused.close(); await serverRefused.close(); }
@@ -1366,68 +1303,7 @@ test("156: label 取法与 Owner 看板同源（标题去 # 记号）；无标�
   } finally { cleanupDir(dir); }
 });
 
-
-test("0097: accepted run_dispatch carries laneFacts (no [wao] prefix); null → key absent; not accepted → absent", async () => {
-  const dir = mkdtempSync(join(tmpdir(), "wao-0097-facts-"));
-  try {
-    makeGitRepo(dir);
-    const registryPath = makeRegistry(dir, { x: { backend: "claude-code", cwd: dir } });
-    const FACTS = "所选车道事实（只陈列，不是推荐）：x · 成本档 1（Owner 相对档 0.5–5，非价格倍数）· 评分当前；Owner 规则见 lead_preflight 的 lanes.ownerRules";
-    const fakeDispatch = async () => ({
-      accepted: true, runId: "run_0097_facts", agentId: "x", state: "pending",
-      providerSessionRouting: "not_used",
-    });
-    const server = createWaoMcpServer({
-      registryPath, runDir: "/server/runs", workspaceRoot: dir,
-      dispatchRunFn: fakeDispatch,
-      laneFactsLineFn: (laneId) => (laneId === "x" ? FACTS : null),
-    });
-    const client = await buildInMemoryClient(server);
-    try {
-      const res = await client.callTool({ name: "run_dispatch", arguments: { agentId: "x", prompt: "t", expectedWorkspaceRoot: dir } });
-      assert.equal(res.isError, undefined, "受理成功");
-      const parsed = res.structuredContent;
-      assert.equal(parsed.laneFacts, FACTS, "受理回执带同一行文字");
-      assert.ok(!parsed.laneFacts.startsWith("[wao] "), "不带 [wao] 前缀（那是 CLI stderr 的形制）");
-      assert.deepEqual(Object.keys(parsed).sort(),
-        ["accepted", "agentId", "continuable", "label", "laneFacts", "laneRules", "nextStep", "providerSessionRouting", "runId", "state", "workspaceProof"],
-        "键集钉：laneFacts/label/laneRules 是第 156 批前后的全部新增键");
-
-      // 回显失败（fail-open null）→ 键缺省，受理不受影响。
-      const serverNull = createWaoMcpServer({
-        registryPath, runDir: "/server/runs", workspaceRoot: dir,
-        dispatchRunFn: fakeDispatch,
-        laneFactsLineFn: () => null,
-      });
-      const clientNull = await buildInMemoryClient(serverNull);
-      try {
-        const resNull = await clientNull.callTool({ name: "run_dispatch", arguments: { agentId: "x", prompt: "t", expectedWorkspaceRoot: dir } });
-        assert.equal(resNull.isError, undefined);
-        assert.equal("laneFacts" in resNull.structuredContent, false, "null → 键缺省");
-      } finally { await clientNull.close(); await serverNull.close(); }
-
-      // 未受理（accepted:false）→ 不带 laneFacts/nextStep。
-      const serverRefused = createWaoMcpServer({
-        registryPath, runDir: "/server/runs", workspaceRoot: dir,
-        dispatchRunFn: async () => ({
-          accepted: false, runId: "run_0097_no", agentId: "x", state: "refused",
-          providerSessionRouting: "not_used",
-        }),
-        laneFactsLineFn: () => FACTS,
-      });
-      const clientRefused = await buildInMemoryClient(serverRefused);
-      try {
-        const resRefused = await clientRefused.callTool({ name: "run_dispatch", arguments: { agentId: "x", prompt: "t", expectedWorkspaceRoot: dir } });
-        const parsedRefused = JSON.parse(resRefused.content.find((b) => b.type === "text").text);
-        assert.equal(parsedRefused.accepted, false);
-        assert.equal("laneFacts" in parsedRefused, false, "未受理不带 laneFacts");
-        assert.equal("nextStep" in parsedRefused, false, "未受理不带 nextStep");
-      } finally { await clientRefused.close(); await serverRefused.close(); }
-    } finally { await client.close(); await server.close(); }
-  } finally { cleanupDir(dir); }
-});
-
-test("b158a 修复二 run_dispatch 回执：laneFacts/laneRules 与派发共用本次请求的车道表（恰读一次）", async () => {
+test("b158a 修复二 run_dispatch：派发用本次请求的车道表（恰读一次）", async () => {
   const dir = mkdtempSync(join(tmpdir(), "wao-fix2-facts-rules-"));
   try {
     makeGitRepo(dir);
@@ -1438,7 +1314,7 @@ test("b158a 修复二 run_dispatch 回执：laneFacts/laneRules 与派发共用�
       ok: true, path: "<fixture>", sha256: "b".repeat(64), issues: [], rolesHint: [],
       lanes: [{ id: "lane1", backend: "claude-code", model: { id: "m1" }, reasoning: { effort: "high" }, wiring: {}, certification: { profile: "delta" }, aliases: {} }],
     };
-    const captured = { facts: null, rules: null, dispatch: null, lanesLoads: 0 };
+    const captured = { dispatch: null, lanesLoads: 0 };
     const server = createWaoMcpServer({
       registryPath, runDir: join(dir, "runs"), workspaceRoot: dir,
       loadLanesConfigFn: () => { captured.lanesLoads += 1; return lanesDoc; },
@@ -1448,11 +1324,6 @@ test("b158a 修复二 run_dispatch 回执：laneFacts/laneRules 与派发共用�
           accepted: true, runId: "run_fix2_fr", agentId: "lane1", state: "pending",
           providerSessionRouting: "not_used",
         };
-      },
-      laneFactsLineFn: (laneId, opts) => { captured.facts = { laneId, opts }; return "FACTS-FROM-REQUEST-DOC"; },
-      laneRulesFn: (opts) => {
-        captured.rules = opts;
-        return { ruleCount: 1, rulesHint: RULES_HINT, now: { beijing: "周四 15:00", holidaysRecognized: false, peaks: [] } };
       },
     });
     const client = await buildInMemoryClient(server);
@@ -1466,12 +1337,6 @@ test("b158a 修复二 run_dispatch 回执：laneFacts/laneRules 与派发共用�
       // 第 266 批：派发入参从"车道表"改为"入口合成的注册表句柄"——断言语义不变
       // （句柄里就是本次请求那一份表对象，不是另读的一版）。
       assert.equal(captured.dispatch.registry?.lanesDoc, lanesDoc, "派发用本次请求的表");
-      // 回执的车道事实走本次请求的注册表句柄（车道信息唯一合成入口）；句柄里的
-      // 车道表就是本次请求那一份对象——不是另读的一版。
-      assert.equal(captured.facts?.opts?.handle?.lanesDoc, lanesDoc, "laneFacts 用同一份请求句柄/表");
-      assert.equal(captured.rules?.handle?.lanesDoc, lanesDoc, "laneRules 用同一份请求句柄/表");
-      assert.equal(res.structuredContent.laneFacts, "FACTS-FROM-REQUEST-DOC");
-      assert.equal(res.structuredContent.laneRules.ruleCount, 1);
     } finally { await client.close(); await server.close(); }
   } finally { cleanupDir(dir); }
 });
@@ -1885,7 +1750,7 @@ test("147-MCP-1: 超帽 → 受理回执的既有 nextStep 带与 CLI 同一采�
       assert.ok(sc.nextStep.length <= 480, `整句 ${sc.nextStep.length} ≤ 480`);
       assert.ok(!sc.nextStep.includes("npm run hygiene"), "文案不再指向只在 WAO 仓存在的命令");
       assert.deepEqual(Object.keys(sc).sort(),
-        ["accepted", "agentId", "continuable", "label", "laneRules", "nextStep", "providerSessionRouting", "runId", "state", "workspaceProof"],
+        ["accepted", "agentId", "continuable", "label", "nextStep", "providerSessionRouting", "runId", "state", "workspaceProof"],
         "回执键集不变（没加字段、没改 schema）");
       assert.equal(readdirSync(stateDir).length, 1, "提示带出后写入采样状态");
     } finally {
@@ -2277,97 +2142,6 @@ test("141b-TT-5: 预检工具收到 taskType 被 strict schema 拒（输入面�
 });
 
 // =====================================================================
-// 第 264 批续修：注册表入口读失败、派发仍受理时，回执的兜底车道事实句柄只建一次
-// （事实行与规则摘要共用同一对象——共用一次画像读取）。
-// =====================================================================
-
-test("M264-run_dispatch: 注册表读失败时 laneFacts 与 laneRules 共用同一个兜底车道事实句柄", async () => {
-  const dir = mkdtempSync(join(tmpdir(), "wao-m264-dispatch-fallback-"));
-  try {
-    makeGitRepo(dir);
-    const registryPath = join(dir, "agents.json");
-    writeFileSync(registryPath, "{ not json", "utf8");
-    const captured = { facts: null, rules: null, dispatch: null };
-    const server = createWaoMcpServer({
-      registryPath,
-      runDir: join(dir, "runs"),
-      workspaceRoot: dir,
-      dispatchRunFn: async (input) => {
-        captured.dispatch = input;
-        return { accepted: true, runId: "run_m264_fallback", agentId: "coder_low", state: "pending", providerSessionRouting: "not_used" };
-      },
-      laneFactsLineFn: (_id, opts) => { captured.facts = opts; return "FACTS-FALLBACK"; },
-      laneRulesFn: (opts) => {
-        captured.rules = opts;
-        return { ruleCount: 1, rulesHint: "规则全文见 lead_preflight 的 lanes.ownerRules 或 wao lanes", now: null };
-      },
-    });
-    const client = await buildInMemoryClient(server);
-    try {
-      const res = await client.callTool({
-        name: "run_dispatch",
-        arguments: { agentId: "coder_low", prompt: "t", expectedWorkspaceRoot: dir },
-      });
-      assert.equal(res.isError, undefined, "注册表坏不阻断纯 agentId 派发（既有语义）");
-      assert.ok(captured.dispatch, "派发受理");
-      assert.ok(captured.facts?.handle, "事实行收到兜底车道事实句柄");
-      assert.equal(captured.facts.handle, captured.rules?.handle,
-        "事实行与规则摘要共用同一兜底句柄（不各建一个、不各读一次画像）");
-      assert.equal(typeof captured.facts.handle.laneProfiles(), "object", "兜底句柄带画像视图");
-      assert.equal(res.structuredContent.laneFacts, "FACTS-FALLBACK");
-      assert.equal(res.structuredContent.laneRules.ruleCount, 1);
-    } finally {
-      await client.close();
-      await server.close();
-    }
-  } finally {
-    cleanupDir(dir);
-  }
-});
-
-// 275 续修二收口：注册表没设个人设定（ownerRules/lanePolicy 两键缺席）→ 真实
-// buildLaneRules 给 ruleCount:0 + 空指针句——它必须原样过 run_dispatch 的回执
-// schema（rulesHint 是两固定话的闭集），绝不把"没设规则"降级成"读不出"、也绝不
-// 连累此刻高峰快照。
-test("275 收口二：没设 ownerRules → 回执 laneRules 带 ruleCount:0 + 空指针句，now 在场", async () => {
-  const dir = mkdtempSync(join(tmpdir(), "wao-m92b-rules-empty-"));
-  try {
-    makeGitRepo(dir);
-    const registryPath = makeRegistry(dir, { x: { backend: "claude-code", cwd: dir } });
-    const fakeDispatch = async () => ({
-      accepted: true,
-      runId: "run_ok_rules_empty",
-      agentId: "x",
-      state: "pending",
-      providerSessionRouting: "not_used",
-      transcriptPath: "/secret/runs/run_ok_rules_empty.jsonl",
-    });
-    const server = createWaoMcpServer({
-      registryPath,
-      runDir: "/server/runs",
-      workspaceRoot: dir,
-      dispatchRunFn: fakeDispatch,
-    });
-    const client = await buildInMemoryClient(server);
-    try {
-      const res = await client.callTool({ name: "run_dispatch", arguments: { agentId: "x", prompt: "do it", expectedWorkspaceRoot: dir } });
-      assert.notEqual(res.isError, true, `dispatch accepted: ${JSON.stringify(res.content?.map((b) => b.text ?? "").join(" "))}`);
-      const parsed = JSON.parse(res.content.find((b) => b.type === "text").text);
-      assert.ok(parsed.laneRules, "laneRules 在回执里");
-      assert.equal(parsed.laneRules.ruleCount, 0, "没设规则=合法的空，ruleCount 是 0（不是 null）");
-      assert.equal(parsed.laneRules.rulesHint, RULES_EMPTY_HINT, "指针=空指针句（固定话闭集）");
-      assert.equal("rulesReason" in parsed.laneRules, false, "不带不可用原因");
-      assert.notEqual(parsed.laneRules.now, null, "此刻高峰快照不被连累");
-    } finally {
-      await client.close();
-      await server.close();
-    }
-  } finally {
-    cleanupDir(dir);
-  }
-});
-
-// =====================================================================
 // 第 310 批：受理成功回执末尾附一次"等 Lead 收口"（注入候选 + 进程内一次性状态；
 // content[0] / structuredContent / 工具面都不动）。
 // =====================================================================
@@ -2394,8 +2168,6 @@ test("第 310 批：run_dispatch 仅 accepted:true 附一次提醒；冷缓存�
       runDir: "/server/runs",
       workspaceRoot: dir,
       dispatchRunFn: fakeAcceptedDispatch("run_310_dispatch"),
-      // 回执字节稳定：车道规则块用固定降级形（此刻高峰是真实时钟文案）。
-      laneRulesFn: () => ({ ruleCount: 0, rulesHint: RULES_EMPTY_HINT, now: null }),
       leadReminder: reminder,
     });
     const client = await buildInMemoryClient(server);
@@ -2444,7 +2216,6 @@ test("第 310 批：run_dispatch 仅 accepted:true 附一次提醒；冷缓存�
         providerSessionRouting: "not_used",
         transcriptPath: "/x.jsonl",
       }),
-      laneRulesFn: () => ({ ruleCount: 0, rulesHint: RULES_EMPTY_HINT, now: null }),
       leadReminder: reminderHot,
     });
     const rejectedClient = await buildInMemoryClient(rejectedServer);
@@ -2492,7 +2263,6 @@ test("route gate: run_dispatch refuses an off-route lane (lane_off_route) before
       runDir: join(dir, "runs"),
       workspaceRoot: dir,
       dispatchRunFn: fakeDispatch,
-      laneRulesFn: () => ({ ruleCount: 0, rulesHint: RULES_EMPTY_HINT, now: null }),
       routeStatePath: join(dir, "route-state.json"),
       laneQuotaPeekFn: async () => ({ readings: new Map(), cacheKeys: new Map() }),
     });
@@ -2552,7 +2322,6 @@ test("route gate: on-route dispatch carries route:\"ok\" on the receipt and thre
       runDir: join(dir, "runs"),
       workspaceRoot: dir,
       dispatchRunFn: fakeDispatch,
-      laneRulesFn: () => ({ ruleCount: 0, rulesHint: RULES_EMPTY_HINT, now: null }),
       routeStatePath,
       laneQuotaPeekFn: async () => ({ readings: new Map(), cacheKeys: new Map() }),
     });

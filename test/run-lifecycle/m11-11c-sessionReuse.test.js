@@ -1622,8 +1622,8 @@ test("M11-11C MCP-3: run_dispatch output never leaks leadSession/opaqueUuid/work
       // (transcriptPath/leadSession/opaqueUuid/workspace/argv) must never surface.
       assert.deepEqual(
         Object.keys(parsed).sort(),
-        ["accepted", "agentId", "continuable", "label", "laneRules", "nextStep", "providerSessionRouting", "runId", "state", "workspaceProof"],
-        "only the safe keys: four scalars + additive workspaceProof + additive providerSessionRouting + additive nextStep (decision 0095) + additive label/laneRules (decision 0134)",
+        ["accepted", "agentId", "continuable", "label", "nextStep", "providerSessionRouting", "runId", "state", "workspaceProof"],
+        "only the safe keys: four scalars + additive workspaceProof + additive providerSessionRouting + additive nextStep (decision 0095) + additive label (decision 0134; laneRules retired in batch 347)",
       );
       assert.equal(parsed.accepted, true);
       assert.equal(parsed.runId, "run_mcp3");

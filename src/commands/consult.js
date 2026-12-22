@@ -438,14 +438,10 @@ async function consultRunCommand(args, config, deps = {}) {
     ...(options.cwd ? { cwd: options.cwd } : {}),
     env: process.env,
     // TD-283：席位目标车道带 Owner 暂停说明 → 每席一行 stderr advisory（只提示
-    // 不拦截，派发照常进行）。第 156 批：规则指针与每席车道事实行走同一通道。
+    // 不拦截，派发照常进行）。路线核对提示行走同一通道。
     advisorySink: (line) => console.error(line),
-    // 第 156 批：laneRules 构造与车道事实行的测试缝（同 loadLanesConfigFn 模式；
-    // 缺省=服务内单一构造/单一实现——CLI 不拼装内容）。
-    ...(config?.laneRulesFn ? { laneRulesFn: config.laneRulesFn } : {}),
-    ...(config?.laneFactsLineFn ? { laneFactsLineFn: config.laneFactsLineFn } : {}),
-    // 第 346 批：路线核对的注入缝（同 laneRulesFn 模式；缺省=routeCheck 单一实现）
-    // 与路线状态文件路径（测试一律注入临时路径，绝不碰真实文件）。
+    // 第 346 批：路线核对的注入缝（同 loadLanesConfigFn 模式；缺省=routeCheck
+    // 单一实现）与路线状态文件路径（测试一律注入临时路径，绝不碰真实文件）。
     ...(config?.routeCheckFn ? { routeCheckFn: config.routeCheckFn } : {}),
     ...(config?.routeStatePath !== undefined ? { routeStatePath: config.routeStatePath } : {}),
     // 本次会审的注册表读取结果（入口合成一次：句柄 + 失败原因 + 车道事实 + 车道表）。

@@ -370,7 +370,7 @@ export async function waoDoctorCommand(args, config) {
   }
   // 本次请求的车道事实句柄：注册表合成成功用注册表句柄；失败（旧格式撞名等）
   // 退回"只按车道表 + 画像 + 私有层个人设定合成"的车道事实句柄（同一合成器；
-  // registryPath 让降级句柄也带上 ownerRules/lanePolicy，读不出时如实降级）——
+  // registryPath 让降级句柄也带上 lanePolicy，读不出时如实降级）——
   // 暂停名单与车道路径照常可得，不因注册表坏而丢（与 onboarding 同口径）。
   const laneFactsHandle = registryHandle ?? makeLaneFactsHandle(lanesDoc, { registryPath });
   // 2b. registry 条目校验（会审修复批 2026-10-28）：backend 属于 KNOWN_BACKENDS 的
