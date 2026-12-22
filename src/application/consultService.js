@@ -84,7 +84,7 @@ import { REVIEW_FINDING_RULES } from "./roleContract.js";
 import { projectReadOnlyObservation } from "./runReadOnlyObservation.js";
 // 决定 0096：有未终态席位时回执带 MCP 面 nextStep（模板与长度上限的家在
 // runNextStep.js，本模块只提供席位判定并转交）。
-import { buildNextStep } from "./runNextStep.js";
+import { buildNextStep, NEXT_STEP_MAX_LEN } from "./runNextStep.js";
 // 第 156 批：会审结果带 label（[席位A+席位B] 任务书标题——与 Owner 看板同一取
 // 法）。规则摘要与每席车道事实行已退出回执/stderr。
 import { buildConsultLabel, isUsableLabel } from "./dispatchLabel.js";
@@ -2079,13 +2079,14 @@ export function projectConsultReceipt(result, { pageMeasure } = {}) {
       consultId: result.consultId,
     })
     : null;
-  // 第 346 批：路线核对提示行经既有 nextStep 通道带回（480 帽内放不下只丢
-  // 提示，帽不动、回执不折；核对事实本身已在 route 字段）。
+  // 第 346 批：路线核对提示行经既有 nextStep 通道带回（NEXT_STEP_MAX_LEN 帽内放
+  // 不下只丢提示，帽不动、回执不折；核对事实本身已在 route 字段）。回执没有
+  // nextStep（全部席位终态）时提示行会丢——以 route.verdict 为准。
   const routeNotes = (Array.isArray(result.routeNotes) ? result.routeNotes : [])
     .filter((line) => typeof line === "string" && line.length > 0);
   if (nextStep !== null && routeNotes.length > 0) {
     const suffix = ` [wao] ${routeNotes.join("；")}`;
-    if (`${nextStep}${suffix}`.length <= 480) nextStep = `${nextStep}${suffix}`;
+    if (`${nextStep}${suffix}`.length <= NEXT_STEP_MAX_LEN) nextStep = `${nextStep}${suffix}`;
   }
   // 第 156 批：会审 label（创建与读取都经 result 携带；旧记录缺 → 键缺省）。
   // label 只有「非空且 ≤80」才进回执（记录改坏/注入越界按缺省）。

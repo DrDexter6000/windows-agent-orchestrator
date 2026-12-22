@@ -42,11 +42,12 @@ import { readFile } from "node:fs/promises";
 import { readRegistry, normalizeAgent, makeLaneFactsHandle } from "../registry.js";
 
 import { getRegistryInventoryWithIssues } from "../application/registryInventory.js";
-import { laneEnableHint } from "../dispatchResolution.js";
+import { laneEnableHint, laneDispatchHold } from "../dispatchResolution.js";
 import { buildRecommendations, displayWidth, wrapDisplay as wrapLines } from "../application/onboarding.js";
 import { buildLanesView, peakNowAt, beijingNowLabel } from "../application/lanesView.js";
 import { collectLaneQuota } from "../application/laneQuota.js";
 import { computeLanePlan, quotaReadingFor } from "../application/lanePlan.js";
+import { consultSeatRules, CONSULT_ROUTE_PURPOSES } from "../application/routeCheck.js";
 import { defaultRouteStatePath } from "../application/routeState.js";
 import { QUOTA_BRAND_LABELS } from "../application/quotaBoard.js";
 import { quotaBrandFor } from "../backends/factory.js";
@@ -220,9 +221,15 @@ function pickCellPeers(routesResult, name, pick) {
   return null;
 }
 
-/** 派工路线块的文本（每个用途一行；理由与"可加用"同一行）。车道列只写选中的
- *  车道；"同组备用 …"放理由段的开头（不撑宽车道列）。 */
-function routePlanBlock(lanePlan, routesResult) {
+/** 会审两用途：一屏行在首选之后列多席候选（按 routePlan 的轮换候选序，
+ *  资格判据与会审席位核对共用 consultSeatRules——fallback 借来的别用途车道、
+ *  被暂停的席位不列；escalate 里的席位另标"加码，要理由"。） */
+const MULTI_SEAT_PURPOSES = new Set(CONSULT_ROUTE_PURPOSES);
+
+/** 派工路线块的文本（每个用途一行；理由与"多席依次"/"加码（要理由）"同一行）。
+ *  车道列只写选中的车道；"同组备用 …"放理由段的开头（不撑宽车道列）。行太长时
+ *  按本屏的显示宽折行（续行同样缩进两格），不把一屏撑出终端宽度。 */
+function routePlanBlock(lanePlan, routesResult, width = 120, holdOf = null) {
   const names = Object.keys(lanePlan.purposes);
   if (names.length === 0) {
     // 整表降级（或表里没有任何合法用途）：一行说明 + issues。
@@ -235,19 +242,38 @@ function routePlanBlock(lanePlan, routesResult) {
     const plan = lanePlan.purposes[name];
     const peers = pickCellPeers(routesResult, name, plan.pick);
     const pickText = `→ ${plan.pick ?? "（无可用车道）"}`;
-    let reason = peers ? `同组备用 ${peers.join("、")}；${plan.reason}` : plan.reason;
+    const parts = [];
+    if (peers) parts.push(`同组备用 ${peers.join("、")}`);
+    if (MULTI_SEAT_PURPOSES.has(name)) {
+      // 取 candidates（已含首选时不重复首选；防御性补上缺席的 pick），再按会审
+      // 核对同一判据过滤：只留本用途 order∪escalate 里且没被暂停的席位。
+      const route = routesResult?.routes?.purposes?.[name] ?? null;
+      const seatRules = consultSeatRules(route);
+      const seats = [...plan.candidates];
+      if (plan.pick != null && !seats.includes(plan.pick)) seats.unshift(plan.pick);
+      const eligible = [];
+      for (const seat of seats) {
+        const eligibility = seatRules.check(seat, holdOf);
+        if (!eligibility.accepted) continue;
+        eligible.push(eligibility.requiresWhy ? `${seat}（加码，要理由）` : seat);
+      }
+      if (eligible.length > 0) parts.push(`多席依次：${eligible.join("、")}`);
+    }
+    parts.push(plan.reason);
     if (plan.escalate.length > 0) {
       const surplusNote = plan.escalateSurplus.length > 0 ? `（${plan.escalateSurplus.join("、")} 额度富余，可多用）` : "";
-      reason += `；可加用 ${plan.escalate.join("、")}${surplusNote}`;
+      parts.push(`加码（要理由）：${plan.escalate.join("、")}${surplusNote}`);
     }
-    return { label: purposeLabel(name), pickText, reason };
+    return { label: purposeLabel(name), pickText, reason: parts.join("；") };
   });
   const labelWidth = Math.max(...rows.map((r) => displayWidth(r.label)));
   const pickWidth = Math.max(...rows.map((r) => displayWidth(r.pickText)));
-  return [
-    "派工路线（照它派；偏离写理由）",
-    ...rows.map((r) => `  ${padDisplayEnd(r.label, labelWidth)}  ${padDisplayEnd(r.pickText, pickWidth)}  ${r.reason}`),
-  ];
+  const lines = ["派工路线（照它派；偏离写理由）"];
+  for (const r of rows) {
+    const full = `${padDisplayEnd(r.label, labelWidth)}  ${padDisplayEnd(r.pickText, pickWidth)}  ${r.reason}`;
+    for (const seg of wrapLines(full, width - 2)) lines.push(`  ${seg}`);
+  }
+  return lines;
 }
 
 /** 主额度项（没有名字的那项；都有名字取第一项）的窗口，短的在前、长度未知的
@@ -637,13 +663,18 @@ export async function lanesCommand(args, config) {
     const width = 120;
     const out = [];
     out.push(headerLine(nowMs, quotaById));
-    // 派工路线（343 批的面貌、344 批的版式）：每个用途一行；没写路线表时
-    // 不输出这一块（plan=null）。"（同组备用 …）"按路线表解析结果找 pick 所在的格。
+    // 派工路线（343 批的面貌、344 批的版式）：每个用途一行（过长按显示宽折行）；
+    // 没写路线表时不输出这一块（plan=null）。"（同组备用 …）"按路线表解析结果找
+    // pick 所在的格；会审两用途在首选后列"多席依次"（candidates）；加码车道标
+    // "加码（要理由）"。
     if (lanePlanView !== null) {
       out.push("");
       let routesResult = null;
       try { routesResult = typeof laneHandle?.routes === "function" ? laneHandle.routes() : null; } catch { routesResult = null; }
-      out.push(...routePlanBlock(lanePlanView, routesResult));
+      const holdOf = (laneId) => {
+        try { return laneDispatchHold(laneHandle, laneId); } catch { return null; }
+      };
+      out.push(...routePlanBlock(lanePlanView, routesResult, width, holdOf));
       if (Object.keys(lanePlanView.purposes).length > 0) {
         // Owner 写给 Lead 的准则与路线表的解析提示（比如去掉了不认识的车道）。
         if (Array.isArray(lanePlanView.notes) && lanePlanView.notes.length > 0) {

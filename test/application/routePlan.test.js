@@ -632,3 +632,40 @@ test("rotate：理由与候选按本次轮换顺序——上一单不列作跳�
   assert.equal(wrap.pick, "b");
   assert.match(wrap.reason, /上一单 b，其余格紧张或不可用，仍取它/);
 });
+
+// ── 内部派生：实际采纳的格（routeCheck 用；公共输出形状不变）────────────────────
+
+test("includeAdoptedCells：实际采纳的格（多跳 fallback 递归带下来；兜底取所在格）；公共输出仍七键", () => {
+  const routes = routesOf({
+    worker: route([["a"]], "first", { fallback: "plan-review" }),
+    "plan-review": route([["b"]], "first", { fallback: "image" }),
+    image: route([["c", "d"]], "first"),
+  });
+  const laneRows = rows({ a: { held: true }, b: { held: true }, c: {}, d: {} });
+  const pub = computeRoutePlan({ routes, laneRows, rotation: {}, nowMs: NOW });
+  assert.deepEqual(Object.keys(pub).sort(), ["issues", "notes", "purposes"], "公共输出顶层只有三键");
+  const SEVEN_KEYS = ["candidates", "escalate", "escalateSurplus", "firm", "pick", "reason", "skipped"];
+  for (const [name, plan] of Object.entries(pub.purposes)) {
+    assert.deepEqual(Object.keys(plan).sort(), SEVEN_KEYS, `公共用途 ${name} 恰七键`);
+  }
+  assert.equal("adoptedCells" in pub, false, "公共输出不带内部派生字段");
+
+  const internal = computeRoutePlan({ routes, laneRows, rotation: {}, nowMs: NOW, includeAdoptedCells: true });
+  assert.deepEqual(internal.adoptedCells.worker, ["c", "d"], "多跳 fallback 实际采纳的格");
+  assert.deepEqual(internal.adoptedCells["plan-review"], ["c", "d"], "中间用途也带下实际采纳的格");
+  assert.deepEqual(internal.adoptedCells.image, ["c", "d"], "首跳用途的格");
+  for (const [name, plan] of Object.entries(internal.purposes)) {
+    assert.deepEqual(Object.keys(plan).sort(), SEVEN_KEYS, `内部选项不改变用途 ${name} 的七键形状`);
+  }
+
+  // 兜底取的 pick：取它所在的格（组格含同组成员）。
+  const fallbackOwn = computeRoutePlan({
+    routes: routesOf({ worker: route([["a"], ["b", "x"]], "first") }),
+    laneRows: rows({ a: { held: true }, b: { held: true }, x: {} }),
+    rotation: {},
+    nowMs: NOW,
+    includeAdoptedCells: true,
+  });
+  assert.equal(fallbackOwn.purposes.worker.pick, "x");
+  assert.deepEqual(fallbackOwn.adoptedCells.worker, ["b", "x"], "兜底 pick 所在格");
+});

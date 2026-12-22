@@ -22,11 +22,12 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync, writeFileSync, readFileSync, existsSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync, readFileSync, existsSync, mkdirSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, dirname } from "node:path";
 
 import { readRegistryAttempt, readRegistry } from "../../src/registry.js";
+import { defaultRouteStatePath } from "../../src/application/routeState.js";
 import {
   checkWorkerDispatchRoute,
   checkConsultSeats,
@@ -135,6 +136,33 @@ test("同组成员也算符合：pick=glm-a 时派同格的 glm-b 照派（cell 
     assert.equal(r.fact.verdict, "ok");
     assert.deepEqual(r.fact.expected, ["glm-a", "glm-b"]);
     assert.equal(r.line, null);
+  } finally { h.cleanup(); }
+});
+
+test("pick 所在格由 routePlan 给出：多跳 fallback 实际采纳的格（同组成员也算符合）", async () => {
+  const h = await makeHandle({
+    routes: {
+      worker: { order: [["glm-a"]], mode: "first", fallback: "plan-review" },
+      "plan-review": { order: [["rev-1"]], mode: "rotate", fallback: "image" },
+      image: { order: [["kimi-c", "glm-b"]], mode: "first", escalate: [] },
+    },
+    holds: {
+      "glm-a": { dispatchHold: "夹具：暂停" },
+      "rev-1": { dispatchHold: "夹具：暂停" },
+    },
+  });
+  try {
+    // worker → plan-review → image 两跳 fallback；image 的首格 [kimi-c, glm-b] 被采纳。
+    const r = await checkWorkerDispatchRoute({
+      ...checkBase(h.dir), purpose: "worker", lane: "kimi-c", laneHandle: h.handle, lanesDoc: h.lanesDoc,
+    });
+    assert.equal(r.fact.verdict, "ok");
+    assert.deepEqual(r.fact.expected, ["kimi-c", "glm-b"], "多跳 fallback 实际采纳的格（不是单跳反推的 [kimi-c]）");
+    const peer = await checkWorkerDispatchRoute({
+      ...checkBase(h.dir), purpose: "worker", lane: "glm-b", laneHandle: h.handle, lanesDoc: h.lanesDoc,
+    });
+    assert.equal(peer.fact.verdict, "ok", "同组成员照派（旧实现会取错格拒派）");
+    assert.deepEqual(peer.fact.expected, ["kimi-c", "glm-b"]);
   } finally { h.cleanup(); }
 });
 
@@ -291,6 +319,12 @@ test("局部 issue 不关整表：另一用途含退役车道（解析 issue）�
     assert.equal(r.status, "checked", "局部 issue 不关整表");
     assert.equal(r.fact.verdict, "ok");
     assert.equal(r.line, null);
+    // image 自己的路线有 issue → image 用途 unchecked（别的用途 worker 不受影响）。
+    const img = await checkWorkerDispatchRoute({
+      ...checkBase(h.dir), purpose: "image", lane: "glm-a", laneHandle: h.handle, lanesDoc: h.lanesDoc,
+    });
+    assert.equal(img.status, "unchecked", "当前用途自己的 issue → unchecked");
+    assert.equal(img.line, "路线不可用，未核对");
     // 偏离 + firm 仍拒派（族系/路线核对能力不受局部 issue 影响）。
     await assert.rejects(
       () => checkWorkerDispatchRoute({
@@ -298,6 +332,56 @@ test("局部 issue 不关整表：另一用途含退役车道（解析 issue）�
       }),
       (error) => error.reasonCode === LANE_OFF_ROUTE_CODE,
     );
+  } finally { h.cleanup(); }
+});
+
+test("当前用途自己的路线 issue → unchecked：车道被剔出格 / escalate 形状不合法 / 格里有空串", async () => {
+  const cases = [
+    { name: "车道被剔出格", routes: { worker: { order: [["retired-x", "glm-a"]], mode: "first" } } },
+    { name: "escalate 形状不合法", routes: { worker: { order: [["glm-a"]], mode: "first", escalate: "glm-b" } } },
+    { name: "格里有空串", routes: { worker: { order: [["", "glm-a"]], mode: "first" } } },
+  ];
+  for (const { name, routes } of cases) {
+    const h = await makeHandle({ routes });
+    try {
+      const r = await checkWorkerDispatchRoute({
+        ...checkBase(h.dir), purpose: "worker", lane: "glm-a", laneHandle: h.handle, lanesDoc: h.lanesDoc,
+      });
+      assert.equal(r.status, "unchecked", `${name} → unchecked`);
+      assert.equal(r.fact.verdict, "unchecked", `${name}: verdict unchecked`);
+      assert.deepEqual(r.fact.expected, [], `${name}: 不可用不带 expected`);
+      assert.equal(r.line, "路线不可用，未核对", `${name}: 恰一行降级行`);
+      assert.equal(r.rotationEligible, false, `${name}: 不记轮换`);
+      assert.ok(!existsSync(join(h.dir, "route-state.json")), `${name}: 不写路线状态文件`);
+    } finally { h.cleanup(); }
+  }
+});
+
+test("别的用途 issue 与顶层 issue（routes.notes / routes.quota）不影响当前用途；routes[\"worker\"] 不被误当顶层", async () => {
+  const h = await makeHandle({
+    routes: {
+      worker: ROUTES_RAW.worker,
+      image: { order: [["retired-x"]], mode: "first", escalate: [] },
+      quota: { watchBelowPct: 500 },
+      notes: ["合法一条", 42],
+    },
+  });
+  try {
+    const r = await checkWorkerDispatchRoute({
+      ...checkBase(h.dir), purpose: "worker", lane: "glm-a", laneHandle: h.handle, lanesDoc: h.lanesDoc,
+    });
+    assert.equal(r.status, "checked", "别的用途/顶层 issue 不影响当前用途");
+    assert.equal(r.fact.verdict, "ok");
+    assert.equal(r.line, null);
+    // 顶层/别的用途 issue 在场，当前用途自己的 issue 缺失 → 仍照常核对。
+    const h2 = await makeHandle({ routes: { worker: { order: [["retired-x"]], mode: "first" } } });
+    try {
+      const own = await checkWorkerDispatchRoute({
+        ...checkBase(h2.dir), purpose: "worker", lane: "glm-a", laneHandle: h2.handle, lanesDoc: h2.lanesDoc,
+      });
+      assert.equal(own.status, "unchecked", "routes[\"worker\"] 属于当前用途，不是顶层 issue");
+      assert.equal(own.line, "路线不可用，未核对");
+    } finally { h2.cleanup(); }
   } finally { h.cleanup(); }
 });
 
@@ -478,6 +562,82 @@ test("受理后记轮换：写进临时路线状态文件；记录失败吞掉�
     const failed = await recordRouteRotation({ purpose: "worker", lane: "glm-a", runId: "run_r2", at: 1700000001000, routeStatePath: dir });
     assert.equal(failed, false);
   } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("缺省路线状态路径：不传 routeStatePath 时走 defaultRouteStatePath（可注入 packageRoot）——读到轮换、不该记时该目录无文件", async () => {
+  const h = await makeHandle({
+    routes: { worker: { order: [["glm-a"], ["glm-b"]], mode: "rotate", escalate: [] } },
+  });
+  const root = mkdtempSync(join(tmpdir(), "wao-routecheck-pkgroot-"));
+  try {
+    const defaultPath = defaultRouteStatePath({ packageRoot: root });
+    mkdirSync(dirname(defaultPath), { recursive: true });
+    writeFileSync(defaultPath, JSON.stringify({
+      version: 1,
+      rotation: { worker: { lane: "glm-a", runId: "run_prev", at: "2023-11-14T22:13:20.000Z" } },
+      regenTight: {},
+    }), "utf8");
+    // 不传 routeStatePath，只注入 packageRoot：核对走缺省路径读到轮换（上一单 glm-a → 轮到 glm-b）。
+    const r = await checkWorkerDispatchRoute({
+      ...checkBase(h.dir), routeStatePath: undefined, packageRoot: root,
+      purpose: "worker", lane: "glm-b", laneHandle: h.handle, lanesDoc: h.lanesDoc,
+    });
+    assert.equal(r.status, "checked");
+    assert.equal(r.fact.verdict, "ok");
+    assert.deepEqual(r.fact.expected, ["glm-b"], "缺省路径读到了轮换记录");
+    // 记轮换同样：不传 routeStatePath，只注入 packageRoot → 写进缺省路径。
+    const wrote = await recordRouteRotation({
+      purpose: "worker", lane: "glm-b", runId: "run_new", at: 1700000000000, packageRoot: root,
+    });
+    assert.equal(wrote, true);
+    assert.equal(JSON.parse(readFileSync(defaultPath, "utf8")).rotation.worker.runId, "run_new");
+  } finally { h.cleanup(); rmSync(root, { recursive: true, force: true }); }
+
+  // 不该记时（skipped / unchecked）缺省目录里不该出现路线状态文件。
+  const rootSkipped = mkdtempSync(join(tmpdir(), "wao-routecheck-pkgroot-skip-"));
+  const rootUnchecked = mkdtempSync(join(tmpdir(), "wao-routecheck-pkgroot-unchecked-"));
+  const hs = await makeHandle({ routes: { worker: ROUTES_RAW.worker } });
+  const hu = await makeHandle({ routes: { worker: { order: [["retired-x"]], mode: "first" } } });
+  try {
+    const skipped = await checkWorkerDispatchRoute({
+      ...checkBase(hs.dir), routeStatePath: undefined, packageRoot: rootSkipped,
+      purpose: "image", lane: "glm-a", laneHandle: hs.handle, lanesDoc: hs.lanesDoc,
+    });
+    assert.equal(skipped.status, "skipped");
+    assert.equal(skipped.rotationEligible, false);
+    assert.ok(!existsSync(defaultRouteStatePath({ packageRoot: rootSkipped })), "skipped 不写缺省路径文件");
+    const unchecked = await checkWorkerDispatchRoute({
+      ...checkBase(hu.dir), routeStatePath: undefined, packageRoot: rootUnchecked,
+      purpose: "worker", lane: "glm-a", laneHandle: hu.handle, lanesDoc: hu.lanesDoc,
+    });
+    assert.equal(unchecked.status, "unchecked");
+    assert.equal(unchecked.rotationEligible, false);
+    assert.ok(!existsSync(defaultRouteStatePath({ packageRoot: rootUnchecked })), "unchecked 不写缺省路径文件");
+  } finally {
+    hs.cleanup();
+    hu.cleanup();
+    rmSync(rootSkipped, { recursive: true, force: true });
+    rmSync(rootUnchecked, { recursive: true, force: true });
+  }
+});
+
+test("handle.routes() 只读一次：核对备料与路线计算复用同一份结果", async () => {
+  const h = await makeHandle();
+  try {
+    let calls = 0;
+    const counted = new Proxy(h.handle, {
+      get(target, prop) {
+        if (prop === "routes") return () => { calls += 1; return target.routes(); };
+        const value = target[prop];
+        return typeof value === "function" ? value.bind(target) : value;
+      },
+    });
+    const r = await checkWorkerDispatchRoute({
+      ...checkBase(h.dir), purpose: "worker", lane: "glm-a", laneHandle: counted, lanesDoc: h.lanesDoc,
+    });
+    assert.equal(r.fact.verdict, "ok");
+    assert.equal(calls, 1, "computePlanForCheck 只调一次 handle.routes()（第一次结果带下来复用）");
+  } finally { h.cleanup(); }
 });
 
 // ── 形状 SSOT（core 家在 runManager） ────────────────────────────────────────

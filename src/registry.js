@@ -1753,8 +1753,8 @@ const LANE_ENTRY_KEYS = new Set([
   "cost", "quotaPool", "caveats", "contextWindow", "multimodal",
   "concurrencyNote", "effortNote", "peak",
 ]);
-/** 已退役的车道级旧键：不读、不当未知键、不连累车道；ratings/ratedAgainst 由
- *  readLaneTraits 每类报一条可删观察，costTier 沿用条目级可删观察。 */
+/** 已退役的车道级旧键：不读、不当未知键、不连累车道；costTier/ratings/
+ *  ratedAgainst 均由 readLaneTraits 按文件每类报一条可删观察（不按车道刷屏）。 */
 const RETIRED_LANE_ENTRY_KEYS = new Set(["costTier", "ratings", "ratedAgainst"]);
 
 const isStr = (v, min, max) => typeof v === "string" && v.length >= min && v.length <= max;
@@ -1836,11 +1836,8 @@ export function validateTraitEntry(id, entry) {
   if (entry.effortNote !== undefined && typeof entry.effortNote !== "string") bad.push("effortNote");
   if (entry.concurrencyNote !== undefined && typeof entry.concurrencyNote !== "string") bad.push("concurrencyNote");
   if (bad.length > 0) return { ok: false, fields: bad };
-  // costTier 已退役（原住私有注册表 lanePolicy），画像不携带；残留只给可删
-  // 观察（车道照常可用），这里不读它的值。
-  if (entry.costTier !== undefined) {
-    observations.push(`costTier 还在画像文件里——该键已退役，可删除，这里不再读`);
-  }
+  // costTier 已退役（原住私有注册表 lanePolicy），画像不携带，这里不读它的值；
+  // 退役观察由 readLaneTraits 按文件每类给一条（与 ratings/ratedAgainst 同口径）。
   // peak（152 批）：不合法只降级为缺席（无高峰）+ 一条观察，车道不消失。
   const peakOk = entry.peak === undefined || validPeak(entry.peak);
   if (!peakOk) observations.push("peak 不合法，按未给（无高峰）处理");
@@ -1915,8 +1912,10 @@ export function readLaneTraits(explicitPath, readFileFn = null) {
   const issues = [];
   let sawRatings = false;
   let sawRatedAgainst = false;
+  let sawCostTier = false;
   for (const [id, entry] of Object.entries(doc.traits)) {
     if (isPlainObjectValue(entry)) {
+      if (Object.prototype.hasOwnProperty.call(entry, "costTier")) sawCostTier = true;
       if (Object.prototype.hasOwnProperty.call(entry, "ratings")) sawRatings = true;
       if (Object.prototype.hasOwnProperty.call(entry, "ratedAgainst")) sawRatedAgainst = true;
     }
@@ -1930,6 +1929,7 @@ export function readLaneTraits(explicitPath, readFileFn = null) {
     }
   }
   // 画像条目的已退役旧键：每类一条（不按车道刷屏）。
+  if (sawCostTier) observations.push("画像条目里还有 costTier——该键已退役，可删除，这里不再读");
   if (sawRatings) observations.push("画像条目里还有 ratings——该键已退役，可删除，这里不再读");
   if (sawRatedAgainst) observations.push("画像条目里还有 ratedAgainst——该键已退役，可删除，这里不再读");
   return { state: "ok", path, sha256, traits, invalidIds, issues, observations };

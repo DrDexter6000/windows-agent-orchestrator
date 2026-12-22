@@ -12,13 +12,13 @@
 // entry's agent.cwd (after the getAgent(id, {cwd}) merge, agent.cwd IS the
 // predicted spawn cwd — pinned by RCE-2/RCE-12).
 //
-// Capability scoping pinned here (RCE-6): the check is keyed on the SAME
-// declared capability the M12-14 invocation-budget preflight uses — a backend
-// implementing preflightInvocation composes a LOCAL OS invocation and spawns
-// with cwd: agent.cwd (the Node ENOENT-blames-the-executable trap). An HTTP
-// backend (no preflightInvocation, kimi-web shape) threads cwd to the
-// serve API as a REMOTE directory hint — no local spawn — and stays unaffected,
-// byte-compatible with pre-R7 behavior.
+// Capability scoping pinned here (RCE-6): the check is keyed on
+// backendRequiresExistingDispatchCwd — a backend implementing
+// preflightInvocation composes a LOCAL OS invocation and spawns with
+// cwd: agent.cwd (the Node ENOENT-blames-the-executable trap), and kimi-web
+// (HTTP attach, no preflightInvocation) declares requiresExistingDispatchCwd
+// because its serve uses agent.cwd as a local workspace directory and rejects
+// a missing cwd only after the run record exists.
 //
 // Boundaries pinned:
 //   1. Refusal faces   — bad registry cwd / bad explicit cwd / exists-but-file
@@ -32,8 +32,9 @@
 //   4. Ordering        — the cwd refusal precedes the credential check,
 //      mirroring layer 1's determinism argument (RCE-10).
 //   5. SSOT identity   — start throws the SAME class layer 1 throws (RCE-11).
-//   6. Scope invariant — HTTP-shape backend + bad cwd proceeds exactly as
-//      before (RCE-6).
+//   6. Scope invariant — kimi-web-shape backend declares
+//      requiresExistingDispatchCwd + bad cwd refuses typed before any side
+//      effect (RCE-6).
 //   7. Resume channel  — the replay-by-respawn branch re-spawns locally, so
 //      the same capability-gated assert covers a cwd deleted between start
 //      and resume (RCE-13, R7-C C-5).
@@ -47,7 +48,7 @@ import { test } from "node:test";
 import { resolveTranscriptPath } from "../../src/projectBuckets.js";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync, existsSync, readdirSync } from "node:fs";
+import { mkdtempSync, mkdirSync, rmSync, writeFileSync, readFileSync, existsSync, readdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve, dirname, isAbsolute } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -116,14 +117,16 @@ function makeProcessBackend() {
 }
 
 /**
- * A fake HTTP backend (kimi-web shape): NO preflightInvocation — the
- * layer-2 cwd gate must NOT apply (cwd is a remote directory hint there).
+ * A fake HTTP backend (kimi-web shape): NO preflightInvocation, but declares
+ * requiresExistingDispatchCwd (serve uses agent.cwd as a local workspace dir)
+ * — the layer-2 cwd gate applies.
  */
 function makeHttpBackend() {
   const spawns = [];
   const backend = {
     supportsRoleContract: true,
     sessionOutlivesProcess: false,
+    requiresExistingDispatchCwd: true,
     validateAgentPolicy() {},
     async spawn(agent, task) {
       spawns.push({ agent, task });
@@ -144,7 +147,7 @@ function makeHttpBackend() {
 }
 
 /** RunManager with the REAL readRegistry (getAgent merge semantics) + fake backend. */
-function makeManager({ registryPath, runDir, backend, createWorktreeFn }) {
+function makeManager({ registryPath, runDir, backend, createWorktreeFn, userEnvReader }) {
   return new RunManager({
     config: {
       registry: registryPath,
@@ -157,7 +160,7 @@ function makeManager({ registryPath, runDir, backend, createWorktreeFn }) {
     },
     readRegistry,
     backendFor: () => backend,
-    userEnvReader: async () => ({}),
+    userEnvReader: userEnvReader ?? (async () => ({})),
     ...(createWorktreeFn ? { createWorktreeFn } : {}),
   });
 }
@@ -308,31 +311,30 @@ test("RCE-5: delivery run, worktree SOURCE directory (agent.cwd) missing → typ
 });
 
 // =====================================================================
-// 3. Scope invariant — HTTP-shape backend is unaffected (byte-compatible)
+// 3. Scope invariant — kimi-web-shape backend requires existing cwd
 // =====================================================================
 
-test("RCE-6: HTTP-shape backend (no preflightInvocation) + nonexistent cwd → gate skipped, start proceeds exactly as before", async () => {
+test("RCE-6: kimi-web-shape backend (requiresExistingDispatchCwd) + nonexistent cwd → typed refusal, zero side effects", async () => {
   const dir = mkdtempSync(join(tmpdir(), "wao-rce6-"));
   const { backend, spawns } = makeHttpBackend();
   try {
-    // kimi-web shape: agent.cwd is threaded to the serve API as a REMOTE
-    // directory hint — there is no local spawn with that cwd, so no local
-    // ENOENT trap, and the existence gate must not fire. This also pins the
-    // compat contract the repo's own serve-family fixtures rely on.
+    // kimi-web shape: HTTP attach (no local spawn), but the serve uses
+    // agent.cwd as a local workspace directory; the declared capability makes
+    // the same gate refuse before runDir/transcript/worktree/spawn.
     const registryPath = makeRegistry(dir, {
       surveyor: { backend: "kimi-web", cwd: PLACEHOLDER_CWD, serveUrl: "http://127.0.0.1:4299", model: { id: "kimi-code/k3" }, tokenEnv: "RCE6_KW_TEST_TOKEN" },
     });
     const manager = makeManager({ registryPath, runDir: join(dir, "runs"), backend });
-    // kimi-web 的 tokenEnv 是必填凭据——设假值，测完即删。
-    process.env.RCE6_KW_TEST_TOKEN = "rce6-kw-token-value";
-    let run;
-    try {
-      run = await manager.start("surveyor", { prompt: "x" });
-    } finally {
-      delete process.env.RCE6_KW_TEST_TOKEN;
-    }
-    assert.ok(run.runId, "start proceeds (pre-R7 behavior preserved)");
-    assert.equal(spawns.length, 1, "spawn reached, cwd threaded as before");
+    await assert.rejects(
+      () => manager.start("surveyor", { prompt: "x" }),
+      (e) => {
+        assert.equal(e.name, "DispatchCwdNotFoundError");
+        assert.equal(e.reasonCode, "dispatch_cwd_not_found");
+        return true;
+      },
+    );
+    assert.equal(spawns.length, 0, "zero spawns");
+    assert.equal(existsSync(join(dir, "runs")), false, "runDir never created");
   } finally {
     cleanupDir(dir);
   }
@@ -491,6 +493,163 @@ test("RCE-13: resume, non-delivery run whose started cwd no longer exists → ty
     const events = await readTranscript(resolveTranscriptPath(runDir, runId));
     assert.equal(events.length, lines.length, "no events appended by the refused resume");
     assert.equal(events.some((e) => e.type === "run.rerun"), false, "no run.rerun fact");
+  } finally {
+    cleanupDir(dir);
+  }
+});
+
+// =====================================================================
+// 7b. 只读重放（resume replay）——存在性检查与实际执行目录同一个值
+// =====================================================================
+
+/** 手写非终态转录（R13-C 绑定读要求每行带 runId+agentId）。readOnly 时带
+ *  run.read_only_declared 与 worktreePath（本轮实际执行克隆）。 */
+function writeReplayTranscript(runDir, runId, { agentId, backend, cwd, worktreePath, readOnly = true, model }) {
+  mkdirSync(runDir, { recursive: true });
+  const events = [
+    {
+      type: "run.started", runId, agentId, backend, cwd,
+      ...(model ? { model } : {}),
+      ...(worktreePath ? { worktreePath, worktreeBranch: `wao/${runId}`, worktreeStrategy: "ephemeral" } : {}),
+    },
+    ...(readOnly ? [{ type: "run.read_only_declared", runId, agentId }] : []),
+    { type: "session.created", runId, agentId, backend, backendSessionId: "s_old" },
+    { type: "prompt.sent", runId, agentId, prompt: "do it" },
+    { type: "run.state_change", runId, agentId, from: "pending", to: "submitted", reason: "spawned" },
+  ].map((e, i) => ({ seq: i + 1, ts: `2026-12-01T00:00:0${i}.000Z`, ...e }));
+  writeFileSync(join(runDir, `${runId}.jsonl`), events.map((e) => `${JSON.stringify(e)}\n`).join(""), "utf8");
+}
+
+const KIMI_REGISTRY_ENTRY = {
+  backend: "kimi-web",
+  serveUrl: "http://127.0.0.1:4299",
+  model: { id: "kimi-code/k3" },
+  tokenEnv: "RCE_REPLAY_KW_TEST_TOKEN",
+};
+
+test("RCE-15: 只读重放源目录已消失但隔离克隆还在 → 检查与后端调用都用克隆（process 与 kimi-web 各一条）", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "wao-rce15-"));
+  try {
+    for (const c of [
+      { label: "process", agentId: "coder_low", backendName: "claude-code", make: makeProcessBackend, entry: {} },
+      { label: "kimi-web", agentId: "surveyor", backendName: "kimi-web", make: makeHttpBackend, entry: KIMI_REGISTRY_ENTRY },
+    ]) {
+      const caseDir = join(dir, c.label);
+      mkdirSync(caseDir, { recursive: true });
+      const sourceCwd = join(caseDir, "source-gone");
+      mkdirSync(sourceCwd, { recursive: true });
+      rmSync(sourceCwd, { recursive: true, force: true });
+      const clonePath = join(caseDir, "clone");
+      mkdirSync(clonePath, { recursive: true });
+      const registryPath = makeRegistry(caseDir, {
+        [c.agentId]: { ...c.entry, backend: c.backendName, cwd: sourceCwd },
+      });
+      const runDir = join(caseDir, "runs");
+      const runId = `run_rce15_${c.label.replace(/-/g, "")}`;
+      writeReplayTranscript(runDir, runId, {
+        agentId: c.agentId, backend: c.backendName, cwd: sourceCwd, worktreePath: clonePath, readOnly: true,
+        model: c.entry.model,
+      });
+      const { backend, spawns } = c.make();
+      const manager = makeManager({
+        registryPath, runDir, backend,
+        userEnvReader: async (name) => (name === KIMI_REGISTRY_ENTRY.tokenEnv ? "test-token-value" : undefined),
+      });
+      const resumed = await manager.resume(runId);
+      assert.equal(resumed?.runId, runId, `${c.label}: resume 成立`);
+      assert.equal(spawns.length, 1, `${c.label}: 重放后端恰一次`);
+      assert.equal(spawns[0].agent.cwd, clonePath, `${c.label}: 后端收到克隆目录（不是已消失的源目录）`);
+      assert.equal(existsSync(sourceCwd), false, `${c.label}: 源目录确实已消失`);
+    }
+  } finally {
+    cleanupDir(dir);
+  }
+});
+
+test("RCE-16: 只读重放实际执行目录（克隆）也没了 → 零副作用拒（process 与 kimi-web 各一条）", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "wao-rce16-"));
+  try {
+    for (const c of [
+      { label: "process", agentId: "coder_low", backendName: "claude-code", make: makeProcessBackend, entry: {} },
+      { label: "kimi-web", agentId: "surveyor", backendName: "kimi-web", make: makeHttpBackend, entry: KIMI_REGISTRY_ENTRY },
+    ]) {
+      const caseDir = join(dir, c.label);
+      mkdirSync(caseDir, { recursive: true });
+      const sourceCwd = join(caseDir, "source-gone");
+      const clonePath = join(caseDir, "clone-missing");
+      const registryPath = makeRegistry(caseDir, {
+        [c.agentId]: { ...c.entry, backend: c.backendName, cwd: sourceCwd },
+      });
+      const runDir = join(caseDir, "runs");
+      const runId = `run_rce16_${c.label.replace(/-/g, "")}`;
+      writeReplayTranscript(runDir, runId, {
+        agentId: c.agentId, backend: c.backendName, cwd: sourceCwd, worktreePath: clonePath, readOnly: true,
+        model: c.entry.model,
+      });
+      const transcriptPath = join(runDir, `${runId}.jsonl`);
+      const before = readFileSync(transcriptPath, "utf8");
+      const { backend, spawns } = c.make();
+      const manager = makeManager({ registryPath, runDir, backend });
+      await assert.rejects(() => manager.resume(runId), `${c.label}: 实际执行目录缺失应拒绝`);
+      assert.equal(spawns.length, 0, `${c.label}: 零 backend spawn`);
+      assert.equal(readFileSync(transcriptPath, "utf8"), before, `${c.label}: 转录字节不变（零认领/零追加）`);
+    }
+  } finally {
+    cleanupDir(dir);
+  }
+});
+
+test("RCE-16b: kimi-web 非只读重放源目录缺失 → DispatchCwdNotFoundError 且零副作用", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "wao-rce16b-"));
+  const { backend, spawns } = makeHttpBackend();
+  try {
+    const registryPath = makeRegistry(dir, {
+      surveyor: { ...KIMI_REGISTRY_ENTRY, cwd: PLACEHOLDER_CWD },
+    });
+    const runDir = join(dir, "runs");
+    const runId = "run_rce16b_kimi_resume";
+    writeReplayTranscript(runDir, runId, {
+      agentId: "surveyor", backend: "kimi-web", cwd: PLACEHOLDER_CWD, worktreePath: null, readOnly: false,
+      model: KIMI_REGISTRY_ENTRY.model,
+    });
+    const transcriptPath = join(runDir, `${runId}.jsonl`);
+    const before = readFileSync(transcriptPath, "utf8");
+    const manager = makeManager({
+      registryPath, runDir, backend,
+      userEnvReader: async (name) => (name === KIMI_REGISTRY_ENTRY.tokenEnv ? "test-token-value" : undefined),
+    });
+    await assert.rejects(
+      () => manager.resume(runId),
+      (e) => {
+        assert.equal(e.name, "DispatchCwdNotFoundError");
+        assert.equal(e.reasonCode, "dispatch_cwd_not_found");
+        return true;
+      },
+    );
+    assert.equal(spawns.length, 0, "零 backend spawn");
+    assert.equal(readFileSync(transcriptPath, "utf8"), before, "转录字节不变");
+  } finally {
+    cleanupDir(dir);
+  }
+});
+
+test("RCE-17: kimi-web 有效显式 --cwd 覆盖已失效的 registry 默认 cwd → 照常执行", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "wao-rce17-"));
+  const { backend, spawns } = makeHttpBackend();
+  try {
+    const registryPath = makeRegistry(dir, {
+      surveyor: { ...KIMI_REGISTRY_ENTRY, cwd: PLACEHOLDER_CWD },
+    });
+    const manager = makeManager({
+      registryPath,
+      runDir: join(dir, "runs"),
+      backend,
+      userEnvReader: async (name) => (name === KIMI_REGISTRY_ENTRY.tokenEnv ? "test-token-value" : undefined),
+    });
+    const run = await manager.start("surveyor", { prompt: "x", cwd: dir });
+    assert.ok(run.runId, "显式 cwd 有效 → start 成立");
+    assert.equal(spawns.length, 1, "后端恰一次");
+    assert.equal(spawns[0].agent.cwd, dir, "实际执行目录是显式 cwd，不因 registry 默认 cwd 失效被拒");
   } finally {
     cleanupDir(dir);
   }

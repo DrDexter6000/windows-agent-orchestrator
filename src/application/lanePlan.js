@@ -45,20 +45,28 @@ export function quotaReadingFor(quotaById, laneId, observedAtIso) {
  * @returns {Promise<{plan: object|null, quotaStates: Object<string, object>}>}
  *   plan = computeRoutePlan 的产物（purposes/notes/issues，没写路线表=null）；
  *   quotaStates = 车道 id → computeQuotaState 的结果。
+ * 内部缝：`routesResult` 传入已读到的 `{routes, issues}`（routeCheck/preflightLanePlan
+ * 复用同一次 handle.routes() 读取）；`includeAdoptedCells` 透传 computeRoutePlan 的
+ * 内部选项（routeCheck 取实际采纳的格；公共调用不传、输出形状不变）。
  */
-export async function computeLanePlan({ laneHandle, view, quotaById, quotaCacheKeys, quotaObservedAt, nowMs, lockClock, routeStatePath, persist = true }) {
-  let routesResult;
-  try {
-    routesResult = typeof laneHandle?.routes === "function" ? laneHandle.routes() : { routes: null, issues: [] };
-  } catch {
-    routesResult = { routes: null, issues: [] };
+export async function computeLanePlan({
+  laneHandle, view, quotaById, quotaCacheKeys, quotaObservedAt, nowMs, lockClock, routeStatePath, persist = true,
+  routesResult: providedRoutesResult, includeAdoptedCells = false,
+}) {
+  let routesResult = providedRoutesResult;
+  if (routesResult === undefined) {
+    try {
+      routesResult = typeof laneHandle?.routes === "function" ? laneHandle.routes() : { routes: null, issues: [] };
+    } catch {
+      routesResult = { routes: null, issues: [] };
+    }
   }
   if (routesResult.routes === null) {
     // 没写路线表（无 issue）或整表降级：plan 按降级口径（没写=null、降级=只有
     // issues），不碰路线状态文件；额度状态按缺省规则、无上次标记备一份——纯显示。
     const plan = routesResult.issues.length === 0
       ? null
-      : computeRoutePlan({ routes: null, routeIssues: routesResult.issues, laneRows: new Map(), rotation: {}, nowMs });
+      : computeRoutePlan({ routes: null, routeIssues: routesResult.issues, laneRows: new Map(), rotation: {}, nowMs, includeAdoptedCells });
     return { plan, quotaStates: quotaStatesOnly({ view, quotaById, quotaCacheKeys, quotaObservedAt, nowMs }) };
   }
   const stateDoc = readRouteState(routeStatePath);
@@ -89,6 +97,7 @@ export async function computeLanePlan({ laneHandle, view, quotaById, quotaCacheK
       laneRows: routeLaneRows({ view, quotaStates, nowMs }),
       rotation: stateDoc.rotation,
       nowMs,
+      includeAdoptedCells,
     }),
     quotaStates,
   };
@@ -131,22 +140,31 @@ function quotaStatesOnly({ view, quotaById, quotaCacheKeys, quotaObservedAt, now
  * @param {string} [input.snapshotPath] 快照文件路径（测试缝，透传 peek）
  * @param {Function} [input.userEnvReader] 用户环境按名字只读一次的读器（在这里建一次
  *   env 解析器、整段复用）
+ * @param {object} [input.routesResult] 已读到的 `{routes, issues}`（内部复用缝：
+ *   routeCheck 只读一次 handle.routes()，把结果带下来；不传仍现读）
+ * @param {boolean} [input.includeAdoptedCells] 透传 computeRoutePlan 的内部选项
+ *   （routeCheck 用；公共调用不传、输出形状不变）
  * @returns {Promise<object|null>} computeRoutePlan 的产物（purposes/notes/issues）
  */
-export async function preflightLanePlan({ laneHandle, lanesDoc, inventory, registryAgents, nowMs, routeStatePath, peekFn, snapshotPath, userEnvReader } = {}) {
+export async function preflightLanePlan({
+  laneHandle, lanesDoc, inventory, registryAgents, nowMs, routeStatePath, peekFn, snapshotPath, userEnvReader,
+  routesResult: providedRoutesResult, includeAdoptedCells = false,
+} = {}) {
   // 先看路线表（344 续修二）：没写路线表（或整表降级）就不碰快照、不调任何
   // contextOf——没写直接 null；整表降级只回 issues（computeRoutePlan 的同一降级
   // 产物，命令层走的就是这一支）。额度借读只在真有路线表要算时发生。
-  let routesResult;
-  try {
-    routesResult = typeof laneHandle?.routes === "function" ? laneHandle.routes() : { routes: null, issues: [] };
-  } catch {
-    routesResult = { routes: null, issues: [] };
+  let routesResult = providedRoutesResult;
+  if (routesResult === undefined) {
+    try {
+      routesResult = typeof laneHandle?.routes === "function" ? laneHandle.routes() : { routes: null, issues: [] };
+    } catch {
+      routesResult = { routes: null, issues: [] };
+    }
   }
   if (routesResult.routes === null) {
     return routesResult.issues.length === 0
       ? null
-      : computeRoutePlan({ routes: null, routeIssues: routesResult.issues, laneRows: new Map(), rotation: {}, nowMs });
+      : computeRoutePlan({ routes: null, routeIssues: routesResult.issues, laneRows: new Map(), rotation: {}, nowMs, includeAdoptedCells });
   }
   const view = buildLanesView({
     handle: laneHandle,
@@ -178,6 +196,8 @@ export async function preflightLanePlan({ laneHandle, lanesDoc, inventory, regis
     lockClock: Date.now,
     ...(routeStatePath !== undefined ? { routeStatePath } : {}),
     persist: false,
+    routesResult,
+    includeAdoptedCells,
   });
   return plan;
 }

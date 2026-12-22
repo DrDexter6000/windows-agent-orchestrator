@@ -73,9 +73,9 @@ import { isValidCanonicalAgentId } from "../canonicalAgentId.js";
 // 值里的换行不能再伪造一行检查结果。--format json 不变（JSON.stringify 自带转义）。
 import { safeJsonParse, escapeControlChars } from "../safeText.js";
 // R8-2：cwd 存在性判定复用 R7-AB 的 runManager SSOT（adapters→core 下向边）。
-import { probePredictedDispatchCwd } from "../runManager.js";
+import { probePredictedDispatchCwd, backendRequiresExistingDispatchCwd } from "../runManager.js";
 // R8-2：与 R7 两层派发门同一能力键收窄——backendFor 构造无副作用
-// （runDispatch.js 同款用法），仅探测 preflightInvocation 能力标记。
+// （runDispatch.js 同款用法），仅探测 preflightInvocation / requiresExistingDispatchCwd 能力标记。
 import { backendFor } from "../backends/factory.js";
 // M11-7：Windows User 作用域 env 读取复用 credentialReadiness（HKCU\Environment 精确
 // 名单、注入式 reader、5s 超时）——本文件不写第二份注册表读取。
@@ -784,10 +784,9 @@ export async function waoDoctorCommand(args, config) {
     // R8-2 + R8-C（C-7/C-8/C-10）：registry cwd 检查（advisory，非门禁）。逐个已
     // 配置 worker：判定复用 runManager SSOT 探针（path.resolve 后 statSync 目录
     // 判定，语义与派发期 assertExistingDispatchCwd 完全一致——含"存在但是文件"
-    // 同判不存在）。能力收窄与 R7 两层派发门对称：只查会以该 cwd 本地 spawn 的
-    // backend（经共享工厂解析后声明 preflightInvocation 能力）；HTTP serve
-    // backend（cwd 是远端目录提示）豁免——对它 WARN 会是
-    // 与派发语义相悖的假预警（CE-13/RCE-6 钉死的不拒面上 doctor 不得更严）。
+    // 同判不存在）。能力收窄与 R7 两层派发门对称：查会要求该 cwd 存在的 backend
+    // （经共享工厂解析后声明 preflightInvocation 能力，或 kimi-web 这类 serve 用
+    // 本地工作区目录的 HTTP backend 显式声明 requiresExistingDispatchCwd）。
     // "." 经 path.resolve 解析为**发起派发的进程的 cwd**（SSOT 见
     // src/run/dispatchInputs.js resolvePredictedDispatchCwd：CLI 通道=你敲命令时所在目录；MCP 通道=MCP
     // 服务进程的 cwd，由 host 决定），任何进程 cwd 都存在 ⇒ 不进 WARN 面；R8-C
@@ -796,15 +795,15 @@ export async function waoDoctorCommand(args, config) {
     // cwd，doctor 对这个静默面给显式信号。除此之外健康面不产生条目（同款
     // 惯例：只在有信号时出现，避免 N 条 OK 噪音）。
     for (const [id, agent] of agents) {
-      let localSpawnBackend = false;
+      let requiresExistingCwd = false;
       try {
         // 未知/无法构造的 backend 抛错 → 跳过（该 worker 已由 backend_map_<id>
         // WARN 覆盖"CLI/key 检查无法覆盖"，此处同样不假装覆盖）。
-        localSpawnBackend = typeof backendFor(agent)?.preflightInvocation === "function";
+        requiresExistingCwd = backendRequiresExistingDispatchCwd(backendFor(agent));
       } catch {
-        localSpawnBackend = false;
+        requiresExistingCwd = false;
       }
-      if (!localSpawnBackend) continue;
+      if (!requiresExistingCwd) continue;
       const probed = probePredictedDispatchCwd({ explicitCwd: undefined, agentCwd: agent?.cwd });
       // probed === null（cwd 非字符串/缺失）：registry 规范化会拒绝该条目，
       // dispatchCwdExistence CE-11/CE-15 钉的边界——doctor 原样读 JSON，防御跳过。

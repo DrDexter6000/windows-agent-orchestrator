@@ -22,7 +22,6 @@ import { DISPATCH_LABEL_MAX_CHARS } from "../../application/dispatchLabel.js";
 // 回执值形状门经 runDispatch 转出的 core SSOT；路线状态路径测试缝）。
 import { LANE_OFF_ROUTE_CODE } from "../../application/routeCheck.js";
 import { ROUTE_FACT_VERDICTS, ROUTE_FACT_PURPOSE_MAX, ROUTE_FACT_WHY_MAX, ROUTE_FACT_EXPECTED_MAX, ROUTE_FACT_LANE_MAX } from "../../application/runDispatch.js";
-import { defaultRouteStatePath } from "../../application/routeState.js";
 import { TERMINAL_STATES } from "../../transcript.js";
 import {
   proveCallWorkspaceRoot,
@@ -698,9 +697,10 @@ export function registerRunConsult(ctx) {
           env: process.env,
           dispatchFn: countingDispatcher,
           // 第 346 批：偏离路线的坚持理由与路线状态文件路径（旋转记录与路线
-          // 状态的读写都在注入路径上——测试绝不碰真实文件）。
+          // 状态的读写都在注入路径上——测试绝不碰真实文件；缺省不在这里兜，
+          // 由 routeCheck 一处统一走 defaultRouteStatePath()）。
           ...(typeof input.why === "string" && input.why.trim().length > 0 ? { routeWhy: input.why.trim() } : {}),
-          ...(routeStatePath !== undefined ? { routeStatePath } : { routeStatePath: defaultRouteStatePath() }),
+          ...(routeStatePath !== undefined ? { routeStatePath } : {}),
         });
         // 0051：create 成功 → 机械回执（正文零携带；分页经读模式按席取）。
         const parsed = RUN_CONSULT_OUTPUT.parse(projectConsultReceipt(result, {

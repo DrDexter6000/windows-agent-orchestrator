@@ -39,7 +39,7 @@ export { REASONING_EFFORTS } from "./registry.js";
 // ./run/（纯搬迁，行为不变）。本文件经 import 使用搬走的声明；原导出面经
 // export … from 转出保持不变。
 import {
-  resolvePredictedDispatchCwd, assertExistingDispatchCwd,
+  resolvePredictedDispatchCwd, assertExistingDispatchCwd, backendRequiresExistingDispatchCwd,
   isValidModelOverride, assertValidModelOverride,
   isValidReasoningOverride, assertValidReasoningOverride,
   selectCertRecord, matchedCertRecord, validateAgentPolicyWithOverrideHint,
@@ -51,7 +51,7 @@ import { disposeReadOnlyClone } from "./run/worktreeOccupancy.js";
 import { Run } from "./run/run.js";
 import { snapshotOutputDirs } from "./run/runOutputs.js";
 
-export { DispatchCwdNotFoundError, resolvePredictedDispatchCwd, probePredictedDispatchCwd, assertExistingDispatchCwd, MODEL_OVERRIDE_MAX, MODEL_OVERRIDE_WIRE_PATTERN, isValidModelOverride, assertValidModelOverride, isValidReasoningOverride, assertValidReasoningOverride, selectCertRecord, matchedCertRecord } from "./run/dispatchInputs.js";
+export { DispatchCwdNotFoundError, resolvePredictedDispatchCwd, probePredictedDispatchCwd, assertExistingDispatchCwd, backendRequiresExistingDispatchCwd, MODEL_OVERRIDE_MAX, MODEL_OVERRIDE_WIRE_PATTERN, isValidModelOverride, assertValidModelOverride, isValidReasoningOverride, assertValidReasoningOverride, selectCertRecord, matchedCertRecord } from "./run/dispatchInputs.js";
 export { classifyReportedWriteContainment, classifyReportedWriteIntentContainment, readIsolationDestinationRoots, classifyIsolationDestination, describeIsolationOutsideWrite, hasNonCanonicalWindowsSegment, isTd372RelaxableConfirmation } from "./run/isolationContainment.js";
 export { RESUME_CLAIM_CONFLICT_REASONS, ResumeClaimConflictError } from "./run/resumeCleanup.js";
 export { worktreeOccupiedByOtherRuns } from "./run/worktreeOccupancy.js";
@@ -752,15 +752,24 @@ export class RunManager {
     // agent.cwd here IS the predicted spawn cwd (explicit non-empty cwd when
     // given, else the registry entry's). The explicit option is still passed
     // separately for the error's source label (--cwd flag vs registry entry).
+    // Exception: an adopted reuseWorktree (delivery continuation, consult /
+    // lead-workspace / read-only-lineage clone) IS this round's execution
+    // directory — the source checkout may already be gone while the clone is
+    // still there; the check and the backend call must both use that clone.
+    const reuseExecutionCwd = reuseWorktree !== null && reuseWorktree !== undefined
+      && typeof reuseWorktree === "object"
+      && typeof reuseWorktree.path === "string" && reuseWorktree.path.length > 0
+      ? reuseWorktree.path
+      : null;
     //
-    // Capability-scoped, provider-neutral: keyed on the SAME declared
-    // capability the M12-14 preflightInvocation gate below uses — a backend
-    // that implements preflightInvocation composes a LOCAL OS invocation and
-    // spawns with cwd: agent.cwd (processBackend.js spawn),
-    // so a missing directory hits Node's classic ENOENT-blames-the-executable
-    // trap there. HTTP 型 backend（无 preflightInvocation 能力）把 agent.cwd
-    // 作为远端目录提示透传给 serve API——无本地 spawn、无本地 ENOENT 陷阱，
-    // 不受影响（与 invocation 预算预检同一豁免面）。
+    // Capability-scoped, provider-neutral: a backend that implements
+    // preflightInvocation composes a LOCAL OS invocation and spawns with
+    // cwd: agent.cwd (processBackend.js spawn), so a missing directory hits
+    // Node's classic ENOENT-blames-the-executable trap there. kimi-web (HTTP
+    // attach, no preflightInvocation) still threads agent.cwd to its local
+    // serve as the session workspace directory and rejects a missing cwd only
+    // after the run record exists — it declares requiresExistingDispatchCwd so
+    // the SAME gate refuses it before any side effect too.
     //
     // Position: BEFORE the credential check, mirroring layer 1's ordering —
     // the refusal stays deterministic across environments (machine env cannot
@@ -772,8 +781,10 @@ export class RunManager {
     // deleted between this check and backend.spawn still fails at spawn time;
     // the residual window is unchanged, but its failure face is now the typed
     // diagnosable one instead of the misleading executable-ENOENT.
-    if (typeof backend.preflightInvocation === "function") {
-      assertExistingDispatchCwd({ explicitCwd: cwd, agentCwd: agent.cwd });
+    if (backendRequiresExistingDispatchCwd(backend)) {
+      assertExistingDispatchCwd(reuseExecutionCwd !== null
+        ? { explicitCwd: undefined, agentCwd: reuseExecutionCwd }
+        : { explicitCwd: cwd, agentCwd: agent.cwd });
     }
 
     // M11-7 (CTO closeout): credential availability check BEFORE transcript
@@ -814,8 +825,9 @@ export class RunManager {
     // invocation reach the OS. By this point roleContract already carries the
     // merged delivery contract + scope block, so buildArgs produces the final
     // argv here.
+    const preflightAgent = reuseExecutionCwd !== null ? { ...agent, cwd: reuseExecutionCwd } : agent;
     if (typeof backend.preflightInvocation === "function") {
-      await backend.preflightInvocation(agent, {
+      await backend.preflightInvocation(preflightAgent, {
         // 第 157 批：预检看到的正文与真实 spawn 逐字节相同（含验证清单块）。
         prompt: taskPrompt,
         roleContract,
@@ -2112,18 +2124,25 @@ export class RunManager {
         promptEvent.prompt,
         resumeDeliveryPrepared?.verification,
       );
+      // 本轮实际执行目录：只读 ephemeral / 只读 persistent 轮 = run.started 记下的
+      // 隔离克隆（replay spawn 的 agent.cwd 覆写）；其余沿 agent.cwd（交付轮已在
+      // getAgent 时用 worktree path，普通轮 = run.started.cwd）。先算出它，存在性
+      // 检查与 backend 调用（preflight/spawn）都用同一个 spawnAgent 的值。
+      const resumeCwdOverride = ephemeralWorktree ?? readOnlyWorktree;
+      const spawnAgent = resumeCwdOverride ? { ...agent, cwd: resumeCwdOverride } : agent;
       // R7-C (C-5): same capability-gated cwd existence assert as start (layer
-      // 2) — the replay re-spawn is a LOCAL OS spawn with cwd: agent.cwd
-      // (non-delivery runs: the run.started.cwd merged via getAgent; delivery
-      // runs: the worktree path, which proveLinkedWorktree above already
+      // 2) — the replay re-spawn is a LOCAL OS spawn with cwd: spawnAgent.cwd
+      // (read-only runs: the run.started worktreePath clone even when the source
+      // checkout is gone; ordinary runs: the run.started.cwd merged via getAgent;
+      // delivery runs: the worktree path, which proveLinkedWorktree above already
       // proved exists). Without this, a non-delivery run whose cwd was deleted
       // between start and resume re-spawned into the misleading
       // executable-ENOENT face the R7-AB fix closed at start. Runs BEFORE any
-      // append/spawn (transcript bytes unchanged on refusal); HTTP-shape
-      // backends (no preflightInvocation) replay into a new serve session,
-      // not a local process, and are unaffected.
-      if (typeof backend.preflightInvocation === "function") {
-        assertExistingDispatchCwd({ explicitCwd: undefined, agentCwd: agent.cwd });
+      // append/spawn (transcript bytes unchanged on refusal); a backend that
+      // declares it requires an existing cwd (kimi-web's serve workspace
+      // directory) is covered by the same gate.
+      if (backendRequiresExistingDispatchCwd(backend)) {
+        assertExistingDispatchCwd({ explicitCwd: undefined, agentCwd: spawnAgent.cwd });
       }
       // M12-14 Package 1: preflight the re-spawn BEFORE any append/spawn, mirroring
       // start. The persisted prompt + re-composed roleContract (carrying the
@@ -2132,7 +2151,7 @@ export class RunManager {
       // no spawn. Same determinism assumption as start's preflight (best-effort
       // early gate, not a byte-identity guarantee); spawn rechecks authoritatively.
       if (typeof backend.preflightInvocation === "function") {
-        await backend.preflightInvocation(agent, {
+        await backend.preflightInvocation(spawnAgent, {
           prompt: resumeTaskPrompt,
           roleContract: resumeRoleContract,
           ...(deliveryContext ? { deliveryMode: true } : {}),
@@ -2143,7 +2162,6 @@ export class RunManager {
       }
       // TD-377：起进程之前原子认领（expectedLastSeq = 读取快照的最后 seq）。
       // 已知局限：同一 run 重放时，参考文件在认领之前就拷进了私有克隆；认领被拒时克隆里多了参考文件，不影响源仓库与权限。
-      const resumeCwdOverride = ephemeralWorktree ?? readOnlyWorktree;
       if (resumeInputFiles.length > 0 && resumeCwdOverride) {
         copyDispatchInputsIntoClone({
           sourceRoot: resumeInputsSourceRoot,
@@ -2178,7 +2196,6 @@ export class RunManager {
       // TD-262（0063）：ephemeral 轮的执行 cwd=隔离树——spawnAgent 只覆写 cwd，
       // Run 收到的 agent 保持源仓解析（分支回收的 git 操作落在源仓）。
       // 只读 persistent 树（复用轮）同款：执行 cwd=run.started 记下的那棵树。
-      const spawnAgent = resumeCwdOverride ? { ...agent, cwd: resumeCwdOverride } : agent;
       // TD-441：只读轮的执行树是隔离树时，源仓根按 run.started 记下的源工作区（agent.cwd
       // 已按 run.started 归一）重新解析成 Git 顶层——派发 cwd 是子目录时这里也得到根。
       // 链接工作树不带这个键也没有影响——backend 只在目录形 `.git`（私有克隆）上用它。

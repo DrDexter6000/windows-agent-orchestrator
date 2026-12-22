@@ -77,12 +77,11 @@ function validated(entry) {
 
 // ── 校验 ─────────────────────────────────────────────────────────────────────
 
-test("validateTraitEntry：硬事实归一通过；costTier 残留只给可删观察", () => {
+test("validateTraitEntry：硬事实归一通过；costTier 残留不生效（退役观察在文件读取层按文件给一条）", () => {
   const v = validateTraitEntry("x", validEntry({ costTier: 1 }));
   assert.equal(v.ok, true);
   assert.equal("costTier" in v.entry, false, "归一条目不带退役键");
-  assert.equal(v.observations.length, 1);
-  assert.match(v.observations[0], /costTier 还在画像文件里/);
+  assert.deepEqual(v.observations, [], "条目级校验不再按车道给成本档观察");
   const plain = validateTraitEntry("x", validEntry());
   assert.equal(plain.ok, true);
   assert.deepEqual(plain.observations, []);
@@ -117,13 +116,14 @@ test("348 旧格式画像：ratings/ratedAgainst/scale/costTierScale 照常读�
       }
     }
     assert.equal(r.traits.a.cost, "按量计费", "硬事实照常归一");
-    // 每类一条，不按车道刷屏（a、b 两条带旧键也只有四条）。
+    // 每类一条，不按车道刷屏（a、b 两条带旧键也只有四条 + costTier 一条）。
+    assert.equal(r.observations.filter((o) => /costTier(?!Scale)/.test(o) && o.includes("已退役")).length, 1, "costTier 一条");
     assert.equal(r.observations.filter((o) => o.includes("ratings") && o.includes("已退役")).length, 1, "ratings 一条");
     assert.equal(r.observations.filter((o) => o.includes("ratedAgainst") && o.includes("已退役")).length, 1, "ratedAgainst 一条");
     assert.equal(r.observations.filter((o) => o.includes("scale") && !o.includes("costTierScale") && o.includes("已退役")).length, 1, "scale 一条");
     assert.equal(r.observations.filter((o) => o.includes("costTierScale") && o.includes("已退役")).length, 1, "costTierScale 一条");
     assert.ok(r.observations.filter((o) => o.includes("已退役")).every((o) => o.includes("可删除")), "每条都说明可删除");
-    for (const obs of r.observations.filter((o) => /ratings|ratedAgainst/.test(o))) {
+    for (const obs of r.observations.filter((o) => /costTier(?!Scale)|ratings|ratedAgainst/.test(o))) {
       assert.equal(/车道 [abc] 画像/.test(obs), false, `不按车道刷屏：${obs}`);
     }
     // 旧格式的车道照常进投影（行在场、行内无旧键）。
@@ -138,6 +138,42 @@ test("348 旧格式画像：ratings/ratedAgainst/scale/costTierScale 照常读�
       assert.equal("ratings" in row, false, "投影行不带 ratings");
       assert.equal("ratedAgainst" in row, false, "投影行不带 ratedAgainst");
     }
+  } finally { cleanupDir(dir); }
+});
+
+test("348 旧格式画像坏形状：ratings/ratedAgainst 为 null/数字/字符串/残缺对象 → 照常读、车道不失效、只给退役观察", () => {
+  const dir = mkdtempSync(join(tmpdir(), "wao-lp-old-bad-"));
+  try {
+    const p = join(dir, "t.json");
+    const shapes = [
+      { ratings: null, ratedAgainst: 42 },
+      { ratings: 7, ratedAgainst: "bad" },
+      { ratings: "bad", ratedAgainst: null },
+      { ratings: { review: { stars: null } }, ratedAgainst: { backend: 7 } },
+      { ratings: { review: {} }, ratedAgainst: {} },
+      { ratings: [], ratedAgainst: [1, 2] },
+    ];
+    const traits = {};
+    shapes.forEach((over, i) => { traits[`bad${i}`] = validEntry(over); });
+    writeFileSync(p, JSON.stringify(validDoc(traits)), "utf8");
+    const r = readLaneTraits(p);
+    assert.equal(r.state, "ok", "坏形状旧键不报错");
+    assert.deepEqual(r.invalidIds, [], "旧键坏形状不把车道判成无效");
+    assert.deepEqual(r.issues, [], "旧键坏形状不产出 issue");
+    for (const id of Object.keys(traits)) {
+      assert.ok(r.traits[id], `车道 ${id} 照常读`);
+      for (const key of ["ratings", "ratedAgainst"]) {
+        assert.equal(key in r.traits[id], false, `${id} 归一结果不带退役键 ${key}`);
+      }
+    }
+    assert.equal(r.observations.filter((o) => o.includes("ratings") && o.includes("已退役")).length, 1, "ratings 恰一条");
+    assert.equal(r.observations.filter((o) => o.includes("ratedAgainst") && o.includes("已退役")).length, 1, "ratedAgainst 恰一条");
+    assert.ok(r.observations.every((o) => o.includes("已退役") && o.includes("可删除")), "只给可删退役观察");
+    const lanes = Object.keys(traits).map((id, i) => ({
+      id, backend: "codex", model: { id: `m${i}` }, reasoning: { effort: "high" },
+    }));
+    const proj = projectLaneProfiles({ lanesDoc: laneDoc(lanes), traitsResult: r });
+    assert.deepEqual(proj.rows.map((row) => row.id), Object.keys(traits), "所有车道照常投影");
   } finally { cleanupDir(dir); }
 });
 
@@ -572,22 +608,38 @@ test("画像字段上限只在 laneProfile.js 定义一次；改值要有意改�
 
 // ── 275/348：costTier / ownerRules / 旧刻度键（解析保留观察）──────────────
 
-test("275 costTier 出画像：条目里的残留只给可删观察（车道照常合法）", () => {
-  // 残留 costTier：画像条目不再读它——合法与否都只给一条已退役观察，车道
-  // 照常归一（costTier 键从归一条目消失）。
-  for (const val of [0.5, 1, 2.5, 5, null, 0, 0.25, 5.5, "1", NaN]) {
-    const e = validEntry({ costTier: val });
-    const r = validateTraitEntry("sol", e);
-    assert.equal(r.ok, true, `costTier=${val} 残留不许让整条车道 invalid`);
-    assert.equal("costTier" in r.entry, false, `costTier=${val} 归一条目不再携带该键`);
-    assert.equal(r.observations.length, 1, `costTier=${val} 恰一条观察`);
-    assert.match(r.observations[0], /costTier 还在画像文件里/);
-    assert.match(r.observations[0], /已退役，可删除/);
-  }
-  // 缺省 costTier：零观察（新文件形状——本就没有这个键）。
-  const plain = validateTraitEntry("x", validEntry());
-  assert.equal("costTier" in plain.entry, false);
-  assert.deepEqual(plain.observations, []);
+test("275 costTier 出画像：条目里的残留按文件给一条可删观察（车道照常合法）", () => {
+  // 残留 costTier：画像条目不再读它——合法与否都不连累车道（costTier 键从归一
+  // 条目消失），文件读取层按文件恰给一条已退役观察（与 ratings/ratedAgainst 同口径）。
+  const dir = mkdtempSync(join(tmpdir(), "wao-lp-costtier-"));
+  try {
+    const p = join(dir, "t.json");
+    for (const val of [0.5, 1, 2.5, 5, null, 0, 0.25, 5.5, "1"]) {
+      const v = validateTraitEntry("sol", validEntry({ costTier: val }));
+      assert.equal(v.ok, true, `costTier=${val} 残留不许让整条车道 invalid`);
+      assert.equal("costTier" in v.entry, false, `costTier=${val} 归一条目不再携带该键`);
+      assert.deepEqual(v.observations, [], "条目级校验不产成本档观察");
+      writeFileSync(p, JSON.stringify(validDoc({
+        a: validEntry({ costTier: val }),
+        b: validEntry({ costTier: 2 }),
+        c: validEntry(),
+      })), "utf8");
+      const r = readLaneTraits(p);
+      assert.equal(r.state, "ok");
+      for (const id of ["a", "b", "c"]) assert.ok(r.traits[id], `costTier=${val} 残留不连累车道 ${id}`);
+      assert.equal(r.observations.filter((o) => /costTier(?!Scale)/.test(o) && o.includes("已退役")).length, 1,
+        `costTier=${val} 按文件恰一条观察`);
+      assert.ok(r.observations.some((o) => o === "画像条目里还有 costTier——该键已退役，可删除，这里不再读"));
+      assert.ok(!r.observations.some((o) => o.includes("车道 a 画像：costTier")), "不按车道刷屏");
+    }
+    // 缺省 costTier：零观察（新文件形状——本就没有这个键）。
+    writeFileSync(p, JSON.stringify(validDoc({ a: validEntry() })), "utf8");
+    const r = readLaneTraits(p);
+    assert.deepEqual(r.observations, []);
+    const plain = validateTraitEntry("x", validEntry());
+    assert.equal("costTier" in plain.entry, false);
+    assert.deepEqual(plain.observations, []);
+  } finally { cleanupDir(dir); }
 });
 
 test("275/348 顶层旧键：ownerRules/scale/costTierScale 残留只给可删观察，不连累文件", () => {
@@ -622,14 +674,16 @@ test("275/348 顶层旧键：ownerRules/scale/costTierScale 残留只给可删�
       assert.equal(r.observations.filter((o) => o.includes("scale") && !o.includes("costTierScale") && o.includes("已退役")).length, 1, "scale 恰一条观察");
       assert.equal(r.observations.filter((o) => o.includes("costTierScale") && o.includes("已退役")).length, 1, "costTierScale 恰一条观察");
     }
-    // 车道级 costTier 残留：可删观察（带车道前缀），归一条目不再携带该键。
+    // 车道级 costTier 残留：按文件一条可删观察，归一条目不再携带该键。
     const e = validEntry();
     e.costTier = 0;
     writeFileSync(p, JSON.stringify(validDoc({ a: e })), "utf8");
     r = readLaneTraits(p);
     assert.ok(r.traits.a, "costTier 残留车道照常存在");
     assert.equal("costTier" in r.traits.a, false);
-    assert.ok(r.observations.some((o) => o.startsWith("车道 a 画像：costTier 还在画像文件里")));
+    assert.equal(r.observations.filter((o) => /costTier(?!Scale)/.test(o) && o.includes("已退役")).length, 1, "costTier 一条");
+    assert.ok(r.observations.some((o) => o === "画像条目里还有 costTier——该键已退役，可删除，这里不再读"));
+    assert.ok(!r.observations.some((o) => o.startsWith("车道 a 画像：costTier")), "不按车道刷屏");
   } finally { cleanupDir(dir); }
 });
 

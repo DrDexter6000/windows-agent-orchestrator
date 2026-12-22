@@ -17,11 +17,15 @@
 
 import test, { before, after } from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync, readdirSync } from "node:fs";
+import { readFileSync, readdirSync, mkdtempSync, rmSync, existsSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 
 import { KimiWebBackend, createRunPrompts } from "../../src/backends/kimiWeb.js";
 import { backendFor, backendCapabilitySnapshot } from "../../src/backends/factory.js";
-import { normalizeAgent } from "../../src/registry.js";
+import { normalizeAgent, registryFromDoc } from "../../src/registry.js";
+import { backendRequiresExistingDispatchCwd } from "../../src/run/dispatchInputs.js";
+import { dispatchRun } from "../../src/application/runDispatch.js";
 import { verifyStopQuiet } from "../../src/backends/serveStopVerify.js";
 import { extractFinalAssistantText } from "../../src/application/consultService.js";
 import { THINKING_TRUNCATION_MARKER } from "../../src/secretRedaction.js";
@@ -4927,6 +4931,50 @@ test("kimi-web 第311批: reasoning 里的 bearer 精确值脱敏发生在截断
   assert.ok(!ev.text.includes(TOKEN_VALUE), "bearer value never stored");
   assert.ok(!ev.text.includes(TOKEN_VALUE.slice(0, 8)), "exact redaction ran before truncation");
   assert.ok(ev.text.endsWith("c".repeat(3000)));
+});
+
+// ===== 第 349 批：kimi-web 派发前 cwd 存在性门 =====
+
+test("第349批: kimi-web 声明 requiresExistingDispatchCwd；不存在的 cwd 在派发前拒派（零转录/零 fork）", async () => {
+  const backend = new KimiWebBackend({
+    fetchImpl: async () => ({ ok: true, status: 200, json: async () => ({ data: {} }), text: async () => "{}" }),
+  });
+  assert.equal(backend.requiresExistingDispatchCwd, true, "backend 显式声明 cwd 存在性门");
+  assert.equal(backendRequiresExistingDispatchCwd(backend), true, "派发门读同一能力键");
+  const dir = mkdtempSync(join(tmpdir(), "wao-kimiweb-cwd-"));
+  try {
+    const badCwd = join(dir, "no-such-workspace");
+    const lanesDoc = {
+      ok: true, path: "fixture", sha256: "ab".repeat(32), issues: [], rolesHint: [],
+      lanes: [{ id: "kw_lane", backend: "kimi-web", model: { id: "kimi-code/k3" }, reasoning: { effort: null }, aliases: {} }],
+    };
+    const handle = registryFromDoc({
+      laneOverrides: {
+        kw_lane: { cwd: badCwd, serveUrl: "http://127.0.0.1:4310", tokenEnv: TOKEN_ENV },
+      },
+    }, lanesDoc);
+    let forks = 0;
+    await assert.rejects(
+      () => dispatchRun({
+        agentId: "kw_lane",
+        prompt: "x",
+        registryPath: join(dir, "agents.json"),
+        registry: handle,
+        runDir: join(dir, "runs"),
+        spawnFn: () => { forks += 1; return { unref() {} }; },
+        userEnvReader: async () => ({}),
+      }),
+      (e) => {
+        assert.equal(e.name, "DispatchCwdNotFoundError");
+        assert.equal(e.reasonCode, "dispatch_cwd_not_found");
+        return true;
+      },
+    );
+    assert.equal(forks, 0, "零 fork");
+    assert.equal(existsSync(join(dir, "runs")), false, "零运行记录（runDir 未建）");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 // ===== 收尾：kimi 2.6.3 实测目录覆盖（须是本文件最后一个测试——前面的测试先读完）=====

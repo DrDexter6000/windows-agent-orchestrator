@@ -1177,6 +1177,7 @@ test("第 163 批：会审席已有 lead_workspace 策略时只走谱系这一�
     const { fakeSpawn, calls } = makeFakeSpawn();
     const routing = { mode: "consult_lineage", opaqueUuid: "11111111-1111-4111-8111-111111111111", turn: "first" };
     const cloneDir = join(dir, ".wao-worktrees", "consult-aaaaaaaaaaaaaaaa-b1");
+    mkdirSync(cloneDir, { recursive: true }); // 第 349 批：派发前检查本轮执行目录（克隆）存在；真实会审在准备步骤里已建好
     const head = execSync("git rev-parse HEAD", { cwd: dir, encoding: "utf8" }).trim();
     const result = await dispatchRun({
       agentId: "seat_a", prompt: "x", registryPath, runDir, cwd: dir, readOnly: true,

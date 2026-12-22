@@ -51,7 +51,7 @@ function createManager(dir, fetchImpl) {
         id,
         backend: "kimi-web",
         serveUrl: KIMI_TEST_SERVE_URL,
-        cwd: "D:/test",
+        cwd: dir, // 第 349 批：kimi-web 也要求派发目录存在，用本测试的临时目录
         model: { id: "kimi-code/k3" },
         tokenEnv: KIMI_TEST_TOKEN_ENV,
         ...Object.fromEntries(Object.entries(overrides).filter(([, v]) => v !== undefined)),
