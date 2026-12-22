@@ -142,6 +142,7 @@ const SUBCOMMAND_SPECS = [
   },
   { command: "wao decision", module: "src/commands/wao.js", dispatcher: "waoDecisionCommand" },
   { command: "wao handoff", module: "src/commands/wao.js", dispatcher: "waoHandoffCommand" },
+  { command: "wao key", module: "src/commands/key.js", dispatcher: "waoKeyCommand" },
 ];
 
 /**
@@ -239,6 +240,7 @@ const FLAG_MODULE_COMMANDS = {
   "src/commands/doctor.js": ["wao doctor"],
   "src/commands/feedback.js": ["feedback submit", "feedback list", "feedback show", "feedback close"],
   "src/commands/lanes.js": ["wao lanes"],
+  "src/commands/key.js": ["wao key set"],
   "src/commands/lifecycle.js": ["retry", "resume"],
   "src/commands/manual.js": ["manual"],
   "src/commands/mcp.js": ["mcp status", "mcp bind", "mcp unbind"],
@@ -345,6 +347,7 @@ const OPTION_FREE_MODULES = new Set([
   "src/commands/runsShared.js",
   "src/commands/runsWait.js",
   "src/commands/runsDeliveryReview.js",
+  "src/commands/key.js",
 ]);
 
 test("67a-旗标：模块读取的 options.<key> ⊆ 帮助行 ∨ 补充面 ∨ 内部旗标行", async () => {

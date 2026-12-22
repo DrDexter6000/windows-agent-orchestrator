@@ -836,7 +836,7 @@ test("R5-B: doctor 无法映射的 backend 给 WARN 不静默；--warn-as-error 
   }
 });
 
-test("R5-B: doctor scoped key——只查保留 worker 声明的 env 名；缺失给 FAIL + setx 修复提示", () => {
+test("R5-B: doctor scoped key——只查保留 worker 声明的 env 名；缺失给 FAIL + key set 修复提示", () => {
   const dir = mkdtempSync(join(tmpdir(), "wao-doctor-scoped-key-"));
   try {
     const registryPath = join(dir, "agents.json");
@@ -861,8 +861,8 @@ test("R5-B: doctor scoped key——只查保留 worker 声明的 env 名；缺�
     assert.ok(key, "应只查 worker 声明的 env 名");
     assert.equal(key.pass, false);
     assert.equal(key.status, "fail");
-    assert.match(key.fix, /setx WAO_TEST_NO_SUCH_KEY_R5B/, "key 缺失 fix 应给 setx（User 作用域）提示");
-    assert.match(key.detail, /run: setx/, "FAIL 行应附 run: 修复提示");
+    assert.match(key.fix, /在 WAO 目录运行 npm run cli -- wao key set WAO_TEST_NO_SUCH_KEY_R5B/, "key 缺失 fix 应给安全输入命令");
+    assert.match(key.detail, /run: 在 WAO 目录运行 npm run cli -- wao key set WAO_TEST_NO_SUCH_KEY_R5B/, "FAIL 行应附 run: 修复提示");
     // scoped：未声明的 key 不得被检查（不写死名单）
     assert.ok(!parsed.checks.some((c) => c.name === "key_ZHIPU_API_KEY" || c.name === "key_DEEPSEEK_API_KEY"),
       "未声明的凭据 env 不得被检查（scoped 收窄）");

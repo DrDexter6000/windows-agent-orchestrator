@@ -29,7 +29,8 @@
 //   - Only the EXACT declared names are read from the user scope. No bulk
 //     import of the user environment.
 //   - No credential VALUE enters argv, logs, errors, transcript, or MCP output.
-//     Values flow only into the worker child env + the secret redactor.
+//     Values flow only into the worker child env + the secret redactor, or through
+//     key set's PowerShell stdin and its in-memory write-back comparison.
 //   - Structured argv (base64-encoded PowerShell command); injectable reader.
 //
 // Honesty: this module only proves a CREDENTIAL blocker, not that the runtime
@@ -98,6 +99,32 @@ export function readWindowsEnvScoped(name, scope = "User") {
         const value = (stdout ?? "").replace(/\r?\n$/, "");
         if (value.length === 0) return resolve({ status: "absent" });
         resolve({ status: "value", isOn: value === "1" });
+      },
+    );
+  });
+}
+
+/**
+ * Read one exact User-scope value without collapsing absence and read failure.
+ * The raw value is returned only to the in-process caller for key-set overwrite
+ * and write-back checks; it must not be logged or serialized.
+ * @returns {Promise<{status:"value",value:string}|{status:"absent"|"failed"|"unsupported"}>}
+ */
+export function readWindowsUserEnvState(name, execFileFn = execFile) {
+  if (process.platform !== "win32") return Promise.resolve({ status: "unsupported" });
+  if (typeof name !== "string" || name.length === 0) return Promise.resolve({ status: "failed" });
+  return new Promise((resolve) => {
+    const script = `[System.Environment]::GetEnvironmentVariable('${name.replace(/'/g, "''")}', 'User')`;
+    const encoded = Buffer.from(script, "utf16le").toString("base64");
+    execFileFn(
+      "powershell.exe",
+      ["-NoProfile", "-NonInteractive", "-EncodedCommand", encoded],
+      { windowsHide: true, timeout: 5000 },
+      (err, stdout) => {
+        if (err) return resolve({ status: "failed" });
+        const value = (stdout ?? "").replace(/\r?\n$/, "");
+        if (value.length === 0) return resolve({ status: "absent" });
+        resolve({ status: "value", value });
       },
     );
   });

@@ -115,6 +115,11 @@ test("TD-229 doctor：令牌缺席（env 删值 + reader 返回空）→ INFO �
     assert.ok(check.detail.includes("凭据拷贝模式"), `模式报对：${check.detail}`);
     assert.ok(check.detail.includes("副本内续期会让 ~/.claude 原登录失效"), "写明续期会让原登录失效（可追溯）");
     assert.ok(check.fix && check.fix.includes("claude setup-token"), `fix 给出迁移命令：${check.fix}`);
+    assert.ok(
+      check.fix.includes("在 WAO 目录运行 npm run cli -- wao key set CLAUDE_CODE_OAUTH_TOKEN"),
+      `fix 用安全输入命令保存令牌：${check.fix}`,
+    );
+    assert.ok(!check.fix.includes("setx"), "令牌值不得再经 setx 命令行");
   } finally {
     restore();
     rmSync(root, { recursive: true, force: true });
