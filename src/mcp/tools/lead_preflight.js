@@ -318,8 +318,8 @@ export const LANES_PROJECTION_OUTPUT = z.object({
     quotaPool: z.string().min(1).max(QUOTA_POOL_MAX_CHARS).nullable(),
     contextWindowTokens: z.number().int().positive(),
     imageInput: z.boolean(),
-    // 0089 §1（2026-10-30 起）：能否原生理解视频（kimi 是唯一 true 车道——
-    // 其他车道要先抽帧截图；决定 0098 同批）。
+    // 0089 §1（2026-10-30 起）：能否原生理解视频（取车道画像 multimodal.video；
+    // 为 false 的车道要先抽帧截图；决定 0098 同批）。
     videoInput: z.boolean(),
     // dispatchHold 不在行内：名单 workers[] 已带（wao lanes 仍显示）。
   }).strict()).max(PROJECTION_ROWS_CAP),
