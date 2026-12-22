@@ -48,7 +48,7 @@ import { pruneBlockedRunIdsForRunDir } from "../application/openFailures.js";
 // R23-F/B Round B (TD-130): strict flag set for `runs gate`（runs wait 同纪律：
 // 未知 flag 拒绝，typo 不能静默产生错误输出）。
 const RUNS_GATE_KNOWN_FLAGS = new Set(["--format", "--release", "--run"]);
-const RUNS_GATE_RUN_USAGE = "runs gate --run requires -- <command> [args...] (always write: runs gate --run -- <command> [args...]. PowerShell eats that first -- and keeps the command's own --; other shells pass both and WAO drops the one right after --run)";
+const RUNS_GATE_RUN_USAGE = "runs gate --run requires -- <command> [args...] (always write: runs gate --run -- <command> [args...]; put -- only after --run. PowerShell eats that first -- and keeps the command's own --; other shells pass both and WAO drops the one right after --run)";
 
 function hostCommandIdentity(command) {
   const commandName = basename(command.replace(/\\/g, "/"))

@@ -30,14 +30,14 @@
 
 ### 运行、诊断与续接
 
-- 新诊断分类：上游内容过滤叫停（`provider_policy/content_flagged`）；"upstream error: terminated" 归入上游断开。两者都带下一步提示，命令行里写命令、MCP 里写工具名；续跑因限流或额度失败、又没有新提交时，也给出下一步。断连时只在确实能续接时建议续接，会审席位提示带 `follows` 重开一席；worker 提问后续接被拒，按拒绝原因走，不再一律建议另派。`wao runs diagnose` 打印 `nextStep` 与 `code`。
+- 新诊断分类：上游内容过滤叫停（`provider_policy/content_flagged`）；"upstream error: terminated" 归入上游断开。两者都带下一步提示，命令行里写命令、MCP 里写工具名；续跑因限流或额度失败、又没有新提交时，也给出下一步。断连与 worker 提问后的提示都改为先试续接、照回执处理，回执说不能续才另派；会审席位带 `follows` 开下一轮。`wao runs diagnose` 打印 `nextStep` 与 `code`。
 - 收口后没有交付的运行会说明可以续接；启动就失败的续接轮不再卡住整条线系。
 - 生成类运行（图片、视频、音频）有产出清单；只读运行可以带仓库文件作输入。
 
 ### 宿主与工具
 
 - `wao key set <NAME>`：在交互终端里隐藏输入 API key，写进 Windows 用户环境变量；值不经过命令行、历史或屏幕。`wao doctor` 的修复提示改指它。
-- `wao runs gate --run -- <命令>`：宿主自己的长测试（如 `npm test`、`pytest`）拿交付验证同一把机器锁再跑，与交付验证排队、不再撞车；退出码照传，任何退出都放锁；`--run` 后面的 `--` 可省（PowerShell 会把它吃掉）；`.cmd`/`.bat` 目标遇到 `cmd.exe` 不能原样传递的参数字符直接拒绝。
+- `wao runs gate --run -- <命令>`：宿主自己的长测试（如 `npm test`、`pytest`）拿交付验证同一把机器锁再跑，与交付验证排队、不再撞车；退出码照传，任何退出都放锁；一律写成 `--run -- <命令>`（PowerShell 会吃掉第一个 `--`，命令自己的 `--` 照样保留）；`.cmd`/`.bat` 目标遇到 `cmd.exe` 不能原样传递的参数字符直接拒绝。
 - 安装脚本、`wao mcp bind` 与 `wao doctor` 提示安装 WAO 技能。
 
 ### Owner 看板

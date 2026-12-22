@@ -389,8 +389,8 @@ test("b355: provider policy and disconnect diagnoses carry their exact nextStep"
     assert.equal(policy.code, "content_flagged");
     assert.equal(policy.nextStep, "上游拒绝了这段内容，换说法不保证能过；可改派别的车道，中途消息可在 `run_activity` 里读。");
 
-    const expectedDiscMcp = "上游中途断开：先用 `run_continue` 试续同一会话（不能续时回执会说明原因并给出下一步），不行再另派；会审席位改用下一轮会审带 `follows`（填原会审 consultId，满足条件时会接回原会话）。连续发生就换路线下一格。";
-    const expectedDiscCli = "上游中途断开：先用 `wao runs continue` 试续同一会话（不能续时回执会说明原因并给出下一步），不行再另派；会审席位改用下一轮会审带 follows（wao consult run <briefFile> --seats <lane> --follows <consultId>，consultId 填原会审的，满足条件时会接回原会话）。连续发生就换路线下一格。";
+    const expectedDiscMcp = "上游中途断开：用 `run_continue` 试续同一会话，照回执处理（busy 等一会儿再续，可修正的修正后重试），回执说不能续才另派；会审席位用 `run_consult` 带 `follows` 开下一轮，沿用原席位、`reviewedRunId` 与声明字段。连续发生就换路线下一格。";
+    const expectedDiscCli = "上游中途断开：用 `wao runs continue` 试续同一会话，照回执处理（busy 等一会儿再续，可修正的修正后重试），回执说不能续才另派；会审席位照原会审回执给的重发命令带 --follows 开下一轮，沿用原席位、--reviewed-run 与 --fields。连续发生就换路线下一格。";
 
     seed("run_b355_disconnect", "BYOK provider minimax_api upstream error: terminated");
     const disconnect = await getRunDiagnosis({ runId: "run_b355_disconnect", runDir, surface: "mcp" });
@@ -434,7 +434,7 @@ test("b355: resumed provider_capacity without a new commit carries the continuat
       jl({ type: "run.error", runId, agentId: "coder_low", phase: "wait", error: "429 Too many requests", ts: "2026-12-22T00:00:02.000Z" }),
       jl({ type: "run.state_change", runId, agentId: "coder_low", from: "running", to: "failed", reason: "backend_error", ts: "2026-12-22T00:00:03.000Z" }),
     ].join(""));
-    const expected = "续跑不能换车道；等额度恢复后再续，或新开一个运行派到别的车道（这条线有过交付的，从最后一次交付的提交派，并在任务书里写明那个提交）。";
+    const expected = "续跑不能换车道；可等额度恢复后再试续接（能不能续以预检为准），或另派到别的车道：先确认要沿用哪个交付提交，写进任务书。";
 
     seed("run_b355_resume_capacity", { resumed: true });
     const resumed = await getRunDiagnosis({ runId: "run_b355_resume_capacity", runDir });

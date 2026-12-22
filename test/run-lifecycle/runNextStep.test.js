@@ -199,12 +199,14 @@ test("diagnosisNextStep: provider_disconnect 统一给一句试续提示，不�
     [{ type: "run.session_reuse", runId, mode: "run_lineage", turn: "resume", rootRunId: "run_root" }, { type: "run.lineage_closed", runId: "run_root" }],
     [],
   ];
-  const expectedMcp = "上游中途断开：先用 `run_continue` 试续同一会话（不能续时回执会说明原因并给出下一步），不行再另派；会审席位改用下一轮会审带 `follows`（填原会审 consultId，满足条件时会接回原会话）。连续发生就换路线下一格。";
+  const expectedMcp = "上游中途断开：用 `run_continue` 试续同一会话，照回执处理（busy 等一会儿再续，可修正的修正后重试），回执说不能续才另派；会审席位用 `run_consult` 带 `follows` 开下一轮，沿用原席位、`reviewedRunId` 与声明字段。连续发生就换路线下一格。";
   assert.equal(PROVIDER_DISCONNECT_NEXT_STEP.mcp, expectedMcp);
   assert.ok(PROVIDER_DISCONNECT_NEXT_STEP.mcp.length <= NEXT_STEP_MAX_LEN);
   assert.ok(PROVIDER_DISCONNECT_NEXT_STEP.cli.length <= NEXT_STEP_MAX_LEN);
   assert.match(PROVIDER_DISCONNECT_NEXT_STEP.cli, /`wao runs continue`/);
-  assert.match(PROVIDER_DISCONNECT_NEXT_STEP.cli, /wao consult run <briefFile> --seats <lane> --follows <consultId>/);
+  assert.match(PROVIDER_DISCONNECT_NEXT_STEP.cli, /--follows/);
+  assert.match(PROVIDER_DISCONNECT_NEXT_STEP.cli, /--reviewed-run/);
+  assert.match(PROVIDER_DISCONNECT_NEXT_STEP.mcp, /reviewedRunId/);
   assert.ok(!PROVIDER_DISCONNECT_NEXT_STEP.mcp.includes("不能续接同一会话"));
   assert.ok(!PROVIDER_DISCONNECT_NEXT_STEP.cli.includes("不能续接同一会话"));
 
@@ -231,7 +233,7 @@ test("diagnosisNextStep: provider_capacity 续跑无新提交统一给一句兼�
     { type: "run.error", runId, phase: "wait", error: "429 Too many requests" },
     { type: "run.state_change", runId, from: "running", to: "failed", reason: "backend_error" },
   ];
-  const expected = "续跑不能换车道；等额度恢复后再续，或新开一个运行派到别的车道（这条线有过交付的，从最后一次交付的提交派，并在任务书里写明那个提交）。";
+  const expected = "续跑不能换车道；可等额度恢复后再试续接（能不能续以预检为准），或另派到别的车道：先确认要沿用哪个交付提交，写进任务书。";
   assert.equal(RESUMED_CAPACITY_NEXT_STEP, expected);
   for (const surface of ["mcp", "cli"]) {
     assert.equal(diagnosisNextStep({ surface, events: make(), runId, category: "provider_capacity" }), expected);

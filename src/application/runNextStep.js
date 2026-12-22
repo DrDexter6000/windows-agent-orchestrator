@@ -113,11 +113,11 @@ export const PROVIDER_POLICY_NEXT_STEP = Object.freeze({
   cli: "上游拒绝了这段内容，换说法不保证能过；可改派别的车道，中途消息可在 `wao tail <runId>` 里读。",
 });
 export const PROVIDER_DISCONNECT_NEXT_STEP = Object.freeze({
-  mcp: "上游中途断开：先用 `run_continue` 试续同一会话（不能续时回执会说明原因并给出下一步），不行再另派；会审席位改用下一轮会审带 `follows`（填原会审 consultId，满足条件时会接回原会话）。连续发生就换路线下一格。",
-  cli: "上游中途断开：先用 `wao runs continue` 试续同一会话（不能续时回执会说明原因并给出下一步），不行再另派；会审席位改用下一轮会审带 follows（wao consult run <briefFile> --seats <lane> --follows <consultId>，consultId 填原会审的，满足条件时会接回原会话）。连续发生就换路线下一格。",
+  mcp: "上游中途断开：用 `run_continue` 试续同一会话，照回执处理（busy 等一会儿再续，可修正的修正后重试），回执说不能续才另派；会审席位用 `run_consult` 带 `follows` 开下一轮，沿用原席位、`reviewedRunId` 与声明字段。连续发生就换路线下一格。",
+  cli: "上游中途断开：用 `wao runs continue` 试续同一会话，照回执处理（busy 等一会儿再续，可修正的修正后重试），回执说不能续才另派；会审席位照原会审回执给的重发命令带 --follows 开下一轮，沿用原席位、--reviewed-run 与 --fields。连续发生就换路线下一格。",
 });
 export const RESUMED_CAPACITY_NEXT_STEP =
-  "续跑不能换车道；等额度恢复后再续，或新开一个运行派到别的车道（这条线有过交付的，从最后一次交付的提交派，并在任务书里写明那个提交）。";
+  "续跑不能换车道；可等额度恢复后再试续接（能不能续以预检为准），或另派到别的车道：先确认要沿用哪个交付提交，写进任务书。";
 
 /**
  * 诊断类别的固定下一步。上游断连统一给一句"先试续、回执指路、会审走 follows"的

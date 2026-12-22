@@ -1,6 +1,6 @@
 {
   "lanes": {
-    "text": "wao lanes — 此刻 北京 周四 15:00（UTC 07:00）\n\n  车道          额度池  已用（5小时 / 每周）或余额  高峰      状态\n  alpha         —       —                           至 18:00\n  paused（停）  —       —                           —         暂停\n  free-agent    —       —                           —\n另有 3 条未启用\n\nissues（4）:\n  - 车道 broken 画像形状错误（cost）\n  - 画像孤儿键：orphan（不在 lanes.json 车道表）\n  - 画像观察：车道 disabled 画像：peak 不合法，按未给（无高峰）处理\n  - 画像观察：lanePolicy[\"dup\"] 不在车道表 config/lanes.json（不生效，可删）\n\n详情：wao lanes <车道>",
+    "text": "wao lanes — 此刻 北京 周四 15:00（UTC 07:00）\n\n没写路线（routes），按用途给出的派工路线不会出现、派发也不核对路线；写法见 docs/usage/lanes.md「Owner 的个人设定」。\n\n  车道          额度池  已用（5小时 / 每周）或余额  高峰      状态\n  alpha         —       —                           至 18:00\n  paused（停）  —       —                           —         暂停\n  free-agent    —       —                           —\n另有 3 条未启用\n\nissues（4）:\n  - 车道 broken 画像形状错误（cost）\n  - 画像孤儿键：orphan（不在 lanes.json 车道表）\n  - 画像观察：车道 disabled 画像：peak 不合法，按未给（无高峰）处理\n  - 画像观察：lanePolicy[\"dup\"] 不在车道表 config/lanes.json（不生效，可删）\n\n详情：wao lanes <车道>",
     "json": {
       "state": "ok",
       "lanes": [
@@ -739,7 +739,7 @@
       }
     },
     "duplicateLaneIds": {
-      "text": "wao lanes — 此刻 北京 周四 15:00（UTC 07:00）\n\n  车道        额度池  已用（5小时 / 每周）或余额  高峰  状态\n  free-agent  —       —                           —\n另有 2 条未启用\n\nissues（9）:\n  - 车道 broken 画像形状错误（cost）\n  - 画像孤儿键：alpha（不在 lanes.json 车道表）\n  - 画像孤儿键：paused（不在 lanes.json 车道表）\n  - 画像孤儿键：disabled（不在 lanes.json 车道表）\n  - 画像孤儿键：orphan（不在 lanes.json 车道表）\n  - 画像观察：车道 disabled 画像：peak 不合法，按未给（无高峰）处理\n  - 画像观察：lanePolicy[\"alpha\"] 不在车道表 config/lanes.json（不生效，可删）\n  - 画像观察：lanePolicy[\"paused\"] 不在车道表 config/lanes.json（不生效，可删）\n  - 画像观察：lanePolicy[\"disabled\"] 不在车道表 config/lanes.json（不生效，可删）\n\n详情：wao lanes <车道>",
+      "text": "wao lanes — 此刻 北京 周四 15:00（UTC 07:00）\n\n没写路线（routes），按用途给出的派工路线不会出现、派发也不核对路线；写法见 docs/usage/lanes.md「Owner 的个人设定」。\n\n  车道        额度池  已用（5小时 / 每周）或余额  高峰  状态\n  free-agent  —       —                           —\n另有 2 条未启用\n\nissues（9）:\n  - 车道 broken 画像形状错误（cost）\n  - 画像孤儿键：alpha（不在 lanes.json 车道表）\n  - 画像孤儿键：paused（不在 lanes.json 车道表）\n  - 画像孤儿键：disabled（不在 lanes.json 车道表）\n  - 画像孤儿键：orphan（不在 lanes.json 车道表）\n  - 画像观察：车道 disabled 画像：peak 不合法，按未给（无高峰）处理\n  - 画像观察：lanePolicy[\"alpha\"] 不在车道表 config/lanes.json（不生效，可删）\n  - 画像观察：lanePolicy[\"paused\"] 不在车道表 config/lanes.json（不生效，可删）\n  - 画像观察：lanePolicy[\"disabled\"] 不在车道表 config/lanes.json（不生效，可删）\n\n详情：wao lanes <车道>",
       "json": {
         "state": "ok",
         "lanes": [

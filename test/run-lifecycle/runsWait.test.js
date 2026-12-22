@@ -641,7 +641,7 @@ test("b355: bounded runs wait renders the resumed-capacity nextStep in JSON and 
       { type: "run.error", phase: "wait", error: "429 Too many requests" },
       { type: "run.state_change", from: "running", to: "failed", reason: "backend_error" },
     ]);
-    const expected = "续跑不能换车道；等额度恢复后再续，或新开一个运行派到别的车道（这条线有过交付的，从最后一次交付的提交派，并在任务书里写明那个提交）。";
+    const expected = "续跑不能换车道；可等额度恢复后再试续接（能不能续以预检为准），或另派到别的车道：先确认要沿用哪个交付提交，写进任务书。";
     const json = await captureLog(() => runsCommand(["wait", runId, "--format", "json"], { runDir: dir }));
     const parsed = JSON.parse(json);
     assert.equal(parsed.nextStep, expected);
