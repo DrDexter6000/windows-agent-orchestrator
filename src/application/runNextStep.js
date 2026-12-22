@@ -59,8 +59,7 @@ export const NEXT_STEP_SURFACES = Object.freeze(["mcp", "cli"]);
 // 说清"这是哪类运行（只读 / 交付 / 普通）、为什么续不了、该怎么做"；CLI 与 MCP
 // 两个适配面都经 buildContinuationRefusedNextStep 取同一份文案（唯一来源）。
 // 第 355 批：diagnosisNextStep 另给内容策略拒绝、上游断连，以及续跑限流且无新
-// 提交这三种具名诊断的固定提示；诊断服务与 CLI/MCP 等待面共用（断连与续跑
-// 限流的提示按谱系/会审/父交付事实分流）。
+// 提交这三种具名诊断的固定提示；诊断服务与 CLI/MCP 等待面共用。
 export const NEXT_STEP_SITUATIONS = Object.freeze([
   "wait_vital_recent",
   "wait_vital_ageing",
@@ -114,89 +113,16 @@ export const PROVIDER_POLICY_NEXT_STEP = Object.freeze({
   cli: "上游拒绝了这段内容，换说法不保证能过；可改派别的车道，中途消息可在 `wao tail <runId>` 里读。",
 });
 export const PROVIDER_DISCONNECT_NEXT_STEP = Object.freeze({
-  mcp: "上游中途断开，可 `run_continue` 续上同一会话；连续发生就换路线下一格。",
-  cli: "上游中途断开，可 `wao runs continue` 续上同一会话；连续发生就换路线下一格。",
-});
-export const PROVIDER_DISCONNECT_CONSULT_NEXT_STEP = Object.freeze({
-  mcp: "上游中途断开，会审席位不能续接同一会话；下一轮会审带 follows 重开这一席（run_consult 的 follows 填原会审 consultId）。",
-  cli: "上游中途断开，会审席位不能续接同一会话；下一轮会审带 follows 重开这一席（wao consult run <briefFile> --seats <lane> --follows <consultId>）。",
-});
-export const PROVIDER_DISCONNECT_NEW_RUN_NEXT_STEP = Object.freeze({
-  mcp: "上游中途断开，本运行没有可续接的会话；另派一个新运行，连续发生就换路线下一格。",
-  cli: "上游中途断开，本运行没有可续接的会话；用 `wao run` 另派一个新运行，连续发生就换路线下一格。",
+  mcp: "上游中途断开：先用 `run_continue` 试续同一会话（不能续时回执会说明原因并给出下一步），不行再另派；会审席位改用下一轮会审带 `follows`（填原会审 consultId，满足条件时会接回原会话）。连续发生就换路线下一格。",
+  cli: "上游中途断开：先用 `wao runs continue` 试续同一会话（不能续时回执会说明原因并给出下一步），不行再另派；会审席位改用下一轮会审带 follows（wao consult run <briefFile> --seats <lane> --follows <consultId>，consultId 填原会审的，满足条件时会接回原会话）。连续发生就换路线下一格。",
 });
 export const RESUMED_CAPACITY_NEXT_STEP =
-  "续跑不能换车道；等额度恢复后再续，或从上一次交付的提交新开一个运行派到别的车道，并在任务书里写明那个提交。";
-export const RESUMED_CAPACITY_NO_PARENT_NEXT_STEP =
-  "续跑不能换车道；等额度恢复后再续，或新开一个运行派到别的车道。";
-
-// 会审席判据与 runContinue.js 的 consultSeatFact 同口径（本席自己转录里的事实）：
-// consult_lineage 复用路由，或 plan_review/delivery_review taskType 且非 retryOf、非续修子轮。
-const CONSULT_SEAT_TASK_TYPES_FOR_NEXT_STEP = new Set(["plan_review", "delivery_review"]);
-
-function latestBoundReuseForNextStep(events, runId) {
-  let reuse = null;
-  for (const event of events) {
-    if (event && event.type === "run.session_reuse" && event.runId === runId) reuse = event;
-  }
-  return reuse;
-}
-
-function isConsultSeatForNextStep(events, runId) {
-  if (!Array.isArray(events) || typeof runId !== "string") return false;
-  const reuse = latestBoundReuseForNextStep(events, runId);
-  if (reuse?.mode === "consult_lineage") return true;
-  const started = events.find((e) => e && e.type === "run.started" && e.runId === runId);
-  if (!started || !CONSULT_SEAT_TASK_TYPES_FOR_NEXT_STEP.has(started.taskType)) return false;
-  if (typeof started.retryOf === "string" && started.retryOf.length > 0) return false;
-  const submitted = events.find((e) => e && e.type === "run.background_submitted" && e.runId === runId);
-  return submitted?.continuation !== true;
-}
-
-// 有 run_lineage 续接谱系、未写 continuableOff、未被崩溃重放、谱系未在快照里关闭。
-function hasContinuableLineageForNextStep(events, runId) {
-  if (!Array.isArray(events) || typeof runId !== "string" || runId.length === 0) return false;
-  if (events.some((e) => e && e.type === "run.rerun" && e.runId === runId)) return false;
-  if (events.some((e) => e && e.type === "run.background_submitted" && e.runId === runId
-    && typeof e.continuableOff === "string" && e.continuableOff.length > 0)) return false;
-  const reuse = latestBoundReuseForNextStep(events, runId);
-  if (!reuse || reuse.mode !== "run_lineage"
-    || (reuse.turn !== "first" && reuse.turn !== "resume")
-    || typeof reuse.rootRunId !== "string" || reuse.rootRunId.length === 0
-    || (reuse.turn === "first" && reuse.rootRunId !== runId)) {
-    return false;
-  }
-  return !events.some((e) => e && e.type === "run.lineage_closed" && e.runId === reuse.rootRunId);
-}
-
-function hasParentDeliveryForNextStep(events, runId) {
-  if (!Array.isArray(events)) return false;
-  const parentIds = new Set();
-  for (const event of events) {
-    if (!event || event.runId !== runId) continue;
-    if (event.type === "run.background_submitted" && event.continuation === true
-      && typeof event.parentRunId === "string" && event.parentRunId.length > 0 && event.parentRunId !== runId) {
-      parentIds.add(event.parentRunId);
-    }
-    if (event.type === "run.session_reuse" && event.mode === "run_lineage" && event.turn === "resume") {
-      if (typeof event.priorRunId === "string" && event.priorRunId.length > 0 && event.priorRunId !== runId) {
-        parentIds.add(event.priorRunId);
-      }
-      if (typeof event.rootRunId === "string" && event.rootRunId.length > 0 && event.rootRunId !== runId) {
-        parentIds.add(event.rootRunId);
-      }
-    }
-  }
-  return events.some((e) => e && e.type === "run.delivery_created"
-    && typeof e.runId === "string" && e.runId !== runId
-    && (parentIds.size === 0 || parentIds.has(e.runId)));
-}
+  "续跑不能换车道；等额度恢复后再续，或新开一个运行派到别的车道（这条线有过交付的，从最后一次交付的提交派，并在任务书里写明那个提交）。";
 
 /**
- * 诊断类别的固定下一步。上游断连按事实选：会审席走下一轮会审 follows，有 run_lineage
- * 续接谱系才给续接，其余提示新派。续跑限流只认 run_lineage 的 resume 子运行，且本运行
- * 还没有自己的 delivery_created；首派与已经产生新提交的续跑都不套这句话，且只有
- * 快照里存在父交付时才提"上一次交付的提交"。
+ * 诊断类别的固定下一步。上游断连统一给一句"先试续、回执指路、会审走 follows"的
+ * 提示（能不能续由续接预检判断，诊断不猜）；续跑限流只认 run_lineage 的 resume
+ * 子运行且本运行还没有自己的 delivery_created，首派与已有新提交的续跑不套这句话。
  */
 export function diagnosisNextStep({ surface, events, runId, category = null } = {}) {
   if (!NEXT_STEP_SURFACES.includes(surface)) {
@@ -204,20 +130,13 @@ export function diagnosisNextStep({ surface, events, runId, category = null } = 
   }
   const resolved = category ?? diagnoseFailure(events, runId).category;
   if (resolved === "provider_policy") return PROVIDER_POLICY_NEXT_STEP[surface];
-  if (resolved === "provider_disconnect") {
-    if (isConsultSeatForNextStep(events, runId)) return PROVIDER_DISCONNECT_CONSULT_NEXT_STEP[surface];
-    if (hasContinuableLineageForNextStep(events, runId)) return PROVIDER_DISCONNECT_NEXT_STEP[surface];
-    return PROVIDER_DISCONNECT_NEW_RUN_NEXT_STEP[surface];
-  }
+  if (resolved === "provider_disconnect") return PROVIDER_DISCONNECT_NEXT_STEP[surface];
   if (resolved !== "provider_capacity" || !Array.isArray(events)) return null;
   const bound = events.filter((event) => event?.runId === runId);
   const resumed = bound.some((event) => event.type === "run.session_reuse"
     && event.mode === "run_lineage" && event.turn === "resume");
   const hasNewCommit = bound.some((event) => event.type === "run.delivery_created");
-  if (!resumed || hasNewCommit) return null;
-  return hasParentDeliveryForNextStep(events, runId)
-    ? RESUMED_CAPACITY_NEXT_STEP
-    : RESUMED_CAPACITY_NO_PARENT_NEXT_STEP;
+  return resumed && !hasNewCommit ? RESUMED_CAPACITY_NEXT_STEP : null;
 }
 
 // 第 265 批续修 2：派发时落盘的"没建谱系的原因"（CONTINUABLE_OFF_REASONS 全集，
@@ -308,10 +227,8 @@ function minutesFromMs(ageMs) {
   return Math.floor(ageMs / 60000);
 }
 
-// 提问轮续接被拒的兜底：先看续接回执的具体原因 rejectionReason 与它的 nextStep（busy
-// 要等清理/在跑子轮落定后重试，不立刻新派）；只有确认原会话不可续（非 busy）才另派。
 const QUESTION_REFUSAL_NEXT_STEP_TAIL =
-  "On continuation refusal, follow the refusal's rejectionReason and nextStep; new run with the answer only if not resumable (not busy).";
+  "续接被拒时照回执的 rejectionReason 与 nextStep（或 guidance）处理：busy 等一会儿再续，可修正的（如 workspace_mismatch）修正后重试；回执明确说不能续时才带着答复另派。";
 
 /** 第 136 批：MCP 面模板末尾的 CLI 写法半句（派发/续修与会审回执共用同一句式）。 */
 function backgroundShellClause(command, effect) {

@@ -24,10 +24,7 @@ import {
   NEXT_STEP_MAX_LEN,
   NEXT_STEP_SITUATIONS,
   PROVIDER_DISCONNECT_NEXT_STEP,
-  PROVIDER_DISCONNECT_CONSULT_NEXT_STEP,
-  PROVIDER_DISCONNECT_NEW_RUN_NEXT_STEP,
   RESUMED_CAPACITY_NEXT_STEP,
-  RESUMED_CAPACITY_NO_PARENT_NEXT_STEP,
 } from "../../src/application/runNextStep.js";
 import { LEAD_ADVISORY_WIRE_MAX_LEN } from "../../src/application/runQuietAdvisory.js";
 import { CONTINUE_INHERITED_DELIVERY_NOTE } from "../../src/application/runContinue.js";
@@ -150,11 +147,15 @@ test("NEXT-03b (第 331a 批): worker_question——读问题 / 续接答复 / �
   }
 });
 
+const QUESTION_REFUSAL_TAIL_EXACT =
+  "续接被拒时照回执的 rejectionReason 与 nextStep（或 guidance）处理：busy 等一会儿再续，可修正的（如 workspace_mismatch）修正后重试；回执明确说不能续时才带着答复另派。";
+
 function assertQuestionRefusalGuidance(text) {
-  assert.match(text, /rejectionReason/, "指出续接回执的具体原因字段");
-  assert.match(text, /nextStep/, "指向回执的 nextStep");
-  assert.match(text, /busy/, "区分 busy（不该立刻另派）");
+  assert.ok(text.includes(QUESTION_REFUSAL_TAIL_EXACT), "逐字使用续修后的共用尾句");
+  assert.match(text, /busy 等一会儿再续/, "busy 指引等待重试，不读成可另派");
+  assert.match(text, /回执明确说不能续时才带着答复另派/, "只有回执明确不可续才另派");
   assert.doesNotMatch(text, /If the continuation is refused, dispatch a new run/, "不再无条件提示新派");
+  assert.ok(!/run_delivery_decide|\b(accept|reject)\b|lineage-close/i.test(text), "不推裁决或关线");
   assert.ok(text.length <= NEXT_STEP_MAX_LEN, `worker_question 文案在 480 内：${text.length}`);
 }
 
@@ -169,7 +170,7 @@ test("NEXT-03c (第 331a 批续修): 普通 runs wait 遇 worker 提问终态—
   assert.equal(runWaitNextStep({ surface: "cli", terminal: true, vitalSignAgeMs: null, runId: RUN_ID }), GOLDEN.wait_terminal);
 });
 
-test("worker_question 提问兜底：四种提问渲染（含超长 runId 降级）都指向回执原因与 nextStep、排除 busy 才另派", () => {
+test("worker_question 提问兜底：四种提问渲染（含超长 runId 降级）都指向回执原因/nextStep/guidance 与 busy 重试", () => {
   const all = [
     buildNextStep({ surface: "mcp", situation: "worker_question" }),
     buildNextStep({ surface: "cli", situation: "worker_question", runId: RUN_ID }),
@@ -184,63 +185,43 @@ test("worker_question 提问兜底：四种提问渲染（含超长 runId 降级
     buildNextStep({ surface: "cli", situation: "settled_line", runId: longId, settlementReason: "worker_question" }),
     runWaitNextStep({ surface: "cli", terminal: true, vitalSignAgeMs: null, runId: longId, workerQuestion: true }),
   ]) {
-    assert.ok(text.length <= NEXT_STEP_MAX_LEN, `超长 id 降级后 ≤480：${text.length}`);
+    assert.ok(text.startsWith(LONG_ID_NOTICE), "600 字符 runId 确实走了超长 id 降级路径");
     assert.ok(text.includes("<runId>"), "超长 id 用占位渲染");
+    assertQuestionRefusalGuidance(text);
   }
 });
 
-test("diagnosisNextStep: provider_disconnect 按谱系/会审事实分流（能续才给续接；会审走 follows；其余新派）", () => {
-  const base = (runId, extra = [], startedExtra = {}) => [
-    { type: "run.started", runId, backend: "codex", ...startedExtra },
-    { type: "run.error", runId, phase: "wait", error: "BYOK provider minimax_api upstream error: terminated" },
-    { type: "run.state_change", runId, from: "running", to: "failed", reason: "backend_error" },
-    ...extra,
+test("diagnosisNextStep: provider_disconnect 统一给一句试续提示，不在诊断里按谱系/会审分流", () => {
+  const runId = "run_disc_any";
+  const variants = [
+    [{ type: "run.session_reuse", runId, mode: "run_lineage", turn: "first", rootRunId: runId }],
+    [{ type: "run.session_reuse", runId, mode: "consult_lineage", turn: "first" }],
+    [{ type: "run.session_reuse", runId, mode: "run_lineage", turn: "resume", rootRunId: "run_root" }, { type: "run.lineage_closed", runId: "run_root" }],
+    [],
   ];
-  const call = (events, runId, surface) => diagnosisNextStep({ surface, events, runId, category: "provider_disconnect" });
+  const expectedMcp = "上游中途断开：先用 `run_continue` 试续同一会话（不能续时回执会说明原因并给出下一步），不行再另派；会审席位改用下一轮会审带 `follows`（填原会审 consultId，满足条件时会接回原会话）。连续发生就换路线下一格。";
+  assert.equal(PROVIDER_DISCONNECT_NEXT_STEP.mcp, expectedMcp);
+  assert.ok(PROVIDER_DISCONNECT_NEXT_STEP.mcp.length <= NEXT_STEP_MAX_LEN);
+  assert.ok(PROVIDER_DISCONNECT_NEXT_STEP.cli.length <= NEXT_STEP_MAX_LEN);
+  assert.match(PROVIDER_DISCONNECT_NEXT_STEP.cli, /`wao runs continue`/);
+  assert.match(PROVIDER_DISCONNECT_NEXT_STEP.cli, /wao consult run <briefFile> --seats <lane> --follows <consultId>/);
+  assert.ok(!PROVIDER_DISCONNECT_NEXT_STEP.mcp.includes("不能续接同一会话"));
+  assert.ok(!PROVIDER_DISCONNECT_NEXT_STEP.cli.includes("不能续接同一会话"));
 
   for (const surface of ["mcp", "cli"]) {
-    const runId = "run_disc_cont";
-    const firstTurn = base(runId, [{ type: "run.session_reuse", runId, mode: "run_lineage", turn: "first", rootRunId: runId }]);
-    const resumeTurn = base(runId, [{ type: "run.session_reuse", runId, mode: "run_lineage", turn: "resume", rootRunId: "run_root", priorRunId: "run_prev" }]);
-    assert.equal(call(firstTurn, runId, surface), PROVIDER_DISCONNECT_NEXT_STEP[surface]);
-    assert.equal(call(resumeTurn, runId, surface), PROVIDER_DISCONNECT_NEXT_STEP[surface]);
-
-    // 会审席两条判据：consult_lineage 复用模式、或 plan_review/delivery_review 任务类型（排除 retryOf / 续修继承）。
-    for (const [extra, startedExtra] of [
-      [[{ type: "run.session_reuse", runId, mode: "consult_lineage", turn: "first" }], {}],
-      [[], { taskType: "plan_review" }],
-      [[], { taskType: "delivery_review" }],
-    ]) {
-      const events = base(runId, extra, startedExtra);
-      const text = call(events, runId, surface);
-      assert.equal(text, PROVIDER_DISCONNECT_CONSULT_NEXT_STEP[surface]);
-      assert.match(text, /follows/);
-      assert.match(text, /下一轮会审/);
-    }
-    // retryOf 或 continuation 子运行继承 taskType 不算会审席：没有 run_lineage 就按"其余新派"。
-    for (const [extra, startedExtra] of [
-      [[], { taskType: "plan_review", retryOf: "run_old" }],
-      [[{ type: "run.background_submitted", runId, continuation: true, parentRunId: "run_p" }], { taskType: "delivery_review" }],
-    ]) {
-      assert.equal(call(base(runId, extra, startedExtra), runId, surface), PROVIDER_DISCONNECT_NEW_RUN_NEXT_STEP[surface]);
-    }
-
-    // 没有续接谱系 / continuableOff / 崩溃重放过 / lead_workspace 普通复用：提示新派而非续接。
-    for (const extra of [
-      [],
-      [{ type: "run.background_submitted", runId, continuableOff: "backend_unsupported" }],
-      [{ type: "run.session_reuse", runId, mode: "run_lineage", turn: "first", rootRunId: runId }, { type: "run.rerun", runId }],
-      [{ type: "run.session_reuse", runId, mode: "lead_workspace", turn: "resume" }],
-      [{ type: "run.session_reuse", runId, mode: "run_lineage", turn: "resume", rootRunId: "run_root" }, { type: "run.lineage_closed", runId: "run_root" }],
-    ]) {
-      const text = call(base(runId, extra), runId, surface);
-      assert.equal(text, PROVIDER_DISCONNECT_NEW_RUN_NEXT_STEP[surface]);
-      assert.doesNotMatch(text, /可 .*续上/);
+    for (const extra of variants) {
+      const events = [
+        { type: "run.started", runId, backend: "codex" },
+        ...extra,
+        { type: "run.error", runId, phase: "wait", error: "BYOK provider minimax_api upstream error: terminated" },
+        { type: "run.state_change", runId, from: "running", to: "failed", reason: "backend_error" },
+      ];
+      assert.equal(diagnosisNextStep({ surface, events, runId, category: "provider_disconnect" }), PROVIDER_DISCONNECT_NEXT_STEP[surface]);
     }
   }
 });
 
-test("diagnosisNextStep: provider_capacity 续跑无新提交只在有父交付时提'上一次交付的提交'", () => {
+test("diagnosisNextStep: provider_capacity 续跑无新提交统一给一句兼顾有无父交付的提示", () => {
   const runId = "run_cap_child";
   const rootId = "run_cap_parent";
   const make = (extra = []) => [
@@ -250,11 +231,11 @@ test("diagnosisNextStep: provider_capacity 续跑无新提交只在有父交付�
     { type: "run.error", runId, phase: "wait", error: "429 Too many requests" },
     { type: "run.state_change", runId, from: "running", to: "failed", reason: "backend_error" },
   ];
+  const expected = "续跑不能换车道；等额度恢复后再续，或新开一个运行派到别的车道（这条线有过交付的，从最后一次交付的提交派，并在任务书里写明那个提交）。";
+  assert.equal(RESUMED_CAPACITY_NEXT_STEP, expected);
   for (const surface of ["mcp", "cli"]) {
-    const withoutParent = diagnosisNextStep({ surface, events: make(), runId, category: "provider_capacity" });
-    assert.equal(withoutParent, RESUMED_CAPACITY_NO_PARENT_NEXT_STEP);
-    assert.ok(!withoutParent.includes("上一次交付的提交"));
-    const withParent = diagnosisNextStep({
+    assert.equal(diagnosisNextStep({ surface, events: make(), runId, category: "provider_capacity" }), expected);
+    assert.equal(diagnosisNextStep({
       surface,
       events: make([
         { type: "run.background_submitted", runId, continuation: true, parentRunId: rootId, rootRunId: rootId },
@@ -262,9 +243,7 @@ test("diagnosisNextStep: provider_capacity 续跑无新提交只在有父交付�
       ]),
       runId,
       category: "provider_capacity",
-    });
-    assert.equal(withParent, RESUMED_CAPACITY_NEXT_STEP);
-    assert.match(withParent, /上一次交付的提交/);
+    }), expected);
   }
   // 首派限流、续跑已有自己的新提交照旧返回 null。
   assert.equal(diagnosisNextStep({

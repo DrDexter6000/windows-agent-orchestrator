@@ -48,7 +48,7 @@ import { pruneBlockedRunIdsForRunDir } from "../application/openFailures.js";
 // R23-F/B Round B (TD-130): strict flag set for `runs gate`（runs wait 同纪律：
 // 未知 flag 拒绝，typo 不能静默产生错误输出）。
 const RUNS_GATE_KNOWN_FLAGS = new Set(["--format", "--release", "--run"]);
-const RUNS_GATE_RUN_USAGE = "runs gate --run requires -- <command> [args...] (the single -- right after --run is optional and everything after --run is the command. PowerShell drops -- before wao.ps1 receives it: in PowerShell write wao runs gate --run <command> [args...])";
+const RUNS_GATE_RUN_USAGE = "runs gate --run requires -- <command> [args...] (always write: runs gate --run -- <command> [args...]. PowerShell eats that first -- and keeps the command's own --; other shells pass both and WAO drops the one right after --run)";
 
 function hostCommandIdentity(command) {
   const commandName = basename(command.replace(/\\/g, "/"))
@@ -143,9 +143,10 @@ async function runHostCommand(compiled, handle, deps) {
  *   - `--release`：人工玻璃破断（breakLock）。文档化的手动场景是"确认没有验证
  *     在跑但租约残留"（如进程被强杀后 STALE_MS 内的等待窗口想立刻清掉）。
  *     破除失败 fail-closed 非零退出；本就无锁是正常结果、如实告知。
- *   - `--run [--] <命令> [参数…]`：持同一租约运行宿主命令，结束后释放并透传退出码。
- *     `--run` 之后全算命令（只去掉紧跟 `--run` 的那一个 `--`，命令自身的 `--` 保留；
- *     PowerShell 会吃掉 `--`，因此允许省略）。
+ *   - `--run -- <命令> [参数…]`：持同一租约运行宿主命令，结束后释放并透传退出码。
+ *     推荐总写 `--run -- <命令>`：`--run` 之后全算命令、只去掉紧跟 `--run` 的那一个
+ *     `--`；PowerShell 吃掉外层第一个 `--`、保留命令自己的 `--`，其他 shell 传进两个
+ *     时由 WAO 去掉紧跟的那个。`--` 出现在 `--run` 之前按用法错误拒绝。
  *
  * 闸本体是机器级的（verificationLeasePath()），与 --run-dir 无关。
  *
@@ -156,6 +157,9 @@ async function runHostCommand(compiled, handle, deps) {
 export async function runsGateCommand(args, config, deps = {}) {
   const runIndex = args.indexOf("--run");
   const separatorIndex = args.indexOf("--");
+  if (separatorIndex !== -1 && runIndex !== -1 && separatorIndex < runIndex) {
+    throw new Error(RUNS_GATE_RUN_USAGE);
+  }
   const hasRunFlag = runIndex !== -1 && (separatorIndex === -1 || runIndex < separatorIndex);
   const gateArgs = hasRunFlag
     ? args.slice(0, runIndex)

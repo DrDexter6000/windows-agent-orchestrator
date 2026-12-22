@@ -1981,7 +1981,7 @@ test("A-layout no element of any page carries a fixed pixel width that could pus
   assert.match(app, /state\.ps\.run === null \? "closed" : "open"/, "the flag comes from the fragment's run (a detail on screen only while a run is open)");
 });
 
-test("subscription footnote & TPS empty strings: hidden lanes deducted (row removed only when all hidden), 7-day fallback, no feature-shipped excuse", () => {
+test("subscription footnote & TPS empty strings: hidden lanes excluded from subtotal (no all-hidden clause), 7-day fallback, no feature-shipped excuse", () => {
   const enSub = i18n.STRINGS.en["tk.note.sub"];
   const zhSub = i18n.STRINGS.zh["tk.note.sub"];
   assert.match(enSub, /weekly reset/);
@@ -1989,7 +1989,9 @@ test("subscription footnote & TPS empty strings: hidden lanes deducted (row remo
   assert.match(enSub, /hidden lanes/i);
   assert.match(zhSub, /每周重置/);
   assert.match(zhSub, /过去 7 天/);
-  assert.match(zhSub, /隐藏车道/);
+  assert.match(zhSub, /隐藏车道不计入 WAO token 小计/);
+  assert.ok(!enSub.includes("row dropped") && !enSub.includes("all are hidden"), "EN 去掉全藏移除订阅行半句");
+  assert.ok(!zhSub.includes("全藏"), "ZH 去掉全藏移除订阅行半句");
   assert.equal(i18n.STRINGS.zh["tk.tps.empty"], "当前时段没有可用的速度记录。");
   assert.equal(i18n.STRINGS.en["tk.tps.empty"], "No speed records available for this period.");
 });

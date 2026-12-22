@@ -474,16 +474,38 @@ test("runs gate --run treats everything after --run as the command and strips on
   );
 });
 
-test("runs gate --run empty command usage error mentions PowerShell", async () => {
+test("runs gate --run empty command usage error mentions PowerShell and recommends --run -- <command>", async () => {
   for (const argv of [["gate", "--run"], ["gate", "--run", "--"]]) {
     await assert.rejects(
       () => runsCommand(argv, {}, { createGate: () => { throw new Error("gate must not be created"); } }),
       (error) => {
         assert.match(error.message, /requires -- <command>/);
         assert.match(error.message, /PowerShell/);
+        assert.match(error.message, /always write: runs gate --run -- <command>/);
         return true;
       },
     );
+  }
+});
+
+test("runs gate rejects -- before --run as a usage error without running anything", async () => {
+  for (const argv of [["gate", "--", "--run", process.execPath], ["gate", "--", "--run"]]) {
+    let gateCreated = false;
+    let spawned = false;
+    await assert.rejects(
+      () => runsCommand(argv, {}, {
+        createGate: () => { gateCreated = true; throw new Error("gate must not be created"); },
+        spawn: () => { spawned = true; throw new Error("must not spawn"); },
+      }),
+      (error) => {
+        assert.match(error.message, /requires -- <command>/);
+        assert.match(error.message, /always write: runs gate --run -- <command>/);
+        assert.match(error.message, /PowerShell/);
+        return true;
+      },
+    );
+    assert.equal(gateCreated, false);
+    assert.equal(spawned, false);
   }
 });
 

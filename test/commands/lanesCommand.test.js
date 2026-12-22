@@ -1700,6 +1700,31 @@ test("本批 wao lanes 缺省没写 routes：原位打一行没写路线说明�
   } finally { cleanupDir(env.dir); }
 });
 
+test("wao lanes 注册表读不出时不显示'没写路线'说明行（缺失与坏 JSON 两种形状）", async () => {
+  for (const mode of ["missing", "corrupt"]) {
+    const env = makeRoutesEnv(undefined);
+    const agentsPath = join(env.dir, "agents.json");
+    try {
+      if (mode === "missing") rmSync(agentsPath, { force: true });
+      else writeFileSync(agentsPath, "{ broken json", "utf8");
+      const readers = fakeQuotaReaders();
+      const run = await runLanes(env.dir, env.traitsResult, [], {
+        laneQuota: readers.laneQuota,
+        routeStatePath: env.routeStatePath,
+      });
+      assert.ok(!run.text.includes("没写路线（routes）"), `${mode}: 注册表读不出不显示没写路线行`);
+      assert.ok(run.text.includes("注册表: 不可用"), `${mode}: 注册表失败如实标出`);
+      assert.equal(run.exitCode, 1, `${mode}: 注册表失败退出码 1`);
+      assert.equal(existsSync(env.routeStatePath), false, `${mode}: 不碰路线状态文件`);
+      const json = await runLanes(env.dir, env.traitsResult, ["--json"], {
+        laneQuota: readers.laneQuota,
+        routeStatePath: env.routeStatePath,
+      });
+      assert.ok(!("lanePlan" in json.payload), `${mode}: --json 不带 lanePlan`);
+    } finally { cleanupDir(env.dir); }
+  }
+});
+
 // ── 本批新增：注册表路线表（顶层 routes）的解析与降级（句柄面）──────────────
 // 按本批任务书"放进现有合适的注册表测试文件"的意图放在这里：本文件已持有
 // `wao lanes` × 注册表 routes 的夹具与命令面断言，而 test/registry-roles/
