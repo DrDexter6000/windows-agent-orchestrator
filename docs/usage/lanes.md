@@ -80,7 +80,7 @@ read_when: 配置一条车道、写 Owner 的个人设定、kimi / deepseek / mi
 }
 ```
 
-都可不写（没启用的车道也能写）。`routes` 驱动 `wao lanes`、预检 `lanePlan` 与派发核对（见[派发](dispatch.md)）；`lanePolicy` 不进派发解析/运行记录，`dispatchHold`/`use` 在 `wao lanes`、`lead_preflight` 里提示，`dispatchHold` 派发时另打一行。旧键 `ownerRules` 与 `lanePolicy` 的 `costTier`、`ratings`、`ratedAgainst` 已退役：读到不报错、不生效，`wao registry validate` 每类提示一行可删。认证跳过 `dispatchHold` 车道；看板读额度两者都跳过：`hideOnDashboard` 车道照常可派，车道页无卡、历史页「按订阅」不列，同一订阅要全藏才不少算 token。写错只作废那一处，`wao registry validate` 指出位置；写进 `laneOverrides` 整表报错。
+都可不写（没启用的车道也能写）。`routes` 驱动 `wao lanes`、预检 `lanePlan` 与派发核对（见[派发](dispatch.md)）；`lanePolicy` 不进派发解析/运行记录，`dispatchHold`/`use` 在 `wao lanes`、`lead_preflight` 里提示，CLI 派发时 `dispatchHold` 另打一行；会审写了该用途路线时，暂停的席位要 `--why` 才放行。旧键 `ownerRules` 与 `lanePolicy` 的 `costTier`、`ratings`、`ratedAgainst` 已退役：读到不报错、不生效，`wao registry validate` 每类提示一行可删。认证跳过 `dispatchHold` 车道；看板读额度两者都跳过：`hideOnDashboard` 车道照常可派，车道页无卡、历史页「按订阅」不列，同一订阅要全藏才不少算 token。写错只作废那一处，`wao registry validate` 指出位置；写进 `laneOverrides` 整表报错。
 
 ### 车道画像的维护
 

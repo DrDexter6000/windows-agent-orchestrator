@@ -152,14 +152,14 @@ npm run cli -- skill link --host <host> --apply  # 创建 junction
 **写配置前，先问用户三件事**。每一问都能跳过；只问服务名和登录状态，不要 key 的值，用户主动给也别写进配置、别复述：
 
 1. 你登录过哪些 agent 工具，有哪些订阅或 key？——对照上表先启用一条，有两家再配第二条。没答就按裸跑 `wao onboarding` 的探测结果选**一条**，用 key 的车道多按量计费，要告诉用户；一条能用的都没有，就告诉用户怎么按上表补一个（登录或设 key 都由用户自己做）。
-2. 哪些额度宽裕、哪些要省着用，默认谁写代码、谁做审查、一直不用谁？——据此写 `routes`：每个用途的 `order` 先便宜后贵，贵的放 `escalate`，长期规矩写进 `notes`；用户点头再写。
+2. 哪些额度宽裕、哪些要省着用，默认谁写代码、谁做审查、一直不用谁？——据此写 `routes`：每个用途的 `order` 先便宜后贵，贵的放 `escalate`，长期不用的车道不放进路线（`notes` 只供阅读、不参与计算）；用户点头再写。
 3. 有没有暂时别用的车道？——按用户原话写 `dispatchHold`。
 
 跳过的留空，别猜、别编：没写 `routes` 就没有派工路线与派发核对，由 Lead 自己选车道。
 
 **启用车道**：`npm run cli -- wao onboarding --agent <车道 id>` 预览，加 `--apply` 写进 `config/agents.json`。它只写本机核实过的值，缺了就拒绝并点名；怎么补、kimi / minimax / antigravity 的一次性启用，见 `docs/usage/lanes.md`「本机值」。不带 `--agent` 只探测并列出各车道，不写配置、不替你选。
 
-**个人设定**：后三问的答案由你直接写进 `config/agents.json`，形状见 `docs/usage/lanes.md`「Owner 的个人设定」。写完按 §4d 校验，再跑 `npm run cli -- wao lanes`，把启用的车道和个人设定念给用户确认。
+**个人设定**：后两问用户确认的路线与暂停说明由你直接写进 `config/agents.json`，形状见 `docs/usage/lanes.md`「Owner 的个人设定」。写完按 §4d 校验，再跑 `npm run cli -- wao lanes`，把启用的车道和个人设定念给用户确认。
 
 `cwd` 缺省 `"."`：CLI 派发时取发起进程的当前目录（`--cwd` 可覆盖），MCP 派发只看本次调用的 `expectedWorkspaceRoot`。
 
