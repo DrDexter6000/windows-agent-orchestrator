@@ -111,3 +111,12 @@ wao worktree remove .wao-worktrees/<runId>
 ```
 
 只读 run 的私有克隆不在 worktree 登记里，上面两条都不删它。直接删目录之前确认三件事：`git -C <克隆> rev-list --all HEAD | git -C <源仓> cat-file --batch-check` 两条命令都没有报错，输出里没有 `missing` 行（有就是源仓缺的提交；它连 stash 也查，比 WAO 的自动检查更保守）；`git -C <克隆> worktree list` 只列出克隆自己；`git -C <克隆> status --short` 里没有要留的改动（删目录会一并丢掉）。
+
+## codex 席位留下删不掉的临时目录
+
+codex 车道在 Windows 沙箱里跑，席位与 worker 在系统临时目录里建的目录属于沙箱用户（`CodexSandboxOnline` / `CodexSandboxOffline`），你和它自己都删不掉，会越积越多（不影响运行结果）。在**管理员** PowerShell 里先看数量，确认没有 codex 运行在跑，再接管并删除（几百个目录要跑好几分钟，等提示符回来再关窗口；中途关了就重跑这两条，已删的不会再碰）：
+
+```powershell
+$d = Get-ChildItem $env:TEMP -Directory | Where-Object { (Get-Acl $_.FullName).Owner -like '*CodexSandbox*' }; $d.Count
+$d | ForEach-Object { takeown /f $_.FullName /r /d y > $null; icacls $_.FullName /grant "${env:USERNAME}:(OI)(CI)F" /t /q > $null; Remove-Item $_.FullName -Recurse -Force }
+```
