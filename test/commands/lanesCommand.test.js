@@ -732,9 +732,10 @@ test("344 缺省一屏：不带 --quota 就读额度（零读取器→全部无�
     assert.equal(withFlag.text, plain.text, "--quota 与缺省逐字节一致（旗标已无开关效果）");
     // 未接线车道不读：三条都未接线 → 读取器一个都不问。
     assert.equal(readers.calls.length, 0, "未接线车道不问读取器");
-    // 一屏的结构块都在：头行、额度表、详情行；没有路线块（没写路线表）。
+    // 一屏的结构块都在：头行、没写路线说明行、额度表、详情行；没有路线块（没写路线表）。
     assert.match(plain.lines[0], /^wao lanes — 此刻 北京 周四 12:30（UTC 04:30）$/, "头行（此刻北京时间 + UTC；没有 ok 读数就没有额度读于）");
-    assert.ok(!plain.text.includes("派工路线"), "没写路线表不出路线块");
+    assert.ok(!plain.text.includes("派工路线（照它派") && !plain.text.includes("派工路线（路线表"), "没写路线表不出路线块");
+    assert.ok(plain.lines.some((l) => l.startsWith("没写路线（routes），")), "没写路线表打一行说明");
     assert.ok(plain.text.includes("另有 3 条未启用"), "未启用计数");
     assert.ok(plain.lines[plain.lines.length - 1] === "详情：wao lanes <车道>", "最后一行是详情行");
     assert.ok(!plain.text.includes("lane sol — "), "缺省一屏没有逐车道细节行");
@@ -1292,7 +1293,7 @@ test("287 wao lanes：车道表不可用时私有车道整个省略（原车道�
 
 // ── 本批新增：派工路线（缺省计算；注册表写了路线表时）─────────────────────────
 // 路线块在输出最前面：每用途一行"中文名 用途 → 车道（同组备用 …）  多席依次 …；理由；加码…"；
-// 路线表写坏不报错退出（一行说明 + issues）；没写路线表时不输出这一块、--json 不加
+// 路线表写坏不报错退出（一行说明 + issues）；没写路线表时原位打一行说明、--json 不加
 // lanePlan。路线状态文件经 config.routeStatePath 注入临时路径——测试绝不碰真实路径。
 
 /** routes 版夹具：在 makeQuotaEnv 的注册表里加顶层 routes；路线状态文件用临时路径。 */
@@ -1655,6 +1656,7 @@ test("本批 wao lanes 缺省 + routes 写坏：一行说明 + issues，退出�
     assert.ok(at > 0, "有一行降级说明");
     assert.ok(run.lines[at + 1].startsWith("  - "), "issue 随说明列出");
     assert.ok(!run.lines.some((l) => l === "派工路线（照它派；偏离写理由）"), "没有正常路线块");
+    assert.ok(!run.text.includes("没写路线（routes）"), "routes 写坏时不说'没写路线'");
     assert.equal(run.exitCode, undefined, "路线表写坏不改变退出码");
     assert.ok(run.lines.some((l) => l.startsWith("  车道")), "额度表照常渲染");
     // 降级时额度状态按缺省规则照备（纯显示）——额度表状态词照常。
@@ -1670,22 +1672,31 @@ test("本批 wao lanes 缺省 + routes 写坏：一行说明 + issues，退出�
   } finally { cleanupDir(env.dir); }
 });
 
-test("本批 wao lanes 缺省没写 routes：没有路线块、没有准则、--json 无 lanePlan，额度表照常；不碰路线状态文件", async () => {
+test("本批 wao lanes 缺省没写 routes：原位打一行没写路线说明（无路线块/准则）、--json 无 lanePlan，额度表照常；不碰路线状态文件", async () => {
   const env = makeRoutesEnv(undefined);
   const readers = fakeQuotaReaders();
+  const NOTE = "没写路线（routes），按用途给出的派工路线不会出现、派发也不核对路线；写法见 docs/usage/lanes.md「Owner 的个人设定」。";
   try {
     const run = await runLanes(env.dir, env.traitsResult, [], {
       laneQuota: readers.laneQuota,
       routeStatePath: env.routeStatePath,
     });
-    assert.ok(!run.text.includes("派工路线"), "没写路线表不出块");
-    assert.ok(!run.text.includes("准则"), "没写路线表不出准则");
+    assert.ok(!run.text.includes("派工路线（照它派"), "没写路线表不出正常路线块");
+    assert.ok(!run.text.includes("派工路线（路线表"), "没写路线表不出降级路线块");
+    assert.ok(!run.lines.includes("准则"), "没写路线表不出准则");
+    const at = run.lines.indexOf(NOTE);
+    assert.ok(at > 0, "原位出现一行没写路线说明");
+    assert.equal(run.lines.filter((l) => l === NOTE).length, 1, "说明恰好一行");
+    assert.equal(run.lines[at - 1], "", "说明前空行（原路线块位置）");
+    assert.equal(run.lines[at + 1], "", "说明后空行接额度表");
+    assert.ok(at < run.lines.findIndex((l) => l.startsWith("  车道")), "说明在车道额度表之前");
     assert.equal(existsSync(env.routeStatePath), false, "没写路线表也不碰路线状态文件");
     const json = await runLanes(env.dir, env.traitsResult, ["--json"], {
       laneQuota: readers.laneQuota,
       routeStatePath: env.routeStatePath,
     });
     assert.ok(!("lanePlan" in json.payload), "--json 不加 lanePlan 字段");
+    assert.equal(existsSync(env.routeStatePath), false, "--json 没写路线表也不碰路线状态文件");
   } finally { cleanupDir(env.dir); }
 });
 

@@ -29,6 +29,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 import { TRANSCRIPT_EVENT_REGISTRY, TRANSCRIPT_EVENT_TYPES, isRegisteredTranscriptEventType } from "../../src/transcriptEvents.js";
+import { declaredWorkerQuestion } from "../../src/application/roleContract.js";
 import { PROCESS_MISSING_CONFIRMED_TYPE } from "../../src/transcript.js";
 import { ACCEPTANCE_EVENT_TYPE } from "../../src/application/acceptanceRecord.js";
 import {
@@ -117,6 +118,26 @@ test("registry-1: 登记表形状——冻结、无重复、说明非空、legac
     assert.equal(TRANSCRIPT_EVENT_REGISTRY.find((e) => e.type === entry).legacy, true,
       `${entry} 必须标 legacy（决定 0094 后无写入方）`);
   }
+});
+
+test("registry-worker-question-reuse-decode: worker_question / priorRunId / decode 说明与实现事实一致", () => {
+  const byType = (type) => TRANSCRIPT_EVENT_REGISTRY.find((entry) => entry.type === type).description;
+
+  const wq = byType("run.worker_question");
+  assert.ok(wq.includes("第一条非空行"), "worker_question 说明写明首行标记决定类别");
+  assert.ok(!wq.includes("scope expansion 优先"), "不再写'两者都出现时 scope expansion 优先'");
+  const asst = (content) => [{ role: "assistant", content }];
+  assert.equal(declaredWorkerQuestion(asst("LEAD_DECISION_REQUIRED: which API?\nSCOPE_EXPANSION_REQUIRED: src/a.js — need more")), "lead_decision_required");
+  assert.equal(declaredWorkerQuestion(asst("SCOPE_EXPANSION_REQUIRED: src/a.js — need more\nLEAD_DECISION_REQUIRED: which API?")), "scope_expansion_required");
+
+  const reuse = byType("run.session_reuse");
+  assert.ok(reuse.includes("priorRunId"), "session_reuse 说明提到 priorRunId");
+  assert.ok(reuse.includes("spawn") && reuse.includes("没有会话事实"), "priorRunId 限定在 spawn 失败无会话事实回溯场景");
+  assert.ok(reuse.includes("普通复用") && reuse.includes("不写"), "限定普通复用不写 priorRunId");
+
+  const evt = byType("run.event");
+  assert.ok(evt.includes("minimax-code") && evt.includes("帧间") && evt.includes("本地时钟"), "decode 说明如实写 MiniMax 整轮帧间累计与本地时钟");
+  assert.ok(evt.includes("codex") && evt.includes("逐请求边界"), "如实写明 Codex 逐请求边界");
 });
 
 // ── 严格模式行为（真实子进程） ───────────────────────────────────────────────

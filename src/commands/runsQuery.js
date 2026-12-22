@@ -48,7 +48,7 @@ import { pruneBlockedRunIdsForRunDir } from "../application/openFailures.js";
 // R23-F/B Round B (TD-130): strict flag set for `runs gate`（runs wait 同纪律：
 // 未知 flag 拒绝，typo 不能静默产生错误输出）。
 const RUNS_GATE_KNOWN_FLAGS = new Set(["--format", "--release", "--run"]);
-const RUNS_GATE_RUN_USAGE = "runs gate --run requires -- <command> [args...]";
+const RUNS_GATE_RUN_USAGE = "runs gate --run requires -- <command> [args...] (the single -- right after --run is optional and everything after --run is the command. PowerShell drops -- before wao.ps1 receives it: in PowerShell write wao runs gate --run <command> [args...])";
 
 function hostCommandIdentity(command) {
   const commandName = basename(command.replace(/\\/g, "/"))
@@ -135,7 +135,7 @@ async function runHostCommand(compiled, handle, deps) {
 }
 
 /**
- * R23-F/B Round B (TD-130): `runs gate [--format json|text] [--release] | --run -- <命令> [参数…]`
+ * R23-F/B Round B (TD-130): `runs gate [--format json|text] [--release] | --run [--] <命令> [参数…]`
  *
  * 同机验证串行化闸（verification lease）的运维出口：
  *   - 默认只读查询：free / held（持有者身份齐备）/ corrupt 三态 + kill switch
@@ -143,7 +143,9 @@ async function runHostCommand(compiled, handle, deps) {
  *   - `--release`：人工玻璃破断（breakLock）。文档化的手动场景是"确认没有验证
  *     在跑但租约残留"（如进程被强杀后 STALE_MS 内的等待窗口想立刻清掉）。
  *     破除失败 fail-closed 非零退出；本就无锁是正常结果、如实告知。
- *   - `--run -- <命令> [参数…]`：持同一租约运行宿主命令，结束后释放并透传退出码。
+ *   - `--run [--] <命令> [参数…]`：持同一租约运行宿主命令，结束后释放并透传退出码。
+ *     `--run` 之后全算命令（只去掉紧跟 `--run` 的那一个 `--`，命令自身的 `--` 保留；
+ *     PowerShell 会吃掉 `--`，因此允许省略）。
  *
  * 闸本体是机器级的（verificationLeasePath()），与 --run-dir 无关。
  *
@@ -152,13 +154,19 @@ async function runHostCommand(compiled, handle, deps) {
  * @param {object} [deps] — { createGate, spawn, compileInvocation, killProcessTree } injection for testing
  */
 export async function runsGateCommand(args, config, deps = {}) {
+  const runIndex = args.indexOf("--run");
   const separatorIndex = args.indexOf("--");
-  const gateArgs = separatorIndex === -1 ? args : args.slice(0, separatorIndex);
-  const command = separatorIndex === -1 ? [] : args.slice(separatorIndex + 1);
+  const hasRunFlag = runIndex !== -1 && (separatorIndex === -1 || runIndex < separatorIndex);
+  const gateArgs = hasRunFlag
+    ? args.slice(0, runIndex)
+    : (separatorIndex === -1 ? args : args.slice(0, separatorIndex));
+  const command = hasRunFlag
+    ? (args[runIndex + 1] === "--" ? args.slice(runIndex + 2) : args.slice(runIndex + 1))
+    : (separatorIndex === -1 ? [] : args.slice(separatorIndex + 1));
   const flags = {};
   const positionals = [];
   let release = false;
-  let run = false;
+  let run = hasRunFlag;
   for (let i = 0; i < gateArgs.length; i += 1) {
     const a = gateArgs[i];
     if (a.startsWith("--")) {

@@ -51,7 +51,7 @@ export const TRANSCRIPT_EVENT_REGISTRY = Object.freeze([
   },
   {
     type: "run.session_reuse",
-    description: "会话复用 run 的有界路由审计事实：载荷恰 {mode, turn}（run_lineage 模式另携 rootRunId——仅 WAO runId，供后续 run_continue 从任意父转录解析线系键；turn:resume 另携 priorRunId——内部 WAO run id，仅供线系续接解析实际会话前任；consult_lineage 模式为会审席续接路由，无需 rootRunId；lead_workspace 只读复用轮换代时另带 cloneGenerationSwitch {reason, from, to}，闭集原因加代数）；绝不携带 opaque uuid、Lead id、workspace、prompt、argv 或 provider payload；非复用 run 零写出（零漂移）。",
+    description: "会话复用 run 的有界路由审计事实：载荷恰 {mode, turn}（run_lineage 模式另携 rootRunId——仅 WAO runId，供后续 run_continue 从任意父转录解析线系键；仅谱系续接子轮的 turn:resume 另携 priorRunId——内部 WAO run id，供续接谱系里 spawn 阶段失败、没有会话事实的子轮回溯实际会话前任，普通复用 runDispatch 不写 priorRunId；consult_lineage 模式为会审席续接路由，无需 rootRunId；lead_workspace 只读复用轮换代时另带 cloneGenerationSwitch {reason, from, to}，闭集原因加代数）；绝不携带 opaque uuid、Lead id、workspace、prompt、argv 或 provider payload；非复用 run 零写出（零漂移）。",
   },
   {
     type: "session.created",
@@ -75,7 +75,7 @@ export const TRANSCRIPT_EVENT_REGISTRY = Object.freeze([
   },
   {
     type: "run.event",
-    description: "RunEvent 透传（message/command/tool/write telemetry 等；含 write_intent、file_written、tool_use、tool_result——write_intent 仅是未确认的 containment telemetry；`kind:\"model_request\"` 是逐模型请求计时/用量事实：只有数字，basis∈decode（仅可信首字+结束边界都在时；generationMs=首字→结束、firstTokenMs=开始→首字；minimax-code 整轮扣工具与等待）/step（请求开始→模型完成，含首字等待、不含工具执行：Claude 每轮 result 取 duration_api_ms/ttft_ms，Kimi 从 step.started_at 到模型完成，codex 从会话文件逐请求读）；旧转录的 turn 事件读侧忽略；endedAtMs=请求完成时刻，outputTokens 按本后端 outputIncludesReasoning 声明折成含思考生成量，缺数字/边界不足/残缺读数不发；不是可用产出/活性体征，不进证据/活性/诊断计数/Lead 活动/collect/Owner 时间线，汇总读法见 docs/02-architecture.md §1 可观测性；另有 `kind:\"isolation_recheck_passed\"` 的孤立事实：越界判定经短暂复核改判树内时记录首次判定、相对路径与重试次数，不改状态、不告警）。",
+    description: "RunEvent 透传（message/command/tool/write telemetry 等；含 write_intent、file_written、tool_use、tool_result——write_intent 仅是未确认的 containment telemetry；`kind:\"model_request\"` 是逐模型请求计时/用量事实：只有数字，basis∈decode（通式为可信首字到结束：kimi-web/dsh/zcode 在可信首字与结束边界都在时 generationMs=首字→结束、firstTokenMs=开始→首字；minimax-code 例外——整轮累计「有打开条目、无工具执行」的帧间时长，缺帧时间戳用本地时钟，turn.completed 出一条）/step（请求开始→模型完成，含首字等待、不含工具执行：Claude 每轮 result 取 duration_api_ms/ttft_ms，Kimi 从 step.started_at 到模型完成，codex 按会话文件逐请求边界 task_started/工具输出→token_usage_record 计，不发 decode）；旧转录的 turn 事件读侧忽略；endedAtMs=请求完成时刻，outputTokens 按本后端 outputIncludesReasoning 声明折成含思考生成量，缺数字/边界不足/残缺读数不发；不是可用产出/活性体征，不进证据/活性/诊断计数/Lead 活动/collect/Owner 时间线，汇总读法见 docs/02-architecture.md §1 可观测性；另有 `kind:\"isolation_recheck_passed\"` 的孤立事实：越界判定经短暂复核改判树内时记录首次判定、相对路径与重试次数，不改状态、不告警）。",
   },
   {
     type: "run.wait_policy",
@@ -107,7 +107,7 @@ export const TRANSCRIPT_EVENT_REGISTRY = Object.freeze([
   },
   {
     type: "run.worker_question",
-    description: "worker 按交付合同停手等待 Lead 决定的终态 fact（与 state_change failed/reason=worker_question 同批原子落盘，恰一条）：载荷恰 {kind}，kind ∈ 闭集 lead_decision_required|scope_expansion_required（SSOT=src/application/roleContract.js WORKER_QUESTION_KINDS；两者都出现时 scope expansion 优先）。不携带问题/路径/理由原文（Lead 经 collect 读 worker 最终回复）；不写 run.completed、run.delivery_created、run.delivery_failed 或任何验证事件。未答复期间工作树受保护（续修子运行启动或 lineage-close 释放）。",
+    description: "worker 按交付合同停手等待 Lead 决定的终态 fact（与 state_change failed/reason=worker_question 同批原子落盘，恰一条）：载荷恰 {kind}，kind ∈ 闭集 lead_decision_required|scope_expansion_required（SSOT=src/application/roleContract.js WORKER_QUESTION_KINDS；由 worker 最终答复第一条非空行的前缀标记决定类别，不扫后续行）。不携带问题/路径/理由原文（Lead 经 collect 读 worker 最终回复）；不写 run.completed、run.delivery_created、run.delivery_failed 或任何验证事件。未答复期间工作树受保护（续修子运行启动或 lineage-close 释放）。",
   },
   {
     type: "run.error",

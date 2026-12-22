@@ -1981,6 +1981,19 @@ test("A-layout no element of any page carries a fixed pixel width that could pus
   assert.match(app, /state\.ps\.run === null \? "closed" : "open"/, "the flag comes from the fragment's run (a detail on screen only while a run is open)");
 });
 
+test("subscription footnote & TPS empty strings: hidden lanes deducted (row removed only when all hidden), 7-day fallback, no feature-shipped excuse", () => {
+  const enSub = i18n.STRINGS.en["tk.note.sub"];
+  const zhSub = i18n.STRINGS.zh["tk.note.sub"];
+  assert.match(enSub, /weekly reset/);
+  assert.match(enSub, /past 7 days/i);
+  assert.match(enSub, /hidden lanes/i);
+  assert.match(zhSub, /每周重置/);
+  assert.match(zhSub, /过去 7 天/);
+  assert.match(zhSub, /隐藏车道/);
+  assert.equal(i18n.STRINGS.zh["tk.tps.empty"], "当前时段没有可用的速度记录。");
+  assert.equal(i18n.STRINGS.en["tk.tps.empty"], "No speed records available for this period.");
+});
+
 test("W1 the words: no Attention / anomalies / liveness / unsettled / settle on screen; English stays English, Chinese stays Chinese", () => {
   const banned = /unsettled|settle|attention|anomal|liveness/i;
   for (const lang of i18n.LANGS) {
@@ -2346,7 +2359,7 @@ test("第 313 批: TPS tab (grouping decode -> step, sort desc, per-group bar sc
   const emptyPeriod = periodBody({ usage: { runs: 10, unrecorded: 10, fresh: 20, cached: 0, lanes: [{ lane: "lane-old", fresh: 20, cached: 0 }], projects: [] }, speed: [] });
   const zhEmpty = await histDayOf("zh", null, emptyPeriod, TK({ open: true, by: "tps" }));
   assert.equal(byClass(zhEmpty.root, "tk-r").length, 0);
-  assert.equal(byClass(zhEmpty.root, "tk-tps-empty")[0].textContent, "这段时间还没有速度记录；功能上线前的运行没有计时数据。");
+  assert.equal(byClass(zhEmpty.root, "tk-tps-empty")[0].textContent, "当前时段没有可用的速度记录。");
   const enEmpty = await histDayOf("en", null, emptyPeriod, TK({ open: true, by: "tps" }));
   assert.match(byClass(enEmpty.root, "tk-tps-empty")[0].textContent, /No speed records/);
 

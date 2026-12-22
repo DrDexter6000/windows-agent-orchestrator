@@ -4368,7 +4368,10 @@ test("U-27 (第 331a 批): worker_question 立即收口——CLI 终行/JSON nex
     assert.match(next, /inherit\/replace contract/);
     assert.match(next, /full candidate/i);
     assert.match(next, /not --since-parent/);
-    assert.match(next, /If the continuation is refused, dispatch a new run whose prompt carries the answer; the asking run's tree is kept until its lineage is closed/);
+    assert.match(next, /rejectionReason/);
+    assert.match(next, /nextStep/);
+    assert.match(next, /not busy/);
+    assert.ok(!next.includes("If the continuation is refused, dispatch a new run"), "续接被拒不再一律提示新派");
     assert.ok(next.endsWith("Verification passed is not acceptance."));
     assert.ok(!next.includes("lineage-close"), "单一 nextStep：不推关线");
 
@@ -4474,7 +4477,7 @@ test("b355: settled resumed provider_capacity without a new commit replaces the 
       { type: "run.error", runId, agentId: "coder_low", phase: "wait", error: "429 Too many requests" },
       stateChange(runId, "failed"),
     ]);
-    const expected = "续跑不能换车道；等额度恢复后再续，或从上一次交付的提交新开一个运行派到别的车道，并在任务书里写明那个提交。";
+    const expected = "续跑不能换车道；等额度恢复后再续，或新开一个运行派到别的车道。";
     const text = await runWaitSettled({ dir, runId });
     assert.equal(text.exitCode, undefined);
     assert.equal(text.outLines[1], "Settlement: settled (no_delivery_requested)");

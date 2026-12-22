@@ -885,7 +885,7 @@ test("b355: resumed provider_capacity without a new commit exposes the continuat
     assert.equal(out.terminal, true);
     assert.equal(out.outcome.diagnosis.category, "provider_capacity");
     assert.equal(out.outcome.diagnosis.code, "rate_limited");
-    assert.equal(out.nextStep, "续跑不能换车道；等额度恢复后再续，或从上一次交付的提交新开一个运行派到别的车道，并在任务书里写明那个提交。");
+    assert.equal(out.nextStep, "续跑不能换车道；等额度恢复后再续，或新开一个运行派到别的车道。");
   } finally { rmrfRetry(runDir); }
 });
 

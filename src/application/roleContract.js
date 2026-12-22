@@ -474,7 +474,7 @@ export const LEAD_DECISION_MARKER = "LEAD_DECISION_REQUIRED";
 /** worker 上报停手时控制面记入失败事件的闭集标记值。 */
 export const WORKER_DECLARED_SCOPE_EXPANSION = "scope_expansion_required";
 
-/** `run.worker_question.kind` 的冻结闭集（scope expansion 优先）。 */
+/** `run.worker_question.kind` 的冻结闭集（由最终答复第一条非空行的标记决定类别）。 */
 export const WORKER_QUESTION_KINDS = Object.freeze([
   "lead_decision_required",
   WORKER_DECLARED_SCOPE_EXPANSION,

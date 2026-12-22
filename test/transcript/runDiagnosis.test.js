@@ -392,12 +392,31 @@ test("b355: provider policy and disconnect diagnoses carry their exact nextStep"
     seed("run_b355_disconnect", "BYOK provider minimax_api upstream error: terminated");
     const disconnect = await getRunDiagnosis({ runId: "run_b355_disconnect", runDir, surface: "mcp" });
     assert.equal(disconnect.category, "provider_disconnect");
-    assert.equal(disconnect.nextStep, "上游中途断开，可 `run_continue` 续上同一会话；连续发生就换路线下一格。");
+    assert.equal(disconnect.nextStep, "上游中途断开，本运行没有可续接的会话；另派一个新运行，连续发生就换路线下一格。");
 
     const cliPolicy = await getRunDiagnosis({ runId: "run_b355_policy", runDir, surface: "cli" });
     assert.equal(cliPolicy.nextStep, "上游拒绝了这段内容，换说法不保证能过；可改派别的车道，中途消息可在 `wao tail <runId>` 里读。");
     const cliDisconnect = await getRunDiagnosis({ runId: "run_b355_disconnect", runDir, surface: "cli" });
-    assert.equal(cliDisconnect.nextStep, "上游中途断开，可 `wao runs continue` 续上同一会话；连续发生就换路线下一格。");
+    assert.equal(cliDisconnect.nextStep, "上游中途断开，本运行没有可续接的会话；用 `wao run` 另派一个新运行，连续发生就换路线下一格。");
+
+    // 有 run_lineage 续接谱系的断连才提示续接；会审席断连指向下一场会审带 follows。
+    const seedDisconnect = (runId, extraEvent) => writeTranscript(runDir, runId, [
+      jl({ type: "run.started", runId, agentId: "coder_low", backend: "codex", ts: "2026-12-22T00:00:00.000Z" }),
+      jl(extraEvent),
+      jl({ type: "run.evidence_audit", runId, agentId: "coder_low", passed: true, ts: "2026-12-22T00:00:01.000Z" }),
+      jl({ type: "run.error", runId, agentId: "coder_low", phase: "wait", error: "BYOK provider minimax_api upstream error: terminated", ts: "2026-12-22T00:00:02.000Z" }),
+      jl({ type: "run.state_change", runId, agentId: "coder_low", from: "running", to: "failed", reason: "backend_error", ts: "2026-12-22T00:00:03.000Z" }),
+    ].join(""));
+    seedDisconnect("run_disc_lineage", { type: "run.session_reuse", runId: "run_disc_lineage", agentId: "coder_low", mode: "run_lineage", turn: "first", rootRunId: "run_disc_lineage", ts: "2026-12-22T00:00:00.100Z" });
+    assert.equal((await getRunDiagnosis({ runId: "run_disc_lineage", runDir, surface: "mcp" })).nextStep,
+      "上游中途断开，可 `run_continue` 续上同一会话；连续发生就换路线下一格。");
+    assert.equal((await getRunDiagnosis({ runId: "run_disc_lineage", runDir, surface: "cli" })).nextStep,
+      "上游中途断开，可 `wao runs continue` 续上同一会话；连续发生就换路线下一格。");
+
+    seedDisconnect("run_disc_consult", { type: "run.session_reuse", runId: "run_disc_consult", agentId: "coder_low", mode: "consult_lineage", turn: "first", ts: "2026-12-22T00:00:00.100Z" });
+    const consultDisc = await getRunDiagnosis({ runId: "run_disc_consult", runDir, surface: "mcp" });
+    assert.match(consultDisc.nextStep, /follows/);
+    assert.doesNotMatch(consultDisc.nextStep, /可 .*续上/);
   } finally {
     cleanupDir(dir);
   }
@@ -407,20 +426,25 @@ test("b355: resumed provider_capacity without a new commit carries the continuat
   const dir = mkdtempSync(join(tmpdir(), "wao-b355-diag-capacity-"));
   try {
     const runDir = join(dir, "runs");
-    const seed = (runId, { resumed, delivered = false }) => writeTranscript(runDir, runId, [
+    const seed = (runId, { resumed, delivered = false, parentDelivered = false }) => writeTranscript(runDir, runId, [
       jl({ type: "run.started", runId, agentId: "coder_low", backend: "codex", ts: "2026-12-22T00:00:00.000Z" }),
-      ...(resumed ? [jl({ type: "run.session_reuse", runId, agentId: "coder_low", mode: "run_lineage", turn: "resume", rootRunId: "run_parent", ts: "2026-12-22T00:00:00.100Z" })] : []),
+      ...(resumed ? [jl({ type: "run.session_reuse", runId, agentId: "coder_low", mode: "run_lineage", turn: "resume", rootRunId: "run_parent", priorRunId: "run_parent", ts: "2026-12-22T00:00:00.100Z" })] : []),
       ...(delivered ? [jl({ type: "run.delivery_created", runId, agentId: "coder_low", delivery: { deliveryCommit: "d".repeat(40) }, ts: "2026-12-22T00:00:00.200Z" })] : []),
+      ...(parentDelivered ? [jl({ type: "run.delivery_created", runId: "run_parent", agentId: "coder_low", delivery: { deliveryCommit: "e".repeat(40) }, ts: "2026-12-21T00:00:00.200Z" })] : []),
       jl({ type: "run.error", runId, agentId: "coder_low", phase: "wait", error: "429 Too many requests", ts: "2026-12-22T00:00:02.000Z" }),
       jl({ type: "run.state_change", runId, agentId: "coder_low", from: "running", to: "failed", reason: "backend_error", ts: "2026-12-22T00:00:03.000Z" }),
     ].join(""));
-    const expected = "续跑不能换车道；等额度恢复后再续，或从上一次交付的提交新开一个运行派到别的车道，并在任务书里写明那个提交。";
+    const expected = "续跑不能换车道；等额度恢复后再续，或新开一个运行派到别的车道。";
 
     seed("run_b355_resume_capacity", { resumed: true });
     const resumed = await getRunDiagnosis({ runId: "run_b355_resume_capacity", runDir });
     assert.equal(resumed.category, "provider_capacity");
     assert.equal(resumed.code, "rate_limited");
     assert.equal(resumed.nextStep, expected);
+
+    seed("run_b355_resume_parent_dlv", { resumed: true, parentDelivered: true });
+    const resumedWithParent = await getRunDiagnosis({ runId: "run_b355_resume_parent_dlv", runDir });
+    assert.equal(resumedWithParent.nextStep, "续跑不能换车道；等额度恢复后再续，或从上一次交付的提交新开一个运行派到别的车道，并在任务书里写明那个提交。");
 
     seed("run_b355_first_capacity", { resumed: false });
     const first = await getRunDiagnosis({ runId: "run_b355_first_capacity", runDir });

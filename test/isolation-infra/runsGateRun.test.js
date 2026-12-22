@@ -179,9 +179,24 @@ test("runs gate --run rejects a missing command and --release conflict before ga
   await assert.rejects(() => runsCommand(["gate", "--run"], {}, deps), /requires -- <command>/);
   await assert.rejects(() => runsCommand(["gate", "--run", "--"], {}, deps), /requires -- <command>/);
   await assert.rejects(
-    () => runsCommand(["gate", "--run", "--release", "--", process.execPath], {}, deps),
+    () => runsCommand(["gate", "--release", "--run", "--", process.execPath], {}, deps),
     /mutually exclusive/,
   );
+  // --run 之后的 --release 属于命令参数，不再按 gate 旗标解析（若被当 gate 旗标，command 为空会报 requires）。
+  let spawned = null;
+  const exitCode = await withEnv({ [VERIFICATION_GATE_OFF_ENV]: "off", [VERIFICATION_GATE_HELD_ENV]: undefined }, async () => withExitCode(() => runsCommand([
+    "gate", "--run", process.execPath, "--release",
+  ], {}, {
+    createGate: deps.createGate,
+    spawn: (binary, args) => {
+      spawned = { binary, args };
+      const child = new EventEmitter();
+      queueMicrotask(() => child.emit("close", 0, null));
+      return child;
+    },
+  })));
+  assert.equal(exitCode, 0);
+  assert.deepEqual(spawned, { binary: process.execPath, args: ["--release"] });
 });
 
 test("runs gate --run reports spawn failure, exits nonzero, and releases", async () => {
@@ -344,7 +359,7 @@ test("runs gate --run inherited HELD bypasses gate creation", async () => {
   });
 });
 
-test("runs gate --run rejects --format before gate creation", async () => {
+test("runs gate --run rejects gate --format only when given before --run", async () => {
   let gateCalls = 0;
   const deps = {
     createGate: () => {
@@ -358,10 +373,26 @@ test("runs gate --run rejects --format before gate creation", async () => {
     },
   };
   await assert.rejects(
-    () => runsCommand(["gate", "--run", "--format", "json", "--", process.execPath], {}, deps),
+    () => runsCommand(["gate", "--format", "json", "--run", "--", process.execPath], {}, deps),
     /--run and --format are mutually exclusive/,
   );
   assert.equal(gateCalls, 0);
+
+  // --format 在 --run 之后属于命令，不再按 gate 旗标解析（也不与 --run 报互斥）。
+  let spawned = null;
+  const exitCode = await withEnv({ [VERIFICATION_GATE_OFF_ENV]: "off", [VERIFICATION_GATE_HELD_ENV]: undefined }, async () => withExitCode(() => runsCommand([
+    "gate", "--run", process.execPath, "--format", "json",
+  ], {}, {
+    ...deps,
+    spawn: (binary, args) => {
+      spawned = { binary, args };
+      const child = new EventEmitter();
+      queueMicrotask(() => child.emit("close", 0, null));
+      return child;
+    },
+  })));
+  assert.equal(exitCode, 0);
+  assert.deepEqual(spawned, { binary: process.execPath, args: ["--format", "json"] });
 });
 
 test("runs gate --run rejects unsafe .cmd arguments before gate creation", { skip: process.platform !== "win32" }, async () => {
@@ -405,6 +436,55 @@ test("runs gate --run passes the same special arguments through to an .exe", asy
   assert.equal(exitCode, 0);
   assert.equal(spawned.binary, process.execPath);
   assert.deepEqual(spawned.args, special);
+});
+
+test("runs gate --run treats everything after --run as the command and strips only one immediately following --", async () => {
+  const cases = [
+    { argv: ["gate", "--run", "--", process.execPath, "test", "x"], expected: ["test", "x"] },
+    { argv: ["gate", "--run", process.execPath, "test", "x"], expected: ["test", "x"] },
+    { argv: ["gate", "--run", process.execPath, "test", "--", "x"], expected: ["test", "--", "x"] },
+    { argv: ["gate", "--run", "--", process.execPath, "test", "--", "x"], expected: ["test", "--", "x"] },
+    { argv: ["gate", "--run", "--", process.execPath, "--", "inner"], expected: ["--", "inner"] },
+  ];
+  for (const c of cases) {
+    let spawned = null;
+    await withEnv({ [VERIFICATION_GATE_OFF_ENV]: "off", [VERIFICATION_GATE_HELD_ENV]: undefined }, async () => {
+      const exitCode = await withExitCode(() => runsCommand(c.argv, {}, {
+        createGate: () => { throw new Error("gate must not be created"); },
+        spawn: (binary, args) => {
+          spawned = { binary, args };
+          const child = new EventEmitter();
+          queueMicrotask(() => child.emit("close", 0, null));
+          return child;
+        },
+      }));
+      assert.equal(exitCode, 0, JSON.stringify(c.argv));
+      assert.ok(spawned, `command spawned for ${JSON.stringify(c.argv)}`);
+      assert.equal(spawned.binary, process.execPath);
+      assert.deepEqual(spawned.args, c.expected, JSON.stringify(c.argv));
+    });
+  }
+  await assert.rejects(
+    () => runsCommand(["gate", "--release", "--run", process.execPath], {}, {}),
+    /mutually exclusive/,
+  );
+  await assert.rejects(
+    () => runsCommand(["gate", "--format", "json", "--run", process.execPath], {}, {}),
+    /mutually exclusive/,
+  );
+});
+
+test("runs gate --run empty command usage error mentions PowerShell", async () => {
+  for (const argv of [["gate", "--run"], ["gate", "--run", "--"]]) {
+    await assert.rejects(
+      () => runsCommand(argv, {}, { createGate: () => { throw new Error("gate must not be created"); } }),
+      (error) => {
+        assert.match(error.message, /requires -- <command>/);
+        assert.match(error.message, /PowerShell/);
+        return true;
+      },
+    );
+  }
 });
 
 test("resolveBinaryOnPath keeps PATH directory order before PATHEXT order", { skip: process.platform !== "win32" }, async () => {

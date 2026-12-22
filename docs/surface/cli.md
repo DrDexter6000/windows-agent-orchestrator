@@ -49,7 +49,7 @@ Commands:
   runs correct <runId> --correction-id ID --prompt-file FILE [--stop-then-continue --observed-seq N] [--cwd DIR] [--format json] [--run-dir DIR] [--registry FILE]   # 给在跑的可纠正运行排一条纠正（同 MCP run_correct）；有在途通道时 queued 只证明已落盘，不证明已执行；无通道时用 --stop-then-continue 先停再续（须给 --observed-seq，预检不过不停）
   runs delivery repackage <runId> --allowed-path P [--allowed-path P]... [--cwd DIR] [--format json] [--run-dir DIR]   # 重打包保留的交付候选，在本进程等到验证结束（同 MCP run_delivery_repackage）；验证可能很久，宿主有后台命令行时放后台跑；--allowed-path 须含原范围并覆盖全部实际改动
   runs wait <runId> [<runId>...] [--wait-ms N | --until-settled] [--format json|text] [--run-dir DIR] [--ack ID[,ID...]] [--check-in-minutes N]   # 阻塞等待终态或观察窗口到期（到期 exit 0）；--until-settled 轮询到收口才退出（互斥旗标；看到可数苗头或定时叫醒 exit 6，照输出的重挂命令继续等）；--ack 已确认的 attentionId、--check-in-minutes 10–240 改定时叫醒（缺省 30 分钟；都只配 --until-settled）；多个 runId 去重后 2–16 个、先到先返回并给重挂行（见 wao manual supervise "等待到收口"）
-  runs gate [--format json|text] [--release] | --run -- <命令> [参数…]   # 同机验证串行化闸：查 free/held/corrupt/unreadable；--release 人工破锁（破除失败 fail-closed）；--run 持同一锁运行宿主命令并透传退出码
+  runs gate [--format json|text] [--release] | --run -- <命令> [参数…]   # 同机验证串行化闸：查 free/held/corrupt/unreadable；--release 人工破锁（破除失败 fail-closed）；--run 持同一锁运行宿主命令并透传退出码（--run 后全算命令、紧跟的 -- 可省；PowerShell 会吃掉 --，直接写 --run 命令即可）
   runs verify-commit <runId> --commit <sha> --commands-file FILE [--timeout-ms N] [--run-dir DIR] [--cwd DIR] [--format json]   # 临时 worktree 检出该提交→执行命令→落证→清理（Lead 侧自检）
   playbook list [--format json]   # 列出内置 Lead playbook 摘要（只读）
   playbook show <id> [--format json]   # 展示一个完整 Lead playbook（只读）

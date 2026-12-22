@@ -692,7 +692,7 @@ export async function lanesCommand(args, config) {
     const out = [];
     out.push(headerLine(nowMs, quotaById));
     // 派工路线（343 批的面貌、344 批的版式）：每个用途一行（过长按显示宽折行）；
-    // 没写路线表时不输出这一块（plan=null）。"（同组备用 …）"用实际采纳格
+    // 没写路线表时（plan=null）在原位置打一行说明。"（同组备用 …）"用实际采纳格
     // （adoptedCells）；会审两用途在首选后列"多席依次"（candidates）；加码车道
     // 会审两用途标"加码（疑难时用）"、其余标"加码（要理由）"（worker 类首选正是
     // 富余加码车道时给它注明"此刻富余，已进候选"）。
@@ -715,6 +715,9 @@ export async function lanesCommand(args, config) {
           for (const issue of lanePlanView.issues) out.push(`  - ${issue}`);
         }
       }
+    } else if (view.state === "ok" && routesResult.routes === null && (routesResult.issues?.length ?? 0) === 0) {
+      out.push("");
+      out.push("没写路线（routes），按用途给出的派工路线不会出现、派发也不核对路线；写法见 docs/usage/lanes.md「Owner 的个人设定」。");
     }
     // 车道额度表（车道表可用时）。
     if (view.state === "ok") {
