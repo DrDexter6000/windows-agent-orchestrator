@@ -67,9 +67,9 @@ DeepSeek 走 ACP、MiniMax Code、Google Antigravity CLI。worker 花自己的�
 | sol | gpt-6.2-sol | Codex CLI 0.178.0 |
 | deepseek-pro | deepseek-v4-pro | dsh 0.2.2-rc.5 |
 | deepseek-flash | deepseek-flash | dsh 0.2.2-rc.5 |
-| opus | claude-opus-5-5 | Claude Code 2.1.351 |
-| fable | claude-fable-5-2 | Claude Code 2.1.351 |
-| sonnet | claude-sonnet-5-5 | Claude Code 2.1.351 |
+| opus | claude-opus-5-6 | Claude Code 2.1.356 |
+| fable | claude-fable-5-2 | Claude Code 2.1.356 |
+| sonnet | claude-sonnet-5-6 | Claude Code 2.1.356 |
 | minimax | MiniMax-M4 | MiniMax Code 0.8.7 |
 | carbon | gemini-4-carbon | Antigravity CLI 1.6.1 |
 | neon | gemini-4-neon | Antigravity CLI 1.6.1 |
