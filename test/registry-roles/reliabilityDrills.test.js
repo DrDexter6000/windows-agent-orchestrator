@@ -28,6 +28,7 @@ import {
   inferState,
   hasMonotonicSeq,
   createDrills,
+  RELIABILITY_ROUTE_WHY,
 } from "../../scripts/reliability/drills.mjs";
 import { scorecardCommandFailureIsCredible } from "../../scripts/reliability/scorecardEvidence.mjs";
 
@@ -326,5 +327,33 @@ test("drills.mjs 调用 child_process API 时必须显式导入（TD-69 教训�
   if (/\bspawnSync\s*\(/.test(glue)) {
     assert.match(glue, /import\s*\{[^}]*\bspawnSync\b[^}]*\}\s*from\s*"node:child_process"/s,
       "drills.mjs 调用 spawnSync 时必须显式导入");
+  }
+});
+
+// ════ 7. 派发带路线理由 ════
+// 私有注册表写了派工路线时，不在首选格的车道会被拒派（lane_off_route）；认证
+// 逐条车道派发，runCli 给每次 `run` 补一句 --why。用一个回显 argv 的假 cli.js 钉住。
+
+test("runCli 给 run 派发补 --why，调用方写了的不重复，其他命令不动", () => {
+  const root = mkdtempSync(join(tmpdir(), "wao-drills-why-"));
+  try {
+    mkdirSync(join(root, "src"), { recursive: true });
+    writeFileSync(join(root, "src", "cli.js"), "process.stdout.write(JSON.stringify(process.argv.slice(2)));\n");
+    const drills = createDrills({
+      nodeBin: process.execPath, root, tmpDir: root,
+      waitTimeout: "1000", pollInterval: "10", registry: "fixture-agents.json",
+    });
+    const argvOf = (args) => JSON.parse(drills.runCli(args).stdout);
+
+    const run = argvOf(["run", "sol", "--prompt", "p"]);
+    assert.deepEqual(run.slice(-2), ["--why", RELIABILITY_ROUTE_WHY]);
+
+    const own = argvOf(["run", "sol", "--why", "mine"]);
+    assert.equal(own.filter((a) => a === "--why").length, 1);
+    assert.ok(own.includes("mine"));
+
+    assert.ok(!argvOf(["runs", "list"]).includes("--why"));
+  } finally {
+    rmSync(root, { recursive: true, force: true });
   }
 });

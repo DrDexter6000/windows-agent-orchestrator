@@ -106,6 +106,8 @@ function hasMonotonicSeq(events) {
 // 注入工厂，换回绑定到该环境的 drill 集。组件入口（component-check）将来注入自己
 // 的环境（如独立 tmpDir）即得同一套 drill，无需复制 glue。
 
+export const RELIABILITY_ROUTE_WHY = "可靠性认证：逐条车道派发，不按派工路线挑车道";
+
 const REQUIRED_DRILL_DEPS = Object.freeze([
   "nodeBin",
   "root",
@@ -146,6 +148,12 @@ export function createDrills(deps) {
   const { nodeBin, root, tmpDir, waitTimeout, pollInterval, registry, transcriptDir } = deps;
 
   function runCli(cmdArgs, options = {}) {
+    // 认证要逐条车道派发：私有注册表写了派工路线（routes）时，不在此刻首选格的
+    // 车道会被路线核对拒派（lane_off_route）。派发一律带一句理由，走核对的放行
+    // 口子（理由照常进 run.started.route）；调用方自己写了 --why 的不动。
+    if (cmdArgs[0] === "run" && !cmdArgs.includes("--why")) {
+      cmdArgs = [...cmdArgs, "--why", RELIABILITY_ROUTE_WHY];
+    }
     // 用 spawnSync 而非 execFileSync：execFileSync 在 Windows 上退出时会清理整个进程树，
     // 连 detached background runner（run --background 路径）都被回收，stop drill 拿不到 transcript。
     // spawnSync 直接 spawn 不带进程树清理，detached runner 能真脱离存活（TD-51 解）。
