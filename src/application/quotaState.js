@@ -240,6 +240,10 @@ export function computeQuotaState(reading, config = null, nowMs = Date.now(), pr
     return { state: "untracked", reason: "没有额度来源，当正常用", brief: "无数据源", tight: null, rolling: false, windowIndex: null };
   }
   if (reading.status !== "ok") {
+    // snapshot_miss（借读路径）：快照里没有新鲜读数——没发生过真读，不写成"读取失败"。
+    if (reading.reasonCode === "snapshot_miss") {
+      return { state: "unknown", reason: "快照里没有新鲜读数（未真读），状态未知", brief: "无法判定", tight: null, rolling: false, windowIndex: null };
+    }
     return { state: "unknown", reason: `额度读取失败（${reading.reasonCode ?? "unknown"}），状态未知`, brief: "无法判定", tight: null, rolling: false, windowIndex: null };
   }
   const rules = rulesOf(config);

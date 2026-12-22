@@ -75,7 +75,11 @@ import { nestedDispatchContext } from "../nestedDispatchGuard.js";
 // 本次请求的注册表句柄是车道信息的唯一合成入口：调用面传入句柄（名册与画像共用
 // 同一次合成）；直接应用层调用（测试/脚本）未传句柄时退回"只按本次请求的车道表
 // 合成"的车道事实句柄——画像仍在句柄里读，本模块不自己读盘。
-import { makeLaneFactsHandle } from "../registry.js";
+import { makeLaneFactsHandle, normalizeAgent } from "../registry.js";
+// 344 批：派工路线（lanePlan）——与 wao lanes 共用同一个函数（application/lanePlan.js）；
+// 路线状态文件的缺省路径也归它那层（routeState.js）。
+import { preflightLanePlan } from "./lanePlan.js";
+import { defaultRouteStatePath } from "./routeState.js";
 
 // 决定 0113：待 Lead 收口事项（open item: 行）——wao/run_* 分支的收口/裁定
 // 状态、.wao-worktrees/ 运行树、同项目时的收件箱未处理条数。只读收集器在
@@ -412,6 +416,13 @@ export async function aggregateLeadPreflight({
   // "此刻"（车道高峰）的时钟缝：画像投影与 lanes 顶层 now 同一次读数。
   nowMsFn = Date.now,
   workerContextFn,
+  // 344 批：lanePlan 段的注入缝。lanePlanFn 整段替换（测试桩）；laneQuotaPeekFn
+  // 只换额度借读（peekLaneQuotaFromSnapshot 同形状）；routeStatePath/quotaSnapshotPath
+  // 给路线状态文件与快照文件注入临时路径——测试绝不碰真实路径。
+  lanePlanFn,
+  laneQuotaPeekFn,
+  routeStatePath,
+  quotaSnapshotPath,
   countProjectBucketsFn,
   openItemsFn,
   // 第 270 批：未收尾失败清单的取数器注入缝（缺省每次调用建一个一次性实例；MCP 服务
@@ -566,6 +577,9 @@ export async function aggregateLeadPreflight({
   // never hides the healthy ones). Stays [] when the section is unknown.
   let registryIssues = [];
   let registryIssuesTruncated = false;
+  // 344 批：lanePlan 段与名单共用同一次清单快照（同一 normal 形状；失败=null）——
+  // 不再为路线视图补读清单。
+  let inventoryNorm = null;
   try {
     const invFn = getRegistryInventoryFn
       ?? ((args) => getRegistryInventory({ ...args, ...(requestRegistry ? { registry: requestRegistry } : {}) }));
@@ -576,6 +590,7 @@ export async function aggregateLeadPreflight({
     // THROWS on null/malformed → caught below → checkStatus.workers="unknown"
     // (never observed-empty: a read failure must stay distinct from zero agents).
     const norm = normalizeInventoryResult(invResult);
+    inventoryNorm = norm;
     const agents = norm.agents;
     // M12-25: the shared SSOT projector bounds + truncates + sanitizes the
     // issues (closed-set code, canonical agentId-or-null, no injected field).
@@ -1027,15 +1042,23 @@ export async function aggregateLeadPreflight({
   // ——行内 peakNow 与它同一次计算）；lanes 不可用（worker 上下文/画像读不出）
   // 时 now 同样 null——不单独再读一次时钟。
   let now = null;
+  // 344 批：派工路线（与 wao lanes --json 的 lanePlan 同一个函数、同一份计算）。
+  // 与 lanes 同一门：worker 上下文（判定读不出也算）不带；读不出/算不出降级为
+  // null + 一条观察，绝不连累预检其余各节。额度只借快照（preflightLanePlan 内部
+  // peekLaneQuotaFromSnapshot——快照里没有的新鲜读数按未知、不真读），路线状态
+  // 文件只读不写（persist=false，readOnlyHint 的只读面）。
+  let lanePlan = null;
   const observeLaneOmission = (line) => {
     if (observations.length < 64) observations.push(line);
   };
+  // 与 lanes 行内 peakNow 同一次时钟读数（路线的高峰判定共用）。
+  const laneNowMs = nowMsFn();
   try {
     if (lanePersonalContext !== null) {
       observeLaneOmission(lanePersonalContext === undefined ? "lane profiles could not be read — use wao lanes" : "lane profiles are not shown in a worker context");
     } else {
       const fn = laneProfilesFn
-        ?? (() => laneProfilesFromHandle(requestLaneFacts, lanesMergeDoc, nowMsFn(), registryPath));
+        ?? (() => laneProfilesFromHandle(requestLaneFacts, lanesMergeDoc, laneNowMs, registryPath));
       const projection = await fn();
       if (projection != null && typeof projection === "object") {
         // 0097：顶层新增 costTierScale/ownerRules 原样透传（null=缺失或降级），
@@ -1072,6 +1095,43 @@ export async function aggregateLeadPreflight({
     observeLaneOmission("lane profiles could not be read — use wao lanes");
   }
 
+  // --- Section 6b: dispatch route plan (344 批; advisory, independent, read-only) ---
+  // 与 lanes 同一门（worker 上下文不带）、同一次时钟读数；注入缝 lanePlanFn 整段
+  // 替换（测试），laneQuotaPeekFn 只换额度借读。路线表没写 → preflightLanePlan 给
+  // null → 输出 lanePlan=null（键在场、值 null——与 lanes 同一"unknown/缺席"口径：
+  // 这里 null 不是失败，是"注册表没写路线表"）。
+  if (lanePersonalContext === null) {
+    try {
+      lanePlan = typeof lanePlanFn === "function"
+        ? await lanePlanFn()
+        : await preflightLanePlan({
+          laneHandle: requestLaneFacts ?? (lanesMergeDoc != null ? makeLaneFactsHandle(lanesMergeDoc, { registryPath }) : null),
+          lanesDoc: lanesMergeDoc,
+          inventory: inventoryNorm ?? { agents: [], issues: [], issuesTruncated: false },
+          // 名册的生效条目（normalize 后）——注册表失败时 requestRegistry 为 null，
+          // 车道全部未接线，与 wao lanes 的降级口径一致。
+          registryAgents: (() => {
+            if (!requestRegistry) return {};
+            const normalized = {};
+            for (const [id, raw] of requestRegistry.effectiveEntries()) {
+              try { normalized[id] = normalizeAgent(id, raw); } catch { /* invalid —— 不接线 */ }
+            }
+            return normalized;
+          })(),
+          nowMs: laneNowMs,
+          routeStatePath: typeof routeStatePath === "string" && routeStatePath.length > 0
+            ? routeStatePath
+            : defaultRouteStatePath(),
+          ...(typeof laneQuotaPeekFn === "function" ? { peekFn: laneQuotaPeekFn } : {}),
+          ...(quotaSnapshotPath !== undefined ? { snapshotPath: quotaSnapshotPath } : {}),
+          ...(userEnvReader !== undefined ? { userEnvReader } : {}),
+        });
+    } catch {
+      lanePlan = null;
+      observeLaneOmission("lane plan could not be computed — use wao lanes");
+    }
+  }
+
   // complete = every section reliably observed. Any "unknown"/"warning" makes
   // it false.（批 119：选择失败分支已随会话选择删除，只剩分节观察口径。）
   const sections = ["workspace", "workers", "activeRuns"];
@@ -1087,6 +1147,9 @@ export async function aggregateLeadPreflight({
     lanes,
     // 152 批：北京"此刻"标签（与 lanes 同一次时钟读数；lanes 不可用=null）。
     now,
+    // 344 批：派工路线（与 wao lanes --json 的 lanePlan 同源同计算；worker 上下文、
+    // 路线表没写或读不出=null——null 是闭集内的"不在场"，不是失败）。
+    lanePlan,
     workspace,
     workers,
     // M12-25: bounded safe per-entry issues from the partial inventory (empty when

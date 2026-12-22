@@ -149,8 +149,8 @@ const ALLOWED = Object.freeze([
   },
   {
     path: "src/application/leadPreflight.js",
-    counts: { handleRead: 2 },
-    reason: "第 264 批 lead_preflight 聚合器：无句柄时从本次请求的车道表合成车道事实（只读面；非执行链，本批不改）",
+    counts: { handleRead: 3 },
+    reason: "第 264 批 lead_preflight 聚合器：无句柄时从本次请求的车道表合成车道事实（只读面；非执行链，本批不改）；344 批：lanePlan 段同口径——聚合器只收入口的读取结果，直接应用层调用无句柄时按本次车道表现合成（makeLaneFactsHandle 第 3 处）",
   },
   {
     path: "src/application/onboarding.js",

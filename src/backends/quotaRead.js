@@ -19,7 +19,8 @@
 //   - read_failed：reasonCode 取 QUOTA_READ_FAILED_REASONS 之一（credential_rejected =
 //     车道 env 里写了凭据形状的键，与派发同一道检查，不起读取；credential_missing =
 //     声明的凭据 env 解析不到值；http_error = HTTP 面失败：非 2xx、重定向或网络
-//     不通），limits/balances 空，其余 null。
+//     不通；snapshot_miss = 快照里没有新鲜格，只在借读路径出现，没有发生真读），
+//     limits/balances 空，其余 null。
 // 结果里没有任何自由文本字段：失败原因只有闭集码，子进程原文与响应原文无处可放。
 
 export const QUOTA_STATUSES = Object.freeze(["ok", "no_source", "read_failed"]);
@@ -27,6 +28,9 @@ export const QUOTA_STATUSES = Object.freeze(["ok", "no_source", "read_failed"]);
 export const QUOTA_READ_FAILED_REASONS = Object.freeze([
   "timeout", "spawn_failed", "protocol_error", "rpc_error", "unexpected_shape",
   "credential_rejected", "credential_missing", "http_error",
+  // snapshot_miss：快照里没有新鲜格，只在借读路径出现（laneQuota.peekLaneQuotaFromSnapshot
+  // ——预检只借快照、绝不真读），没有发生真读，所以不是 timeout。
+  "snapshot_miss",
 ]);
 
 /** 一次额度读取的总预算（从起子进程到拿到响应）；超时即结束子进程。 */

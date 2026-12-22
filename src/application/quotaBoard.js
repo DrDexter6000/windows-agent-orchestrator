@@ -32,6 +32,19 @@ export const QUOTA_BRANDS = Object.freeze([
   "claude", "codex", "deepseek", "synthetic", "glm", "kimi", "antigravity", "minimax",
 ]);
 
+/** 品牌的显示名（344 批续修：一屏额度表的"额度池"列从这里取，唯一一处——命令层
+ *  不另写一份；键=QUOTA_BRANDS 同一闭集）。闭集外的品牌词原样显示（不猜）。 */
+export const QUOTA_BRAND_LABELS = Object.freeze({
+  claude: "Claude",
+  codex: "Codex",
+  deepseek: "DeepSeek",
+  synthetic: "Synthetic",
+  glm: "GLM",
+  kimi: "Kimi",
+  antigravity: "Antigravity",
+  minimax: "MiniMax",
+});
+
 /** 还没读过、或没有配置注册表时的应答。 */
 export const EMPTY_QUOTA_BOARD = Object.freeze({
   refreshing: false, readAt: null, subscriptions: Object.freeze([]), laneBrands: Object.freeze({}),

@@ -35,6 +35,7 @@ Output:
 | unresolvedRunCount | integer\|null | yes |  |
 | recentRuns | object\|null | no |  |
 | now | object\|null | yes |  |
+| lanePlan | object\|null | yes |  |
 | observations | array<string> | yes |  |
 | warnings | array<string> | yes |  |
 | manualChecks | array<string> | yes |  |

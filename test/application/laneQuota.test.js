@@ -19,13 +19,15 @@
 //   - 一次调用里各车道共用同一个环境解析器（用户环境桥按名字只读一次）。
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { collectLaneQuota, createQuotaCache, LEAD_QUOTA_STORE_OPTIONS, leadStoreOptions, quotaCacheKey, QUOTA_CACHE_TTL_MS, QUOTA_LEAD_FRESHNESS_MS } from "../../src/application/laneQuota.js";
-import { QUOTA_SNAPSHOT_TTL_MS } from "../../src/application/quotaSnapshot.js";
-import { noQuotaSource, quotaReadingFailed } from "../../src/backends/quotaRead.js";
+import { computeQuotaState } from "../../src/application/quotaState.js";
+import { createQuotaSnapshotStore, QUOTA_SNAPSHOT_TTL_MS } from "../../src/application/quotaSnapshot.js";
+import { isQuotaReading, noQuotaSource, quotaReadingFailed } from "../../src/backends/quotaRead.js";
 import { quotaScopeKey } from "../../src/backends/codexQuota.js";
 import { buildChildEnv } from "../../src/backends/processBackend.js";
 import { createEnvResolver } from "../../src/application/credentialReadiness.js";
@@ -512,4 +514,188 @@ test("collectLaneQuota：输入缺 lane/agents 字段时给空结果，不抛出
   assert.equal(readings.size, 0);
   const { readings: noAgents } = await collectLaneQuota({ lanes: [lane("sol")] }, { readerFor: () => { throw new Error("must not be asked"); }, now: makeClock().now });
   assert.deepEqual(noAgents.get("sol"), noQuotaSource(iso(T0)), "没有生效条目 = 未接线口径");
+});
+
+// ── 344 续修二：peekLaneQuotaFromSnapshot（预检的额度借读；只借快照、绝不真读）──
+//
+// 钉住的声称：
+//   - 30 分钟新鲜线内借到快照里的新鲜格；过了线按 snapshot_miss（未知）处理；
+//   - readerFor 注入缝与 collectLaneQuota 同款；读取器的 read **绝不被调用**；
+//   - cacheKeys 对"算得出作用域"的车道照给（含没借到读数的）；
+//   - contextOf 并发、整段有总预算（budgetMs 缝）；超预算的车道按未知、预检照常；
+//   - 快照文件整轮恰读一次（peekAll 一次，不按车道数重读）；全程不写盘。
+
+import { peekLaneQuotaFromSnapshot, snapshotMissReading, QUOTA_SNAPSHOT_PEEK_BUDGET_MS, QUOTA_SNAPSHOT_PEEK_BUDGET_MS as PEEK_BUDGET } from "../../src/application/laneQuota.js";
+
+const peekTmp = () => {
+  const dir = mkdtempSync(join(tmpdir(), "wao-peek-"));
+  return { dir, snapshotPath: join(dir, "snapshot.json") };
+};
+
+test("QUOTA_SNAPSHOT_PEEK_BUDGET_MS：借读总预算常量在唯一一处（3 秒）", () => {
+  assert.equal(QUOTA_SNAPSHOT_PEEK_BUDGET_MS, 3000);
+  assert.equal(PEEK_BUDGET, QUOTA_SNAPSHOT_PEEK_BUDGET_MS);
+});
+
+test("peekLaneQuotaFromSnapshot：30 分钟内借到新鲜格（readerFor 缝同款）；read 绝不被调；不写盘；cacheKeys 照给", async () => {
+  const { dir, snapshotPath } = peekTmp();
+  try {
+    const clock = makeClock();
+    // 先经 read 落一份新鲜格（对照组：read 路径照常），之后借读绝不再碰 read。
+    const setupStore = createQuotaSnapshotStore({ path: snapshotPath, now: clock.now, ttlMs: QUOTA_LEAD_FRESHNESS_MS });
+    const key = quotaCacheKey({ source: SOURCE, scopeKey: "home-a" });
+    await setupStore.read(key, async () => okReading({ limits: [{ limitId: "codex", limitName: "Codex", windows: [{ windowMins: 300, usedPercent: 37, resetsAt: T0 / 1000 + 3600, nextRegen: null }] }] }));
+    let readCalled = 0;
+    const readerFor = (a) => ({
+      source: SOURCE,
+      contextOf: async () => okContext("home-a"),
+      read: async () => { readCalled += 1; return okReading(); },
+    });
+    const { readings, cacheKeys } = await peekLaneQuotaFromSnapshot({
+      lanes: [lane("sol"), lane("astra")],
+      agents: { sol: agent("sol"), astra: agent("astra") },
+      snapshotPath,
+      now: clock.now,
+      readerFor,
+    });
+    assert.equal(readCalled, 0, "借读绝不触发真读（reader.read 零调用）");
+    assert.equal(readings.get("sol").status, "ok", "新鲜格借到");
+    assert.equal(readings.get("sol").limits[0].windows[0].usedPercent, 37, "借到的是快照里那份读数");
+    assert.deepEqual(readings.get("astra"), readings.get("sol"), "同键车道同一份读数");
+    assert.deepEqual([...cacheKeys.values()], [key, key], "cacheKeys 照给（借到读数的车道）");
+    const after = readFileSync(snapshotPath, "utf8");
+    // 再借一轮：仍不写盘（peekAll 只读）。
+    await peekLaneQuotaFromSnapshot({
+      lanes: [lane("sol")], agents: { sol: agent("sol") }, snapshotPath, now: clock.now, readerFor,
+    });
+    assert.equal(readFileSync(snapshotPath, "utf8"), after, "借读全程不写快照");
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("peekLaneQuotaFromSnapshot：过 30 分钟新鲜线 → snapshot_miss（未知），cacheKeys 保留；quotaState 判 unknown", async () => {
+  const { dir, snapshotPath } = peekTmp();
+  try {
+    const clock = makeClock();
+    const store = createQuotaSnapshotStore({ path: snapshotPath, now: clock.now, ttlMs: QUOTA_LEAD_FRESHNESS_MS });
+    const key = quotaCacheKey({ source: SOURCE, scopeKey: "home-a" });
+    await store.read(key, async () => okReading());
+    const readerFor = (a) => ({ source: SOURCE, contextOf: async () => okContext("home-a"), read: async () => { throw new Error("借读不得真读"); } });
+    clock.advance(QUOTA_LEAD_FRESHNESS_MS + 1);
+    const { readings, cacheKeys } = await peekLaneQuotaFromSnapshot({
+      lanes: [lane("sol")], agents: { sol: agent("sol") }, snapshotPath, now: clock.now, readerFor,
+    });
+    const reading = readings.get("sol");
+    assert.equal(reading.status, "read_failed", "过期 → read_failed（未知，不是 no_source）");
+    assert.equal(reading.reasonCode, "snapshot_miss", "原因如实写 snapshot_miss（不冒充 timeout）");
+    assert.deepEqual([...cacheKeys.values()], [key], "cacheKeys 保留（紧张标记按它沿用）");
+    // 预检语义：quotaState → unknown → firm=false。
+    const state = computeQuotaState(reading, null, clock.now(), null);
+    assert.equal(state.state, "unknown", "额度未知");
+    assert.equal(state.reason, "快照里没有新鲜读数（未真读），状态未知", "理由不写'读取失败'（344 续修三）");
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("peekLaneQuotaFromSnapshot：contextOf 卡死 → 总预算内返回、超时车道按 snapshot_miss；快照整轮恰读一次", async () => {
+  const { dir, snapshotPath } = peekTmp();
+  try {
+    const clock = makeClock();
+    const readerFor = (a) => ({
+      source: SOURCE,
+      contextOf: () => new Promise(() => {}), // 永不落定：卡死的车道
+      read: async () => { throw new Error("借读不得真读"); },
+    });
+    let peekAllCalls = 0;
+    const createStore = (opts) => {
+      const inner = createQuotaSnapshotStore(opts);
+      return {
+        read: inner.read,
+        peek: inner.peek,
+        peekAll: (keys) => { peekAllCalls += 1; return inner.peekAll(keys); },
+        path: inner.path,
+      };
+    };
+    const started = Date.now();
+    const { readings } = await peekLaneQuotaFromSnapshot({
+      lanes: [lane("sol"), lane("astra")],
+      agents: { sol: agent("sol"), astra: agent("astra") },
+      snapshotPath, now: clock.now, readerFor, budgetMs: 80, createStore,
+    });
+    const elapsed = Date.now() - started;
+    assert.ok(elapsed < 5_000, `总预算内返回（实际 ${elapsed}ms；预算失灵会等到 contextOf 落定或定时器泄漏）`);
+    assert.ok(elapsed >= 60, "确实等了预算（不是秒回假绿）");
+    for (const id of ["sol", "astra"]) {
+      assert.equal(readings.get(id).reasonCode, "snapshot_miss", `${id} 超预算 → snapshot_miss（未知，预检照常）`);
+    }
+    assert.equal(peekAllCalls, 1, "两条车道整轮只 peekAll 一次（快照文件恰读一次）");
+    assert.equal(QUOTA_SNAPSHOT_PEEK_BUDGET_MS, 3000, "缺省预算 3 秒（本测用 budgetMs 缝收短）");
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("snapshotMissReading：形状同 read_failed，原因如实 snapshot_miss，过 isQuotaReading 闭集校验", () => {
+  const miss = snapshotMissReading(iso(T0), SOURCE);
+  assert.deepEqual(miss, {
+    status: "read_failed", reasonCode: "snapshot_miss",
+    limits: [], resetCredits: null, ordinaryUsageAllowed: null, balances: [],
+    observedAt: iso(T0), source: SOURCE,
+  });
+  // 闭集成员化后走正常构造：借读结果能通过共享形状校验（不再是闭集外的特批形状）。
+  assert.ok(isQuotaReading(miss), "借读结果过 isQuotaReading");
+});
+
+test("peekLaneQuotaFromSnapshot：与 collect 同口径的分类——contextOf null → no_source、{ok:false} → 原因码如实、抛错 → unexpected_shape（344 续修三）", async () => {
+  const { dir, snapshotPath } = peekTmp();
+  try {
+    const readerFor = (a) => {
+      if (a.id === "sol") return { source: SOURCE, contextOf: async () => null, read: async () => { throw new Error("不得真读"); } };
+      if (a.id === "astra") return { source: SOURCE, contextOf: async () => ({ ok: false, reasonCode: "credential_missing" }), read: async () => { throw new Error("不得真读"); } };
+      if (a.id === "bob") return { source: SOURCE, contextOf: async () => ({ ok: false, reasonCode: "mystery_code" }), read: async () => { throw new Error("不得真读"); } };
+      return { source: SOURCE, contextOf: async () => { throw new Error("contextOf 爆了"); }, read: async () => { throw new Error("不得真读"); } };
+    };
+    const { readings, cacheKeys } = await peekLaneQuotaFromSnapshot({
+      lanes: [lane("sol"), lane("astra"), lane("bob"), lane("err")],
+      agents: { sol: agent("sol"), astra: agent("astra"), bob: agent("bob"), err: agent("err") },
+      snapshotPath, now: makeClock().now, readerFor,
+    });
+    // null = 后端约定的"没有数据源"：no_source（→ untracked，结论照算），不是未知。
+    assert.deepEqual(readings.get("sol"), noQuotaSource(iso(T0)), "contextOf null → no_source");
+    // {ok:false, reasonCode}：原因码如实透传；闭集外的码兜 unexpected_shape。
+    assert.equal(readings.get("astra").status, "read_failed");
+    assert.equal(readings.get("astra").reasonCode, "credential_missing", "闭集内的原因码如实透传");
+    assert.equal(readings.get("bob").status, "read_failed");
+    assert.equal(readings.get("bob").reasonCode, "unexpected_shape", "闭集外的码兜 unexpected_shape");
+    // 抛错：collect 同口径 → unexpected_shape。
+    assert.equal(readings.get("err").status, "read_failed");
+    assert.equal(readings.get("err").reasonCode, "unexpected_shape", "contextOf 抛错 → unexpected_shape（collect 同款）");
+    // 四类都算不出作用域 → 无缓存键。
+    assert.equal(cacheKeys.size, 0, "没有可借的格就没有缓存键");
+    // 结论语义：no_source → untracked（不挡 firm）；read_failed → unknown（firm=false）。
+    assert.equal(computeQuotaState(readings.get("sol"), null, T0, null).state, "untracked");
+    assert.equal(computeQuotaState(readings.get("astra"), null, T0, null).state, "unknown");
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("peekLaneQuotaFromSnapshot：peekAll 收到空键清单不读文件（readFileFn 计数）", async () => {
+  const { dir, snapshotPath } = peekTmp();
+  try {
+    const readerFor = (a) => ({ source: SOURCE, contextOf: async () => null, read: async () => { throw new Error("不得真读"); } });
+    let peekAllKeys = null;
+    let fileReads = 0;
+    const createStore = (opts) => {
+      const inner = createQuotaSnapshotStore({
+        ...opts,
+        readFileFn: (file) => { fileReads += 1; return readFileSync(file, "utf8"); },
+      });
+      return {
+        read: inner.read, peek: inner.peek,
+        peekAll: (keys) => { peekAllKeys = [...keys]; return inner.peekAll(keys); },
+        path: inner.path,
+      };
+    };
+    await peekLaneQuotaFromSnapshot({
+      lanes: [lane("sol")], agents: { sol: agent("sol") },
+      snapshotPath, now: makeClock().now, readerFor, createStore,
+    });
+    assert.deepEqual(peekAllKeys, [], "键清单为空");
+    assert.equal(fileReads, 0, "空键清单 → 快照文件零读取（peekAll 早退）");
+  } finally { rmSync(dir, { recursive: true, force: true }); }
 });

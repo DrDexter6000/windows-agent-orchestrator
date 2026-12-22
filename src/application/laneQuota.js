@@ -202,3 +202,144 @@ export async function collectLaneQuota({ lanes, agents, resolver } = {}, overrid
   await Promise.all(inFlight);
   return { readings, cacheKeys };
 }
+
+/** 预检借读一轮的总时间上限（contextOf 的并发整体预算；常量只在这一处）。
+ *  超预算没算出作用域的车道按未知处理，预检照常返回。 */
+export const QUOTA_SNAPSHOT_PEEK_BUDGET_MS = 3_000;
+
+/**
+ * 快照没命中的借读结果：形状同 read_failed，原因如实写 snapshot_miss（闭集成员，
+ * 见 quotaRead.js QUOTA_READ_FAILED_REASONS）——没读过，只是快照里没有新鲜格。
+ * 不冒充 timeout（timeout 是真读了、预算耗尽；借读从未起过读取）。走正常的闭集
+ * 构造（quotaReadingFailed），能通过 isQuotaReading 校验。
+ */
+export function snapshotMissReading(observedAt, source = null) {
+  return quotaReadingFailed("snapshot_miss", observedAt, source);
+}
+
+/**
+ * 只借快照的额度收集（预检 lead_preflight 的 lanePlan 用；调用方先看 laneHandle.routes()
+ * ——没写路线表时不要调这里）：与 collectLaneQuota 同一套能力查询与缓存键（读取器的
+ * contextOf 一次算出——它只构建环境与作用域，不起进程、不发请求），contextOf **并发**
+ * 调用、整段有总时间上限（QUOTA_SNAPSHOT_PEEK_BUDGET_MS）；快照文件整轮恰读一次
+ * （store.peekAll），只取**新鲜**读数（30 分钟 Lead 新鲜线），绝不触发真读、不落盘。
+ * 快照里没有 / 作用域没算出来 / 超预算的，一律按 snapshot_miss（未知，firm=false）
+ * 处理，预检本身照常。
+ *
+ * 已知副作用披露（344 续修二）：contextOf 照常调用——kimi-web 的 quotaContext 在
+ * tokenEnv 车道上会做 bridgeBearer 的内存写入（per-agent WeakMap，agent 对象随本次
+ * 预检请求生灭，不落盘不跨请求）。共享层不按运行时名分支（仓库不变量 3），"只读
+ * 路径跳过有副作用的 contextOf"需要后端声明能力（如 quotaContextSideEffectFree）+
+ * 工厂透出——SSOT 在 src/backends/**（本批授权路径之外，见交付说明）；声明缝落地前
+ * 这里照常调用并在此披露，不静默。
+ *
+ * @param {object} input
+ * @param {object[]} [input.lanes]   车道行（只用 id 与 wiring）
+ * @param {Object<string, object>} [input.agents] 生效条目（normalize 后），按车道 id 取
+ * @param {EnvResolver} [input.resolver] 本次调用的环境解析器（给了就复用——整个预检
+ *   只建一个 env 桥；没给现建一个）
+ * @param {object} [overrides] 测试缝：{ userEnvReader, snapshotPath, now, readerFor,
+ *   budgetMs, createStore }（snapshotPath 注入临时路径，测试绝不读写真实快照文件；
+ *   readerFor 与 collectLaneQuota 同款注入缝；createStore 包一层可数 peekAll 调用）
+ * @returns {Promise<{ readings: Map<string, object>, cacheKeys: Map<string, string> }>}
+ *   形状与 collectLaneQuota 相同（cacheKeys 只含算得出缓存键的车道——没有新鲜读数
+ *   的车道也有键，路线状态文件的紧张标记按它沿用）。
+ */
+export async function peekLaneQuotaFromSnapshot({
+  lanes, agents, resolver, userEnvReader, snapshotPath, now = Date.now,
+  readerFor: readerForOverride, budgetMs = QUOTA_SNAPSHOT_PEEK_BUDGET_MS, createStore,
+} = {}) {
+  const createStoreOf = typeof createStore === "function" ? createStore : (opts) => createQuotaSnapshotStore(opts);
+  const store = createStoreOf(leadStoreOptions({
+    ...(typeof snapshotPath === "string" && snapshotPath.length > 0 ? { path: snapshotPath } : {}),
+    ...(now !== undefined ? { now } : {}),
+  }));
+  const readerForOf = readerForOverride ?? quotaReaderFor;
+  const envResolver = resolver ?? createEnvResolver(userEnvReader);
+  const isoAt = isoNow(now);
+  const readings = new Map();
+  const cacheKeys = new Map();
+
+  // 第一遍（并发）：接线且有读取器的车道算作用域；整段共享一个总预算，没算出来的
+  // 按 snapshot_miss 处理。任务自己收错，绝不 reject（超时弃掉的尾巴也不挂 unhandled）。
+  const pending = [];
+  for (const lane of Array.isArray(lanes) ? lanes : []) {
+    const id = lane?.id;
+    if (typeof id !== "string") continue;
+    const agent = agents?.[id];
+    if (lane.wiring !== "wired" || !agent) {
+      readings.set(id, noQuotaSource(isoAt));
+      continue;
+    }
+    let reader = null;
+    try { reader = readerForOf(agent); } catch { reader = null; }
+    if (!reader) {
+      readings.set(id, noQuotaSource(isoAt));
+      continue;
+    }
+    const source = typeof reader.source === "string" ? reader.source : null;
+    pending.push({
+      id,
+      source,
+      task: (async () => {
+        // 抛错与返回 null 分开记：collectLaneQuota.readLane 同口径——抛错 =
+        // unexpected_shape，返回 null = 后端约定的"没有数据源"。
+        try {
+          return { context: await reader.contextOf(agent, { resolver: envResolver }) };
+        } catch {
+          return { thrown: true };
+        }
+      })(),
+    });
+  }
+  const startedAt = now();
+  let timer = null;
+  const deadline = new Promise((done) => {
+    timer = setTimeout(() => done({ timedOut: true }), Math.max(0, startedAt + budgetMs - now()));
+  });
+  const settled = await Promise.all(pending.map(({ task }) => Promise.race([task, deadline])));
+  if (timer !== null) clearTimeout(timer);
+
+  // 第二遍：算得出作用域的缓存键合起来，快照文件恰读一次（peekAll），各车道按
+  // 与 collectLaneQuota.readLane 同口径的四分类取结果——contextOf 抛错 =
+  // unexpected_shape（collect 同款）；返回 null 是后端约定的"没有数据源"（no_source，
+  // untracked，结论照算）；返回 {ok:false, reasonCode} 时原因码如实透传（闭集外由
+  // quotaReadingFailed 兜 unexpected_shape）；只有作用域算出来了而快照里没有新鲜格、
+  // 或整段预算超时，才是 snapshot_miss。
+  const byId = new Map(pending.map(({ id }, i) => [id, settled[i]]));
+  const keyOf = new Map();
+  for (const { id, source } of pending) {
+    const result = byId.get(id) ?? { timedOut: true };
+    const context = result?.timedOut === true || result?.thrown === true ? null : result?.context ?? null;
+    if (context && context.ok === true && typeof context.scopeKey === "string" && context.scopeKey.length > 0) {
+      keyOf.set(id, quotaCacheKey({ source, scopeKey: context.scopeKey }));
+    }
+  }
+  const freshByKey = store.peekAll([...keyOf.values()]);
+  for (const { id, source } of pending) {
+    const result = byId.get(id) ?? { timedOut: true };
+    if (result?.timedOut === true) {
+      // 预算超时（contextOf 没落定）：没算出作用域、也没读——snapshot_miss。
+      readings.set(id, snapshotMissReading(isoAt, source));
+      continue;
+    }
+    if (result?.thrown === true) {
+      // collectLaneQuota.readLane 同口径：能力调用抛错 → unexpected_shape；无缓存键。
+      readings.set(id, quotaReadingFailed("unexpected_shape", isoAt, source));
+      continue;
+    }
+    const context = result?.context ?? null;
+    if (context === null) {
+      readings.set(id, noQuotaSource(isoAt)); // 后端约定 null = 没有数据源；无缓存键
+      continue;
+    }
+    if (!context || context.ok !== true || typeof context.scopeKey !== "string" || context.scopeKey.length === 0) {
+      readings.set(id, quotaReadingFailed(context?.reasonCode ?? "unexpected_shape", isoAt, source));
+      continue;
+    }
+    const key = keyOf.get(id);
+    cacheKeys.set(id, key);
+    readings.set(id, freshByKey.get(key) ?? snapshotMissReading(isoAt, source));
+  }
+  return { readings, cacheKeys };
+}

@@ -13,6 +13,7 @@
       "application/runOutputs.test.js",
       "application/runnerStderr.test.js",
       "application/lanesView.test.js",
+      "application/lanePlan.test.js",
       "application/laneQuota.test.js",
       "application/quotaSnapshot.test.js",
       "application/quotaState.test.js",
