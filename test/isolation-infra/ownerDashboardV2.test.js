@@ -3019,3 +3019,45 @@ test("V15 low (tight, other-class window): the served low mark turns the percent
   assert.equal(byClass(row, "lag").length, 0, "no ahead figure");
   assert.ok(byClass(row, "q-bar")[0].className.split(" ").includes("q-bar"), "the bar stays (no whole-fill orange rule on low — the percent carries the signal)");
 });
+
+test("V15 surplus: the served surplus mark rides the judged window; the small quiet-green Surplus/富余 word sits at the bar's right (no ahead figure)", async () => {
+  const bodies = await getShop();
+  const body = { refreshing: false, readAt: GEN, subscriptions: [
+    { brand: "claude", lanes: ["sol"], status: "ok", quotaState: "surplus", windows: [
+      { windowMins: 300, leftPercent: 80, resetsAt: new Date(GEN_MS + 2 * HOUR).toISOString(), regen: false },
+      // Normal server answers never send behind for a surplus window; if they did, the surplus word still wins.
+      { windowMins: 10080, leftPercent: 98, resetsAt: new Date(GEN_MS + 2.5 * DAY).toISOString(), regen: false, behind: true, surplus: true },
+    ], balances: [] },
+    { brand: "kimi", lanes: ["kimi"], status: "ok", quotaState: "surplus", windows: [
+      { windowMins: 10080, leftPercent: 90, resetsAt: null, regen: true, surplus: true },
+    ], balances: [] },
+    // The page reads the served mark only: a surplus state without the window mark draws no word (no self-picking).
+    { brand: "codex", lanes: ["codex"], status: "ok", quotaState: "surplus", windows: [
+      { windowMins: 10080, leftPercent: 98, resetsAt: new Date(GEN_MS + 2.5 * DAY).toISOString(), regen: false },
+    ], balances: [] },
+  ], laneBrands: {} };
+  const vm = workers.buildQuota({ quota: { body, refreshing: false }, overview: null });
+  assert.equal(vm.cells[0].windows[1].surplus, true, "parseQuota carries the served surplus mark");
+  assert.equal(vm.cells[2].windows[0].surplus, false, "an unmarked window stays false");
+  const en = region();
+  renderMain(en, workers.nowPage(mainOf(netOf(bodies, ["now"]), "now"), null, { body, refreshing: false }), "en", UI0({ folds: { "sec:quota": true } }), noopActions());
+  const rows = byClass(en, "q-w");
+  assert.equal(rows.length, 4);
+  assert.equal(byClass(rows[0], "surplus").length, 0, "a non-judged window stays neutral");
+  assert.equal(byClass(rows[1], "surplus")[0].textContent, "Surplus", "the marked weekly window carries the word at the bar's right");
+  assert.equal(byClass(rows[2], "surplus")[0].textContent, "Surplus", "a marked rolling surplus window carries it too");
+  assert.equal(byClass(rows[3], "surplus").length, 0, "a surplus state without the window mark draws no word");
+  assert.ok(!rows[1].className.split(" ").includes("behind"), "surplus never draws the tight gap/behind mark");
+  assert.equal(byClass(en, "lag").length, 0, "no ahead figure anywhere for surplus");
+  assert.equal(byClass(en, "surplus").length, 2, "only the marked window of each subscription is labelled");
+  const zh = region();
+  renderMain(zh, workers.nowPage(mainOf(netOf(bodies, ["now"]), "now"), null, { body, refreshing: false }), "zh", UI0({ folds: { "sec:quota": true } }), noopActions());
+  assert.deepEqual(byClass(zh, "surplus").map((n) => n.textContent), ["富余", "富余"]);
+  // The colour is a theme variable in both palettes, and the label reads it — never a literal per rule.
+  const css = readV2("styles.css");
+  const root = /:root\s*\{([^}]*)\}/.exec(css)?.[1] ?? "";
+  const dark = /:root\[data-theme="dark"\]\s*\{([^}]*)\}/.exec(css)?.[1] ?? "";
+  assert.match(root, /--surplus:\s*#[0-9a-f]{6}/i, "light theme defines --surplus");
+  assert.match(dark, /--surplus:\s*#[0-9a-f]{6}/i, "dark theme defines --surplus");
+  assert.match(cssRule(".surplus"), /color:\s*var\(--surplus\)/, "the label takes its colour from the variable");
+});

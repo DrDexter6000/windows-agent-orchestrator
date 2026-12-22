@@ -967,15 +967,18 @@ function qLagNode(win, timeLeft, lang) {
  *  unknown one nothing), the reset words, the percent, the bar. The warning colour lives on the BAR, never on the
  *  border: a subscription window running behind the refill gets an orange gap between its fill and the time tick
  *  (plus the "ahead" figure); a rolling-refill window in the tight state turns all orange (no tick, no figure);
- *  a window used to 100% turns its percent orange. Everything else stays neutral. */
+ *  a window used to 100% turns its percent orange. A surplus window carries the small quiet-green "surplus"
+ *  word at the bar's right instead of any ahead figure. Everything else stays neutral. */
 function qWindowNode(win, lang, refMs, quotaState = null) {
   const lead = win.mins === 300 ? windowIconNode("hours5", t(lang, "q.legend.hours5"))
     : win.mins === 10080 ? windowIconNode("week", t(lang, "q.legend.week"))
       : win.mins === null ? null : formatDuration(lang, win.mins * 60_000);
   const timeLeft = qTimeLeft(win, refMs);
   // 只认服务端的标记：behind（订阅类紧张，画缺口与"超前"数字，图形三缺一就不画）、
-  // low / used（只把百分比变橙）、rolling-tight（整条变橙）。页面不反推阈值。
-  const behind = win.behind === true && timeLeft !== null && timeLeft > win.left;
+  // low / used（只把百分比变橙）、rolling-tight（整条变橙）、surplus（额度条右侧
+  // 写"富余"）。页面不反推阈值、也不自己挑判定窗口。
+  const isSurplus = win.surplus === true;
+  const behind = !isSurplus && win.behind === true && timeLeft !== null && timeLeft > win.left;
   const rollingTight = win.regen === true && quotaState === "tight";
   const classes = ["q-w"];
   if (behind) classes.push("behind");
@@ -995,7 +998,9 @@ function qWindowNode(win, lang, refMs, quotaState = null) {
   }
   const barRow = behind
     ? h("div", { class: "barrow" }, bar, qLagNode(win, timeLeft, lang))
-    : bar;
+    : isSurplus
+      ? h("div", { class: "barrow" }, bar, h("span", { class: "surplus", text: t(lang, "q.surplus") }))
+      : bar;
   return h(
     "div",
     { class: classes.join(" ") },

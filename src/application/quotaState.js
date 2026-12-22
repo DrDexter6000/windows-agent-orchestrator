@@ -17,7 +17,8 @@
 //     人民币与 CNY 停用线比；其余币种不判）；
 //   - 订阅类（窗口带重置时刻）：只在同时有重置时刻和窗口长度的窗口里取最长的
 //     一个（长度未知的不参与；5 小时这类短窗口只在用尽时算），比值 = 剩余% ÷
-//     (100 ÷ 窗口天数 × 离重置天数)；富余 = 离重置不到 1 天且比值 > 1；紧张 =
+//     (100 ÷ 窗口天数 × 离重置天数)；富余 = 照平均速度用到重置还会多出至少一天
+//     的量，即 剩余% − (100 ÷ 窗口天数 × 离重置天数) ≥ 100 ÷ 窗口天数；紧张 =
 //     剩余 < watchBelowPct 且比值 < 1；离重置已到或已过不判富余，按正常（理由
 //     "已过重置时刻，等重读"——读数马上会被重读替换）；其余正常。
 //   - 滚动恢复类（窗口没有重置时刻、带 nextRegen）：不需要窗口长度（windowMins
@@ -154,15 +155,19 @@ function subscriptionState(windows, rules, nowMs) {
   }
   const windowDays = win.w.windowMins / 1440;
   const daysLeft = (win.w.resetsAt * 1000 - nowMs) / DAY_MS;
-  const denom = (100 / windowDays) * daysLeft;
-  const ratio = denom > 0 ? left / denom : NaN;
+  const perDay = 100 / windowDays;
+  const needed = perDay * daysLeft;
+  const ratio = needed > 0 ? left / needed : NaN;
   if (!Number.isFinite(ratio)) {
     return { state: "normal", tight: null, reason: "比值算不出，按正常算", winIndex: win.i };
   }
   const ratioText = trimNum(ratio);
-  const daysText = trimNum(daysLeft);
-  if (daysLeft < 1 && ratio > 1) {
-    return { state: "surplus", tight: null, reason: `剩余 ${trimNum(left)}%，比值 ${ratioText}（离重置 ${daysText} 天），富余`, winIndex: win.i };
+  // 照平均速度用到重置还会多出至少一天的量：两边同乘窗口天数后比较
+  // （剩余 × 窗口天数 − 100 × 离重置天数 ≥ 100），避开浮点误差；留极小容差。
+  const extraDaysRaw = (left * windowDays - 100 * daysLeft) / 100;
+  if (extraDaysRaw >= 1 - 1e-9) {
+    const extraDays = trimNum(Math.round(Math.max(1, extraDaysRaw) * 10) / 10);
+    return { state: "surplus", tight: null, reason: `剩余 ${trimNum(left)}%，照平均速度到重置只需 ${trimNum(needed)}%，多出约 ${extraDays} 天的量，富余`, winIndex: win.i };
   }
   if (left < rules.watchBelowPct && ratio < 1) {
     return { state: "tight", tight: null, reason: `剩余 ${trimNum(left)}% < ${trimNum(rules.watchBelowPct)}%，比值 ${ratioText} < 1，紧张`, winIndex: win.i };

@@ -743,8 +743,9 @@ test("344 缺省一屏：不带 --quota 就读额度（零读取器→全部无�
 });
 
 // 缺省一屏的夹具原样逐字节（344 批版式；344 续修：品牌显示名、重置跟判定窗口、
-// 同组备用在理由段开头、车道列只写选中的车道；349：会审行带多席依次、加码（要理由））。
-const GOLDEN_ONE_SCREEN = "wao lanes — 此刻 北京 周四 12:30（UTC 04:30）；额度读于 UTC 12:00\n\n派工路线（照它派；偏离写理由）\n  方案会审 plan-review  → sol  多席依次：sol；轮换（暂无上一单记录），按顺序：sol 剩 90%；加码（要理由）：other\n  写代码 worker         → sol  同组备用 astra；sol 剩 90%，按首选\n\n准则\n  - 先省额度\n\n  车道        额度池  已用（5小时 / 每周）或余额  高峰  状态\n  sol、astra  Codex   37% / 10% · 50.2 天后重置   —\n  other       —       —                           —\n\n详情：wao lanes <车道>";
+// 同组备用在理由段开头、车道列只写选中的车道；349：会审行带多席依次；352：会审
+// 加码列写"加码（疑难时用）"、其余用途仍写"加码（要理由）"）。
+const GOLDEN_ONE_SCREEN = "wao lanes — 此刻 北京 周四 12:30（UTC 04:30）；额度读于 UTC 12:00\n\n派工路线（照它派；偏离写理由）\n  方案会审 plan-review  → sol  多席依次：sol；轮换（暂无上一单记录），按顺序：sol 剩 90%；加码（疑难时用）：other\n  写代码 worker         → sol  同组备用 astra；sol 剩 90%，按首选\n\n准则\n  - 先省额度\n\n  车道        额度池  已用（5小时 / 每周）或余额  高峰  状态\n  sol、astra  Codex   37% / 10% · 50.2 天后重置   —\n  other       —       —                           —\n\n详情：wao lanes <车道>";
 
 test("344 缺省一屏 × routes + 额度：头行带额度读于；路线块（同组备用/多席依次/加码（要理由）/理由）；准则；额度表（合并/状态/高峰）；详情行（夹具原样逐字节）", async () => {
   const env = makeRoutesEnv({
@@ -1290,7 +1291,7 @@ test("287 wao lanes：车道表不可用时私有车道整个省略（原车道�
 });
 
 // ── 本批新增：派工路线（缺省计算；注册表写了路线表时）─────────────────────────
-// 路线块在输出最前面：每用途一行"中文名 用途 → 车道（同组备用 …）  多席依次 …；理由；加码（要理由）…"；
+// 路线块在输出最前面：每用途一行"中文名 用途 → 车道（同组备用 …）  多席依次 …；理由；加码…"；
 // 路线表写坏不报错退出（一行说明 + issues）；没写路线表时不输出这一块、--json 不加
 // lanePlan。路线状态文件经 config.routeStatePath 注入临时路径——测试绝不碰真实路径。
 
@@ -1338,7 +1339,7 @@ test("本批 wao lanes 缺省 + routes：派工路线块在最前面；rotate �
     const blockAt = lines.findIndex((l) => l === "派工路线（照它派；偏离写理由）");
     assert.ok(blockAt === 2, `派工路线块紧跟头行（实际位置 ${blockAt}）`);
     assert.match(lines[blockAt + 1], /^  方案会审 plan-review\s+→ astra\s+多席依次：astra；上一单 sol，轮到下一格/, "rotate 从上一单的下一格开始（中文名 + 用途 id 前缀；会审行带多席依次）");
-    assert.match(lines[blockAt + 1], /加码（要理由）：other/, "加码（要理由）与理由同行");
+    assert.match(lines[blockAt + 1], /加码（疑难时用）：other/, "会审两用途的加码写疑难时用（不再写要理由）");
     assert.ok(!lines[blockAt + 1].includes("可加用"), "旧文案可加用不再出现");
     assert.match(lines[blockAt + 2], /^  写代码 worker\s+→ sol\s+同组备用 astra；.*按首选/, "first 按首选；同组备用在理由段开头（车道列只写选中的车道，不撑宽列）");
     // 路线行宽 ≤120（344 续修：车道列不写同组备用，整行不再逼近 150 字符）。
@@ -1388,7 +1389,7 @@ test("349 wao lanes 一屏：会审两用途列多席候选（candidates，含�
     assert.ok(planLine, "方案会审行在场");
     assert.ok(planLine.includes("多席依次：sol、other"), `多席候选按 candidates 顺序：${planLine}`);
     assert.ok(!planLine.includes("多席依次：sol、sol"), "已含首选时不重复首选");
-    assert.ok(planLine.includes("加码（要理由）：astra"), `加码（要理由）文案：${planLine}`);
+    assert.ok(planLine.includes("加码（疑难时用）：astra"), `会审加码文案：${planLine}`);
     assert.ok(!planLine.includes("可加用"), "旧文案可加用不再出现");
     const deliveryLine = rows.find((r) => r.startsWith("交付审查 delivery-review"));
     assert.ok(deliveryLine, "交付审查行在场");
@@ -1396,7 +1397,7 @@ test("349 wao lanes 一屏：会审两用途列多席候选（candidates，含�
     const workerLine = rows.find((r) => r.startsWith("写代码 worker"));
     assert.ok(workerLine, "写代码行在场");
     assert.ok(!workerLine.includes("多席依次"), "非会审用途不列多席候选");
-    assert.ok(workerLine.includes("加码（要理由）：other"), `所有用途加码文案统一：${workerLine}`);
+    assert.ok(workerLine.includes("加码（要理由）：other"), `worker 等用途仍写要理由：${workerLine}`);
   } finally { cleanupDir(env.dir); }
 
   // 超宽路线行：按本屏 120 列显示宽折行（续行同样缩进），不让一行越界。
@@ -1433,6 +1434,108 @@ test("349 wao lanes 一屏：会审两用途列多席候选（candidates，含�
   } finally { cleanupDir(env2.dir); }
 });
 
+test("352 一屏措辞：会审两用途的加码写疑难时用、worker/frontend/image 仍写要理由；富余加码不再写可多用，候选行写明富余", async () => {
+  const env = makeRoutesEnv({
+    "plan-review": { order: ["sol"], mode: "first", escalate: ["other"] },
+    "delivery-review": { order: ["sol"], mode: "first", escalate: ["other"] },
+    worker: { order: ["sol"], mode: "first", escalate: ["other"] },
+    "frontend-design": { order: ["sol"], mode: "first", escalate: ["other"] },
+    image: { order: ["sol"], mode: "first", escalate: ["other"] },
+  });
+  try {
+    const run = await runLanes(env.dir, env.traitsResult, [], { routeStatePath: env.routeStatePath });
+    const rows = routeRowsOf(run.lines);
+    for (const label of ["方案会审 plan-review", "交付审查 delivery-review"]) {
+      const row = rows.find((r) => r.startsWith(label));
+      assert.ok(row, `${label} 行在场`);
+      assert.ok(row.includes("加码（疑难时用）：other"), `${label} 加码写疑难时用：${row}`);
+      assert.ok(!row.includes("要理由"), `${label} 不再写要理由：${row}`);
+      assert.ok(!row.includes("额度富余，可多用"), "旧富余可多用文案去掉");
+    }
+    for (const label of ["写代码 worker", "前端与设计 frontend-design", "生图 image"]) {
+      const row = rows.find((r) => r.startsWith(label));
+      assert.ok(row, `${label} 行在场`);
+      assert.ok(row.includes("加码（要理由）：other"), `${label} 仍写要理由：${row}`);
+    }
+  } finally { cleanupDir(env.dir); }
+
+  // 富余加码车道：进候选排最前（会审多席依次也包含它）；候选行写"富余"（理由），
+  // 不再出现旧的"（X 额度富余，可多用）"。
+  const env2 = makeRoutesEnv({
+    "plan-review": { order: ["sol"], mode: "first", escalate: ["astra"] },
+    worker: { order: ["sol"], mode: "first", escalate: ["astra"] },
+  });
+  const readers = fakeQuotaReaders(() => qOkReading({
+    limits: [{
+      limitId: "codex", limitName: "Codex",
+      windows: [
+        { windowMins: 300, usedPercent: 10, resetsAt: Q_RESETS[0], nextRegen: null },
+        { windowMins: 10080, usedPercent: 2, resetsAt: TBL_NOW / 1000 + Math.round(2.5 * 86_400), nextRegen: null },
+      ],
+    }],
+  }));
+  try {
+    const run = await runLanes(env2.dir, env2.traitsResult, [], {
+      laneQuota: readers.laneQuota,
+      routeStatePath: env2.routeStatePath,
+    });
+    const rows = routeRowsOf(run.lines);
+    const planLine = rows.find((r) => r.startsWith("方案会审 plan-review"));
+    assert.match(planLine, /→ astra/, "富余加码车道排最前成为首选");
+    assert.ok(planLine.includes("多席依次：astra（加码，疑难时用）"), `会审多席候选包含它且不写要理由：${planLine}`);
+    assert.ok(planLine.includes("加码（疑难时用）：astra"), `加码列写疑难时用：${planLine}`);
+    assert.ok(planLine.includes("加码车道富余，优先"), `候选行写明富余：${planLine}`);
+    assert.ok(!planLine.includes("额度富余，可多用"), "旧可多用文案去掉");
+    assert.ok(!planLine.includes("此刻富余，已进候选"), "会审措辞不追加 worker 类注记");
+    const workerLine = rows.find((r) => r.startsWith("写代码 worker"));
+    assert.match(workerLine, /→ astra/, "worker 同样取富余加码车道");
+    assert.ok(workerLine.includes("加码（要理由）：astra（此刻富余，已进候选）"),
+      `worker 首选是富余加码车道时在加码列注明：${workerLine}`);
+    assert.ok(workerLine.includes("加码车道富余，优先"), `理由写明富余：${workerLine}`);
+    assert.ok(!workerLine.includes("额度富余，可多用"), "旧可多用文案去掉");
+  } finally { cleanupDir(env2.dir); }
+});
+
+test("352 修：会审经 fallback 借到备用用途的富余加码车道——一屏首选与多席依次都包含它", async () => {
+  const env = makeRoutesEnv({
+    "plan-review": { order: ["sol"], mode: "first", escalate: [], fallback: "worker" },
+    worker: { order: ["sol"], mode: "first", escalate: ["astra"] },
+  });
+  const readers = fakeQuotaReaders(() => qOkReading({
+    limits: [{
+      limitId: "codex", limitName: "Codex",
+      windows: [
+        { windowMins: 300, usedPercent: 10, resetsAt: Q_RESETS[0], nextRegen: null },
+        { windowMins: 10080, usedPercent: 2, resetsAt: TBL_NOW / 1000 + Math.round(2.5 * 86_400), nextRegen: null },
+      ],
+    }],
+  }));
+  try {
+    // 首格 sol 暂停 → plan-review 走 fallback 借 worker；worker 的富余加码车道 astra
+    // 进了候选并被选为首选，一屏"多席依次"也要包含它（与席位核对同一份格）。
+    const agentsPath = join(env.dir, "agents.json");
+    const doc = JSON.parse(readFileSync(agentsPath, "utf8"));
+    doc.lanePolicy.sol.dispatchHold = "夹具：暂停";
+    writeFileSync(agentsPath, JSON.stringify(doc), "utf8");
+    const run = await runLanes(env.dir, env.traitsResult, [], {
+      laneQuota: readers.laneQuota,
+      routeStatePath: env.routeStatePath,
+    });
+    const rows = routeRowsOf(run.lines);
+    const planLine = rows.find((r) => r.startsWith("方案会审 plan-review"));
+    assert.ok(planLine, "方案会审行在场");
+    assert.match(planLine, /→ astra/, "一屏首选是 fallback 借来的富余加码车道");
+    assert.ok(planLine.includes("多席依次：astra"), `多席依次不过滤掉它：${planLine}`);
+    assert.ok(!planLine.includes("要理由"), `会审行不写要理由：${planLine}`);
+    const json = await runLanes(env.dir, env.traitsResult, ["--json"], {
+      laneQuota: readers.laneQuota,
+      routeStatePath: env.routeStatePath,
+    });
+    assert.equal(json.payload.lanePlan.purposes["plan-review"].pick, "astra");
+    assert.ok(json.payload.lanePlan.purposes["plan-review"].candidates.includes("astra"));
+  } finally { cleanupDir(env.dir); }
+});
+
 test("351：一屏多席依次认实际采纳链——首格暂停 + fallback 借车道时首选与多席都含借来的车道；加码另标", async () => {
   const env = makeRoutesEnv({
     "plan-review": { order: [["sol"]], mode: "rotate", escalate: ["other"], fallback: "worker" },
@@ -1454,7 +1557,7 @@ test("351：一屏多席依次认实际采纳链——首格暂停 + fallback �
     const seatsMatch = planLine.match(/多席依次：([^；]*)/);
     assert.ok(seatsMatch, `多席依次在场：${planLine}`);
     const seats = seatsMatch[1];
-    assert.equal(seats, "astra、other（加码，要理由）", "链上各用途 order 格成员 ∪ 本用途 escalate（加码另标）");
+    assert.equal(seats, "astra、other（加码，疑难时用）", "链上各用途 order 格成员 ∪ 本用途 escalate（加码另标疑难时用）");
     assert.ok(seats.includes("astra"), "fallback 借来的 astra 在允许集里（照提示派不会被会审拒）");
     assert.ok(!seats.includes("sol"), "被暂停的首格不列");
     // lanePlan 数据形状不变：公共输出用途对象仍恰七键、顶层仍三键（内部派生字段不泄漏）。

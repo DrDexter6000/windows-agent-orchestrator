@@ -10,6 +10,11 @@
 //
 // 规则（Owner 定，任务书原话为准）：
 //   - 能用 = 没暂停、此刻不在高峰（没声明高峰的车道永远不在高峰）、不是 exhausted；
+//   - 加码富余格：某用途 escalate 里能用（没暂停、不在高峰、没用尽）且富余的车道，
+//     先按车道去重后作为单独的格加进挑选与候选，排在最前（与 order 里富余格排最前
+//     同一套顺序；理由写"加码车道富余，优先"）；它同时出现在 order 组格里时从原组
+//     拿出来单独成格（原组剩下的成员保留）；首选、候选、轮换指针、核对都认这同一
+//     份唯一格；不富余的加码车道不进挑选、行为不变；
 //   - first：第一格（富余重排后的第一格，见下）"能用且不紧张"就取它；否则在全部
 //     能用的格之间轮换——从轮换记录里上一单的下一格开始，紧张的格也留在池里，
 //     但不紧张的优先；第一格在高峰时不固定落到第二格（轮换会换格）；
@@ -27,9 +32,10 @@
 //     顺序展开、不紧张的在前紧张的在后，再做族系去重（未知族系不去重）与条数
 //     上限，供下一批多席会审按序取席；
 //   - firm 只看挑选用到的车道（本路线 order 的车道 + fallback 实际采用的那条
-//     路线），不看 escalate——escalate 只是列出来；escalateSurplus 只收能用且
-//     富余的（暂停/高峰中的不收）；unknown 才算额度未知（untracked=没有来源是
-//     事实，不影响）；本路线一格都没有时 firm=false；
+//     路线），不看 escalate——非富余 escalate 只是列出来（富余的单独成格进候选，
+//     但 firm 仍只按 order 算）；escalateSurplus 只收能用且富余的（暂停/高峰中
+//     的不收）；unknown 才算额度未知（untracked=没有来源是事实，不影响）；本路线
+//     一格都没有时 firm=false；
 //   - 理由只说"为什么没取前面的格"：挑选顺序里排在 pick 之前的格（加 pick 所在
 //     组格的其余车道）才进 reason；pick 是兜底来的就全列。skipped 字段仍是全量。
 
@@ -97,25 +103,53 @@ function cellRowOf(ids, rowOf) {
  */
 function planPurpose(name, route, ctx, fallbackOf) {
   const { rowOf, rotation, candidateCap } = ctx;
-  const cells = Array.isArray(route.order) ? route.order : [];
+  const orderCellsRaw = Array.isArray(route.order) ? route.order : [];
+  const rawEscalateIds = Array.isArray(route.escalate) ? route.escalate : [];
+  const escalateIds = [...new Set(rawEscalateIds)]; // 先按车道去重（重复写的只认第一条）
+  const escalateRows = escalateIds.map(rowOf);
+  const escalate = escalateIds.filter((_, i) => escalateRows[i] != null);
+  const escalateSurplus = escalateIds.filter((_, i) => escalateRows[i] != null && surplus(escalateRows[i]) && usable(escalateRows[i]));
+  const escalateSurplusSet = new Set(escalateSurplus);
+  const escalateIdSet = new Set(escalate);
+  const isEscalateRow = (row) => row != null && escalateSurplusSet.has(row.id);
+  // 唯一格：当次进候选的富余加码车道从原组格拿出来单独成一格（原组剩下的成员保留），
+  // 排在最前；order 里的重复车道按首次出现去重。首选、轮换指针、候选共用这一份。
+  const cells = escalateSurplus.map((id) => [id]);
+  const seenLanes = new Set();
+  for (const ids of orderCellsRaw) {
+    const cleaned = [];
+    for (const id of ids) {
+      if (escalateSurplusSet.has(id) || seenLanes.has(id)) continue;
+      seenLanes.add(id);
+      cleaned.push(id);
+    }
+    if (cleaned.length > 0) cells.push(cleaned);
+  }
   const cellRows = cells.map((ids) => cellRowOf(ids, rowOf));
-  const orderIdxs = [...cells.keys()];
+  const escalateCellCount = escalateSurplus.length;
+  const isEscalateCell = (idx) => idx < escalateCellCount;
+  const allIdxs = [...cells.keys()];
   const prevLane = rotation?.[name]?.lane ?? null;
   const hasRecord = prevLane != null;
-  const prevIdx = orderIdxs.findIndex((i) => cells[i].includes(prevLane));
+  const prevIdx = allIdxs.findIndex((i) => cells[i].includes(prevLane));
   const prevInRoute = prevIdx !== -1;
   // 挑选顺序只算这一份（pick、理由的"排在前面"、候选三处共用，每格恰好一次）：
-  // order 顺序里能用的富余格稳定地挪到最前（富余优先），其余格保持 order 顺序。
-  const surplusIdxs = orderIdxs.filter((i) => cellRows[i] !== null && surplus(cellRows[i]));
-  const scanIdxs = [...surplusIdxs, ...orderIdxs.filter((i) => !surplusIdxs.includes(i))];
+  // 能用的富余格稳定地挪到最前（富余优先；加码富余格在最前），其余格保持原顺序。
+  const surplusIdxs = allIdxs.filter((i) => cellRows[i] !== null && surplus(cellRows[i]));
+  const scanIdxs = [...surplusIdxs, ...allIdxs.filter((i) => !surplusIdxs.includes(i))];
   // 轮换池：从上一单的下一格开始转一圈（只有取不了第一格时才用），能用的格按
-  // 轮换顺序，再把其中能用的富余格稳定地挪到最前（富余优先不被轮换甩走）。
-  const start = prevIdx === -1 ? 0 : (prevIdx + 1) % orderIdxs.length;
-  const rotatedIdxs = orderIdxs.length > 0 ? [...orderIdxs.slice(start), ...orderIdxs.slice(0, start)] : [];
+  // 轮换顺序，再把其中能用的富余格稳定地挪到最前（富余优先不被轮换甩走）；
+  // 其中加码富余格始终排在最前。
+  const start = prevIdx === -1 ? 0 : (prevIdx + 1) % allIdxs.length;
+  const rotatedIdxs = allIdxs.length > 0 ? [...allIdxs.slice(start), ...allIdxs.slice(0, start)] : [];
+  const rotSurplusIdxs = rotatedIdxs.filter((i) => surplusIdxs.includes(i));
   // 轮换顺序（富余格挪前）：pick 来自轮换池时，理由的"排在前面"与候选都按它展开。
-  const rotIdxs = [...rotatedIdxs.filter((i) => surplusIdxs.includes(i)), ...rotatedIdxs.filter((i) => !surplusIdxs.includes(i))];
-  const rotatedUsable = rotatedIdxs.map((i) => cellRows[i]).filter((row) => row !== null);
-  const pool = [...rotatedUsable.filter((row) => surplus(row)), ...rotatedUsable.filter((row) => !surplus(row))];
+  const rotIdxs = [
+    ...rotSurplusIdxs.filter(isEscalateCell),
+    ...rotSurplusIdxs.filter((i) => !isEscalateCell(i)),
+    ...rotatedIdxs.filter((i) => !surplusIdxs.includes(i)),
+  ];
+  const pool = rotIdxs.map((i) => cellRows[i]).filter((row) => row !== null);
 
   const inner = route.fallback != null && route.fallback !== name
     ? fallbackOf(route.fallback)
@@ -130,7 +164,7 @@ function planPurpose(name, route, ctx, fallbackOf) {
     if (route.mode === "first" && usable(head) && !tight(head)) {
       pickRow = head;
       pickedFirstHead = true;
-      pickWhy = surplus(head) ? "富余优先" : "按首选";
+      pickWhy = isEscalateRow(head) ? "加码车道富余，优先" : surplus(head) ? "富余优先" : "按首选";
       pickKind = "head";
     } else if (pool.length > 0) {
       pickRow = pool.find((row) => !tight(row)) ?? pool[0];
@@ -138,7 +172,7 @@ function planPurpose(name, route, ctx, fallbackOf) {
         pickWhy = "候选都紧张，取第一条能用的";
         pickKind = "tight-all";
       } else if (surplus(pickRow) && pickRow === pool[0]) {
-        pickWhy = "富余优先";
+        pickWhy = isEscalateRow(pickRow) ? "加码车道富余，优先" : "富余优先";
         pickKind = "head";
       } else if (pool.length === 1 && hasRecord && prevInRoute) {
         pickWhy = "只有这一格能用";
@@ -148,6 +182,9 @@ function planPurpose(name, route, ctx, fallbackOf) {
         pickKind = "rotation";
       } else if (hasRecord && prevInRoute) {
         pickWhy = `上一单 ${prevLane}，轮到下一格`;
+        pickKind = "rotation";
+      } else if (hasRecord && escalateIdSet.has(prevLane) && !surplus(rowOf(prevLane))) {
+        pickWhy = `上一单 ${prevLane} 是富余加码车道，已回落，从头开始`;
         pickKind = "rotation";
       } else if (hasRecord) {
         pickWhy = `上一单 ${prevLane} 不在本路线，从头开始`;
@@ -203,11 +240,6 @@ function planPurpose(name, route, ctx, fallbackOf) {
     }
   }
 
-  const escalateIds = Array.isArray(route.escalate) ? route.escalate : [];
-  const escalateRows = escalateIds.map(rowOf);
-  const escalate = escalateIds.filter((_, i) => escalateRows[i] != null);
-  const escalateSurplus = escalateIds.filter((_, i) => escalateRows[i] != null && surplus(escalateRows[i]) && usable(escalateRows[i]));
-
   // ── 候选：从 pick 开始按本次挑选顺序展开，不紧张的在前紧张的在后，再族系去重
   //    （未知族系不去重）取前 N——下一批多席会审按这个顺序取席。
   // 挑选顺序：first 取了第一格按 scanIdxs（order 顺序），其余（轮换池里挑的）按轮换顺序。
@@ -239,7 +271,8 @@ function planPurpose(name, route, ctx, fallbackOf) {
     }
   }
 
-  // ── firm 只看挑选用到的车道（本路线 order 的车道；fallback 采用时连它的 order）。
+  // ── firm 只看挑选用到的格（本路线唯一格：order 与进候选的富余加码单格；
+  //    fallback 采用时连它的格）。非富余的 escalate 不算。
   const consulted = [...new Set(cells.flat())];
   const firmOwn = cells.length > 0 && consulted.every((id) => {
     const row = rowOf(id);
@@ -257,6 +290,7 @@ function planPurpose(name, route, ctx, fallbackOf) {
 
   if (adopted !== null) {
     const adoptedChain = [name, ...(Array.isArray(adopted.inner.adoptedChain) ? adopted.inner.adoptedChain : [])];
+    const innerChainCells = Array.isArray(adopted.inner.adoptedChainCells) ? adopted.inner.adoptedChainCells : [];
     return {
       plan: {
         pick: adopted.inner.plan.pick,
@@ -269,6 +303,7 @@ function planPurpose(name, route, ctx, fallbackOf) {
       },
       adoptedCell,
       adoptedChain,
+      adoptedChainCells: [...cells, ...innerChainCells],
     };
   }
 
@@ -303,6 +338,7 @@ function planPurpose(name, route, ctx, fallbackOf) {
     plan: { pick: pickRow === null ? null : pickRow.id, candidates, reason, skipped, escalate, escalateSurplus, firm },
     adoptedCell,
     adoptedChain: [name],
+    adoptedChainCells: cells,
   };
 }
 
@@ -318,18 +354,19 @@ function planPurpose(name, route, ctx, fallbackOf) {
  * @param {number} input.nowMs 此刻（纯函数：时钟由参数给）
  * @param {number} [input.candidateCap] 候选条数上限（下一批多席会审的席数；缺省 3）
  * @param {boolean} [input.includeAdoptedCells] 仅内部调用方（routeCheck / 一屏显示）用：
- *   为 true 时额外返回 `adoptedCells`（用途 → 实际采纳的格成员数组）与 `adoptedChains`
- *   （用途 → 实际采纳链上的用途名数组，含当前用途；未采纳 fallback 时只有自己），供
- *   核对层与会审席位允许集直接消费；缺省 false——公共输出形状不变（purposes 的每个
- *   用途恰七键，顶层仍只有 purposes/notes/issues 三键）。
+ *   为 true 时额外返回 `adoptedCells`（用途 → 实际采纳的格成员数组）、`adoptedChains`
+ *   （用途 → 实际采纳链上的用途名数组，含当前用途；未采纳 fallback 时只有自己）与
+ *   `adoptedChainCells`（用途 → 实际采纳链上的格数组，含进候选的富余加码单格），供
+ *   核对层、会审席位允许集与一屏"多席依次"共用；缺省 false——公共输出形状不变
+ *   （purposes 的每个用途恰七键，顶层仍只有 purposes/notes/issues 三键）。
  * @returns {{purposes: object, notes: object[], issues: object[], adoptedCells?: object,
- *   adoptedChains?: object}}
+ *   adoptedChains?: object, adoptedChainCells?: object}}
  *   purposes：用途 → { pick, candidates, reason, skipped, escalate, escalateSurplus, firm }
  *   （只含路线表写了的用途，按用途闭集顺序）；notes=路线表的 notes；issues=路线表的
  *   解析 issue 的有界汇总（最多 LANE_PLAN_ISSUES_MAX 条，超量时末尾一条"另有 K 条，
  *   见 `wao registry validate`"——完整诊断在 registry validate）；adoptedCells/
- *   adoptedChains 仅在 includeAdoptedCells=true 时在场（用途 → 实际采纳的格成员数组 /
- *   采纳链用途数组）。
+ *   adoptedChains/adoptedChainCells 仅在 includeAdoptedCells=true 时在场（用途 →
+ *   实际采纳的格成员数组 / 采纳链用途数组 / 采纳链格数组）。
  */
 export function computeRoutePlan({
   routes = null, routeIssues = [], laneRows, rotation = {}, nowMs, candidateCap = 3,
@@ -343,6 +380,7 @@ export function computeRoutePlan({
     if (includeAdoptedCells === true) {
       empty.adoptedCells = {};
       empty.adoptedChains = {};
+      empty.adoptedChainCells = {};
     }
     return empty;
   }
@@ -368,15 +406,21 @@ export function computeRoutePlan({
   if (includeAdoptedCells === true) {
     const adoptedCells = {};
     const adoptedChains = {};
+    const adoptedChainCells = {};
     for (const name of Object.keys(purposes)) {
       const cached = cache.get(name);
       const cell = cached?.adoptedCell;
       adoptedCells[name] = Array.isArray(cell) ? [...cell] : [];
       const chain = cached?.adoptedChain;
       adoptedChains[name] = Array.isArray(chain) && chain.length > 0 ? [...chain] : [name];
+      const chainCells = cached?.adoptedChainCells;
+      adoptedChainCells[name] = Array.isArray(chainCells)
+        ? chainCells.map((ids) => (Array.isArray(ids) ? [...ids] : []))
+        : [];
     }
     output.adoptedCells = adoptedCells;
     output.adoptedChains = adoptedChains;
+    output.adoptedChainCells = adoptedChainCells;
   }
   return output;
 }

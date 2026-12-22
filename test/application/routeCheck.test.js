@@ -42,6 +42,7 @@ import {
   ROUTE_PRUNED_LINE,
 } from "../../src/application/routeCheck.js";
 import { normalizeRouteFact, ROUTE_FACT_VERDICTS } from "../../src/runManager.js";
+import { quotaReadingOk, quotaWindow as w } from "../../src/backends/quotaRead.js";
 
 // ── 夹具 ─────────────────────────────────────────────────────────────────────
 
@@ -207,6 +208,128 @@ test("escalate 车道按不符合处理：没带 why 拒派（消息注明 escal
     assert.equal(r.fact.verdict, "off_route_why");
     assert.equal(r.fact.why, "用户指定");
     assert.ok(r.line.includes("路线偏离"));
+  } finally { h.cleanup(); }
+});
+
+test("富余加码车道进了实际采纳的格：worker 派它不用 why 照派 ok；不富余时派加码车道照拒", async () => {
+  const h = await makeHandle();
+  const nowMs = 1700000000000;
+  const DAY = 86_400_000;
+  const expzReading = (usedPercent, daysLeft) => quotaReadingOk(
+    { limits: [{ limitId: null, limitName: null, windows: [w(10080, usedPercent, nowMs + daysLeft * DAY)] }], balances: [] },
+    new Date(nowMs).toISOString(),
+    "fake-source",
+  );
+  const peekOf = (reading) => async () => ({ readings: new Map([["exp-z", reading]]), cacheKeys: new Map([["exp-z", "K-exp-z"]]) });
+  try {
+    // 周窗口剩 98%、离重置 2.5 天 → 富余：routePlan 把 exp-z 作为单格排进候选并选中。
+    const surplus = await checkWorkerDispatchRoute({
+      ...checkBase(h.dir), nowMs, peekFn: peekOf(expzReading(2, 2.5)),
+      purpose: "worker", lane: "exp-z", laneHandle: h.handle, lanesDoc: h.lanesDoc,
+    });
+    assert.equal(surplus.status, "checked");
+    assert.equal(surplus.fact.verdict, "ok", "派富余加码车道就在实际采纳的格里，不用 --why");
+    assert.deepEqual(surplus.fact.expected, ["exp-z"]);
+    assert.equal(surplus.line, null);
+    // 不富余（剩 80%、离重置 5 天 → 正常）：order 选 glm-a，exp-z 只是在 escalate 里，照旧要理由。
+    await assert.rejects(
+      () => checkWorkerDispatchRoute({
+        ...checkBase(h.dir), nowMs, peekFn: peekOf(expzReading(20, 5)),
+        purpose: "worker", lane: "exp-z", laneHandle: h.handle, lanesDoc: h.lanesDoc,
+      }),
+      (error) => {
+        assert.ok(error instanceof LaneOffRouteError);
+        assert.equal(error.inEscalate, true, "不富余时 escalate 车道仍按不符合处理");
+        return true;
+      },
+    );
+  } finally { h.cleanup(); }
+});
+
+test("worker 非首选的富余加码车道与 order 非首选格同口径：firm 时照拒、文案不提 escalate", async () => {
+  const h = await makeHandle({
+    routes: {
+      worker: { order: [["glm-a"]], mode: "first", escalate: ["exp-z", "rev-2"] },
+      "frontend-design": { order: [["glm-a"]], mode: "first", escalate: [] },
+      image: { order: [["kimi-c"]], mode: "first", escalate: [] },
+      "plan-review": { order: [["rev-1"]], mode: "rotate", escalate: [] },
+      "delivery-review": { order: [["rev-1"]], mode: "rotate", escalate: [] },
+    },
+  });
+  const nowMs = 1700000000000;
+  const DAY = 86_400_000;
+  const reading = quotaReadingOk(
+    { limits: [{ limitId: null, limitName: null, windows: [w(10080, 2, nowMs + 2.5 * DAY)] }], balances: [] },
+    new Date(nowMs).toISOString(),
+    "fake-source",
+  );
+  const peekFn = async () => ({
+    readings: new Map([["exp-z", reading], ["rev-2", reading]]),
+    cacheKeys: new Map([["exp-z", "K-exp-z"], ["rev-2", "K-rev-2"]]),
+  });
+  try {
+    const picked = await checkWorkerDispatchRoute({
+      ...checkBase(h.dir), nowMs, peekFn, purpose: "worker", lane: "exp-z",
+      laneHandle: h.handle, lanesDoc: h.lanesDoc,
+    });
+    assert.equal(picked.fact.verdict, "ok");
+    assert.deepEqual(picked.fact.expected, ["exp-z"]);
+    // rev-2 也是进了候选的富余加码格，但不是首选格：按普通非首选格办。
+    await assert.rejects(
+      () => checkWorkerDispatchRoute({
+        ...checkBase(h.dir), nowMs, peekFn, purpose: "worker", lane: "rev-2",
+        laneHandle: h.handle, lanesDoc: h.lanesDoc,
+      }),
+      (error) => {
+        assert.ok(error instanceof LaneOffRouteError);
+        assert.equal(error.inEscalate, false, "不再按 escalate 特殊车道标记");
+        assert.ok(error.message.includes("按 worker 路线此刻该派 exp-z"), "与普通非首选格同样的拒派文案");
+        assert.ok(!error.message.includes("在路线的 escalate 里"), "不写 escalate 同样要理由的旧注记");
+        return true;
+      },
+    );
+  } finally { h.cleanup(); }
+});
+
+test("会审借 fallback：备用用途进了候选的富余加码车道在允许集里；备用用途其他 escalate 不放进", async () => {
+  const h = await makeHandle({
+    routes: {
+      worker: { order: [["glm-a"]], mode: "first", escalate: ["exp-z", "kimi-c"] },
+      "plan-review": { order: [["rev-1"]], mode: "first", escalate: [], fallback: "worker" },
+      "delivery-review": { order: [["rev-1"]], mode: "rotate", escalate: [] },
+    },
+    holds: { "rev-1": { dispatchHold: "夹具：暂停" } },
+  });
+  const nowMs = 1700000000000;
+  const DAY = 86_400_000;
+  const okReading = (usedPercent, daysLeft) => quotaReadingOk(
+    { limits: [{ limitId: null, limitName: null, windows: [w(10080, usedPercent, nowMs + daysLeft * DAY)] }], balances: [] },
+    new Date(nowMs).toISOString(),
+    "fake-source",
+  );
+  const peekFn = async () => ({
+    readings: new Map([["exp-z", okReading(2, 2.5)], ["kimi-c", okReading(20, 5)]]),
+    cacheKeys: new Map([["exp-z", "K-exp-z"], ["kimi-c", "K-kimi-c"]]),
+  });
+  try {
+    const ok = await checkConsultSeats({
+      ...checkBase(h.dir), nowMs, peekFn, purpose: "plan-review", seats: ["exp-z"],
+      laneHandle: h.handle, lanesDoc: h.lanesDoc,
+    });
+    assert.equal(ok.status, "checked");
+    assert.equal(ok.fact.verdict, "ok", "借来的富余加码车道在允许集里：无理由照派");
+    assert.ok(ok.fact.expected.includes("exp-z"));
+    // kimi-c 是备用用途 worker 的非富余 escalate：没进链格，不在允许集里。
+    await assert.rejects(
+      () => checkConsultSeats({
+        ...checkBase(h.dir), nowMs, peekFn, purpose: "plan-review", seats: ["kimi-c"],
+        laneHandle: h.handle, lanesDoc: h.lanesDoc,
+      }),
+      (error) => {
+        assert.ok(error instanceof LaneOffRouteError);
+        return true;
+      },
+    );
   } finally { h.cleanup(); }
 });
 

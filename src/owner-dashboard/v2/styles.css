@@ -41,6 +41,8 @@
   --ok: #58744c;
   --warn: #a65519;
   --bad: #a5503f;
+  /* The quiet green of a surplus quota row: low brightness in both themes, never louder than the bar. */
+  --surplus: #4f6a44;
   /* Derived faces the spec does not name: the skeleton blocks and their sweep band (its light
      band is motion spec #069, not a decorative gradient). */
   --sk: #ded9cb;
@@ -85,6 +87,7 @@
   --ok: #9db592;
   --warn: #e0894a;
   --bad: #c8776a;
+  --surplus: #6e8a63;
   --sk: #20201b;
   --sk-band: rgba(236, 230, 214, 0.08);
   --pop-shadow: rgba(0, 0, 0, 0.35);
@@ -2000,6 +2003,7 @@ button.seat:hover { background: var(--accent-soft); }
 .barrow { grid-column: 1 / -1; display: flex; align-items: center; gap: 7px; }
 .barrow .q-bar { flex: 1; }
 .lag { flex: none; font-size: 11px; line-height: 12px; color: var(--warn); font-weight: 600; }
+.surplus { flex: none; font-size: 11px; line-height: 12px; color: var(--surplus); font-weight: 600; }
 
 /* Unreadable quota / a lane's throttle mark: one small line inside its cell. */
 .q-none { margin: 0; font-size: 12px; line-height: 16px; color: var(--mute); }
