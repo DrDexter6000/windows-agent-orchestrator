@@ -164,10 +164,10 @@
       }
     },
     "sonnet": {
-      "cost": "Claude 订阅（OAuth 长期 token）。API 价每百万 token 输入 $2、输出 $10（Opus 5.5 为 $4、$20）",
+      "cost": "Claude 订阅（OAuth 长期 token）。API 价每百万 token 输入 $2、输出 $10（Opus 5.5 为 $4、$20；5.5 时的价格，5.6 未核）",
       "quotaPool": "Claude 订阅",
       "caveats": [
-        "需要 Claude Code CLI 2.1.284 或更高",
+        "需要 Claude Code CLI 2.1.354 或更高（Sonnet 5.6）",
         "思考不能关；安全分类器拦下网络安全类请求时改由 Sonnet 5 接手，生物类直接拒（官方文档）"
       ],
       "contextWindow": {
