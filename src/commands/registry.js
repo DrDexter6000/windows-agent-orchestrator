@@ -192,7 +192,9 @@ async function registryValidateCommand(args, config) {
   // 块级配置错误（形状、覆盖里的四轴/认证字段、agents 撞车道 id 的
   // registry_migration_required、矩阵悬空/多行）与 JSON 解析失败同一早失败面。
   const lanesDoc = lanesDocForCall(options, config, config?.lanesDocFn);
-  const blockCheck = validateRegistryBlocks(parsed, lanesDoc, { registryPath });
+  const rawBlockCheck = validateRegistryBlocks(parsed, lanesDoc, { registryPath });
+  // 已退役旧键的可删提示只在 validate 里与其它 INFO 一起报（doctor 不报）。
+  const blockCheck = { ...rawBlockCheck, infos: [...rawBlockCheck.infos, ...rawBlockCheck.retiredInfos] };
   let handle = null;
   let handleError = null;
   try {

@@ -387,10 +387,11 @@ test("347 退役旧键 ownerRules：读到不报错、不生效；validate 给�
     assert.ok(!profiles.observations.some((o) => o.includes("ownerRules")), "读取面不给 ownerRules 观察");
     const v = validateRegistryBlocks({ ownerRules }, PERSONAL_LANES);
     assert.deepEqual(v.issues, [], "坏形状也不报 issue（已退役）");
-    assert.ok(v.infos.includes("ownerRules 已退役，由 routes 取代，可删除"), "validate 给一行退役提示");
+    assert.ok(v.retiredInfos.includes("ownerRules 已退役，由 routes 取代，可删除"), "validate 给一行退役提示");
+    assert.ok(!v.infos.some((s) => s.includes("已退役")), "退役提示不混进通用 infos（doctor 读 infos）");
   }
   const absent = validateRegistryBlocks({}, PERSONAL_LANES);
-  assert.ok(!absent.infos.some((s) => s.includes("ownerRules")), "缺席时不给提示");
+  assert.deepEqual(absent.retiredInfos, [], "缺席时不给提示");
 });
 
 test("275 私有层 lanePolicy：坏值只降级那一处 + 观察（不拦派发）；validate 报 issue；孤儿与未知子键 INFO", () => {
@@ -419,7 +420,7 @@ test("275 私有层 lanePolicy：坏值只降级那一处 + 观察（不拦派�
     lanePolicy: { sol: { costTier: 7, dispatchHold: 42 }, ghost: { dispatchHold: "y" }, weird: { custom: 1 } },
   }, PERSONAL_LANES);
   assert.ok(!v.issues.some((s) => s.includes('costTier 不合法')), "已退役 costTier 不报 issue");
-  assert.ok(v.infos.some((s) => s === "lanePolicy 的 costTier 已退役，可删除"), "validate 给 costTier 退役提示");
+  assert.ok(v.retiredInfos.some((s) => s === "lanePolicy 的 costTier 已退役，可删除"), "validate 给 costTier 退役提示");
   assert.ok(v.issues.some((s) => s.includes('lanePolicy["sol"].dispatchHold 不合法')), "坏 dispatchHold 是 issue");
   assert.ok(v.infos.some((s) => s.includes('lanePolicy["ghost"] 不在车道表')), "孤儿 id 是 INFO");
   assert.ok(v.infos.some((s) => s.includes('lanePolicy["weird"].custom 是未知键')), "未知子键是 INFO");
@@ -629,8 +630,8 @@ test("347 退役 lanePolicy 旧键：costTier/ratings/ratedAgainst 读到不报�
     },
   }, RETIRED_LANES);
   assert.deepEqual(v.issues, [], "退役旧键即使形状不对也不报 issue");
-  const costHint = v.infos.filter((s) => s === "lanePolicy 的 costTier 已退役，可删除");
-  const ratingHint = v.infos.filter((s) => s === "lanePolicy 的 ratings/ratedAgainst 已退役，可删除");
+  const costHint = v.retiredInfos.filter((s) => s === "lanePolicy 的 costTier 已退役，可删除");
+  const ratingHint = v.retiredInfos.filter((s) => s === "lanePolicy 的 ratings/ratedAgainst 已退役，可删除");
   assert.equal(costHint.length, 1, "costTier 每类一行提示");
   assert.equal(ratingHint.length, 1, "ratings/ratedAgainst 每类一行提示");
   assert.ok(v.infos.some((s) => s.includes('lanePolicy["ghost"] 不在车道表')), "孤儿 id INFO 照旧");

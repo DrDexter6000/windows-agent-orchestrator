@@ -1463,11 +1463,12 @@ export function validateEffectiveEntryIssues(id, entry) {
  *   - infos（不生效、可删）：laneOverrides 键不在车道表——今天它不生效，派发它
  *     得 unknown_lane；写了该条目 backend 键清单（TD-388，见
  *     COMMON_ENTRY_KEYS/BACKEND_EXTRA_ENTRY_KEYS）之外的键（注释键、
- *     已有专门提示的四轴/档位/seatRole 与 id 不一致除外）；已退役旧键
- *     ownerRules / lanePolicy 的 costTier、ratings、ratedAgainst 各一行可删提示。
+ *     已有专门提示的四轴/档位/seatRole 与 id 不一致除外）。
+ *   - retiredInfos：已退役旧键 ownerRules / lanePolicy 的 costTier、ratings、
+ *     ratedAgainst 各一行可删提示——只给 `registry validate`，doctor 不报。
  * @param {object} doc 注册表文档
  * @param {object} [lanesDoc] 车道表（缺席 = 本安装 config/lanes.json）
- * @returns {{issues: string[], infos: string[]}}
+ * @returns {{issues: string[], infos: string[], retiredInfos: string[]}}
  */
 export function validateRegistryBlocks(doc, lanesDoc, options = {}) {
   const lanes = resolveLanesDoc(lanesDoc);
@@ -1521,7 +1522,6 @@ export function validateRegistryBlocks(doc, lanesDoc, options = {}) {
   );
   issues.push(...personal.issues);
   infos.push(...personal.infos);
-  infos.push(...(personal.retiredInfos ?? []));
   issues.push(...personal.routesIssues);
   infos.push(...personal.routesInfos);
   // TD-388：写了 WAO 不读的键 → 每条目一条 INFO（不生效提示；不进 issues，
@@ -1584,7 +1584,7 @@ export function validateRegistryBlocks(doc, lanesDoc, options = {}) {
       issues.push(`自包含条目 "${escapeControlChars(id)}" 有 ${count} 行 certification.matrix（每个自包含条目至多一行）`);
     }
   }
-  return { issues, infos };
+  return { issues, infos, retiredInfos: personal.retiredInfos ?? [] };
 }
 
 /**

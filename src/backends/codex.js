@@ -86,8 +86,7 @@ async function* withCodexSessionUsage(inner, { reader, now, signal }) {
   }
 }
 
-// TD-357（Owner 2026-11-20：生图是 Owner 规则 1 的例外——codex 车道只做会审，
-// 但生图交付照派）。codex 的内置生图工具把图写到它自己的缓存
+// TD-357（Owner 2026-11-20：codex 车道平时只做会审，但生图交付照派）。codex 的内置生图工具把图写到它自己的缓存
 // （$CODEX_HOME/generated_images/），不在授权工作树内；旧交付合同只许写工作树，
 // worker 要么被隔离门误杀、要么按合同拒做。补充条款只给这一条窄例外：读取本轮
 // 生成的图并拷进授权路径。树外仍不得写由基础合同那一条覆盖，这里不重复；也不
