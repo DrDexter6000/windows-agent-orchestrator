@@ -278,6 +278,8 @@ function cardOf(row, refMs, attached) {
     // Running: how long it has run, live 5-minute tok/s (null when finished), and how long ago it last did real work.
     runningMs: startedMs === null || finished ? null : Math.max(0, refMs - startedMs),
     tokensPerSec: finished ? null : pickTps(row.tokensPerSec).rate,
+    // Running and the upstream has reported no speed at all yet (Claude lanes report it when a turn ends).
+    tpsPending: !finished && text(row.state) === "running" && (row.tokensPerSec === null || row.tokensPerSec === undefined),
     progressAgoMs: effectMs === null ? null : Math.max(0, refMs - effectMs),
     // Finished: how it ended, how long ago, and the delivery it left. 243: the failure's BOTH facts (code and
     // category) travel — the views pick the words (i18n.failureWords), the card never picks one for them. The

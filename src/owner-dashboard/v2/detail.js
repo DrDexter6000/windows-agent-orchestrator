@@ -533,6 +533,8 @@ export function buildSidebar({ feed, open, nowMs, attention = null, rows = null 
     tokensPerSec,
     tokensPerSecBasis,
     tokensPerSecWindow,
+    // Running and nothing reported yet: the top panel shows a muted dash (an out-of-range value stays hidden).
+    tpsPending: !health.terminal && text(run.state) === "running" && (body.tokensPerSec === null || body.tokensPerSec === undefined),
     refMs,
     health,
     status,

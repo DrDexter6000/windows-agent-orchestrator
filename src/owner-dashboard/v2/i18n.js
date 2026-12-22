@@ -744,7 +744,7 @@ const ZH = {
   "need.quote.quota_exhausted": "处理一下「{name}」额度用完的问题",
   "need.copyHint": "复制给主控，末尾自动带引用",
   "card.started": "开始时间",
-  "tps.pending": "还没有速度：Claude 等车道一轮结束才报。",
+  "tps.pending": "还没有速度：有的车道一轮结束才报。",
   "row.more.one": "还有 {n} 件 · 展开",
   "row.more.other": "还有 {n} 件 · 展开",
   "row.less": "收起",

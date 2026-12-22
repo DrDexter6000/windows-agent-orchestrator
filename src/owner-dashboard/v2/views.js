@@ -576,7 +576,7 @@ function runFootNode(card, lang, speedCard = null) {
     tps !== null
       ? h("div", { class: "foot-tps" }, h("dt", { text: "TPS" }), h("dd", { text: tps }))
       // Running, no speed yet (Claude lanes report it only when a turn ends): a muted dash, the reason on hover.
-      : (speedCard ?? card).runningMs == null ? null
+      : card.tpsPending !== true ? null
         : h("div", { class: "foot-tps tps-pending", title: t(lang, "tps.pending") }, h("dt", { text: "TPS" }), h("dd", { text: "—" })),
     card.startedMs === null || card.startedMs === undefined
       ? null
