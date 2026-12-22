@@ -27,13 +27,7 @@ function cleanupDir(dir) {
   try { rmSync(dir, { recursive: true, force: true }); } catch { /* best effort */ }
 }
 
-const unrated = () => ({ stars: null, basis: null });
 const traitWithPool = (quotaPool) => ({
-  ratings: {
-    research: unrated(), code: unrated(), review: unrated(), design: unrated(),
-    longHorizon: unrated(), writing: unrated(), visual: unrated(),
-  },
-  ratedAgainst: null,
   cost: "按量计费",
   caveats: [],
   contextWindow: { tokens: 1000000, source: "official（测试）" },
@@ -81,8 +75,7 @@ function makeEnv({ mode = "ok", wired = ["sol", "astra"], laneEnv = () => ({}), 
   }), "utf8");
   const traitsResult = {
     state: "ok", path: join(dir, "traits.json"), sha256: "b".repeat(64),
-    scale: { "5": "最强", "4": "强", "3": "堪用", "2": "弱", "1": "不适合" },
-    costTierScale: null, observations: [],
+    observations: [],
     traits: { sol: traitWithPool("codex 订阅"), astra: traitWithPool("codex 订阅"), other: traitWithPool("GLM Coding Plan") },
     invalidIds: [], issues: [],
   };

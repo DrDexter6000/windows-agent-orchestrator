@@ -1825,13 +1825,11 @@ const BEFORE_BYTES = 13557;
 test("字节上限：14 车道满额画像夹具的 lead_preflight 回包 ≤ 12800 B（12.5 KB）", async () => {
   // 数字来源（任务书）：真实注册表形状改前约 15.1 KB，目标 ≤12.5 KB
   //（=12800 B）。本夹具按真实表规模造满额画像（14 条车道：注意事项/额度池/高峰/
-  // 用途齐全；评分与成本档留在画像解析夹具里但不再进预检），序列化后的 MCP
-  // 回包文本钉上限——只许更小，防止慢慢长回去。
+  // 用途齐全），序列化后的 MCP 回包文本钉上限——只许更小，防止慢慢长回去。
   const { createWaoMcpServer } = await import("../../src/mcp/server.js");
   const dir = mkdtempSync(join(tmpdir(), "wao-m118-bytes-"));
   try {
     const laneIds = Array.from({ length: 14 }, (_, i) => `lane-${String(i).padStart(2, "0")}`);
-    const dims = ["research", "code", "review", "design", "longHorizon", "writing", "visual"];
     // 车道键条目：注册表只写 laneOverrides（agents 里不能有与车道表撞名的键——
     // registry_migration_required）。workers 全部从 laneOverrides 生效条目投影。
     const agents = {};
@@ -1841,17 +1839,7 @@ test("字节上限：14 车道满额画像夹具的 lead_preflight 回包 ≤ 12
     for (const id of laneIds) {
       overrides[id] = { cwd: "." }; // 与真实注册表同形：cwd 缺省 "."（瘦身后省略）
       lanePolicy[id] = { use: "满额夹具用途一句" };
-      const ratings = {};
-      for (const [di, d] of dims.entries()) {
-        ratings[d] = di % 3 === 2
-          ? { stars: null, basis: null }
-          : { stars: (di % 5) + 1, basis: di % 2 === 0 ? "measured" : "official",
-              n: 40 + di, note: "夹具备注（详细出处见 wao lanes，预检只留星级与依据）",
-              ...(di % 2 === 0 ? { score: { hits: 30 + di, total: 40 + di, label: "夹具样本" } } : {}) };
-      }
       traits[id] = {
-        ratings,
-        ratedAgainst: { backend: "claude-code", modelId: "fixture-model", providerID: null, effort: null },
         cost: "按量计费（单价原文只活在 wao lanes）",
         quotaPool: `夹具池-${laneIds.indexOf(id) % 4}`,
         caveats: ["注意事项一：满额夹具的注意事项原文只活在 wao lanes", "注意事项二：第二条注意事项原文同理"],
@@ -1861,7 +1849,6 @@ test("字节上限：14 车道满额画像夹具的 lead_preflight 回包 ≤ 12
           ? { days: "weekdays", hours: ["09:00-12:00", "14:00-18:00"], effect: "满额夹具高峰效果" }
           : undefined,
       };
-      // 待复核：每条车道一条有界原因（预检行带 reviewReasons 时才算非常态）。
     }
     const registryPath = join(dir, "agents.json");
     writeFileSync(registryPath, JSON.stringify({ laneOverrides: overrides, agents, lanePolicy }), "utf8");
@@ -1871,8 +1858,6 @@ test("字节上限：14 车道满额画像夹具的 lead_preflight 回包 ≤ 12
     };
     const traitsResult = {
       state: "ok", path: "t.json", sha256: "cd".repeat(32),
-      scale: { "5": "最强", "4": "强", "3": "堪用", "2": "弱", "1": "不适合" },
-      costTierScale: "成本档：Owner 给的相对档位，0.5–5，数越小越便宜；不是价格倍数（夹具满额说明）",
       traits, invalidIds: [], issues: [], observations: [],
     };
     const server = createWaoMcpServer({
@@ -1895,6 +1880,7 @@ test("字节上限：14 车道满额画像夹具的 lead_preflight 回包 ≤ 12
       assert.equal("costTier" in parsed.workers[0], false, "已退役的 costTier 不进名单");
       assert.equal(parsed.workers[0].use, "满额夹具用途一句", "名单带用途");
       assert.ok(!text.includes("ownerRules") && !text.includes("costTierScale") && !text.includes("ratings"), "旧选车道材料不进预检回包");
+      assert.equal("ratedAgainst" in traits[laneIds[0]], false, "画像夹具只带硬事实");
       assert.ok(bytes <= 12800, `14 车道满额夹具回包 ≤ 12800 B（实际 ${bytes} B；改前同夹具 ${BEFORE_BYTES} B）`);
     } finally { await client.close(); await server.close(); }
   } finally { cleanupDir(dir); }

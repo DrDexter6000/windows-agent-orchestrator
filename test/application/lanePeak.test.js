@@ -42,17 +42,11 @@ import { loadLanesConfig } from "../../src/dispatchResolution.js";
 
 // ── 夹具（与 laneProfile.test.js 同形）───────────────────────────────────────
 
-const unrated = () => ({ stars: null, basis: null });
 const GLM_PEAK = { days: "weekdays", hours: ["14:00-18:00"], effect: "非高峰消耗减半" };
 const DS_PEAK = { days: "weekdays", hours: ["09:00-12:00", "14:00-18:00"], effect: "空闲价是高峰价的一半" };
 
 function validEntry(over = {}) {
   return {
-    ratings: {
-      research: unrated(), code: unrated(), review: unrated(), design: unrated(),
-      longHorizon: unrated(), writing: unrated(), visual: unrated(),
-    },
-    ratedAgainst: null,
     cost: "按量计费",
     caveats: [],
     contextWindow: { tokens: 1000000, source: "official（测试）" },
@@ -245,14 +239,13 @@ test("152 peakNowAt：宿主时区不是 UTC+8（TZ=Europe/Paris）时结果不�
 
 // ── 投影 ─────────────────────────────────────────────────────────────────────
 
-const scale = { "5": "最强", "4": "强", "3": "堪用", "2": "弱", "1": "不适合" };
 const laneDoc = (lanesArr) => ({ ok: true, sha256: "a".repeat(64), lanes: lanesArr, issues: [] });
 const LANE_A = { id: "la", backend: "zcode", model: { id: "m1" }, reasoning: { effort: "max" } };
 
 function traitsResult(traits, over = {}) {
   return {
-    state: "ok", path: "t.json", sha256: "b".repeat(64), scale,
-    costTierScale: "成本档说明", observations: [], issues: [],
+    state: "ok", path: "t.json", sha256: "b".repeat(64),
+    observations: [], issues: [],
     invalidIds: [], traits, ...over,
   };
 }

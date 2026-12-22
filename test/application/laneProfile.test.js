@@ -1,15 +1,12 @@
 // test/application/laneProfile.test.js
 //
-// 0087：车道画像（schemaVersion 2）模块钉——校验、待复核判定、preflight 投影
+// 0087：车道画像（schemaVersion 2）模块钉——校验、旧格式兼容、preflight 投影
 // 与聚合器/MCP 边界的可证伪面：
-//   - 校验：每条形状规则正例+反例（未评带 n、measured 缺 n、owner 带 n、
-//     ratings 少/多键、车道级未知键、星级 0/6、ratedAgainst 与评分状态矛盾、
-//     各长度界、顶层 schemaVersion/scale）；
-//   - ratingsState：四种状态、四轴各自不一致、undefined/null 空值归一不算
-//     不同、159 批起待复核只来自身份不一致（手写 reviewPending 已撤）；
-//   - 投影：行序=lanes.json 声明序、caveats 全部投影、null 原样、未评格不投影、
-//     每格只投影 {stars,basis,n,note} 且超长 note 截断、每行带暂停说明/上下文
-//     窗口/能否看图、invalid 车道省略并回传 id、读失败返回 null；
+//   - 校验：硬事实形状规则正例+反例（车道级未知键、各长度界、顶层
+//     schemaVersion/traits）；旧格式旧键（ratings/ratedAgainst/scale/costTierScale）
+//     读到不报错、不生效、每类一条可删观察；
+//   - 投影：行序=lanes.json 声明序、caveats 全部投影、null 原样、每行带暂停说明/
+//     上下文窗口/能否看图、invalid 车道省略并回传 id、读失败返回 null；
 //   - preflight：worker 上下文 lanes=null、lanes 独立结算（null 不改 complete、
 //     不合格子 schema 置 null 不连累其余各节）、投影形状过 LEAD_PREFLIGHT_OUTPUT、
 //     只有 lead_preflight 的出参 schema 含画像键。
@@ -35,9 +32,6 @@ import { loadLanesConfig } from "../../src/dispatchResolution.js";
 import {
   readLaneTraits,
   makeLaneFactsHandle,
-  COST_TIER_SCALE_MAX_CHARS,
-  SCORE_LABEL_MAX_CHARS,
-  SCORED_DIMENSIONS,
 } from "../../src/registry.js";
 import { aggregateLeadPreflight } from "../../src/application/leadPreflight.js";
 
@@ -47,16 +41,8 @@ function cleanupDir(dir) {
 
 // ── 夹具 ─────────────────────────────────────────────────────────────────────
 
-const unrated = () => ({ stars: null, basis: null });
-const ratedCell = (over = {}) => ({ stars: 3, basis: "measured", n: 5, evidence: "提交 abc1234", ...over });
-
 function validEntry(over = {}) {
   return {
-    ratings: {
-      research: unrated(), code: unrated(), review: unrated(), design: unrated(),
-      longHorizon: unrated(), writing: unrated(), visual: unrated(),
-    },
-    ratedAgainst: null,
     cost: "按量计费",
     caveats: [],
     contextWindow: { tokens: 1000000, source: "official（测试）" },
@@ -65,23 +51,9 @@ function validEntry(over = {}) {
   };
 }
 
-// 带一格已评的条目（ratedAgainst 默认与车道声明一致）。
-function entryWithRating(cellOver = {}, raOver = {}) {
-  return validEntry({
-    ratings: {
-      research: ratedCell(cellOver), code: unrated(), review: unrated(), design: unrated(),
-      longHorizon: unrated(), writing: unrated(), visual: unrated(),
-    },
-    ratedAgainst: {
-      backend: "zcode", modelId: "m1", providerID: null, effort: "max", ...raOver,
-    },
-  });
-}
-
 function validDoc(traits, over = {}) {
   return {
     schemaVersion: 2,
-    scale: { "5": "最强", "4": "强", "3": "堪用", "2": "弱", "1": "不适合" },
     traits,
     ...over,
   };
@@ -96,7 +68,7 @@ const laneDoc = (lanesArr, opts = {}) => ({
 const LANE_A = { id: "la", backend: "zcode", model: { id: "m1" }, reasoning: { effort: "max" } };
 const LANE_B = { id: "lb", backend: "codex", model: { id: "m2", providerID: "p2" }, reasoning: { effort: null } };
 
-/** 经校验器归一的 entry（ratingsState/投影的输入形态与生产一致）。 */
+/** 经校验器归一的 entry（投影的输入形态与生产一致）。 */
 function validated(entry) {
   const v = validateTraitEntry("x", entry);
   assert.equal(v.ok, true, `夹具必须合法：${JSON.stringify(v.fields ?? [])}`);
@@ -105,86 +77,68 @@ function validated(entry) {
 
 // ── 校验 ─────────────────────────────────────────────────────────────────────
 
-test("validateTraitEntry：合法全形状（已评+未评混合）归一通过", () => {
-  const v = validateTraitEntry("x", entryWithRating({ note: "样本内最稳" }));
+test("validateTraitEntry：硬事实归一通过；costTier 残留只给可删观察", () => {
+  const v = validateTraitEntry("x", validEntry({ costTier: 1 }));
   assert.equal(v.ok, true);
-  assert.equal(v.entry.ratings.research.stars, 3);
-  assert.equal(v.entry.ratings.code.stars, null);
-  assert.equal(v.entry.ratedAgainst.providerID, null);
-  // 277 批：形状合法的 owner 格按未评降级（Owner 评分住私有注册表
-  // lanePolicy.ratings）——不整条拒绝，归一成未评格 + 一条指路观察。
-  const ownerEntry = entryWithRating();
-  ownerEntry.ratings.design = { stars: 4, basis: "owner" };
-  const demoted = validateTraitEntry("x", ownerEntry);
-  assert.equal(demoted.ok, true, "形状合法的 owner 格不整条拒绝");
-  assert.deepEqual(demoted.entry.ratings.design, { stars: null, basis: null }, "owner 格降级为未评");
-  assert.ok(demoted.observations.some((o) => o.includes("ratings.design 的 owner 评分") && o.includes("按未评处理")),
-    "一条指路观察（实际 " + JSON.stringify(demoted.observations) + "）");
-  // 有其他已评格时公开身份照旧：ratedAgainst 照常必填、归一。
-  assert.deepEqual(demoted.entry.ratedAgainst, { backend: "zcode", modelId: "m1", providerID: null, effort: "max" });
+  assert.equal("costTier" in v.entry, false, "归一条目不带退役键");
+  assert.equal(v.observations.length, 1);
+  assert.match(v.observations[0], /costTier 还在画像文件里/);
+  const plain = validateTraitEntry("x", validEntry());
+  assert.equal(plain.ok, true);
+  assert.deepEqual(plain.observations, []);
 });
 
-// 277 批：owner 格全部降级后旧文件变成"全未评但 ratedAgainst 还挂着"——与降级
-// 同路（归一 null + 观察），车道照常可用；真·全未评（无 owner 格）仍 invalid。
-test("277 validateTraitEntry：owner 格降级后全未评——ratedAgainst 归一 null；真全未评仍 invalid", () => {
-  const old = validEntry({
-    ratings: {
-      research: { stars: 3, basis: "owner", note: "体感" },
-      code: { stars: 4, basis: "owner" },
-      review: unrated(), design: unrated(), longHorizon: unrated(), writing: unrated(), visual: unrated(),
-    },
-    ratedAgainst: { backend: "zcode", modelId: "m1", providerID: null, effort: "max" },
-  });
-  const v = validateTraitEntry("x", old);
-  assert.equal(v.ok, true, "只剩 owner 格的旧文件不整条拒绝");
-  assert.deepEqual(v.entry.ratings.research, { stars: null, basis: null });
-  assert.deepEqual(v.entry.ratings.code, { stars: null, basis: null });
-  assert.equal(v.entry.ratedAgainst, null, "没有已评格 → ratedAgainst 归一 null");
-  // 真·全未评却写 ratedAgainst（无 owner 格可归因）：仍按形状错误整条 invalid。
-  assert.equal(validateTraitEntry("x", validEntry({
-    ratedAgainst: { backend: "zcode", modelId: "m1", providerID: null, effort: "max" },
-  })).ok, false);
-});
-
-test("validateTraitEntry：未评格带 n/note/evidence 即 invalid", () => {
-  for (const extra of [{ n: 3 }, { note: "x" }, { evidence: "y" }]) {
-    const v = validateTraitEntry("x", validEntry({
-      ratings: { ...validEntry().ratings, code: { stars: null, basis: null, ...extra } },
-    }));
-    assert.equal(v.ok, false, `未评带 ${JSON.stringify(extra)} 必须红`);
-  }
-});
-
-test("validateTraitEntry：measured 缺 n 或缺 evidence 即 invalid", () => {
-  const noN = entryWithRating();
-  delete noN.ratings.research.n;
-  assert.equal(validateTraitEntry("x", noN).ok, false, "measured 缺 n");
-  const noEv = entryWithRating();
-  delete noEv.ratings.research.evidence;
-  assert.equal(validateTraitEntry("x", noEv).ok, false, "measured 缺 evidence");
-});
-
-test("validateTraitEntry：owner/official 带 n 即 invalid；official 缺 evidence 即 invalid", () => {
-  const ownerWithN = entryWithRating({ basis: "owner" });
-  assert.equal(validateTraitEntry("x", ownerWithN).ok, false, "owner 带 n");
-  const officialWithN = entryWithRating({ basis: "official" });
-  assert.equal(validateTraitEntry("x", officialWithN).ok, false, "official 带 n");
-  const officialNoEv = entryWithRating({ basis: "official", evidence: undefined });
-  delete officialNoEv.ratings.research.evidence;
-  assert.equal(validateTraitEntry("x", officialNoEv).ok, false, "official 缺 evidence");
-});
-
-test("validateTraitEntry：ratings 少一键/多一键即 invalid", () => {
-  const missing = entryWithRating();
-  delete missing.ratings.visual;
-  assert.equal(validateTraitEntry("x", missing).ok, false, "少 visual");
-  const extra = entryWithRating();
-  extra.ratings.extra = unrated();
-  assert.equal(validateTraitEntry("x", extra).ok, false, "多 extra 键");
-  // 每格键闭集：未知键即 invalid。
-  const cellUnknown = entryWithRating();
-  cellUnknown.ratings.research.confidence = 0.9;
-  assert.equal(validateTraitEntry("x", cellUnknown).ok, false, "格内未知键");
+test("348 旧格式画像：ratings/ratedAgainst/scale/costTierScale 照常读、车道不失效、每类一条退役观察", () => {
+  const dir = mkdtempSync(join(tmpdir(), "wao-lp-old-"));
+  try {
+    const p = join(dir, "t.json");
+    const oldE = validEntry({ costTier: 2 });
+    oldE.ratings = { research: { stars: 5, basis: "measured", n: 9, evidence: "旧证据" } };
+    oldE.ratedAgainst = { backend: "zcode", modelId: "m1", providerID: null, effort: "max" };
+    const oldE2 = validEntry();
+    oldE2.ratings = { review: { stars: 4, basis: "owner" } };
+    oldE2.ratedAgainst = null;
+    writeFileSync(p, JSON.stringify({
+      schemaVersion: 2,
+      scale: { "5": "最强", "4": "强", "3": "堪用", "2": "弱", "1": "不适合" },
+      costTierScale: "成本档说明",
+      traits: { a: oldE, b: oldE2, c: validEntry() },
+    }), "utf8");
+    const r = readLaneTraits(p);
+    assert.equal(r.state, "ok", "旧格式不报错");
+    assert.deepEqual(r.invalidIds, [], "旧键不把车道判成无效");
+    assert.deepEqual(r.issues, [], "旧键不产出 issue");
+    assert.equal("scale" in r, false, "读取结果不再携带 scale");
+    assert.equal("costTierScale" in r, false, "读取结果不再携带 costTierScale");
+    for (const id of ["a", "b", "c"]) {
+      assert.ok(r.traits[id], `车道 ${id} 照常投影`);
+      for (const key of ["ratings", "ratedAgainst", "costTier"]) {
+        assert.equal(key in r.traits[id], false, `${id} 归一结果不带退役键 ${key}`);
+      }
+    }
+    assert.equal(r.traits.a.cost, "按量计费", "硬事实照常归一");
+    // 每类一条，不按车道刷屏（a、b 两条带旧键也只有四条）。
+    assert.equal(r.observations.filter((o) => o.includes("ratings") && o.includes("已退役")).length, 1, "ratings 一条");
+    assert.equal(r.observations.filter((o) => o.includes("ratedAgainst") && o.includes("已退役")).length, 1, "ratedAgainst 一条");
+    assert.equal(r.observations.filter((o) => o.includes("scale") && !o.includes("costTierScale") && o.includes("已退役")).length, 1, "scale 一条");
+    assert.equal(r.observations.filter((o) => o.includes("costTierScale") && o.includes("已退役")).length, 1, "costTierScale 一条");
+    assert.ok(r.observations.filter((o) => o.includes("已退役")).every((o) => o.includes("可删除")), "每条都说明可删除");
+    for (const obs of r.observations.filter((o) => /ratings|ratedAgainst/.test(o))) {
+      assert.equal(/车道 [abc] 画像/.test(obs), false, `不按车道刷屏：${obs}`);
+    }
+    // 旧格式的车道照常进投影（行在场、行内无旧键）。
+    const lanes = [
+      { id: "a", backend: "zcode", model: { id: "m1" }, reasoning: { effort: "max" } },
+      { id: "b", backend: "codex", model: { id: "m2" }, reasoning: { effort: "high" } },
+      { id: "c", backend: "codex", model: { id: "m3" }, reasoning: { effort: "high" } },
+    ];
+    const proj = projectLaneProfiles({ lanesDoc: laneDoc(lanes), traitsResult: r });
+    assert.deepEqual(proj.rows.map((row) => row.id), ["a", "b", "c"], "旧格式车道照常投影");
+    for (const row of proj.rows) {
+      assert.equal("ratings" in row, false, "投影行不带 ratings");
+      assert.equal("ratedAgainst" in row, false, "投影行不带 ratedAgainst");
+    }
+  } finally { cleanupDir(dir); }
 });
 
 test("validateTraitEntry：车道级未知键即 invalid", () => {
@@ -192,41 +146,9 @@ test("validateTraitEntry：车道级未知键即 invalid", () => {
   assert.equal(v.ok, false, "旧 v1 字段 suggestedUses 已退役");
 });
 
-test("validateTraitEntry：星级 0/6/非整数即 invalid；1/5 合法", () => {
-  for (const stars of [0, 6, 2.5, "3"]) {
-    assert.equal(validateTraitEntry("x", entryWithRating({ stars })).ok, false, `stars=${stars} 必须 red`);
-  }
-  assert.equal(validateTraitEntry("x", entryWithRating({ stars: 1 })).ok, true);
-  assert.equal(validateTraitEntry("x", entryWithRating({ stars: 5 })).ok, true);
-});
-
-test("validateTraitEntry：ratedAgainst 与评分状态矛盾即 invalid", () => {
-  // 有已评格但 ratedAgainst 为 null。
-  const ratedNoRa = entryWithRating();
-  ratedNoRa.ratedAgainst = null;
-  assert.equal(validateTraitEntry("x", ratedNoRa).ok, false, "已评格必须带 ratedAgainst");
-  // 全未评但 ratedAgainst 非 null。
-  assert.equal(validateTraitEntry("x", validEntry({
-    ratedAgainst: { backend: "zcode", modelId: "m1", providerID: null, effort: null },
-  })).ok, false, "全未评时 ratedAgainst 必须 null");
-  // 全未评但缺 ratedAgainst 键：必须显式写 null。
-  const missingRa = validEntry();
-  delete missingRa.ratedAgainst;
-  assert.equal(validateTraitEntry("x", missingRa).ok, false, "全未评时 ratedAgainst 必须显式为 null，缺键不行");
-  // 形状：缺键/多键/类型错。
-  assert.equal(validateTraitEntry("x", entryWithRating({}, { modelId: undefined })).ok, false, "缺 modelId");
-  assert.equal(validateTraitEntry("x", entryWithRating({}, { extra: 1 })).ok, false, "多键");
-  assert.equal(validateTraitEntry("x", entryWithRating({}, { providerID: 42 })).ok, false, "providerID 非字符串非 null");
-  assert.equal(validateTraitEntry("x", entryWithRating({}, { backend: "" })).ok, false, "backend 空串");
-});
-
-test("validateTraitEntry：长度界——note/evidence/cost/caveats；positioning 不是车道级键", () => {
+test("validateTraitEntry：长度界——cost/caveats；positioning 不是车道级键", () => {
   assert.equal(validateTraitEntry("x", validEntry({ positioning: "测试定位" })).ok, false,
-    "一句定位已并入分项格、cost 与 caveats——出现即未知键");
-  assert.equal(validateTraitEntry("x", entryWithRating({ note: "字".repeat(300) })).ok, true);
-  assert.equal(validateTraitEntry("x", entryWithRating({ note: "字".repeat(301) })).ok, false);
-  assert.equal(validateTraitEntry("x", entryWithRating({ evidence: "字".repeat(200) })).ok, true);
-  assert.equal(validateTraitEntry("x", entryWithRating({ evidence: "字".repeat(201) })).ok, false);
+    "一句定位已并入 cost 与 caveats——出现即未知键");
   assert.equal(validateTraitEntry("x", validEntry({ cost: null })).ok, true, "cost null 合法");
   assert.equal(validateTraitEntry("x", validEntry({ cost: "字".repeat(COST_MAX_CHARS) })).ok, true);
   assert.equal(validateTraitEntry("x", validEntry({ cost: "字".repeat(COST_MAX_CHARS + 1) })).ok, false);
@@ -238,8 +160,8 @@ test("validateTraitEntry：长度界——note/evidence/cost/caveats；positioni
   assert.equal(validateTraitEntry("x", validEntry({ caveats: [] })).ok, true);
 });
 
-// 159 批：手写 reviewPending 撤——待复核只来自 ratedAgainst 与车道表的身份
-// 不一致。画像里再出现该键按现有"未知键 → 该车道 invalid"处理，不另做兼容。
+// 159 批：手写 reviewPending 撤。画像里再出现该键按现有"未知键 → 该车道
+// invalid"处理，不另做兼容。
 test("159 validateTraitEntry：reviewPending 键已退役——出现即未知键，该车道 invalid", () => {
   const v = validateTraitEntry("x", validEntry({ reviewPending: "harness 升级，待重测" }));
   assert.equal(v.ok, false, "reviewPending 键出现即 invalid（不另做兼容）");
@@ -262,11 +184,7 @@ test("153 validateTraitEntry：quotaPool 可选；非字符串/空串/41 字 →
   assert.equal(ok40.entry.quotaPool, "字".repeat(QUOTA_POOL_MAX_CHARS), "原样归一保留");
 });
 
-test("validateTraitEntry：basis 闭集外即 invalid", () => {
-  assert.equal(validateTraitEntry("x", entryWithRating({ basis: "vibe" })).ok, false);
-});
-
-test("readLaneTraits：schemaVersion/scale 顶层三态", () => {
+test("readLaneTraits：schemaVersion/traits 顶层三态", () => {
   const dir = mkdtempSync(join(tmpdir(), "wao-lp-top-"));
   try {
     const p = join(dir, "t.json");
@@ -275,21 +193,18 @@ test("readLaneTraits：schemaVersion/scale 顶层三态", () => {
     assert.equal(ok.state, "ok");
     assert.ok(ok.traits.a);
     assert.equal(ok.invalidIds.length, 0);
-    assert.equal(ok.scale["5"], "最强");
+    assert.equal("scale" in ok, false, "读取结果不含 scale");
+    assert.equal("costTierScale" in ok, false, "读取结果不含 costTierScale");
+    assert.deepEqual(ok.observations, [], "新格式零观察");
 
     writeFileSync(p, JSON.stringify(validDoc({ a: validEntry() }, { schemaVersion: 1 })), "utf8");
     assert.equal(readLaneTraits(p).state, "invalid", "schemaVersion 1");
 
+    writeFileSync(p, JSON.stringify({ schemaVersion: 2, traits: [] }), "utf8");
+    assert.equal(readLaneTraits(p).state, "invalid", "traits 非对象");
+
     writeFileSync(p, "{ not json", "utf8");
     assert.equal(readLaneTraits(p).state, "unreadable");
-
-    const badScale = (scale) => { writeFileSync(p, JSON.stringify(validDoc({ a: validEntry() }, { scale })), "utf8"); };
-    badScale({ "5": "a", "4": "a", "3": "a", "2": "a" });
-    assert.equal(readLaneTraits(p).state, "invalid", "scale 缺一档");
-    badScale({ "5": "a", "4": "a", "3": "a", "2": "a", "1": "a", "6": "a" });
-    assert.equal(readLaneTraits(p).state, "invalid", "scale 多一档");
-    badScale({ "5": "", "4": "a", "3": "a", "2": "a", "1": "a" });
-    assert.equal(readLaneTraits(p).state, "invalid", "scale 空值");
 
     // 单车道形状错误：文件级 ok、该车道降级 + issue + invalidIds。
     writeFileSync(p, JSON.stringify(validDoc({ a: validEntry(), b: { ...validEntry(), cost: 42 } })), "utf8");
@@ -319,22 +234,22 @@ test("readLaneTraits：坏 JSON——unreadable 态的 issue 只有固定文案�
 // ── 投影 ─────────────────────────────────────────────────────────────────────
 
 test("projectLaneProfiles：行序=lanes.json 声明序；只含有画像的车道", () => {
-  const traits = { la: validEntry(), lb: entryWithRating() };
+  const traits = { la: validEntry(), lb: validEntry() };
   const proj = projectLaneProfiles({
     lanesDoc: laneDoc([LANE_B, LANE_A]),
-    traitsResult: { state: "ok", path: "t.json", sha256: "b".repeat(64), scale: validDoc({}).scale, traits, invalidIds: [], issues: [] },
+    traitsResult: { state: "ok", path: "t.json", sha256: "b".repeat(64), traits, invalidIds: [], issues: [] },
   });
   assert.deepEqual(proj.rows.map((r) => r.id), ["lb", "la"], "行序=声明序（B 先声明）");
 });
 
-test("projectLaneProfiles：caveats 全部投影；cost null 原样保留；评分与成本档不投影", () => {
+test("projectLaneProfiles：caveats 全部投影；cost null 原样保留；旧评分/成本档不进投影", () => {
   const entry = validEntry({
     cost: null,
     caveats: ["一", "二", "三", "四"],
   });
   const proj = projectLaneProfiles({
     lanesDoc: laneDoc([LANE_A]),
-    traitsResult: { state: "ok", path: "t.json", sha256: "b".repeat(64), scale: validDoc({}).scale, traits: { la: entry }, invalidIds: [], issues: [] },
+    traitsResult: { state: "ok", path: "t.json", sha256: "b".repeat(64), traits: { la: entry }, invalidIds: [], issues: [] },
   });
   const row = proj.rows[0];
   assert.deepEqual(row.caveats, ["一", "二", "三", "四"], "caveats 全部投影，不截条数");
@@ -347,17 +262,11 @@ test("projectLaneProfiles：caveats 全部投影；cost null 原样保留；评�
   assert.equal("dimensionLabels" in proj, false, "dimensionLabels 退出投影");
   assert.equal("costTierScale" in proj, false, "costTierScale 退出投影");
   assert.equal("ownerRules" in proj, false, "ownerRules 退出投影");
-
-  const half = projectLaneProfiles({
-    lanesDoc: laneDoc([LANE_A]),
-    traitsResult: { state: "ok", path: "t.json", sha256: "b".repeat(64), scale: validDoc({}).scale, traits: { la: entryWithRating() }, invalidIds: [], issues: [] },
-  });
-  assert.equal("ratings" in half.rows[0], false, "已评维度也不进投影");
 });
 
 test("projectLaneProfiles：每行带推断族系（决定 0090），由车道表的 backend 与 modelId 推断", () => {
   const traitsResult = {
-    state: "ok", path: "t.json", sha256: "b".repeat(64), scale: validDoc({}).scale,
+    state: "ok", path: "t.json", sha256: "b".repeat(64),
     traits: { la: validEntry(), lb: validEntry(), lc: validEntry(), ld: validEntry() },
     invalidIds: [], issues: [],
   };
@@ -376,7 +285,7 @@ test("projectLaneProfiles：每行带推断族系（决定 0090），由车道�
 
 test("projectLaneProfiles：每行带暂停说明、上下文窗口与能否看图/看视频", () => {
   const traitsResult = {
-    state: "ok", path: "t.json", sha256: "b".repeat(64), scale: validDoc({}).scale,
+    state: "ok", path: "t.json", sha256: "b".repeat(64),
     traits: {
       la: validEntry({ contextWindow: { tokens: 262144, source: "owner" }, multimodal: { image: false, video: true, source: "official" } }),
       lb: validEntry(),
@@ -408,7 +317,7 @@ test("projectLaneProfiles：每行带暂停说明、上下文窗口与能否看�
 // 153 批：额度池名随行投影——给了原样带出，没给 null（不造默认值）。
 test("153 projectLaneProfiles：行带 quotaPool；没给为 null；注入超长值截到上限（修正一）", () => {
   const traitsResult = (traits) => ({
-    state: "ok", path: "t.json", sha256: "b".repeat(64), scale: validDoc({}).scale,
+    state: "ok", path: "t.json", sha256: "b".repeat(64),
     traits, invalidIds: [], issues: [],
   });
   const withPool = projectLaneProfiles({
@@ -435,15 +344,14 @@ test("153 projectLaneProfiles：行带 quotaPool；没给为 null；注入超长
   assert.ok(clipped.rows[0].quotaPool.endsWith("…"), "超长截成 … 结尾");
 });
 
-test("projectLaneProfiles：行键闭集（硬事实）；评分/成本档/证据不进投影", () => {
-  const entry = entryWithRating({ note: "字".repeat(310) });
+test("projectLaneProfiles：行键闭集（硬事实）；旧评分/成本档/证据不进投影", () => {
+  const entry = validEntry();
   const proj = projectLaneProfiles({
     lanesDoc: laneDoc([LANE_A]),
-    traitsResult: { state: "ok", path: "t.json", sha256: "b".repeat(64), scale: validDoc({}).scale, traits: { la: entry }, invalidIds: [], issues: [] },
+    traitsResult: { state: "ok", path: "t.json", sha256: "b".repeat(64), traits: { la: entry }, invalidIds: [], issues: [] },
   });
-  assert.ok(!JSON.stringify(proj.rows[0]).includes("提交 abc1234"), "evidence 不进投影");
   assert.ok(!JSON.stringify(proj.rows[0]).includes("ratings"), "评分不进投影");
-  // 行键闭集（153 批起行带 quotaPool；347 批起评分/成本档退出）。
+  // 行键闭集（153 批起行带 quotaPool；347 批起旧选车道材料退出）。
   assert.deepEqual(
     Object.keys(proj.rows[0]).sort(),
     ["caveats", "contextWindowTokens", "cost", "dispatchHold", "family", "id", "imageInput", "quotaPool", "videoInput"],
@@ -454,7 +362,7 @@ test("projectLaneProfiles：invalid 车道省略该行并回传 id；读失败�
   const proj = projectLaneProfiles({
     lanesDoc: laneDoc([LANE_A, LANE_B]),
     traitsResult: {
-      state: "ok", path: "t.json", sha256: "b".repeat(64), scale: validDoc({}).scale,
+      state: "ok", path: "t.json", sha256: "b".repeat(64),
       traits: { la: validEntry() }, invalidIds: ["lb", "ghost"],
       issues: ["车道 lb 画像形状错误（cost）", "车道 ghost 画像形状错误（cost）"],
     },
@@ -464,19 +372,19 @@ test("projectLaneProfiles：invalid 车道省略该行并回传 id；读失败�
 
   assert.equal(projectLaneProfiles({
     lanesDoc: laneDoc([LANE_A]),
-    traitsResult: { state: "unreadable", path: "t.json", sha256: null, scale: null, traits: {}, invalidIds: [], issues: [] },
+    traitsResult: { state: "unreadable", path: "t.json", sha256: null, traits: {}, invalidIds: [], issues: [] },
   }), null, "画像文件不可读 → null");
   assert.equal(projectLaneProfiles({
     lanesDoc: laneDoc([LANE_A]),
-    traitsResult: { state: "invalid", path: "t.json", sha256: "b".repeat(64), scale: null, traits: {}, invalidIds: [], issues: [] },
+    traitsResult: { state: "invalid", path: "t.json", sha256: "b".repeat(64), traits: {}, invalidIds: [], issues: [] },
   }), null, "画像文件顶层不合法 → null");
   assert.equal(projectLaneProfiles({
     lanesDoc: laneDoc([], { ok: false, issues: ["结构坏"] }),
-    traitsResult: { state: "ok", path: "t.json", sha256: "b".repeat(64), scale: validDoc({}).scale, traits: { la: validEntry() }, invalidIds: [], issues: [] },
+    traitsResult: { state: "ok", path: "t.json", sha256: "b".repeat(64), traits: { la: validEntry() }, invalidIds: [], issues: [] },
   }), null, "车道表结构非法 → null");
   assert.equal(projectLaneProfiles({
     lanesDoc: laneDoc([], { sha256: null }),
-    traitsResult: { state: "ok", path: "t.json", sha256: "b".repeat(64), scale: validDoc({}).scale, traits: { la: validEntry() }, invalidIds: [], issues: [] },
+    traitsResult: { state: "ok", path: "t.json", sha256: "b".repeat(64), traits: { la: validEntry() }, invalidIds: [], issues: [] },
   }), null, "车道表文件缺失（sha256=null）→ null");
 });
 
@@ -487,7 +395,7 @@ test("projectLaneProfiles：行数至多 PROJECTION_ROWS_CAP；不排序不加�
   const traits = Object.fromEntries(many.map((l) => [l.id, validEntry()]));
   const proj = projectLaneProfiles({
     lanesDoc: laneDoc(many),
-    traitsResult: { state: "ok", path: "t.json", sha256: "b".repeat(64), scale: validDoc({}).scale, traits, invalidIds: [], issues: [] },
+    traitsResult: { state: "ok", path: "t.json", sha256: "b".repeat(64), traits, invalidIds: [], issues: [] },
   });
   assert.equal(proj.rows.length, PROJECTION_ROWS_CAP, "行数封顶");
   assert.deepEqual(proj.rows.map((r) => r.id).slice(0, 3), ["lane0", "lane1", "lane2"], "声明序不排序");
@@ -502,8 +410,8 @@ const binding = { bound: true, source: "call_target", root: "/A", gitHead: "a".r
 const goodProjection = () => projectLaneProfiles({
   lanesDoc: laneDoc([LANE_A]),
   traitsResult: {
-    state: "ok", path: "t.json", sha256: "b".repeat(64), scale: validDoc({}).scale,
-    traits: { la: entryWithRating() }, invalidIds: [], issues: [],
+    state: "ok", path: "t.json", sha256: "b".repeat(64),
+    traits: { la: validEntry() }, invalidIds: [], issues: [],
   },
 });
 
@@ -588,7 +496,7 @@ test("MCP lead_preflight：投影不合子 schema → lanes 置 null + 观察，
   const dir = mkdtempSync(join(tmpdir(), "wao-lp-mcp-bad-"));
   try {
     const badProjection = () => ({
-      rows: [{ id: "la", ratings: { research: { stars: 9, basis: "measured" } }, caveats: [], cost: null }],
+      rows: [{ id: "la", height: 170 }],
       omittedLaneIds: [],
     });
     const { server, client } = await buildServerClient({
@@ -662,15 +570,13 @@ test("画像字段上限只在 laneProfile.js 定义一次；改值要有意改�
   assert.notEqual(CAVEAT_MAX_CHARS, QUOTA_POOL_MAX_CHARS);
 });
 
-// ── 275/0097：costTier / score / ownerRules / costTierScale 校验（解析保留）───
+// ── 275/348：costTier / ownerRules / 旧刻度键（解析保留观察）──────────────
 
 test("275 costTier 出画像：条目里的残留只给可删观察（车道照常合法）", () => {
   // 残留 costTier：画像条目不再读它——合法与否都只给一条已退役观察，车道
   // 照常归一（costTier 键从归一条目消失）。
   for (const val of [0.5, 1, 2.5, 5, null, 0, 0.25, 5.5, "1", NaN]) {
     const e = validEntry({ costTier: val });
-    e.ratings = entryWithRating().ratings;
-    e.ratedAgainst = entryWithRating().ratedAgainst;
     const r = validateTraitEntry("sol", e);
     assert.equal(r.ok, true, `costTier=${val} 残留不许让整条车道 invalid`);
     assert.equal("costTier" in r.entry, false, `costTier=${val} 归一条目不再携带该键`);
@@ -679,69 +585,26 @@ test("275 costTier 出画像：条目里的残留只给可删观察（车道照�
     assert.match(r.observations[0], /已退役，可删除/);
   }
   // 缺省 costTier：零观察（新文件形状——本就没有这个键）。
-  const plain = validateTraitEntry("x", entryWithRating());
+  const plain = validateTraitEntry("x", validEntry());
   assert.equal("costTier" in plain.entry, false);
   assert.deepEqual(plain.observations, []);
 });
 
-test("0097 score 校验：measured 带合法 score 通过；形状坏/非 measured 格带 score 即整车道 invalid", () => {
-  const good = entryWithRating({ score: { hits: 3, total: 5, label: "与终裁一致" } });
-  const g = validateTraitEntry("x", good);
-  assert.equal(g.ok, true, "合法 score 通过");
-  assert.deepEqual(g.entry.ratings.research.score, { hits: 3, total: 5, label: "与终裁一致" });
-  for (const bad of [
-    { hits: 6, total: 5, label: "x" },       // hits > total
-    { hits: -1, total: 5, label: "x" },      // hits < 0
-    { hits: 1, total: 0, label: "x" },       // total < 1
-    { hits: 1.5, total: 5, label: "x" },     // 非整数
-    { hits: 1, total: 5, label: "" },        // 空标签
-    { hits: 1, total: 5, label: "x".repeat(SCORE_LABEL_MAX_CHARS + 1) }, // 超长
-    { hits: 1, total: 5, label: "a\u0007b" }, // 控制字符
-    { hits: 1, total: 5 },                   // 缺 label
-    { total: 5, label: "x" },                // 缺 hits
-    { hits: 1, total: 5, label: "x", extra: 1 }, // 多键
-  ]) {
-    assert.equal(validateTraitEntry("x", entryWithRating({ score: bad })).ok, false,
-      `score=${JSON.stringify(bad)} 按现有格级纪律：整条车道 invalid`);
-  }
-  // 非 measured 格不许 score：owner 格与未评格。
-  const ownerScored = entryWithRating({ basis: "owner" });
-  ownerScored.ratings.research.score = { hits: 1, total: 2, label: "x" };
-  assert.equal(validateTraitEntry("x", ownerScored).ok, false, "owner 格带 score 即 invalid");
-  const unratedScored = validEntry();
-  unratedScored.ratings.code = { stars: null, basis: null, score: { hits: 1, total: 2, label: "x" } };
-  assert.equal(validateTraitEntry("x", unratedScored).ok, false, "未评格带 score 即 invalid");
-  // 只有 SCORED_DIMENSIONS 的格可带 score（MCP 出参 schema 从同一清单派生）：
-  // 别的维度带 score 在文件校验就让车道 invalid，不会过了校验再让 MCP 层整节失败。
-  assert.deepEqual([...SCORED_DIMENSIONS], ["research", "code", "review"]);
-  const writingScored = entryWithRating();
-  writingScored.ratings.writing = { stars: 3, basis: "measured", n: 2, evidence: "e", score: { hits: 1, total: 2, label: "x" } };
-  const w = validateTraitEntry("x", writingScored);
-  assert.equal(w.ok, false, "writing 格带 score 即整车道 invalid");
-  assert.ok(w.fields.some((f) => f.includes("score 只许出现在 research/code/review 格")), "issue 写明可带 score 的维度");
-  const writingPlain = entryWithRating();
-  writingPlain.ratings.writing = { stars: 3, basis: "measured", n: 2, evidence: "e" };
-  assert.equal(validateTraitEntry("x", writingPlain).ok, true, "同一格不带 score 照常合法");
-});
-
-test("275 顶层 ownerRules 出画像：公开文件里的残留只给可删观察，画像结果不带 ownerRules；costTierScale 校验照旧", () => {
+test("275/348 顶层旧键：ownerRules/scale/costTierScale 残留只给可删观察，不连累文件", () => {
   const dir = mkdtempSync(join(tmpdir(), "wao-lp-0097-top-"));
   try {
     const p = join(dir, "t.json");
-    const write = (over) => writeFileSync(p, JSON.stringify(validDoc({ a: entryWithRating() }, over)), "utf8");
-    // 缺省：costTierScale=null + 一条观察；ownerRules 已不在结果里。
+    const write = (over) => writeFileSync(p, JSON.stringify(validDoc({ a: validEntry() }, over)), "utf8");
+    // 新格式：零观察、结果不带已退役顶层键。
     write({});
     let r = readLaneTraits(p);
     assert.equal(r.state, "ok");
-    assert.equal("ownerRules" in r, false, "ownerRules 已退役，不在画像读取结果里");
-    assert.equal(r.costTierScale, null);
-    assert.equal(r.observations.length, 1, "缺 costTierScale 记一条观察");
-    assert.match(r.observations[0], /costTierScale 缺失或不合法/);
+    for (const key of ["ownerRules", "scale", "costTierScale"]) assert.equal(key in r, false, `读取结果不带 ${key}`);
+    assert.deepEqual(r.observations, [], "新格式零观察");
     // 残留 ownerRules（用户没搬完的旧文件）：照常可用，只给可删观察——不读值，
     // 也不因坏形状连累文件。
-    const okScale = "成本档：Owner 给的相对档位，0.5–5，数越小越便宜";
     for (const rules of [["规则一", "规则二"], 42, [""], ["a\u0007b"]]) {
-      write({ costTierScale: okScale, ownerRules: rules });
+      write({ ownerRules: rules });
       r = readLaneTraits(p);
       assert.equal(r.state, "ok", `ownerRules=${JSON.stringify(rules).slice(0, 30)} 残留不连累文件`);
       assert.equal("ownerRules" in r, false, "画像文件的 ownerRules 不再被读取");
@@ -749,16 +612,18 @@ test("275 顶层 ownerRules 出画像：公开文件里的残留只给可删观�
       assert.match(r.observations[0], /顶层 ownerRules 还在画像文件里/);
       assert.match(r.observations[0], /已退役，可删除/);
     }
-    // 坏 costTierScale（非字符串/超长/控制字符）→ null + 观察。
-    for (const bad of [42, "", "x".repeat(COST_TIER_SCALE_MAX_CHARS + 1), "a\u0007b"]) {
-      write({ costTierScale: bad });
+    // 旧刻度键（无论形状好坏）只给可删观察，不报形状错。
+    for (const scale of [{ "5": "a", "4": "a", "3": "a", "2": "a", "1": "a", "6": "a" }, null, 42]) {
+      write({ scale, costTierScale: { bad: true } });
       r = readLaneTraits(p);
-      assert.equal(r.costTierScale, null, `costTierScale=${JSON.stringify(bad)} → null`);
-      assert.equal(r.observations.length, 1, "恰一条观察");
-      assert.match(r.observations[0], /costTierScale 缺失或不合法/);
+      assert.equal(r.state, "ok", "旧刻度键不连累文件");
+      assert.equal("scale" in r, false, "scale 不再读出");
+      assert.equal("costTierScale" in r, false, "costTierScale 不再读出");
+      assert.equal(r.observations.filter((o) => o.includes("scale") && !o.includes("costTierScale") && o.includes("已退役")).length, 1, "scale 恰一条观察");
+      assert.equal(r.observations.filter((o) => o.includes("costTierScale") && o.includes("已退役")).length, 1, "costTierScale 恰一条观察");
     }
     // 车道级 costTier 残留：可删观察（带车道前缀），归一条目不再携带该键。
-    const e = entryWithRating();
+    const e = validEntry();
     e.costTier = 0;
     writeFileSync(p, JSON.stringify(validDoc({ a: e })), "utf8");
     r = readLaneTraits(p);
@@ -768,17 +633,17 @@ test("275 顶层 ownerRules 出画像：公开文件里的残留只给可删观�
   } finally { cleanupDir(dir); }
 });
 
-test("347 投影：评分/成本档/规则退出；notices 有界", () => {
+test("347/348 投影：旧选车道材料退出；notices 有界", () => {
   const traits = {
     la: (() => {
-      const e = entryWithRating({ score: { hits: 3, total: 5, label: "与终裁一致" } });
+      const e = validEntry();
       e.costTier = 1;
       return e;
     })(),
   };
   const traitsResult = {
-    state: "ok", path: "t.json", sha256: "b".repeat(64), scale: validDoc({}).scale,
-    costTierScale: "成本档说明", traits, invalidIds: [], issues: [],
+    state: "ok", path: "t.json", sha256: "b".repeat(64),
+    traits, invalidIds: [], issues: [],
     observations: ["旧观察一"],
   };
   const proj = projectLaneProfiles({ lanesDoc: laneDoc([LANE_A]), traitsResult });
@@ -801,8 +666,8 @@ test("347 preflight 聚合器：lanes 只带 rows/quotaPoolNote/detail；notices
   const projection = projectLaneProfiles({
     lanesDoc: laneDoc([LANE_A]),
     traitsResult: {
-      state: "ok", path: "t.json", sha256: "b".repeat(64), scale: validDoc({}).scale,
-      traits: { la: entryWithRating() }, invalidIds: [], issues: [],
+      state: "ok", path: "t.json", sha256: "b".repeat(64),
+      traits: { la: validEntry() }, invalidIds: [], issues: [],
       observations: ["旧观察一"],
     },
   });
@@ -822,16 +687,16 @@ test("347 preflight 聚合器：lanes 只带 rows/quotaPoolNote/detail；notices
 });
 
 // 208 批（回执瘦身）：预检行只留选车道时点的关键事实——caveats/cost 原文移出
-//（改带 caveatCount），细节出口是顶层 detail 指针指向的 wao lanes；347 批起
-//评分/成本档/ownerRules 全部退出。
-test("208 批 preflight lanes：行只带精简事实（caveatCount + detail 指针）；评分/成本档退出", async () => {
-  const entry = entryWithRating({ note: "样本备注", score: { hits: 3, total: 5, label: "与终裁一致" } });
+//（改带 caveatCount），细节出口是顶层 detail 指针指向的 wao lanes；旧选车道
+//材料全部退出。
+test("208 批 preflight lanes：行只带精简事实（caveatCount + detail 指针）；旧选车道材料退出", async () => {
+  const entry = validEntry();
   entry.caveats = ["注意一", "注意二"];
   entry.cost = "按量计费（单价原文）";
   const projection = projectLaneProfiles({
     lanesDoc: laneDoc([LANE_A]),
     traitsResult: {
-      state: "ok", path: "t.json", sha256: "b".repeat(64), scale: validDoc({}).scale,
+      state: "ok", path: "t.json", sha256: "b".repeat(64),
       traits: { la: entry }, invalidIds: [], issues: [],
     },
   });
@@ -865,8 +730,8 @@ test("208 批 preflight lanes：行只带精简事实（caveatCount + detail 指
   const zeroProjection = projectLaneProfiles({
     lanesDoc: laneDoc([LANE_A]),
     traitsResult: {
-      state: "ok", path: "t.json", sha256: "b".repeat(64), scale: validDoc({}).scale,
-      traits: { la: entryWithRating() }, invalidIds: [], issues: [],
+      state: "ok", path: "t.json", sha256: "b".repeat(64),
+      traits: { la: validEntry() }, invalidIds: [], issues: [],
     },
   });
   const zeroResult = await aggregateLeadPreflight({
@@ -890,8 +755,9 @@ test("275 真实数据：校验与投影零 issue 零观察；个人设定三字
   assert.equal(r.state, "ok", "真实画像文件必须可读且顶层合法");
   assert.deepEqual(r.issues, [], "零 issue");
   assert.deepEqual(r.observations, [], "零降级观察（个人设定三字段不残留）");
-  assert.equal("ownerRules" in r, false, "ownerRules 已退役，不在画像读取结果里");
-  assert.equal(typeof r.costTierScale, "string", "成本档刻度说明在场（它不是个人设定）");
+  for (const key of ["ownerRules", "scale", "costTierScale"]) {
+    assert.equal(key in r, false, `${key} 已退役，不在画像读取结果里`);
+  }
   const lanesDoc = loadLanesConfig();
   for (const lane of lanesDoc.lanes) {
     const entry = r.traits[lane.id];

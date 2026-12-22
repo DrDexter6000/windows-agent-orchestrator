@@ -7,7 +7,7 @@
 // 153 批：默认一屏只报例外（接线一致/无注意事项/常态行不占行），
 // 审计出处（source/sha256）收进 --evidence；额度池结构化（quotaPool
 // ——共用额度一行、成本行带池名）；"只陈列、不推荐"只在标题行说一次。
-// 347 批：星级/评分状态/待复核/成本档/刻度/Owner 规则全部退出展示。
+// 展示面只列硬事实：旧选车道材料（评分/成本档/规则）不在展示里。
 // 220 批（TD-408 第一刀）：--quota——读各车道的额度剩余与重置时间（各家怎么读
 //   见 src/backends/ 的 *Quota.js；读取与缓存在 application/laneQuota.js）。
 // 343 批：派工路线（routePlan）进 `wao lanes --quota` 的顶部。
@@ -410,7 +410,7 @@ function renderLane(row, width, evidence, quota = null) {
 
   if (row.traitsState === "present") {
     const t = row.traits;
-    // 153 批：成本行带额度池名（同池车道共用一份额度）。评分/成本档已退出详情。
+    // 153 批：成本行带额度池名（同池车道共用一份额度）。
     emit(t.quotaPool !== undefined ? `成本（${t.quotaPool}）` : "成本", t.cost ?? "未提供");
     // 153 批：没有注意事项不写"注意事项: 无"（只报例外）。
     if (t.caveats.length > 0) {

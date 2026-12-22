@@ -1,55 +1,8 @@
 {
   "schemaVersion": 2,
-  "_comment": "车道画像：只给 Lead 看（wao lanes 全量、lead_preflight 紧凑表），不进派发解析、门禁、认证与运行时，WAO 不按星级排序或推荐。每格写星级与依据：measured 是 Lead 实测（带样本量与证据），official 是官方资料，owner 是使用者自己的评分，只填实测没覆盖的维度，与选车道规则、成本档同写在私有注册表（见 docs/usage/lanes.md）；stars 为 null 即未评，不折算成任何星数。ratedAgainst 是打分时的车道身份，与车道表不一致即待复核；harness 升级只看认证状态，不另挂标记。score 只写在调研、写代码、把关三个维度的 measured 格，且只计本格 n 所数的那批样本（如 n=2 题里的 28 个隐藏测试，total 不必等于 n）；hits/total 与 label 不重复数字，数字只留在 score。维护口径见 docs/usage/lanes.md「车道画像的维护」。quotaPool 是额度池名：同名车道共用一份额度，一条限流或用尽时同池其他车道多半也不行。peak 是车道的高峰时段口径：北京时间（UTC+8）、工作日（周一至周五）；法定节假日不识别、按工作日算。派发受理时回显所选车道一行事实（只陈列，不推荐）。",
-  "costTierScale": "成本档：Owner 给的相对档位，0.5–5，数越小越便宜；不是价格倍数，取非高峰的基础档；此刻是否高峰看对照表的此刻列",
-  "scale": {
-    "1": "不适合",
-    "2": "弱，需重点把关",
-    "3": "堪用，需常规会审",
-    "4": "强，偶有遗漏",
-    "5": "名册里最强，可独立承担"
-  },
+  "_comment": "车道画像：只给 Lead 看（wao lanes 全量、lead_preflight 紧凑表），不进派发解析、门禁、认证与运行时，WAO 不排序或推荐。每条车道只写硬事实：cost 是成本口径；quotaPool 是额度池名（同名车道共用一份额度，一条限流或用尽时同池其他车道多半也不行）；caveats 是注意事项；contextWindow 与 multimodal 是上下文窗口与输入能力（image/video/source）；concurrencyNote 是并发实测；effortNote 是 effort 下发口径；peak 是高峰时段口径（北京时间 UTC+8、工作日周一至周五；法定节假日不识别、按工作日算）。派发受理时回显所选车道一行事实（只陈列，不推荐）。维护口径见 docs/usage/lanes.md「车道画像的维护」。",
   "traits": {
     "sol": {
-      "ratings": {
-        "research": {
-          "stars": null,
-          "basis": null
-        },
-        "code": {
-          "stars": null,
-          "basis": null
-        },
-        "review": {
-          "stars": 5,
-          "basis": "measured",
-          "n": 225,
-          "evidence": "`npm run lane-stats -- --since 2026-10-29`（读各项目会审记录与审计员只读运行；结论字段声明之前的会审按答复开头推断），统计到 2026-11-18",
-          "note": "最严，抓深层缺陷最可靠，常附可复现的反例；在役认出结论的 122 次里判先修 100 次。12-15 同题考试（6 题×2 轮）找到 95%，名册最高；但该放行的题 2/2 都把备注级问题升格成必改，结论偏紧，Lead 要自己分辨必改与备注"
-        },
-        "design": {
-          "stars": null,
-          "basis": null
-        },
-        "longHorizon": {
-          "stars": null,
-          "basis": null
-        },
-        "writing": {
-          "stars": null,
-          "basis": null
-        },
-        "visual": {
-          "stars": null,
-          "basis": null
-        }
-      },
-      "ratedAgainst": {
-        "backend": "codex",
-        "modelId": "gpt-6.2-sol",
-        "providerID": null,
-        "effort": "high"
-      },
       "cost": "codex 订阅额度，触顶后到点恢复；触顶只在 --json 输出里报 usage limit，WAO 诊断为 provider_capacity",
       "quotaPool": "codex 订阅",
       "caveats": [
@@ -72,37 +25,6 @@
       "concurrencyNote": "同车道 4 个并发全部完成（measured 2026-10-13：最小单命令任务，本机一次取样；更高并发未测）"
     },
     "astra": {
-      "ratings": {
-        "research": {
-          "stars": null,
-          "basis": null
-        },
-        "code": {
-          "stars": null,
-          "basis": null
-        },
-        "review": {
-          "stars": null,
-          "basis": null
-        },
-        "design": {
-          "stars": null,
-          "basis": null
-        },
-        "longHorizon": {
-          "stars": null,
-          "basis": null
-        },
-        "writing": {
-          "stars": null,
-          "basis": null
-        },
-        "visual": {
-          "stars": null,
-          "basis": null
-        }
-      },
-      "ratedAgainst": null,
       "cost": "codex 订阅额度",
       "quotaPool": "codex 订阅",
       "caveats": [
@@ -121,54 +43,6 @@
       "concurrencyNote": "同车道 3 个并发全部完成（measured 2026-10-13：最小单命令任务，本机一次取样；更高并发未测）"
     },
     "glm-pro": {
-      "ratings": {
-        "research": {
-          "stars": 3,
-          "basis": "measured",
-          "n": 174,
-          "score": { "hits": 137, "total": 174, "label": "与 Lead 终裁一致" },
-          "evidence": "同题材料 12 份（按答案键人工判分）",
-          "note": "守格式最好；正确率略低于同批 deepseek-flash（144/174）"
-        },
-        "code": {
-          "stars": 3,
-          "basis": "measured",
-          "n": 159,
-          "score": { "hits": 56, "total": 159, "label": "谱系一次落地" },
-          "evidence": "WAO 运行记录 2026-10-25 至 11-18，五个项目的交付谱系按首轮车道计",
-          "note": "修完多能落地（落地 127/159，平均修正 0.74 轮），但一次过只三成；大活一次落地 4/15、中位 83 分钟/谱系；横评隐藏测试 79/84"
-        },
-        "review": {
-          "stars": 1,
-          "basis": "measured",
-          "n": 17,
-          "evidence": "同题横评（10-17 五题×3 轮、10-29 V1 复测，按答案键人工判分）；另见标为中等严重仍判通过的实例",
-          "note": "不适合把关：该判先修的 17 次（会审 2、横评 15）全判通过，自己标了中等严重的缺陷也放行；横评关键缺陷只找到 7/24"
-        },
-        "design": {
-          "stars": null,
-          "basis": null
-        },
-        "longHorizon": {
-          "stars": null,
-          "basis": null
-        },
-        "writing": {
-          "stars": null,
-          "basis": null
-        },
-        "visual": {
-          "stars": null,
-          "basis": null
-        }
-      },
-      "ratedAgainst": {
-        "backend": "zcode",
-        "modelId": "bigmodel-api/GLM-5.3",
-        "providerID": null,
-        "effort": "max"
-      },
-      "peak": { "days": "weekdays", "hours": ["14:00-18:00"], "effect": "非高峰消耗减半" },
       "cost": "GLM Coding Plan 订阅；每 5 小时与每周各有额度上限。",
       "quotaPool": "GLM Coding Plan",
       "caveats": [
@@ -185,58 +59,16 @@
         "video": false,
         "source": "official（GLM-5 系首个原生多模态是 Flash；本体无视觉）"
       },
-      "concurrencyNote": "同时 8 个并发的长文档改写都完成了，停滞与并发无关（measured 2026-10-14）"
+      "concurrencyNote": "同时 8 个并发的长文档改写都完成了，停滞与并发无关（measured 2026-10-14）",
+      "peak": {
+        "days": "weekdays",
+        "hours": [
+          "14:00-18:00"
+        ],
+        "effect": "非高峰消耗减半"
+      }
     },
     "glm-flash": {
-      "ratings": {
-        "research": {
-          "stars": 3,
-          "basis": "measured",
-          "n": 99,
-          "score": { "hits": 68, "total": 99, "label": "与 Lead 终裁一致" },
-          "evidence": "同题横评（2026-10-29，台账重建 5 题×1 轮，逐条对照 Lead 终裁）",
-          "note": "正确率与 kimi、deepseek-flash 同档（68 对 68、70）；引文 4 处不逐字、2 处超长；GLM 高峰时段慢，中位 10 分钟"
-        },
-        "code": {
-          "stars": 3,
-          "basis": "measured",
-          "n": 23,
-          "score": { "hits": 14, "total": 23, "label": "谱系一次落地" },
-          "evidence": "WAO 运行记录 2026-10-25 至 11-18，五个项目的交付谱系按首轮车道计",
-          "note": "在役一次落地率名册前列：落地 17/23、平均修正 0.13 轮；横评隐藏测试 27/28；12-12 回放难题 W1 两轮过 3、1/8 个考点（同题 deepseek-flash 4、3）"
-        },
-        "review": {
-          "stars": 1,
-          "basis": "measured",
-          "n": 5,
-          "score": { "hits": 1, "total": 8, "label": "关键缺陷找到" },
-          "evidence": "同题横评（2026-10-29，5 个含真缺陷的会审题×1 轮，按答案键人工判分）",
-          "note": "不适合把关：5 题都该判先修，全答带备注通过，自标中等严重的也放；12-12 难题 V6 一轮只找到半条、另一轮停滞失败；中位 22 分钟"
-        },
-        "design": {
-          "stars": null,
-          "basis": null
-        },
-        "longHorizon": {
-          "stars": null,
-          "basis": null
-        },
-        "writing": {
-          "stars": null,
-          "basis": null
-        },
-        "visual": {
-          "stars": null,
-          "basis": null
-        }
-      },
-      "ratedAgainst": {
-        "backend": "zcode",
-        "modelId": "bigmodel-api/GLM-5.3-Flash",
-        "providerID": null,
-        "effort": "max"
-      },
-      "peak": { "days": "weekdays", "hours": ["14:00-18:00"], "effect": "非高峰消耗减半" },
       "cost": "GLM Coding Plan 订阅；限时活动：11-24 至 12-24 调用 GLM-5.3-Flash 全天按原抵扣系数的 50% 结算",
       "quotaPool": "GLM Coding Plan",
       "caveats": [],
@@ -249,57 +81,16 @@
         "video": false,
         "source": "official（GLM-5 系首个原生多模态）"
       },
-      "concurrencyNote": "同车道峰值 7 个并发全部完成（measured 2026-10-29：横评两波，各 5 道调研或会审题加 2 道代码题；更高并发未测）"
+      "concurrencyNote": "同车道峰值 7 个并发全部完成（measured 2026-10-29：横评两波，各 5 道调研或会审题加 2 道代码题；更高并发未测）",
+      "peak": {
+        "days": "weekdays",
+        "hours": [
+          "14:00-18:00"
+        ],
+        "effect": "非高峰消耗减半"
+      }
     },
     "kimi": {
-      "ratings": {
-        "research": {
-          "stars": 3,
-          "basis": "measured",
-          "n": 99,
-          "score": { "hits": 68, "total": 99, "label": "与 Lead 终裁一致" },
-          "evidence": "同题横评（2026-10-29，K3.1 Pro，台账重建 5 题×1 轮，逐条对照 Lead 终裁）",
-          "note": "正确率与 deepseek-flash 同档（68 对 70/99）；快，中位 3 分钟"
-        },
-        "code": {
-          "stars": 3,
-          "basis": "measured",
-          "n": 2,
-          "score": { "hits": 26, "total": 28, "label": "隐藏测试通过" },
-          "evidence": "同题横评（2026-10-29，K3.1 Pro，2 个实现题×1 轮，按隐藏测试判分）",
-          "note": "横评两题全过一题，各约 20 分钟；在役 2 条都修 2 轮才落地；样本少"
-        },
-        "review": {
-          "stars": 3,
-          "basis": "measured",
-          "n": 5,
-          "score": { "hits": 5, "total": 8, "label": "关键缺陷找到" },
-          "evidence": "同题横评（2026-10-29，K3.1 Pro，5 个含真缺陷的会审题×1 轮，按答案键人工判分）；实际会审 `npm run lane-stats -- --since 2026-10-29`；另有一次三席同审",
-          "note": "判定不比同场松（横评判先修 4/5），但找到的缺陷偏少：一次三席同审漏了 deepseek-flash、opus 实测出的测试缺口；更适合方案阶段当 advisor"
-        },
-        "design": {
-          "stars": null,
-          "basis": null
-        },
-        "longHorizon": {
-          "stars": null,
-          "basis": null
-        },
-        "writing": {
-          "stars": null,
-          "basis": null
-        },
-        "visual": {
-          "stars": null,
-          "basis": null
-        }
-      },
-      "ratedAgainst": {
-        "backend": "kimi-web",
-        "modelId": "kimi-code/k3.1-pro",
-        "providerID": null,
-        "effort": null
-      },
       "cost": "Kimi 订阅，有周额度与 5 小时额度，触顶返回 403（quota_exhausted）",
       "quotaPool": "Kimi 订阅",
       "caveats": [
@@ -319,49 +110,6 @@
       "effortNote": "effort 经 prompts 的 thinking 下发（low/high/max；k3.1-pro 只有思考模式，关闭思考不可配）；本车道不配，用官方默认 high"
     },
     "opus": {
-      "ratings": {
-        "research": {
-          "stars": null,
-          "basis": null
-        },
-        "code": {
-          "stars": 4,
-          "basis": "measured",
-          "n": 14,
-          "score": { "hits": 8, "total": 14, "label": "谱系一次落地" },
-          "evidence": "WAO 运行记录 2026-10-25 至 11-18，五个项目的交付谱系按首轮车道计",
-          "note": "在役最稳：落地 13/14、平均修正 0.36 轮，中位 13 分钟/谱系"
-        },
-        "review": {
-          "stars": 4,
-          "basis": "measured",
-          "n": 81,
-          "evidence": "`npm run lane-stats -- --since 2026-10-29`（读各项目会审记录与审计员只读运行；结论字段声明之前的会审按答复开头推断），统计到 2026-11-18",
-          "note": "严度与 deepseek-flash 相当（同场严 3、松 2、同 16），略松于 sol；认出结论的 54 次里判先修 29 次"
-        },
-        "design": {
-          "stars": null,
-          "basis": null
-        },
-        "longHorizon": {
-          "stars": null,
-          "basis": null
-        },
-        "writing": {
-          "stars": null,
-          "basis": null
-        },
-        "visual": {
-          "stars": null,
-          "basis": null
-        }
-      },
-      "ratedAgainst": {
-        "backend": "claude-code",
-        "modelId": "claude-opus-5-5",
-        "providerID": null,
-        "effort": "high"
-      },
       "cost": "Claude 订阅（OAuth 长期 token）",
       "quotaPool": "Claude 订阅",
       "caveats": [
@@ -379,37 +127,6 @@
       "concurrencyNote": "同车道 3 个并发全部完成（measured 2026-10-13：最小单命令任务，本机一次取样；更高并发未测）"
     },
     "fable": {
-      "ratings": {
-        "research": {
-          "stars": null,
-          "basis": null
-        },
-        "code": {
-          "stars": null,
-          "basis": null
-        },
-        "review": {
-          "stars": null,
-          "basis": null
-        },
-        "design": {
-          "stars": null,
-          "basis": null
-        },
-        "longHorizon": {
-          "stars": null,
-          "basis": null
-        },
-        "writing": {
-          "stars": null,
-          "basis": null
-        },
-        "visual": {
-          "stars": null,
-          "basis": null
-        }
-      },
-      "ratedAgainst": null,
       "cost": "Claude 订阅（OAuth 长期 token）；视套餐与席位档，Fable 用量可能改计 usage credits（套餐自带额度之外）。API 价每百万 token 输入 $8、输出 $40（Opus 5.5 为 $4、$20）",
       "quotaPool": "Claude 订阅",
       "caveats": [
@@ -429,54 +146,6 @@
       }
     },
     "sonnet": {
-      "ratings": {
-        "research": {
-          "stars": 3,
-          "basis": "measured",
-          "n": 99,
-          "score": { "hits": 67, "total": 99, "label": "与 Lead 终裁一致" },
-          "evidence": "同题横评（2026-11-25，Sonnet 5.5 xhigh，台账重建 5 题×1 轮，逐条对照 Lead 终裁）",
-          "note": "引文全部逐字，超长 5 处；快，中位 2.1 分钟；正确率与 deepseek-flash、kimi 同档"
-        },
-        "code": {
-          "stars": 4,
-          "basis": "measured",
-          "n": 2,
-          "score": { "hits": 28, "total": 28, "label": "隐藏测试通过" },
-          "evidence": "同题横评（2026-11-25，Sonnet 5.5 xhigh，2 个实现题×1 轮，按隐藏测试判分）；一次实交付谱系（3 轮落地）",
-          "note": "横评两题全过，但只一轮；那次实交付修两轮才落地，漏在不可信输入的边界；样本少，星级不稳"
-        },
-        "review": {
-          "stars": 2,
-          "basis": "measured",
-          "n": 5,
-          "score": { "hits": 4, "total": 8, "label": "关键缺陷找到" },
-          "evidence": "同题横评（2026-11-25，Sonnet 5.5 xhigh，5 个含真缺陷的会审题×1 轮，按答案键人工判分）",
-          "note": "偏松：判先修 2/5，V1 已实测证明凭据前缀泄漏却评为低、判通过；找到率低于 kimi、neon；快，中位 3 分钟"
-        },
-        "design": {
-          "stars": null,
-          "basis": null
-        },
-        "longHorizon": {
-          "stars": null,
-          "basis": null
-        },
-        "writing": {
-          "stars": null,
-          "basis": null
-        },
-        "visual": {
-          "stars": null,
-          "basis": null
-        }
-      },
-      "ratedAgainst": {
-        "backend": "claude-code",
-        "modelId": "claude-sonnet-5-5",
-        "providerID": null,
-        "effort": "xhigh"
-      },
       "cost": "Claude 订阅（OAuth 长期 token）。API 价每百万 token 输入 $2、输出 $10（Opus 5.5 为 $4、$20）",
       "quotaPool": "Claude 订阅",
       "caveats": [
@@ -494,38 +163,6 @@
       }
     },
     "deepseek-pro": {
-      "ratings": {
-        "research": {
-          "stars": null,
-          "basis": null
-        },
-        "code": {
-          "stars": null,
-          "basis": null
-        },
-        "review": {
-          "stars": null,
-          "basis": null
-        },
-        "design": {
-          "stars": null,
-          "basis": null
-        },
-        "longHorizon": {
-          "stars": null,
-          "basis": null
-        },
-        "writing": {
-          "stars": null,
-          "basis": null
-        },
-        "visual": {
-          "stars": null,
-          "basis": null
-        }
-      },
-      "ratedAgainst": null,
-      "peak": { "days": "weekdays", "hours": ["09:00-12:00", "14:00-18:00"], "effect": "空闲价是高峰价的一半" },
       "cost": "DeepSeek API 按量计费：每百万 token 输入（缓存未命中）4.5/9 元、输出 13.5/27 元（空闲/高峰）；周末与中国法定节假日全天空闲价",
       "quotaPool": "DeepSeek API 余额",
       "caveats": [],
@@ -538,58 +175,17 @@
         "video": false,
         "source": "未核实"
       },
-      "concurrencyNote": "同车道 4 个并发全部完成（measured 2026-10-13：最小单命令任务，本机一次取样；更高并发未测）"
+      "concurrencyNote": "同车道 4 个并发全部完成（measured 2026-10-13：最小单命令任务，本机一次取样；更高并发未测）",
+      "peak": {
+        "days": "weekdays",
+        "hours": [
+          "09:00-12:00",
+          "14:00-18:00"
+        ],
+        "effect": "空闲价是高峰价的一半"
+      }
     },
     "deepseek-flash": {
-      "ratings": {
-        "research": {
-          "stars": 3,
-          "basis": "measured",
-          "n": 396,
-          "score": { "hits": 277, "total": 396, "label": "与 Lead 终裁一致" },
-          "evidence": "同题横评（台账重建 5 题：10-17 三轮、10-29 rc.4 复测一轮，逐条对照 Lead 终裁）",
-          "note": "正确率稳定，四轮持平（10-29 复测 70/99）；快，中位 2.4 分钟"
-        },
-        "code": {
-          "stars": 3,
-          "basis": "measured",
-          "n": 45,
-          "score": { "hits": 16, "total": 45, "label": "谱系一次落地" },
-          "evidence": "WAO 运行记录 2026-10-25 至 11-18 与 11-21 至 11-26，五个项目已收口的交付谱系按首轮车道计",
-          "note": "在役一次过少：11-21 起落地 22 条只 2 条一次过、平均修 1.3 轮；横评隐藏测试 107/112；12-15 回放难题 W1 上 1214 版三轮平均过 2.3/8 个考点，与旧版持平（12-12 两轮 4、3）"
-        },
-        "review": {
-          "stars": 4,
-          "basis": "measured",
-          "n": 20,
-          "score": { "hits": 24, "total": 32, "label": "关键缺陷找到" },
-          "evidence": "同题横评（5 个含真缺陷的会审题：10-17 三轮、10-29 rc.4 复测一轮，按答案键人工判分）",
-          "note": "严度与 opus 相当、略松于 sol；12-15 复考 1214 版（6 题×3 轮）找到 68%，与旧版持平，该放行的题 3/3 没误挡；会找到关键缺陷却判带备注通过（18 次里 5 次），Lead 要看条目、别只看结论"
-        },
-        "design": {
-          "stars": null,
-          "basis": null
-        },
-        "longHorizon": {
-          "stars": null,
-          "basis": null
-        },
-        "writing": {
-          "stars": null,
-          "basis": null
-        },
-        "visual": {
-          "stars": null,
-          "basis": null
-        }
-      },
-      "ratedAgainst": {
-        "backend": "deepseek-acp",
-        "modelId": "deepseek-flash",
-        "providerID": "deepseek-official",
-        "effort": "max"
-      },
-      "peak": { "days": "weekdays", "hours": ["09:00-12:00", "14:00-18:00"], "effect": "空闲价是高峰价的一半" },
       "cost": "DeepSeek API 按量计费：每百万 token 输入（缓存未命中）1/2 元、输出 4/8 元（空闲/高峰）；周末与中国法定节假日全天空闲价",
       "quotaPool": "DeepSeek API 余额",
       "caveats": [
@@ -607,57 +203,17 @@
         "video": false,
         "source": "official（deepseek-flash 接受图像输入，api-docs 实证）"
       },
-      "concurrencyNote": "同车道 4 个并发全部完成（measured 2026-10-13：最小单命令任务，本机一次取样；更高并发未测）"
+      "concurrencyNote": "同车道 4 个并发全部完成（measured 2026-10-13：最小单命令任务，本机一次取样；更高并发未测）",
+      "peak": {
+        "days": "weekdays",
+        "hours": [
+          "09:00-12:00",
+          "14:00-18:00"
+        ],
+        "effect": "空闲价是高峰价的一半"
+      }
     },
     "minimax": {
-      "ratings": {
-        "research": {
-          "stars": 2,
-          "basis": "measured",
-          "n": 99,
-          "score": { "hits": 60, "total": 99, "label": "与 Lead 终裁一致" },
-          "evidence": "同题横评（2026-12-10，MiniMax-M4 max，台账重建 5 题×1 轮，逐条对照 Lead 终裁）",
-          "note": "正确率偏低（同题 Gemini 三条 69–71/99）；引文 3 处不逐字、1 处超长；慢，两题各超 11 分钟"
-        },
-        "code": {
-          "stars": 3,
-          "basis": "measured",
-          "n": 2,
-          "score": { "hits": 27, "total": 28, "label": "隐藏测试通过" },
-          "evidence": "同题横评（2026-12-10，MiniMax-M4 max，2 个实现题×1 轮，按隐藏测试判分）",
-          "note": "横评全过一题（C2 挂在多条车道都挂过的 DEC-15）；快，每题约 13 分钟；样本少"
-        },
-        "review": {
-          "stars": 2,
-          "basis": "measured",
-          "n": 5,
-          "score": { "hits": 3, "total": 8, "label": "关键缺陷找到" },
-          "evidence": "同题横评（2026-12-10，MiniMax-M4 max，5 个含真缺陷的会审题×1 轮，按答案键人工判分）",
-          "note": "偏松：判先修 2/5，V1、V4 找到关键缺陷却判通过；V3 判先修的理由不在答案键上"
-        },
-        "design": {
-          "stars": null,
-          "basis": null
-        },
-        "longHorizon": {
-          "stars": null,
-          "basis": null
-        },
-        "writing": {
-          "stars": null,
-          "basis": null
-        },
-        "visual": {
-          "stars": null,
-          "basis": null
-        }
-      },
-      "ratedAgainst": {
-        "backend": "minimax-code",
-        "modelId": "MiniMax-M4",
-        "providerID": null,
-        "effort": "max"
-      },
       "cost": "MiniMax 订阅；计费口径待补",
       "quotaPool": "MiniMax 国内站 M Plan 每周额度",
       "caveats": [],
@@ -674,54 +230,6 @@
       "effortNote": "effort 经 --effort 下发（档位由上游按模型广告的档位校验；mcode 0.8.7 自带模型配置的 effortOptions 是 low/medium/high/xhigh/max/default，最高档 max）"
     },
     "carbon": {
-      "ratings": {
-        "research": {
-          "stars": 3,
-          "basis": "measured",
-          "n": 99,
-          "score": { "hits": 69, "total": 99, "label": "与 Lead 终裁一致" },
-          "evidence": "同题横评（2026-12-10，gemini-4-carbon medium，台账重建 5 题×1 轮，逐条对照 Lead 终裁）",
-          "note": "引文全部逐字、无超长；正确率与 deepseek-flash 同档；中位 4.9 分钟"
-        },
-        "code": {
-          "stars": 3,
-          "basis": "measured",
-          "n": 12,
-          "score": { "hits": 12, "total": 12, "label": "隐藏测试通过" },
-          "evidence": "同题横评（2026-12-10/11，gemini-4-carbon medium，写代码 2 题，按隐藏测试判分；WAO 加沙箱说明之后）",
-          "note": "C1 全过（16.9 分钟）；C2 一轮因读工作区外文件被沙箱拒、整轮结束未计分；单轮样本，任务书要把材料放进工作区"
-        },
-        "review": {
-          "stars": 3,
-          "basis": "measured",
-          "n": 5,
-          "score": { "hits": 6, "total": 8, "label": "关键缺陷找到" },
-          "evidence": "同题横评（2026-12-10，gemini-4-carbon medium，5 个含真缺陷的会审题×1 轮，按答案键人工判分）",
-          "note": "找到率与 deepseek-flash 单轮持平，判先修 4/5（V4 找到描述不符却判通过）；只一轮样本，暂不上 4 星；中位 13 分钟"
-        },
-        "design": {
-          "stars": null,
-          "basis": null
-        },
-        "longHorizon": {
-          "stars": null,
-          "basis": null
-        },
-        "writing": {
-          "stars": null,
-          "basis": null
-        },
-        "visual": {
-          "stars": null,
-          "basis": null
-        }
-      },
-      "ratedAgainst": {
-        "backend": "antigravity-cli",
-        "modelId": "gemini-4-carbon",
-        "providerID": null,
-        "effort": "medium"
-      },
       "cost": "Antigravity 订阅；计费口径待补",
       "quotaPool": "Antigravity 订阅 Gemini 额度（周+5小时额度，三车道共用）",
       "caveats": [
@@ -741,54 +249,6 @@
       "effortNote": "effort 经 --effort 下发（medium）；档位由上游按模型广告的档位在开轮前校验——不支持的组合以 result.status=ERROR + invalid model selection 失败（配置错误，不静默降级）；本型号的广告档位只有 low/medium/high"
     },
     "neon": {
-      "ratings": {
-        "research": {
-          "stars": 3,
-          "basis": "measured",
-          "n": 99,
-          "score": { "hits": 71, "total": 99, "label": "与 Lead 终裁一致" },
-          "evidence": "同题横评（2026-12-10，gemini-4-neon high，台账重建 5 题×1 轮，逐条对照 Lead 终裁）",
-          "note": "正确率同档最高之一；引文全部逐字，超长 5 处；中位 2.7 分钟"
-        },
-        "code": {
-          "stars": 3,
-          "basis": "measured",
-          "n": 28,
-          "score": { "hits": 28, "total": 28, "label": "隐藏测试通过" },
-          "evidence": "同题横评（2026-12-10/11，gemini-4-neon high，写代码 2 题，按隐藏测试判分；WAO 加沙箱说明之后）",
-          "note": "两轮全过，含最难的 DEC-15，中位 17 分钟；题偏易，分不出 3 和 4 星（deepseek-flash 同题 95.5%），按 3 星入场"
-        },
-        "review": {
-          "stars": 3,
-          "basis": "measured",
-          "n": 5,
-          "score": { "hits": 5, "total": 8, "label": "关键缺陷找到" },
-          "evidence": "同题横评（2026-12-10，gemini-4-neon high，5 个含真缺陷的会审题×1 轮，按答案键人工判分）",
-          "note": "判先修 3/5：V1 找到凭据前缀泄漏却判通过，V4 判通过；中位 8 分钟"
-        },
-        "design": {
-          "stars": null,
-          "basis": null
-        },
-        "longHorizon": {
-          "stars": null,
-          "basis": null
-        },
-        "writing": {
-          "stars": null,
-          "basis": null
-        },
-        "visual": {
-          "stars": null,
-          "basis": null
-        }
-      },
-      "ratedAgainst": {
-        "backend": "antigravity-cli",
-        "modelId": "gemini-4-neon",
-        "providerID": null,
-        "effort": "high"
-      },
       "cost": "Antigravity 订阅；计费口径待补",
       "quotaPool": "Antigravity 订阅 Gemini 额度（周+5小时额度，三车道共用）",
       "caveats": [
@@ -808,54 +268,6 @@
       "effortNote": "effort 经 --effort 下发（high）；档位由上游按模型广告的档位在开轮前校验——不支持的组合以 result.status=ERROR + invalid model selection 失败（配置错误，不静默降级）"
     },
     "helium": {
-      "ratings": {
-        "research": {
-          "stars": 3,
-          "basis": "measured",
-          "n": 99,
-          "score": { "hits": 69, "total": 99, "label": "与 Lead 终裁一致" },
-          "evidence": "同题横评（2026-12-20，gemini-helium xhigh，台账重建 5 题×1 轮，逐条对照 Lead 终裁）",
-          "note": "正确率与同档持平；引文全部逐字，超长 1 处；同题最快，中位 1.9 分钟"
-        },
-        "code": {
-          "stars": 3,
-          "basis": "measured",
-          "n": 56,
-          "score": { "hits": 56, "total": 56, "label": "隐藏测试通过" },
-          "evidence": "同题横评（2026-12-20，gemini-helium xhigh，写代码 2 题×2 轮，按隐藏测试判分）",
-          "note": "四轮全过，含最难的 DEC-15，中位 9 分钟；题偏易，分不出 3 和 4 星，按 3 星入场"
-        },
-        "review": {
-          "stars": 4,
-          "basis": "measured",
-          "n": 15,
-          "score": { "hits": 21, "total": 24, "label": "关键缺陷找到" },
-          "evidence": "同题横评（2026-12-20，gemini-helium xhigh，5 个含真缺陷的会审题×3 轮，按答案键人工判分）",
-          "note": "三轮找到 7、8、6/8（另有半条），判先修 12/15：V4 三轮都判带备注通过，Lead 要看条目、别只看结论；没考“该放行”的题，误挡率未知；中位 4.5 分钟"
-        },
-        "design": {
-          "stars": null,
-          "basis": null
-        },
-        "longHorizon": {
-          "stars": null,
-          "basis": null
-        },
-        "writing": {
-          "stars": null,
-          "basis": null
-        },
-        "visual": {
-          "stars": null,
-          "basis": null
-        }
-      },
-      "ratedAgainst": {
-        "backend": "antigravity-cli",
-        "modelId": "gemini-helium",
-        "providerID": null,
-        "effort": "xhigh"
-      },
       "cost": "Antigravity 订阅；计费口径待补",
       "quotaPool": "Antigravity 订阅 Gemini 额度（周+5小时额度，三车道共用）",
       "caveats": [
@@ -875,16 +287,6 @@
       "effortNote": "effort 经 --effort 下发（xhigh）；档位由上游按模型广告的档位在开轮前校验——不支持的组合以 result.status=ERROR + invalid model selection 失败（配置错误，不静默降级）"
     },
     "sonnet-agy": {
-      "ratings": {
-        "research": { "stars": null, "basis": null },
-        "code": { "stars": null, "basis": null },
-        "review": { "stars": null, "basis": null },
-        "design": { "stars": null, "basis": null },
-        "longHorizon": { "stars": null, "basis": null },
-        "writing": { "stars": null, "basis": null },
-        "visual": { "stars": null, "basis": null }
-      },
-      "ratedAgainst": null,
       "cost": "Antigravity 订阅；计费口径待补",
       "quotaPool": "Antigravity 订阅 Claude 额度（周+5小时额度，两车道共用）",
       "caveats": [
@@ -904,16 +306,6 @@
       "effortNote": "effort 经 --effort 下发（high）；档位由上游按模型广告的档位在开轮前校验——不支持的组合以 result.status=ERROR + invalid model selection 失败（配置错误，不静默降级）；`agy models` 列出 low/medium/high 三档（Lead 2026-12-17 在 WAO 的 agy 主目录读取）"
     },
     "opus-agy": {
-      "ratings": {
-        "research": { "stars": null, "basis": null },
-        "code": { "stars": null, "basis": null },
-        "review": { "stars": null, "basis": null },
-        "design": { "stars": null, "basis": null },
-        "longHorizon": { "stars": null, "basis": null },
-        "writing": { "stars": null, "basis": null },
-        "visual": { "stars": null, "basis": null }
-      },
-      "ratedAgainst": null,
       "cost": "Antigravity 订阅；计费口径待补",
       "quotaPool": "Antigravity 订阅 Claude 额度（周+5小时额度，两车道共用）",
       "caveats": [
