@@ -15,8 +15,9 @@
 //     多跳 fallback 也一路带下来；公共 lanePlan 形状不带内部派生字段）就是符合
 //     路线；符合照派；
 //     不符合且 firm、没带 why：拒派 lane_off_route（零副作用）；不符合但不
-//     firm：照派带回执行；带了 why：照派，理由进运行记录。所选车道在 escalate
-//     里按"不符合"处理。
+//     firm：照派带回执行；带了 why：照派，理由进运行记录。进了候选的富余加码
+//     车道与 order 里的格同等对待（是首选格就免理由；不是首选格时按普通非首选格
+//     办）；只有不富余的 escalate 车道才按"不符合"且文案注明 escalate。
 //   - 会审席位（plan-review/delivery-review）：席位被暂停或不在"实际采纳链上各用途的
 //     order 格成员 ∪ 本用途 escalate"里，没带 why：拒。delivery-review 另核族系——
 //     席位与被审作者同族系、或席位之间同族系，没带 why：拒；任一侧族系未知（UNKNOWN
@@ -254,6 +255,9 @@ async function computePlanForCheck({
     const adoptedChain = Array.isArray(plan.adoptedChains?.[purpose]) && plan.adoptedChains[purpose].length > 0
       ? plan.adoptedChains[purpose]
       : [purpose];
+    const adoptedChainCells = Array.isArray(plan.adoptedChainCells?.[purpose])
+      ? plan.adoptedChainCells[purpose]
+      : null;
     // 实际采纳的 fallback 链上有用途被作废 → unchecked。
     if (adoptedChain.some((name) => invalidPurposes.has(name))) {
       return { status: "unchecked", plan, purposePlan: null, route, routeTable, purpose };
@@ -262,7 +266,10 @@ async function computePlanForCheck({
     const chainSet = new Set([purpose, ...adoptedChain]);
     const pruned = routeMeta.issues.some((issue) => typeof issue.purpose === "string"
       && issue.purpose.length > 0 && issue.structural === false && chainSet.has(issue.purpose));
-    return { status: "checked", plan, purposePlan, route, routeTable, purpose, adoptedCell, adoptedChain, pruned };
+    return {
+      status: "checked", plan, purposePlan, route, routeTable, purpose, adoptedCell, adoptedChain,
+      adoptedChainCells, pruned,
+    };
   } catch {
     return { status: "unchecked", plan: null, purposePlan: null, route: null, routeTable: null, purpose };
   }
@@ -350,8 +357,13 @@ export async function checkWorkerDispatchRoute({
     };
   }
   // escalate 判定读路线表原文（plan 投影的 escalate 已按车道行过滤过，会漏
-  // "车道行缺失"的 escalate 车道——原文才是 Owner 写下的清单）。
-  const inEscalate = Array.isArray(checked.route?.escalate) && checked.route.escalate.includes(lane);
+  // "车道行缺失"的 escalate 车道——原文才是 Owner 写下的清单）。进了候选的富余
+  // 加码车道是路线的唯一格之一，不当 escalate 特殊处理：不是首选格时按普通非
+  // 首选格办（firm 才拒、拒派文案不带 escalate 注记）。
+  const inSurplusEscalateCell = Array.isArray(purposePlan.escalateSurplus)
+    && purposePlan.escalateSurplus.includes(lane);
+  const inEscalate = !inSurplusEscalateCell
+    && Array.isArray(checked.route?.escalate) && checked.route.escalate.includes(lane);
   if (typeof why === "string" && why.length > 0) {
     return {
       status: "checked",
@@ -365,7 +377,8 @@ export async function checkWorkerDispatchRoute({
       lane,
     };
   }
-  // escalate 车道不论 firm 都要理由（任务书："按不符合处理，要 --why"）。
+  // 不富余的 escalate 车道不论 firm 都要理由（任务书："按不符合处理，要 --why"）；
+  // 富余加码车道与 order 里的格同等对待（firm 时才拒）。
   if (purposePlan.firm !== true && !inEscalate) {
     return {
       status: "checked",
@@ -400,17 +413,22 @@ function expectedTextOf(expected) {
  * 不在命令层另抄一套）：
  *   - chain：routePlan 给出的实际采纳链（含本用途；未采纳 fallback 时只有本用途；
  *     缺省按 [purpose]）；
- *   - allowed：采纳链上各用途的 order 格成员（按链序）+ 本用途 escalate，按出现
- *     顺序去重——fallback 借来的车道在允许集里（一屏首选与席位核对同一判据）；
+ *   - chainCells：routePlan 给出的采纳链上的唯一格（含进候选的富余加码单格）；
+ *     传入时允许集从这些格出（不再从原始 routes 的 order 反推）；不传时退回旧
+ *     口径（按 chain 各用途原始 order 格）以兼容旧调用面；
+ *   - allowed：这些格的成员（按链序）+ 本用途 escalate，按出现顺序去重——fallback
+ *     借来的车道与实际进了候选的富余加码车道都在允许集里（一屏首选与席位核对
+ *     同一判据）；备用用途的整个 escalate 不进来；
  *   - check(seat, holdOf)：未被暂停且在 allowed 里才算 accepted（与 checkConsultSeats
- *     的拒派判据逐字同源）；本用途 escalate 里的席位带 requiresWhy（一屏据此标注
- *     "要理由"）。
+ *     的拒派判据逐字同源）；本用途 escalate 里的席位带 requiresWhy（一屏据此标
+ *     加码；会审席位用加码车道不要理由，所以会审一屏写"疑难时用"）。
  * @param {object} input
  * @param {string} input.purpose 本用途名
  * @param {{purposes?: object}|null|undefined} input.routes 解析后的路线表
  * @param {string[]} [input.chain] 实际采纳链（含本用途）
+ * @param {string[][]|null} [input.chainCells] 采纳链上的唯一格（routePlan 内部派生）
  */
-export function consultSeatRules({ purpose, routes, chain } = {}) {
+export function consultSeatRules({ purpose, routes, chain, chainCells = null } = {}) {
   const purposes = routes && typeof routes === "object" ? routes.purposes : null;
   const chainNames = Array.isArray(chain) && chain.length > 0
     ? chain.filter((name) => typeof name === "string" && name.length > 0)
@@ -424,10 +442,16 @@ export function consultSeatRules({ purpose, routes, chain } = {}) {
     list.push(id);
     if (!seen.has(id)) { seen.add(id); allowed.push(id); }
   };
-  for (const name of chainNames) {
-    const route = purposes?.[name];
-    for (const ids of (Array.isArray(route?.order) ? route.order : [])) {
+  if (Array.isArray(chainCells)) {
+    for (const ids of chainCells) {
       if (Array.isArray(ids)) for (const id of ids) push(orderIds, id);
+    }
+  } else {
+    for (const name of chainNames) {
+      const route = purposes?.[name];
+      for (const ids of (Array.isArray(route?.order) ? route.order : [])) {
+        if (Array.isArray(ids)) for (const id of ids) push(orderIds, id);
+      }
     }
   }
   const ownRoute = purpose !== undefined ? purposes?.[purpose] : null;
@@ -496,6 +520,7 @@ export async function checkConsultSeats({
     purpose,
     routes: checked.routeTable,
     chain: checked.adoptedChain,
+    ...(checked.adoptedChainCells !== null ? { chainCells: checked.adoptedChainCells } : {}),
   });
   const allowed = seatRules.allowed;
 

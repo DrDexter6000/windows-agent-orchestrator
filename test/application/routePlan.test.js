@@ -465,6 +465,136 @@ test("escalateSurplus 不收暂停或高峰中的车道", () => {
   }).purposes.worker;
   assert.deepEqual(plan.escalate, ["x", "y", "z"], "escalate 照列");
   assert.deepEqual(plan.escalateSurplus, ["z"], "只有能用且富余的进 escalateSurplus");
+  assert.equal(plan.pick, "z", "能用且富余的加码车道进候选并排最前");
+  assert.deepEqual(plan.candidates[0], "z");
+  assert.match(plan.reason, /加码车道富余，优先/);
+});
+
+test("富余加码车道作为单独的格进候选排最前：first 与 rotate 两种模式都取它；不富余的加码车道行为不变", () => {
+  const laneRows = rows({
+    a: { family: "GLM" }, b: { family: "GPT" },
+    x: { family: "KIMI", quota: quota("surplus", "剩 95%") },
+    y: {},
+  });
+  const routes = routesOf({
+    worker: route([["a"], ["b"]], "first", { escalate: ["x", "y"] }),
+    "plan-review": route([["a"], ["b"]], "rotate", { escalate: ["x", "y"] }),
+    image: route([["a"], ["b"]], "first", { escalate: ["y"] }),
+  });
+  const internal = computeRoutePlan({
+    routes,
+    laneRows,
+    rotation: { "plan-review": { lane: "a", runId: "r", at: NOW } },
+    nowMs: NOW,
+    includeAdoptedCells: true,
+  });
+  const first = internal.purposes.worker;
+  assert.equal(first.pick, "x", "first 模式：富余加码车道排最前");
+  assert.equal(first.reason, "x 剩 95%，加码车道富余，优先");
+  assert.equal(first.candidates[0], "x", "候选含富余加码车道且排最前");
+  assert.deepEqual(internal.adoptedCells.worker, ["x"], "实际采纳的格是它自己（派它不用理由）");
+  assert.deepEqual(first.escalate, ["x", "y"], "escalate 照列");
+  assert.deepEqual(first.escalateSurplus, ["x"], "escalateSurplus 含义不变");
+  assert.ok(!first.candidates.includes("y"), "不富余的加码车道不进候选");
+
+  const rotate = internal.purposes["plan-review"];
+  assert.equal(rotate.pick, "x", "rotate 模式：富余加码车道同样越过上一单的下一格");
+  assert.match(rotate.reason, /加码车道富余，优先/);
+  assert.equal(rotate.candidates[0], "x");
+  assert.deepEqual(internal.adoptedCells["plan-review"], ["x"]);
+
+  const unchanged = internal.purposes.image;
+  assert.equal(unchanged.pick, "a", "不富余的加码车道不改变 pick");
+  assert.match(unchanged.reason, /按首选/);
+  assert.ok(!unchanged.candidates.includes("y"), "不富余的加码车道不进候选");
+  assert.deepEqual(unchanged.escalate, ["y"]);
+  assert.deepEqual(unchanged.escalateSurplus, []);
+});
+
+test("富余加码车道与 order 富余格同时在场：加码富余格也排在最前（理由写加码车道富余）", () => {
+  const laneRows = rows({
+    a: {}, b: { quota: quota("surplus", "剩 90%") }, x: { quota: quota("surplus", "剩 95%") },
+  });
+  const first = computeRoutePlan({
+    routes: routesOf({ worker: route([["a"], ["b"]], "first", { escalate: ["x"] }) }),
+    laneRows, rotation: {}, nowMs: NOW,
+  }).purposes.worker;
+  assert.equal(first.pick, "x");
+  assert.equal(first.reason, "x 剩 95%，加码车道富余，优先");
+  assert.deepEqual(first.candidates.slice(0, 2), ["x", "b"]);
+  const rotate = computeRoutePlan({
+    routes: routesOf({ worker: route([["a"], ["b"]], "rotate", { escalate: ["x"] }) }),
+    laneRows, rotation: { worker: { lane: "a", runId: "r", at: NOW } }, nowMs: NOW,
+  }).purposes.worker;
+  assert.equal(rotate.pick, "x", "rotate 也把富余加码车道排在最前");
+  assert.equal(rotate.candidates[0], "x");
+});
+
+test("格的构造去重：escalate 重复写同一车道只认一条，轮换指针不会卡在同一个富余加码车道上", () => {
+  const plan = computeRoutePlan({
+    routes: routesOf({ worker: route([["a"]], "rotate", { escalate: ["x", "x", "y"] }) }),
+    laneRows: rows({ a: {}, x: { quota: quota("surplus", "剩 95%") }, y: { quota: quota("surplus", "剩 90%") } }),
+    rotation: { worker: { lane: "x", runId: "r", at: NOW } },
+    nowMs: NOW,
+    includeAdoptedCells: true,
+  });
+  const worker = plan.purposes.worker;
+  assert.deepEqual(worker.escalate, ["x", "y"], "escalate 按车道去重");
+  assert.deepEqual(worker.escalateSurplus, ["x", "y"]);
+  assert.deepEqual(plan.adoptedChainCells.worker, [["x"], ["y"], ["a"]], "唯一格：x、y 各一格");
+  assert.equal(worker.pick, "y", "上一单 x → 轮到下一个富余加码格 y（不卡在 x）");
+  assert.deepEqual(worker.candidates.slice(0, 2), ["y", "x"]);
+  assert.equal(worker.reason, "y 剩 90%，加码车道富余，优先");
+});
+
+test("格的构造去重：富余加码车道在 order 组格里时拿出来单独成格，原组剩余成员保留", () => {
+  const internal = computeRoutePlan({
+    routes: routesOf({ worker: route([["a", "x"], ["x", "a", "b"]], "first", { escalate: ["x"] }) }),
+    laneRows: rows({ a: {}, x: { quota: quota("surplus", "剩 95%") }, b: {} }),
+    rotation: {},
+    nowMs: NOW,
+    includeAdoptedCells: true,
+  });
+  const worker = internal.purposes.worker;
+  assert.deepEqual(internal.adoptedChainCells.worker, [["x"], ["a"], ["b"]],
+    "x 从组格拿出来单独成一格排最前；原组剩下的 a 保留，重复的 x/a 去掉");
+  assert.equal(worker.pick, "x");
+  assert.equal(worker.reason, "x 剩 95%，加码车道富余，优先");
+  assert.deepEqual(internal.adoptedCells.worker, ["x"], "实际采纳的格是 x 的单格");
+  assert.ok(worker.candidates.includes("a"), "原组剩余成员 a 仍在候选里");
+  assert.equal(worker.candidates.filter((id) => id === "x").length, 1, "x 只出现一次");
+});
+
+test("includeAdoptedCells：adoptedChainCells 给采纳链上的唯一格（含进候选的富余加码单格，不含备用用途其他 escalate）", () => {
+  const internal = computeRoutePlan({
+    routes: routesOf({
+      "plan-review": route([["a"]], "first", { escalate: ["r"], fallback: "worker" }),
+      worker: route([["b"]], "first", { escalate: ["x", "y", "x"] }),
+    }),
+    laneRows: rows({ a: { held: true }, r: {}, b: {}, x: { quota: quota("surplus", "剩 95%") }, y: {} }),
+    rotation: {},
+    nowMs: NOW,
+    includeAdoptedCells: true,
+  });
+  assert.equal(internal.purposes["plan-review"].pick, "x", "会审经 fallback 借到 worker 的富余加码车道");
+  assert.deepEqual(internal.adoptedChains["plan-review"], ["plan-review", "worker"]);
+  assert.deepEqual(internal.adoptedChainCells["plan-review"], [["a"], ["x"], ["b"]]);
+  assert.deepEqual(internal.adoptedChainCells.worker, [["x"], ["b"]]);
+  const flat = internal.adoptedChainCells["plan-review"].flat();
+  assert.ok(flat.includes("x"), "实际进了候选的富余加码车道在链格里");
+  assert.ok(!flat.includes("y") && !flat.includes("r"), "备用用途和自己的非富余 escalate 不进来");
+});
+
+test("rotate：上一单派的是富余加码车道、它这次回落了 → 从头开始并如实说已回落", () => {
+  const plan = computeRoutePlan({
+    routes: routesOf({ worker: route([["a"], ["b"]], "rotate", { escalate: ["x"] }) }),
+    laneRows: rows({ a: {}, b: {}, x: {} }),
+    rotation: { worker: { lane: "x", runId: "r", at: NOW } },
+    nowMs: NOW,
+  }).purposes.worker;
+  assert.equal(plan.pick, "a");
+  assert.equal(plan.reason, "上一单 x 是富余加码车道，已回落，从头开始：a 剩 80%");
+  assert.ok(!plan.reason.includes("不在本路线"));
 });
 
 test("排在 pick 之后被跳过的车道不进 reason、但仍在 skipped（9b556019）", () => {

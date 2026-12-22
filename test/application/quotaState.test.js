@@ -9,9 +9,10 @@
 //   - 用尽最先判：任一窗口已用 ≥100%；余额低于停用线（美元按 usdToCny 折成人民币
 //     与 CNY 停用线比；其余币种不判）；
 //   - 订阅类（窗口带重置时刻）：取重置时刻已知的最长窗口，比值 = 剩余% ÷
-//     (100 ÷ 窗口天数 × 离重置天数)；富余 = 离重置不到 1 天且比值 > 1；紧张 =
-//     剩余 < 42.9%（可被 routes.quota 覆盖）且比值 < 1；边界（42.9 线、比值恰 1、
-//     离重置恰 1 天）都落在"正常"；5 小时这类短窗口不参与富余/紧张，只在用尽时算；
+//     (100 ÷ 窗口天数 × 离重置天数)；富余 = 照平均速度用到重置还会多出至少一天
+//     的量（剩余% − 需用% ≥ 一天的量）；紧张 = 剩余 < 42.9%（可被 routes.quota
+//     覆盖）且比值 < 1；边界（42.9 线、比值恰 1）都落在"正常"；5 小时这类短
+//     窗口不参与富余/紧张，只在用尽时算；
 //   - 滚动恢复类（无重置时刻、带 nextRegen）：20/40/80 三线进出；介于 20–40 沿用
 //     上一次的紧张标记（没有就算正常）；tight 只对这类有值（其余类 null）；
 //   - 其余（无重置无恢复）：剩余 < 一天的量紧张，不判富余；窗口长度未知不判；
@@ -94,14 +95,59 @@ test("订阅类：42.9 线与比值 1 的边界都落在正常；紧张与富余
   // 剩余恰 42.9（不小于线）→ 正常；比值恰 1 → 既不紧张也不富余 → 正常。
   assert.equal(stateOf(okReading({ windows: [w(10080, 57.1, T0 + 3.5 * DAY)] })).state, "normal");
   assert.equal(stateOf(okReading({ windows: [w(10080, 50, T0 + 3.5 * DAY)] })).state, "normal", "比值恰 1 不是紧张");
-  // 富余：离重置不到 1 天（半天）且比值 > 1（剩余 80，分母 100/7×0.5）。
+  // 富余：照平均速度到重置只需 100/7×0.5≈7.14%，剩余 80%，多出远超一天的量。
   const surplus = stateOf(okReading({ windows: [w(10080, 20, T0 + 0.5 * DAY)] }));
   assert.deepEqual([surplus.state, surplus.tight], ["surplus", null]);
   assert.match(surplus.reason, /富余/);
-  // 离重置恰 1 天：不算"不到 1 天"→ 不富余（剩余 5，分母 100/7×1，比值 0.35 < 1 且 5 < 42.9 → 紧张）。
+  // 剩余 5%、离重置 1 天：多余量为负 → 不富余（比值 0.35 < 1 且 5 < 42.9 → 紧张）。
   assert.equal(stateOf(okReading({ windows: [w(10080, 95, T0 + 1 * DAY)] })).state, "tight");
   // 比值恰 1 且离重置半天：不富余 → 正常（窗口 5 天、剩 10%，分母 20×0.5=10）。
   assert.equal(stateOf(okReading({ windows: [w(7200, 90, T0 + 0.5 * DAY)] })).state, "normal");
+});
+
+test("订阅类新富余线（周窗口夹具）：剩余 − 平均到重置需用 ≥ 一天的量（14.3%）才算富余", () => {
+  // 今天这组读数：周窗口（7 天，一天的量 100/7 ≈ 14.29%）。
+  const weekly = (left, daysLeft) => stateOf(okReading({ windows: [w(10080, 100 - left, T0 + daysLeft * DAY)] }));
+  // 剩 98%、离重置 2.5 天：需用 35.71%，多出 4.4 天的量 → 富余（去掉"离重置不到 1 天"后也判）。
+  const s98 = weekly(98, 2.5);
+  assert.deepEqual([s98.state, s98.tight], ["surplus", null]);
+  assert.equal(s98.reason, "剩余 98%，照平均速度到重置只需 35.71%，多出约 4.4 天的量，富余");
+  // 剩 52%、离重置 2.3 天：需用 32.86%，多出约 1.3 天 → 富余。
+  const s52 = weekly(52, 2.3);
+  assert.equal(s52.state, "surplus");
+  assert.equal(s52.reason, "剩余 52%，照平均速度到重置只需 32.86%，多出约 1.3 天的量，富余");
+  // 剩 37%、离重置 2.2 天：多出约 0.41 天（不到一天）→ 不富余，比值 > 1 → 正常。
+  const s37 = weekly(37, 2.2);
+  assert.equal(s37.state, "normal");
+  assert.ok(!s37.reason.includes("富余"));
+  // 剩 29%、离重置 2.2 天：不富余；按不变的紧张规则（29 < 42.9 且比值 0.92 < 1）是紧张。
+  const s29 = weekly(29, 2.2);
+  assert.equal(s29.state, "tight");
+  assert.ok(!s29.reason.includes("富余"));
+  // 剩 51%、离重置 4.6 天：需用 65.71%，不够 → 不富余；比值 < 1 但 ≥ 42.9 线 → 正常。
+  const s51 = weekly(51, 4.6);
+  assert.equal(s51.state, "normal");
+  assert.ok(!s51.reason.includes("富余"));
+  // 已过重置：按正常（等重读），不判富余。
+  const past = stateOf(okReading({ windows: [w(10080, 2, T0 - 3600_000)] }));
+  assert.equal(past.state, "normal");
+  assert.match(past.reason, /已过重置时刻，等重读/);
+});
+
+test("订阅类富余线边界不受浮点误差影响：正好多出一天量算富余，略低不算，略高算", () => {
+  const weekly = (left, daysLeft) => stateOf(okReading({ windows: [w(10080, 100 - left, T0 + daysLeft * DAY)] }));
+  // 周窗口剩 50%、离重置正好 2.5 天：50×7 − 100×2.5 = 100 = 一天量的 100（精确边界）。
+  const exact = weekly(50, 2.5);
+  assert.equal(exact.state, "surplus", "正好多出一天的量（浮点误差不能把它判成正常）");
+  assert.equal(exact.reason, "剩余 50%，照平均速度到重置只需 35.71%，多出约 1 天的量，富余");
+  // 略低于：49.9×7 − 250 = 99.3 < 100 → 不富余（比值 > 1 且 ≥42.9 → 正常）。
+  const below = weekly(49.9, 2.5);
+  assert.equal(below.state, "normal");
+  assert.ok(!below.reason.includes("富余"));
+  // 略高于：50.1×7 − 250 = 100.7 > 100 → 富余。
+  const above = weekly(50.1, 2.5);
+  assert.equal(above.state, "surplus");
+  assert.match(above.reason, /多出约 1 天的量，富余/);
 });
 
 test("订阅类：取重置时刻已知的最长窗口；5 小时短窗口只在用尽时算", () => {

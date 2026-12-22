@@ -209,7 +209,8 @@ function headerLine(nowMs, quotaById) {
 
 /** 会审两用途：一屏行在首选之后列多席候选（按 routePlan 的轮换候选序，
  *  资格判据与会审席位核对共用 consultSeatRules——fallback 借来的别用途车道、
- *  被暂停的席位不列；escalate 里的席位另标"加码，要理由"。） */
+ *  被暂停的席位不列；escalate 里的席位另标"加码，疑难时用"——会审席位用加码
+ *  车道本来就不要理由。） */
 const MULTI_SEAT_PURPOSES = new Set(CONSULT_ROUTE_PURPOSES);
 
 /** 派工路线块的文本（每个用途一行；理由与"多席依次"/"加码（要理由）"同一行）。
@@ -237,16 +238,20 @@ function routePlanBlock(lanePlan, routesResult, width = 120, holdOf = null) {
     if (peers) parts.push(`同组备用 ${peers.join("、")}`);
     if (MULTI_SEAT_PURPOSES.has(name)) {
       // 取 candidates（已含首选时不重复首选；防御性补上缺席的 pick），再按会审
-      // 核对同一判据过滤：只留"实际采纳链上各用途的 order 格成员 ∪ 本用途
-      // escalate"里且没被暂停的席位（与 checkConsultSeats 同一份 consultSeatRules
-      // ——fallback 借来的车道也在允许集里，一屏首选照派不会被拒）。
+      // 核对同一判据过滤：只留"实际采纳链上的唯一格成员（含进了候选的富余加码
+      // 单格）∪ 本用途 escalate"里且没被暂停的席位（与 checkConsultSeats 同一份
+      // consultSeatRules——fallback 借来的车道也在允许集里，一屏首选照派不会被拒）。
       const chain = Array.isArray(lanePlan.adoptedChains?.[name]) && lanePlan.adoptedChains[name].length > 0
         ? lanePlan.adoptedChains[name]
         : [name];
+      const chainCells = Array.isArray(lanePlan.adoptedChainCells?.[name])
+        ? lanePlan.adoptedChainCells[name]
+        : null;
       const seatRules = consultSeatRules({
         purpose: name,
         routes: routesResult?.routes ?? null,
         chain,
+        ...(chainCells !== null ? { chainCells } : {}),
       });
       const seats = [...plan.candidates];
       if (plan.pick != null && !seats.includes(plan.pick)) seats.unshift(plan.pick);
@@ -254,14 +259,20 @@ function routePlanBlock(lanePlan, routesResult, width = 120, holdOf = null) {
       for (const seat of seats) {
         const eligibility = seatRules.check(seat, holdOf);
         if (!eligibility.accepted) continue;
-        eligible.push(eligibility.requiresWhy ? `${seat}（加码，要理由）` : seat);
+        eligible.push(eligibility.requiresWhy ? `${seat}（加码，疑难时用）` : seat);
       }
       if (eligible.length > 0) parts.push(`多席依次：${eligible.join("、")}`);
     }
     parts.push(plan.reason);
     if (plan.escalate.length > 0) {
-      const surplusNote = plan.escalateSurplus.length > 0 ? `（${plan.escalateSurplus.join("、")} 额度富余，可多用）` : "";
-      parts.push(`加码（要理由）：${plan.escalate.join("、")}${surplusNote}`);
+      const escalateLabel = MULTI_SEAT_PURPOSES.has(name) ? "加码（疑难时用）" : "加码（要理由）";
+      const pickIsSurplusEscalate = !MULTI_SEAT_PURPOSES.has(name)
+        && plan.pick != null
+        && plan.escalateSurplus.includes(plan.pick);
+      const escalateText = plan.escalate.map((id) => (
+        pickIsSurplusEscalate && id === plan.pick ? `${id}（此刻富余，已进候选）` : id
+      )).join("、");
+      parts.push(`${escalateLabel}：${escalateText}`);
     }
     return { label: purposeLabel(name), pickText, reason: parts.join("；") };
   });
@@ -682,8 +693,9 @@ export async function lanesCommand(args, config) {
     out.push(headerLine(nowMs, quotaById));
     // 派工路线（343 批的面貌、344 批的版式）：每个用途一行（过长按显示宽折行）；
     // 没写路线表时不输出这一块（plan=null）。"（同组备用 …）"用实际采纳格
-    // （adoptedCells）；会审两用途在首选后列"多席依次"（candidates）；加码车道标
-    // "加码（要理由）"。
+    // （adoptedCells）；会审两用途在首选后列"多席依次"（candidates）；加码车道
+    // 会审两用途标"加码（疑难时用）"、其余标"加码（要理由）"（worker 类首选正是
+    // 富余加码车道时给它注明"此刻富余，已进候选"）。
     if (lanePlanView !== null) {
       out.push("");
       const holdOf = (laneId) => {

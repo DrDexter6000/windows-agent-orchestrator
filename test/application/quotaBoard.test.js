@@ -108,7 +108,7 @@ test("窗口与余额：只取没有名字的额度项（都有名字取第一�
   ]), [
     { windowMins: 60, leftPercent: 26, resetsAt: null, regen: true },
     { windowMins: 300, leftPercent: 73.6, resetsAt: iso(RESET_MS), regen: false },
-    { windowMins: 10080, leftPercent: 100, resetsAt: iso(RESET_MS), regen: false },
+    { windowMins: 10080, leftPercent: 100, resetsAt: iso(RESET_MS), regen: false, surplus: true },
     { windowMins: null, leftPercent: 50, resetsAt: null, regen: false },
   ]);
   const named = await windowsOf(["A", "B"].map((limitName, i) => ({ limitId: null, limitName, windows: [w(300, 10 + i, 8.7e15)] })));
@@ -404,7 +404,7 @@ test("quotaState：每个订阅带服务端算的状态词；read_failed=unknown
   const { answer } = await settled({
     entries: [["sonnet", entry()], ["opus", entry()], ["kimi", entry()]],
     byLane: {
-      sonnet: [okReading({ windows: [w(10080, 10, T0 + 3.5 * 86_400_000)] }), "K1"], // 剩 90、比值 >1 但离重置远 → normal
+      sonnet: [okReading({ windows: [w(10080, 10, T0 + 3.5 * 86_400_000)] }), "K1"], // 剩 90、离重置 3.5 天：多用出 >1 天 → surplus
       opus: [failed, "K2"],
       kimi: [regenReading(85), "K3"], // 剩 15 ≤ 20 → tight
     },
@@ -412,7 +412,7 @@ test("quotaState：每个订阅带服务端算的状态词；read_failed=unknown
   });
   assert.deepEqual(answer.subscriptions.map((s) => [s.brand, s.status, s.quotaState]), [
     ["claude", "read_failed", "unknown"],
-    ["claude", "ok", "normal"],
+    ["claude", "ok", "surplus"],
     ["kimi", "ok", "tight"],
   ]);
 });
@@ -540,6 +540,33 @@ test("behind/used/low/stopped：tight 按下标标 behind 或 low；used 按原�
   assert.deepEqual(byLane.edgeLane.windows.map((w) => [w.windowMins, w.used ?? null]), [[10080, null]],
     "99.6% 不带 used（原始数 <100，取整后的剩余不参与）");
   assert.deepEqual(byLane.edgeLane.balances, [{ currency: "CNY", total: 5, stopped: true }], "余额行带 stopped");
+});
+
+test("surplus：判定窗口带 surplus 标记（订阅类与滚动恢复类）；非判定窗口与正常/紧张不带", async () => {
+  const { answer } = await settled({
+    entries: [["sub", entry()], ["rolling", entry()], ["plain", entry()]],
+    byLane: {
+      // 订阅类 surplus：判定窗口是周窗口（下标 1）；5 小时窗口不带。
+      sub: [okReading({ windows: [w(300, 10, T0 + 2 * 3600_000), w(10080, 2, T0 + 2.5 * DAY)] }), "K1"],
+      // 滚动恢复类 surplus：判定窗口（唯一恢复窗口）带 surplus。
+      rolling: [okReading({ windows: [w(10080, 15, null, { percent: 5, at: toSec(T0 + 3600_000) })] }), "K2"],
+      // 正常：无标记。
+      plain: [okReading({ windows: [w(10080, 10, T0 + 6.9 * DAY)] }), "K3"],
+    },
+    brands: { sub: "claude", rolling: "kimi", plain: "glm" },
+  });
+  const byLane = Object.fromEntries(answer.subscriptions.map((s) => [s.lanes[0], s]));
+  assert.equal(byLane.sub.quotaState, "surplus");
+  assert.deepEqual(byLane.sub.windows.map((w) => [w.windowMins, w.surplus ?? null]), [[300, null], [10080, true]],
+    "surplus 标在判定窗口（按下标对回排序后的窗口），其余窗口不带");
+  assert.equal(byLane.rolling.quotaState, "surplus");
+  assert.deepEqual(byLane.rolling.windows.map((w) => [w.windowMins, w.surplus ?? null]), [[10080, true]],
+    "滚动恢复类 surplus 的判定窗口也带 surplus");
+  assert.equal(byLane.plain.quotaState, "normal");
+  assert.ok(byLane.plain.windows.every((w) => w.surplus === undefined), "normal 不带 surplus");
+  // tight / exhausted 不带 surplus（既有状态各走自己的标记）。
+  assert.ok(byLane.sub.windows.every((w) => w.behind === undefined && w.low === undefined),
+    "surplus 不走 tight 的 behind/low 标记");
 });
 
 test("锁时钟：冻住的观察时钟下，路线状态锁被占且未过期 → 一轮读取在上限内返回且不写盘（lockClock 参数）", async (t) => {
