@@ -156,7 +156,7 @@ const RUN_AWAIT_RESULT_OUTCOME_DIAGNOSIS = z.object({
   category: z.enum([...DIAGNOSIS_CATEGORIES]),
   // M12-21: code enum derives from the single DIAGNOSIS_CODES SSOT (provider
   // codes + completed_empty). A non-null code appears only for a valid pair:
-  // provider_auth → a provider code; no_effect → completed_empty.
+  // provider_auth/provider_capacity/provider_policy → their code; no_effect → completed_empty.
   code: z.enum([...DIAGNOSIS_CODES]).nullable(),
   signalCount: z.number().int().nonnegative(),
 }).strict();
@@ -225,8 +225,8 @@ export const RUN_AWAIT_RESULT_OUTPUT = z.object({
   // 同一份活动摘要；其余返回缺席（不是 null 占位）。
   attention: RUN_ATTENTION_SIGNAL.optional(),
   summary: RUN_ATTENTION_SUMMARY.optional(),
-  // 只在 attention 返回时在场：看摘要 / 读 run_activity / 继续等时把 attentionId
-  // 加进 acknowledgedAttentionIds（其余情况仍无 nextStep）。
+  // attention 或具名终态诊断时在场：看摘要 / 读 run_activity / 继续等时把
+  // attentionId 加进 acknowledgedAttentionIds，或按诊断提示处置。
   nextStep: z.string().min(1).max(NEXT_STEP_MAX_LEN).optional(),
   // M12-8B: REQUIRED bounded progressive-disclosure metadata (see
   // AVAILABLE_DRILLDOWNS). Only the standalone observation outputs expose it;
@@ -247,15 +247,13 @@ export const RUN_AWAIT_RESULT_ANNOTATIONS = {
 export const RUN_AWAIT_RESULT_DESCRIPTION =
   // 必须保留（M7、X-02 钉）：advisory 边界 / 读失败闭集 / 传输不杀 run 的
   // 恢复指引 / semanticNotes + 详情 URI。
-  "One read-only call: bounded waitMs wait for terminal (early on terminal), then the safe " +
-  "compact final assistant result + truthful liveness observation. Advisory — never " +
-  "stop/retry/decide/accept/reject/repackage or append events; read failures yield a " +
-  "closed-set readFailureReason. Host transport loss/cancellation does not stop the detached " +
-  "run: observation unknown; no control-plane mutation — re-read point-in-time (waitMs:0 / " +
-  "run_status); never infer a stop. On a trusted non-terminal snapshot, counted attention " +
-  "facts (read-only writes, non-git-ignored outside paths) can return early as " +
-  "observation.outcome=attention with summary and an attention-only nextStep. Idempotent, " +
-  "snapshot-only. Self-explaining semanticNotes; wao://semantics/{id}.";
+  "Read-only bounded waitMs; compact result + liveness on terminal. Advisory: no " +
+  "stop/retry/decide/accept/reject/repackage/event appends; closed-set readFailureReason on " +
+  "read failure. Host transport loss/cancellation does not stop the detached run: observation " +
+  "unknown, no mutation; re-read point-in-time (waitMs:0 / run_status), never infer stop. Trusted " +
+  "non-terminal counted attention (read-only writes, non-git-ignored outside paths) returns early " +
+  "with observation.outcome=attention, summary/nextStep; terminal diagnosis nextStep. " +
+  "Idempotent, snapshot-only. Self-explaining semanticNotes; wao://semantics/{id}.";
 
 // ===== registerRunAwaitResult(ctx)：第 230 批（TD-410）自 src/mcp/server.js 原样搬入的
 // 注册块（纯搬迁，行为不变）；ctx 携带 createWaoMcpServer 的局部接线，server.js
@@ -406,13 +404,14 @@ export function registerRunAwaitResult(ctx) {
         if (payload.result && payload.result.status === "too_large") {
           payload.result.compactFallback = COLLECT_COMPACT_TOO_LARGE_GUIDANCE;
         }
-        // 第 164 批：只有 attention 返回带 nextStep（看摘要 / 读 run_activity /
-        // 继续等时把 attentionId 加进下一轮的 acknowledgedAttentionIds）。
+        // attention、worker_question 与具名终态诊断各自选择固定 nextStep。
         if (payload.attention) {
           payload.nextStep = buildNextStep({ surface: "mcp", situation: "attention" });
         } else if (payload.terminal === true && payload.outcome?.diagnosis?.category === "worker_question") {
           // 第 331a 批：worker 停手提问的终态——给一句读问题并续接答复的下一步。
           payload.nextStep = buildNextStep({ surface: "mcp", situation: "worker_question" });
+        } else if (typeof result.nextStep === "string" && result.nextStep.length > 0) {
+          payload.nextStep = result.nextStep;
         }
         payload.semanticNotes = selectSemanticNotes("run_await_result", {
           observationOutcome: payload.observationOutcome,

@@ -1793,7 +1793,8 @@ test("U-15: 收口交付已有被采纳的后代（第 120 批派生被取代）
       started(ROOT),
       lineageFirst(ROOT),
       created(ROOT, refRoot),
-      stateChange(ROOT, "completed"),
+      { type: "run.error", runId: ROOT, agentId: "coder_low", phase: "wait", error: "BYOK provider minimax_api upstream error: terminated" },
+      stateChange(ROOT, "failed"),
       outcome(ROOT, "passed", refRoot),
     ]);
     const refChild = makeRef(CHILD);
@@ -1819,7 +1820,7 @@ test("U-15: 收口交付已有被采纳的后代（第 120 批派生被取代）
     assert.ok(!r.outLines[3].includes("awaits the Lead's review"), "不再说等 Lead 裁决");
     // 续修 1：CLI 面的续修提示写的是 `wao runs continue`——只查旧工具名会让这条
     // 断言空转（提示给了也红不了），两种写法都不得出现。
-    assert.ok(!/run_continue|wao runs continue/.test(r.outLines[3]), "不给续修提示");
+    assert.ok(!/run_continue|wao runs continue/.test(r.outLines[3]), "不给续修提示；provider_disconnect 的诊断提示也不得覆盖被取代状态");
     // JSON 面：nextStep 同款，delivery 对象照给。
     const j = await runWaitSettled({ dir, runId: ROOT, asJson: true });
     assert.equal(j.exitCode, undefined);
@@ -4458,6 +4459,49 @@ test("U-26 (b243/b246): 空 diff 打包失败的收口终行——两条路 + �
       + `If you will not pursue this line, close it: wao runs lineage-close --run-id ${ND} --reason-file <reason file> `
       + `(the dry run shows the plan first; add --apply). Collect the result with wao collect ${ND}. `
       + "Verification passed is not acceptance.");
+  } finally {
+    cleanupDir(dir);
+  }
+});
+
+test("b355: settled resumed provider_capacity without a new commit replaces the generic failure nextStep", async () => {
+  const dir = makeRunDir();
+  try {
+    const runId = "run_b355_settled_capacity";
+    writeLines(dir, runId, [
+      started(runId, { delivery: false }),
+      lineageResume(runId, "run_b355_parent"),
+      { type: "run.error", runId, agentId: "coder_low", phase: "wait", error: "429 Too many requests" },
+      stateChange(runId, "failed"),
+    ]);
+    const expected = "续跑不能换车道；等额度恢复后再续，或从上一次交付的提交新开一个运行派到别的车道，并在任务书里写明那个提交。";
+    const text = await runWaitSettled({ dir, runId });
+    assert.equal(text.exitCode, undefined);
+    assert.equal(text.outLines[1], "Settlement: settled (no_delivery_requested)");
+    assert.equal(text.outLines[2], `Next step: ${expected}`);
+    const json = await runWaitSettled({ dir, runId, asJson: true });
+    assert.equal(JSON.parse(json.out).nextStep, expected);
+  } finally {
+    cleanupDir(dir);
+  }
+});
+
+test("b355: parent_resumed 的提示不被 provider_disconnect 诊断提示覆盖", async () => {
+  const dir = makeRunDir();
+  try {
+    const runId = "run_b355_parent_replayed";
+    const ref = makeRef(runId);
+    writeLines(dir, runId, [
+      started(runId),
+      created(runId, ref),
+      { type: "run.rerun", runId, agentId: "coder_low" },
+      { type: "run.error", runId, agentId: "coder_low", phase: "wait", error: "BYOK provider minimax_api upstream error: terminated" },
+      stateChange(runId, "failed"),
+      outcome(runId, "passed", ref),
+    ]);
+    const r = await runWaitSettled({ dir, runId });
+    assert.equal(r.outLines.at(-1),
+      "Next step: This run was replayed after a crash, so its session ownership cannot be determined. Dispatch a new run with wao run instead.");
   } finally {
     cleanupDir(dir);
   }

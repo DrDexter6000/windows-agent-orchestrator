@@ -876,6 +876,7 @@ button.row:hover { background: var(--accent-soft); }
 .stat-right { margin-left: auto; display: inline-flex; align-items: baseline; gap: 9px; white-space: nowrap; }
 .stat-dial { font-weight: 400; color: var(--mute); font-size: 13px; }
 .stat-tps { font-weight: 400; color: var(--mute); font-size: 13px; white-space: nowrap; }
+.tps-pending dd { color: var(--mute); font-weight: 400; }
 .panel-sub { margin: 0; color: var(--mute); font-size: 12.5px; line-height: 19px; }
 
 .chain {

@@ -773,9 +773,8 @@ export async function runsScorecardCommand(args, config) {
 }
 
 /**
- * M8-3 故障诊断：runs diagnose <runId>（🔵 工具起草域——给证据，不给处方）。
- * 处方权（retry/换 worker/接管/放弃）全在 Lead。本命令只打印【事实证据】，
- * 绝不打印"建议/应该"。详见 src/diagnosis.js 铁律。
+ * M8-3 故障诊断：runs diagnose <runId>。诊断证据只给事实；nextStep 是固定提示，
+ * 重试、换 worker、接管或放弃由 Lead 决定。详见 src/diagnosis.js 铁律。
  */
 export async function runsDiagnoseCommand(args, config) {
   const options = parseOptions(args);
@@ -786,19 +785,21 @@ export async function runsDiagnoseCommand(args, config) {
   }
   // M9-5A: diagnosis delegated to shared application service. CLI prints the
   // existing JSON/text output (raw factual evidence for human/ops/debug).
-  // M12-6 FR-02: `code` is a closed-set provider diagnosis label (human fact) —
-  // null unless category is provider_auth. Never the raw error message.
-  const d = await getRunDiagnosis({ runId, runDir });
+  // code 只接受类别配对的闭集事实码，绝不回显原始错误；nextStep 按 CLI 面渲染。
+  const d = await getRunDiagnosis({ runId, runDir, surface: "cli" });
   if (options.format === "json") {
-    // CLI JSON shape: {runId, state, terminal, category, code, evidence} —
+    // CLI JSON shape: {runId, state, terminal, category, code, evidence, nextStep?} —
     // state/terminal 自 2026-10-02 起补入（脚本消费者读 category:"none" 时原先
     // 分不清非终态与已完成——F-A 实证；additive，MCP 面独立不受影响）。
-    console.log(JSON.stringify({ runId: d.runId, state: d.state, terminal: d.terminal, category: d.category, code: d.code ?? null, evidence: d.evidence }, null, 2));
+    console.log(JSON.stringify({
+      runId: d.runId, state: d.state, terminal: d.terminal, category: d.category, code: d.code ?? null, evidence: d.evidence,
+      ...(typeof d.nextStep === "string" ? { nextStep: d.nextStep } : {}),
+    }, null, 2));
     return;
   }
   console.log(`runId:    ${d.runId}`);
   console.log(`category: ${d.category}`);
-  if (d.category === "provider_auth" && d.code) {
+  if (d.code) {
     console.log(`code:     ${d.code}`);
   }
   if (d.evidence.length > 0) {
@@ -818,6 +819,9 @@ export async function runsDiagnoseCommand(args, config) {
     }
   } else {
     console.log(`(no concrete evidence signal; review transcript manually)`);
+  }
+  if (typeof d.nextStep === "string") {
+    console.log(`nextStep: ${d.nextStep}`);
   }
 }
 

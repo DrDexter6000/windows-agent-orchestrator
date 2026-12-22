@@ -4607,8 +4607,17 @@ test("第 313 批: 详情顶部 tps 位于运行时间左侧，含口径与最�
     return { root, enRoot, vm };
   };
 
-  // null or out-of-range (< 0.05 / > 100000) -> omitted completely (never renders 0 tok/s)
-  for (const bad of [null, { decode: 0.02, step: null }, { decode: 120_000, step: null }]) {
+  // 355: running with nothing reported yet (null) -> a muted "TPS —" with the reason on hover
+  for (const empty of [null, { decode: null, step: null }]) { // a bare null and the read model's real empty shape
+    const shown = await draw(snapLive("run_tps_ui_live"), { tokensPerSec: empty });
+    assert.equal(byClass(shown.root, "stat-tps")[0]?.textContent, "TPS —", JSON.stringify(empty));
+  }
+  const pending = await draw(snapLive("run_tps_ui_live"), { tokensPerSec: { decode: null, step: null } });
+  assert.equal(byClass(pending.root, "stat-tps").length, 1);
+  assert.equal(byClass(pending.root, "stat-tps")[0].textContent, "TPS —");
+  assert.equal(byClass(pending.root, "stat-tps")[0].getAttribute("title"), i18n.t("zh", "tps.pending"));
+  // reported but out of range (< 0.05 / > 100000) -> omitted completely (never renders 0 tok/s, never the dash)
+  for (const bad of [{ decode: 0.02, step: null }, { decode: 120_000, step: null }]) {
     const none = await draw(snapLive("run_tps_ui_live"), { tokensPerSec: bad });
     assert.equal(byClass(none.root, "stat-tps").length, 0);
     assert.doesNotMatch(byClass(none.root, "stat")[0].textContent, /tok\/s/); // the elapsed time ("… 0 小时") may legitimately hold a 0

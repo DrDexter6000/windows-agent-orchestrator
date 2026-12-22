@@ -243,6 +243,33 @@ test("fallback 一条都不能用、fallback 也给不出 pick：回本路线'�
   assert.match(dead.reason, /全部用尽/);
 });
 
+test("fallback 借 rotate 路线：读写都按发起用途的轮换记录，被借用途自己的记录不受影响", () => {
+  const routes = routesOf({
+    "frontend-design": route([["x"]], "rotate", { fallback: "worker" }),
+    worker: route([["a"], ["b"]], "rotate"),
+  });
+  const laneRows = rows({ x: { held: true }, a: {}, b: {} });
+  const workerRecord = { lane: "b", runId: "run_worker", at: NOW };
+  const first = computeRoutePlan({
+    routes, laneRows,
+    rotation: { worker: workerRecord },
+    nowMs: NOW,
+  });
+  assert.equal(first.purposes["frontend-design"].pick, "a", "发起用途没有记录，从借来路线的第一格开始");
+  assert.equal(first.purposes.worker.pick, "a", "worker 自己仍按自己的上一单 b 轮到 a");
+
+  const second = computeRoutePlan({
+    routes, laneRows,
+    rotation: {
+      "frontend-design": { lane: "a", runId: "run_frontend_1", at: NOW },
+      worker: workerRecord,
+    },
+    nowMs: NOW,
+  });
+  assert.equal(second.purposes["frontend-design"].pick, "b", "第二单按 frontend-design 的记录轮到下一格");
+  assert.equal(second.purposes.worker.pick, "a", "给 frontend-design 算路线不改 worker 自己的轮换读法");
+});
+
 test("fallback：本路线全部不能用、fallback 可用 → 按它算（原有语义保持）", () => {
   const plan = computeRoutePlan({
     routes: routesOf({

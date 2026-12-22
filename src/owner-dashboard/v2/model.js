@@ -48,6 +48,15 @@ export const TPS_BASES = Object.freeze(["decode", "step"]);
 export const tpsValueOf = (value) => (typeof value === "number" && Number.isFinite(value) && value >= TPS_MIN_VALID && value <= TPS_MAX_VALID ? value : null);
 
 /** Pick one `{ rate, basis }` in decode -> step priority (or legacy scalar); `{ rate: null, basis: null }` when absent/out-of-range. */
+/** True when the upstream has reported no speed at all: absent, null, or an object whose every basis is empty
+ * (the read model sends { decode: null, step: null } for a running run with no sample yet). A reported value,
+ * even an out-of-range one, is a report. */
+export function tpsUnreported(raw) {
+  if (raw === null || raw === undefined) return true;
+  if (typeof raw !== "object" || Array.isArray(raw)) return false;
+  return TPS_BASES.every((basis) => raw[basis] === null || raw[basis] === undefined);
+}
+
 export function pickTps(raw) {
   const scalar = tpsValueOf(raw);
   if (scalar !== null) return { rate: scalar, basis: null };

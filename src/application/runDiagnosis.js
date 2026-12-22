@@ -24,6 +24,7 @@ import { boundReportScope } from "../metrics.js";
 import { diagnoseFailure, isolationViolationDetail } from "../diagnosis.js";
 // 批 119（A4）：带调用目标根时的归属核验（与 readRunActivity 同一 SSOT 入口）。
 import { verifyRunWorkspaceOwnershipTyped as verifyRunWorkspaceOwnership } from "./runWorkspaceOwnership.js";
+import { diagnosisNextStep } from "./runNextStep.js";
 
 /**
  * Get the read-only diagnosis of a run.
@@ -35,7 +36,8 @@ import { verifyRunWorkspaceOwnershipTyped as verifyRunWorkspaceOwnership } from 
  * @param {string} [input.authorizedWorkspaceRoot] — 批 119（A4）：可选调用目标根
  *   （canonical Git root）。给了就在读完转录后 fail-closed 核验归属（归属比较抛
  *   code="workspace_not_authorized"）；不给则按 runId 直读，行为不变。
- * @returns {Promise<{runId, state, terminal, category, code, evidence, isolationViolation?}>}
+ * @param {"mcp"|"cli"} [input.surface="mcp"] — nextStep 的工具/命令写法。
+ * @returns {Promise<{runId, state, terminal, category, code, evidence, isolationViolation?, nextStep?}>}
  *   isolationViolation — 第 141b 批：只在 category === "workdir_escape" 且绑定本
  *   runId 的事件上有可信字段时带（闭集 reason/destination、清理并限长后的
  *   reportedPath/resolvedPath、物理越界时的 physicalLanding/escapedAt；见
@@ -45,12 +47,12 @@ import { verifyRunWorkspaceOwnershipTyped as verifyRunWorkspaceOwnership } from 
  *   不带出去——比较前先把显示形式路径（`~\...`、`\\?\` 前缀）还原成绝对路径。文字
  *   证据与 ownerWorkerDetail 的看板读的是同一份清理结果。
  *   code — nullable closed-set diagnosis code, a member of the single general
- *   DIAGNOSIS_CODES SSOT (provider-auth ∪ provider-capacity ∪ no-effect).
- *   provider_auth/provider_capacity carry their category code; no_effect carries
- *   completed_empty (M12-21) — the durable completionMarker=completed_empty on
+ *   DIAGNOSIS_CODES SSOT (provider-auth ∪ provider-capacity ∪ provider-policy ∪ no-effect).
+ *   provider_auth/provider_capacity/provider_policy carry their category code;
+ *   no_effect carries completed_empty (M12-21) — the durable completionMarker=completed_empty on
  *   the accepted run.completed fact, or the evidence retrofit for a historical
  *   transcript without the marker, for a completion with no usable effect;
- *   every other category is null. The MCP run_diagnose AND run_await_result
+ *   categories without their own code set are null. The MCP run_diagnose AND run_await_result
  *   wires expose this pair directly: code is `z.enum(DIAGNOSIS_CODES).nullable()`
  *   and the handler validates the (category, code) pair via isValidDiagnosisCode,
  *   so completed_empty reaches a Lead on the wire as category=no_effect,
@@ -61,6 +63,7 @@ export async function getRunDiagnosis({
   runDir,
   readTranscriptFn,
   authorizedWorkspaceRoot,
+  surface = "mcp",
 }) {
   if (!runId || typeof runId !== "string") {
     throw new Error("getRunDiagnosis: runId is required");
@@ -101,8 +104,10 @@ export async function getRunDiagnosis({
   // 或不是越界 → 不带这个键。
   const isolationViolation = category === "workdir_escape" ? isolationViolationDetail(events, runId) : null;
 
+  const nextStep = diagnosisNextStep({ surface, events, runId, category });
   return {
     runId, state, terminal, category, code, evidence,
     ...(isolationViolation !== null ? { isolationViolation } : {}),
+    ...(nextStep !== null ? { nextStep } : {}),
   };
 }

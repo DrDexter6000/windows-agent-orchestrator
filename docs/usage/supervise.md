@@ -19,7 +19,7 @@ read_when: run 在跑时：等待、看状态和活动、停止
 | 停掉它 | CLI：`wao status <runId>` 读 `observedSeq`，再 `wao stop <runId> --observed-seq N --reason TEXT`。MCP：两步都对同一个 `runId`、同一个项目根——先读 `run_activity` 最新条目的 `seq`（没有条目传 0；目标项目不是宿主缺省绑定时也要传 `expectedWorkspaceRoot`），再 `run_stop`，带 `observedSeq`、`reason` 与项目 Git 顶层的 `expectedWorkspaceRoot` | 「MCP `run_stop`（停止运行）」 |
 | 很久没动静，要不要停 | 看提示：最近 10 分钟见过生命体征、又没有具体理由时，建议先别停；有具体理由（如持续越界写入）照样可以停。去留由 Lead 决定 | 「Lead 安静监督与续接」 |
 | 提示说 runner 不在或心跳停了 | 先干跑 `wao runs settle --run-id <runId> --reason-file F`，看结果再决定是否结算 | 「Lead 安静监督与续接」 |
-| 等待调用超时或连接断了 | 只读的观察调用（`run_await_result` 等）中断不会停 worker，但运行此刻的状态未知：用 `run_await_result(waitMs:0)` 或 `run_status` 重读；交付等待断了就省略 `waitMs` 重查 `run_delivery`。`run_stop` 回包前断开时，停止可能已经发生，先重读状态 | 「被拒与传输中断」 |
+| 等待调用超时或连接断了 | 只读的观察调用（`run_await_result` 等）中断不会停 worker，但运行此刻的状态未知：用 `run_await_result(waitMs:0)` 或 `run_status` 重读；交付等待断了就省略 `waitMs` 重查 `run_delivery`。`run_stop` 回包前断开时，停止可能已经发生，先重读状态。Claude 桌面端约 60 秒就结束一次 MCP 请求：单次 `waitMs` 别超过 45000 ms，长等待用后台 `wao runs wait --until-settled` | 「被拒与传输中断」 |
 
 <a id="lead-quiet-supervision"></a>
 ## Lead 安静监督与续接

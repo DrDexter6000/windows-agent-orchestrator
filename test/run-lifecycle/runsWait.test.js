@@ -631,6 +631,28 @@ test("TD-114-B1-text: 窗口到期打印五行摘要结构 + Hint 行，process.
   }
 });
 
+test("b355: bounded runs wait renders the resumed-capacity nextStep in JSON and text", async () => {
+  const dir = makeRunDir();
+  try {
+    const runId = "run_b355_wait_capacity";
+    await writeJsonl(dir, runId, [
+      { type: "run.started", backend: "claude-code", ts: "2026-12-22T00:00:00.000Z" },
+      { type: "run.session_reuse", mode: "run_lineage", turn: "resume", rootRunId: "run_parent" },
+      { type: "run.error", phase: "wait", error: "429 Too many requests" },
+      { type: "run.state_change", from: "running", to: "failed", reason: "backend_error" },
+    ]);
+    const expected = "续跑不能换车道；等额度恢复后再续，或从上一次交付的提交新开一个运行派到别的车道，并在任务书里写明那个提交。";
+    const json = await captureLog(() => runsCommand(["wait", runId, "--format", "json"], { runDir: dir }));
+    const parsed = JSON.parse(json);
+    assert.equal(parsed.nextStep, expected);
+    assert.equal("diagnosisNextStep" in parsed, false, "内部诊断字段不得泄进 JSON");
+    const text = await captureLog(() => runsCommand(["wait", runId], { runDir: dir }));
+    assert.ok(text.split("\n").includes(`Next step: ${expected}`));
+  } finally {
+    cleanupDir(dir);
+  }
+});
+
 test("TD-114-B2: 子进程终态路径 exit 0 且 stdout 含 'Terminal: yes'", () => {
   const dir = makeRunDir();
   try {

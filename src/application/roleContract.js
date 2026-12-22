@@ -597,6 +597,8 @@ export function declaredWorkerQuestion(messages) {
 // 一次（改一处两份同步）。定义在 compose 之前，保持"条款文字单一权威"。
 const SHARED_CLAUSE_SECRETS_AND_ENV =
   "- Do not read credential or secret stores (token files, key files, .env files, private registries). Do not list the environment or print the values of environment variables; you may use a variable and report whether it is set. Tool output may be sent to your model provider.";
+const SHARED_CLAUSE_NODE_SCRIPTS =
+  "- Run .js/.cjs/.mjs files with `node <file>`; never run a script path as a command (Windows would pop up an open-with dialog).";
 // 命令收尾条款末句（第 149 批）：只停自己的命令启动的进程，按启动时取得的确切 pid 或经启动
 // 它的工具停，不按名称/命令行/路径匹配——本运行的 WAO runner 命令行带 run id（另有 run dir、
 // registry、可选 cwd，没有工作树路径），按命令行匹配会把它一起停掉。这句经命令行传给
@@ -666,6 +668,7 @@ export function composeDeliveryExecutionContract({ allowedPaths, backendSuppleme
     "- The WAO control plane inspects your working-tree changes, stages them, and creates the single atomic delivery commit. You do not commit.",
     "- If the task prompt asks you to commit or to produce a final commit SHA, that instruction is overridden by this contract: leave changes unstaged and use the report shape above.",
     SHARED_CLAUSE_SECRETS_AND_ENV,
+    SHARED_CLAUSE_NODE_SCRIPTS,
     SHARED_CLAUSE_FINISH_COMMANDS,
     ...(generation === true ? [SHARED_CLAUSE_GENERATION_OUTPUTS] : []),
   ].join("\n");
@@ -788,6 +791,7 @@ export function composeReadOnlyExecutionContract({ generation = false } = {}) {
     "- In your working directory and in any other existing checkout, run no git command that changes the index, HEAD, refs, configuration, worktrees or remotes (for example add, commit, reset, checkout, switch, restore, stash, rm, mv, apply, cherry-pick, revert, rebase, merge, clean, creating or deleting branches or tags, worktree add/remove, fetch, pull, push). Read-only forms (log, show, diff, grep, status, branch --list, worktree list, config --get) are fine.",
     "- When an experiment of your own needs to write, create a new directory under the system temporary directory and write only there; repositories you create there for the experiment may be changed freely. Never write to, or run a writing git command against, your working directory, the source repository or any other existing checkout; reading or cloning from them is fine.",
     SHARED_CLAUSE_SECRETS_AND_ENV,
+    SHARED_CLAUSE_NODE_SCRIPTS,
     SHARED_CLAUSE_FINISH_COMMANDS,
     ...(generation === true ? [SHARED_CLAUSE_GENERATION_OUTPUTS] : []),
     `- A later turn of this conversation may restate the control plane's instructions at the top of the user message, starting with "${RESUMED_INSTRUCTIONS_MARKER}". That restatement is issued by this same control plane and replaces this contract and any earlier restatement; a restatement without this read-only contract ends read-only mode for that turn.`,

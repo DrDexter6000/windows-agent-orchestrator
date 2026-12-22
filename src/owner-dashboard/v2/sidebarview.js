@@ -200,7 +200,8 @@ function topPanelNodes(vm, lang, actions, arrived, brands) {
         h("span", { class: `sym ${SYM_CLASS[vm.status.tone] ?? "sym-unknown"}`, role: "img", "aria-label": t(lang, vm.status.mark) }),
         h("span", { text: statusWords(vm, lang) }),
         h("span", { class: "stat-right" },
-          tps === null ? null : h("span", { class: "stat-tps", title: tpsNote, "aria-label": tpsNote, text: tps }),
+          tps !== null ? h("span", { class: "stat-tps", title: tpsNote, "aria-label": tpsNote, text: tps })
+            : vm.tpsPending === true ? h("span", { class: "stat-tps", title: t(lang, "tps.pending"), "aria-label": t(lang, "tps.pending"), text: "TPS —" }) : null,
           h("span", { class: "stat-dial" }, panelDial(vm, lang)))),
       h("p", { class: "panel-sub" },
         vm.lane === null || vm.lane === undefined || vm.lane === ""
@@ -717,7 +718,7 @@ function segNode(tab, lang, actions) {
 }
 
 const headSignature = (vm, lang, copy = null) => JSON.stringify(["head", vm.runId, vm.note, vm.title, vm.subtitle, vm.ask, copy, lang]);
-const topSignature = (vm, lang, brands) => JSON.stringify(["top", vm.runId, vm.note, vm.title, vm.type, vm.lane, vm.projectName, vm.elapsedMs, vm.tokensPerSec ?? null, vm.tokensPerSecBasis ?? null, vm.tokensPerSecWindow ?? null, vm.health, vm.status, vm.track, vm.notes, vm.round, vm.rounds, vm.consult, vm.problem, vm.refMs, vm.stale, vm.deliverable.kind === "consult" ? vm.deliverable.seats : null, lang, brands]);
+const topSignature = (vm, lang, brands) => JSON.stringify(["top", vm.runId, vm.note, vm.title, vm.type, vm.lane, vm.projectName, vm.elapsedMs, vm.tokensPerSec ?? null, vm.tokensPerSecBasis ?? null, vm.tokensPerSecWindow ?? null, vm.tpsPending === true, vm.health, vm.status, vm.track, vm.notes, vm.round, vm.rounds, vm.consult, vm.problem, vm.refMs, vm.stale, vm.deliverable.kind === "consult" ? vm.deliverable.seats : null, lang, brands]);
 const tabsSignature = (tab, lang) => JSON.stringify(["tabs", tab, lang]);
 const panelSignature = (vm, tab, lang, sui, wanted, views, brands) => (tab === "deliverable"
   ? JSON.stringify(["deliverable", vm.deliverable, sui.filesOpen, sui.imageOpen, wanted, views, lang, brands])

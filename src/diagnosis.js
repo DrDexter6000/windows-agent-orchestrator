@@ -20,6 +20,7 @@
 //                                 M12-6 FR-02 起含 entitlement 拒绝（subscription
 //                                 access disabled / org policy denied / API key missing）
 //   provider_capacity           — terminal provider rate limit / quota exhausted
+//   provider_policy             — 上游内容策略拒绝（code=content_flagged）
 //   config_conflict             — 配置层冲突（API key 与登录打架等）
 //   timeout                     — run.timed_out 事件
 //   budget                      — run.state_change reason:budget_exceeded
@@ -65,6 +66,9 @@
 //                                   控制面那句话（码后接 ": "+报文直到收尾 ")"，
 //                                   或只有码且紧跟 ")" 结束）：上游服务端处理本
 //                                   轮请求时失败
+//                                 ⑦ 本运行最后一条 run.error 含完整信号
+//                                   "upstream error: terminated"：上游连接中途断开；
+//                                   此信号与内容策略拒绝都先于通用证据通过分类
 //   no_effect                   — worker 有活动但无产出（无 file_written + 无 command exit0）
 //   crash                       — run.error phase:spawn/spawn_fail / 进程异常退出
 //   aborted_manual              — run.aborted 事件
@@ -93,6 +97,7 @@ import { PROVIDER_SESSION_NOT_FOUND_ERROR } from "./backends/parsers/claudeCode.
 export const DIAGNOSIS_CATEGORIES = Object.freeze([
   "provider_auth",
   "provider_capacity",
+  "provider_policy",
   "config_conflict",
   "timeout",
   "budget",
@@ -136,6 +141,11 @@ export const PROVIDER_CAPACITY_DIAGNOSIS_CODES = Object.freeze([
   "overloaded",
 ]);
 
+// 第 355 批：上游内容策略拒绝的闭集事实码。
+export const PROVIDER_POLICY_DIAGNOSIS_CODES = Object.freeze([
+  "content_flagged",
+]);
+
 // M12-21: completed-empty truth — the closed-set machine fact that labels a
 // backend COMPLETION which produced no usable model effect. Distinct from the
 // failed no_effect path: this is a successful completion (state=completed,
@@ -149,8 +159,8 @@ export const NO_EFFECT_DIAGNOSIS_CODES = Object.freeze([
 ]);
 
 // ONE general diagnosis-code SSOT. It derives the provider-auth,
-// provider-capacity, and completed-empty code sets without merging their
-// category meanings. MCP wire schemas derive their enum from this set.
+// provider-capacity, provider-policy, and completed-empty code sets without
+// merging their category meanings. MCP wire schemas derive their enum from this set.
 // b158a 修复二：dispatch-resolution 拒绝码（runner 起跑前的具名拒绝）——类别沿用
 // 既有 unknown（不扩类别闭集）；这三个码让 Lead 在诊断面直接看到出路。
 export const DISPATCH_RESOLUTION_DIAGNOSIS_CODES = Object.freeze([
@@ -179,6 +189,7 @@ export const READ_ONLY_WORKTREE_REQUIRED_MESSAGE =
 export const DIAGNOSIS_CODES = Object.freeze([
   ...PROVIDER_DIAGNOSIS_CODES,
   ...PROVIDER_CAPACITY_DIAGNOSIS_CODES,
+  ...PROVIDER_POLICY_DIAGNOSIS_CODES,
   ...NO_EFFECT_DIAGNOSIS_CODES,
   ...DISPATCH_RESOLUTION_DIAGNOSIS_CODES,
   ...READ_ONLY_WORKTREE_DIAGNOSIS_CODES,
@@ -191,6 +202,7 @@ export const DIAGNOSIS_CODES = Object.freeze([
 const CATEGORY_CODE_SETS = Object.freeze({
   provider_auth: PROVIDER_DIAGNOSIS_CODES,
   provider_capacity: PROVIDER_CAPACITY_DIAGNOSIS_CODES,
+  provider_policy: PROVIDER_POLICY_DIAGNOSIS_CODES,
   no_effect: NO_EFFECT_DIAGNOSIS_CODES,
   unknown: Object.freeze([...DISPATCH_RESOLUTION_DIAGNOSIS_CODES, ...READ_ONLY_WORKTREE_DIAGNOSIS_CODES]),
 });
@@ -1176,6 +1188,12 @@ const NETWORK_UNREACHABLE_SIGNAL =
 const NETWORK_UNREACHABLE_FACT =
   "运行时报告连不上上游（DNS 解析失败、连接被拒、连接超时或请求未发出）——本机网络中断与上游不可达在本转录内无法区分（provider 流中断）";
 
+// 上游内容策略拒绝（真实 OpenAI 文案："This content was flagged for possible
+// cybersecurity risk"）→ provider_policy/content_flagged。只认本运行最后一条
+// run.error；固定事实不回显原文，已有产出也不能再把它吞成通用后端失败。
+const PROVIDER_CONTENT_FLAGGED_SIGNAL = /\bcontent was flagged\b|\bflagged for possible cybersecurity risk\b/i;
+const PROVIDER_CONTENT_FLAGGED_FACT = "provider content policy flagged the request (content_flagged)";
+
 // MiniMax Code 上游断开（真实 run.error：`BYOK provider minimax_api upstream error:
 // terminated`）→ provider_disconnect；只认这个完整形状，不泛匹配 terminated。
 const MINIMAX_UPSTREAM_TERMINATED_SIGNAL = /\bupstream error: terminated\b/i;
@@ -1266,10 +1284,9 @@ function upstreamNeutralFact(u) {
 /**
  * 诊断一个 run transcript 的失败原因。只给证据，不给处方。
  *
- * M12-6 FR-02: the return carries `code` — a nullable closed-set provider
- * diagnosis code. It is present (∈ PROVIDER_DIAGNOSIS_CODES) ONLY for
- * provider_auth, null for every other category, so a caller can never project
- * a code for a non-auth failure and never receives a raw message echo.
+ * The return carries `code` — a nullable closed-set diagnosis code, admitted
+ * only for an exact category/code pair in CATEGORY_CODE_SETS. The caller never
+ * receives a raw provider-message echo.
  *
  * @param {Array} events - run transcript 事件数组（按时间序）。
  * @param {string} [expectedRunId] - the runId the caller requested. Binds
@@ -1727,9 +1744,29 @@ function diagnoseFailureInner(events, expectedRunId, options = {}) {
     return { category: "provider_auth", code: "unauthorized", evidence };
   }
 
+  // 4.45) 两类上游终局原因必须先于通用 evidence_passed_backend_failed：
+  //      内容策略拒绝不是"任务可能做对了"，上游断连也有明确的续接处置；
+  //      已有产出的事实仍可从转录读取，不再用它覆盖更具体的根因。
+  if (state === "failed" && lastErrorEvent !== null
+    && PROVIDER_CONTENT_FLAGGED_SIGNAL.test(providerSignalTextOf(lastErrorEvent))) {
+    return {
+      category: "provider_policy",
+      code: "content_flagged",
+      evidence: [{ eventType: "run.error", fact: PROVIDER_CONTENT_FLAGGED_FACT }],
+    };
+  }
+  if (state === "failed" && lastErrorEvent !== null
+    && MINIMAX_UPSTREAM_TERMINATED_SIGNAL.test(providerSignalTextOf(lastErrorEvent))) {
+    return {
+      category: "provider_disconnect",
+      evidence: [{ eventType: "run.error", fact: MINIMAX_UPSTREAM_TERMINATED_FACT }],
+    };
+  }
+
   // 4.5) TD-95 #5 + TD-80 evidence_passed_backend_failed：backend 崩了但证据通过了。
   //   Run（src/run/run.js）的 _auditEvidenceOnFailure 在 failed 路径写 run.evidence_audit {passed:true}。
-  //   必须在 crash/provider_disconnect/no_effect 之前判——否则会被 exit code 抢归 crash。
+  //   除 4.45 的两种具名上游原因外，必须在 crash/provider_disconnect/no_effect
+  //   之前判——否则会被 exit code 抢归 crash。
   //   让 Lead 知道"任务可能做对了，需人工确认"，而非被 'crash' 误导。
   //   TD-80：TD-95 之前的历史 transcript 没有 run.evidence_audit，这类 legacy run
   //   原本被 crash 抢归（如 run_20260702142549160dfqmrt：命令轮询有产出但 backend 非零退出）。
@@ -1951,14 +1988,6 @@ function diagnoseFailureInner(events, expectedRunId, options = {}) {
   if (state === "failed" && lastErrorEvent !== null
     && NETWORK_UNREACHABLE_SIGNAL.test(stripUpstreamSummary(lastErrorText))) {
     evidence.push({ eventType: "run.error", fact: NETWORK_UNREACHABLE_FACT });
-    return { category: "provider_disconnect", evidence };
-  }
-
-  //      ⑤' MiniMax Code 上游断开（同一 lastErrorEvent 绑定）：只认
-  //      `upstream error: terminated` 完整形状；排在认证/额度/证据规则之后、no_effect 之前。
-  if (state === "failed" && lastErrorEvent !== null
-    && MINIMAX_UPSTREAM_TERMINATED_SIGNAL.test(lastErrorText)) {
-    evidence.push({ eventType: "run.error", fact: MINIMAX_UPSTREAM_TERMINATED_FACT });
     return { category: "provider_disconnect", evidence };
   }
 

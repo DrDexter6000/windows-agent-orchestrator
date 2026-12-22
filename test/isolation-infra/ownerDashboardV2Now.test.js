@@ -1465,9 +1465,10 @@ test("X4k (240f, narrow review) an opened card's last line names ONE run: the op
   assert.ok(card, "the multi-member card is drawn");
   // The gold band still names the running review seat (the representative member).
   assert.equal(byClass(byClass(card, "r0")[0], "lane")[0].textContent, "kimi");
-  // The opened card's last line belongs to the run the card opens (round 3): its project and its start, nothing else.
+  // The opened card's last line belongs to the run the card opens (round 3): its project, its own speed (355: running
+  // with nothing reported yet, so the muted dash) and its start, nothing else.
   assert.equal(entry.openId, "run_round3");
-  assert.deepEqual(byTag(byClass(card, "card-foot")[0], "dd").map((node) => node.textContent), [entry.card.projectName, i18n.formatWhen(entry.card.startedMs)]);
+  assert.deepEqual(byTag(byClass(card, "card-foot")[0], "dd").map((node) => node.textContent), [entry.card.projectName, "—", i18n.formatWhen(entry.card.startedMs)]);
   assert.match(/\.card-foot dd \{([^}]*)\}/.exec(readV2("styles.css"))[1], /overflow:\s*hidden; text-overflow:\s*ellipsis; white-space:\s*nowrap/, "a long project name is cut, never a second line");
   assert.equal(byTag(byClass(card, "card-foot")[0], "dd")[0].getAttribute("title"), entry.card.projectName, "the whole name is in its title");
 });
@@ -2613,7 +2614,7 @@ test("第 313 批: 此刻页 02 Working 展开后的底行去掉项目标签、�
       snapLive("run_work_null", {
         project: { slug: "d2-domain", name: "d2-domain" },
         startedAt: ago(30 * MIN),
-        tokensPerSec: null,
+        tokensPerSec: { decode: null, step: null }, // the read model's shape for "running, no sample yet"
       }),
       snapLive("run_work_tiny", {
         project: { slug: "d2-domain", name: "d2-domain" },
@@ -2667,12 +2668,16 @@ test("第 313 批: 此刻页 02 Working 展开后的底行去掉项目标签、�
   const zhSeat = footOf(zhOpen.root, "title of run_seat_live");
   assert.equal(byClass(zhSeat, "foot-tps")[0].textContent, "TPS64 tok/s");
 
-  // 为 null 或 < 0.05 时整对 TPS 不显示（不画 —、不画 0）
-  for (const id of ["run_work_null", "run_work_tiny"]) {
-    const foot = footOf(zhOpen.root, `title of ${id}`);
-    assert.equal(byClass(foot, "foot-tps").length, 0);
-    assert.doesNotMatch(foot.textContent, /TPS|tok\/s|—/);
-  }
+  // 第 355 批：在跑、上游一个速度都还没报（null）→ 淡色 TPS —，悬停说明；报了但越界（< 0.05）仍整对不显示（不画 —、不画 0）
+  const pendingFoot = footOf(zhOpen.root, "title of run_work_null");
+  const pending = byClass(pendingFoot, "foot-tps");
+  assert.equal(pending.length, 1);
+  assert.equal(pending[0].className, "foot-tps tps-pending");
+  assert.equal(pending[0].textContent, "TPS—");
+  assert.equal(pending[0].getAttribute("title"), i18n.t("zh", "tps.pending"));
+  const tinyFoot = footOf(zhOpen.root, "title of run_work_tiny");
+  assert.equal(byClass(tinyFoot, "foot-tps").length, 0);
+  assert.doesNotMatch(tinyFoot.textContent, /TPS|tok\/s|—/);
 
   // 手机宽度不挤掉开始时间：项目格可截断、后面两格 flex: none 不换行
   const footProjRule = /\.card-foot \.foot-proj\s*\{([^}]*)\}/.exec(readV2("styles.css"))?.[1] ?? "";

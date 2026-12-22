@@ -573,7 +573,11 @@ function runFootNode(card, lang, speedCard = null) {
   const tps = formatTps(speedCard?.tokensPerSec ?? card.tokensPerSec);
   return h("dl", { class: "card-foot" },
     h("div", { class: "foot-proj" }, h("dt", { class: "sr-only", text: t(lang, "wk.filter.project") }), h("dd", { title: project, text: project })),
-    tps === null ? null : h("div", { class: "foot-tps" }, h("dt", { text: "TPS" }), h("dd", { text: tps })),
+    tps !== null
+      ? h("div", { class: "foot-tps" }, h("dt", { text: "TPS" }), h("dd", { text: tps }))
+      // Running, no speed yet (Claude lanes report it only when a turn ends): a muted dash, the reason on hover.
+      : card.tpsPending !== true ? null
+        : h("div", { class: "foot-tps tps-pending", title: t(lang, "tps.pending") }, h("dt", { text: "TPS" }), h("dd", { text: "—" })),
     card.startedMs === null || card.startedMs === undefined
       ? null
       : h("div", { class: "foot-start" }, h("dt", { text: t(lang, "card.started") }), h("dd", { title: formatWhen(card.startedMs), text: formatWhen(card.startedMs) })));
