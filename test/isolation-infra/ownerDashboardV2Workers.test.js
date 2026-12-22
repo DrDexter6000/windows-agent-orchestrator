@@ -3317,6 +3317,8 @@ const cssRule = (selector) => new RegExp(`(?:^|\\n)${selector.replace(/[.[\]()|*
 const px = (text, pattern) => { const m = pattern.exec(text); assert.ok(m, `${pattern} in ${JSON.stringify(text)}`); return Number(m[1]); };
 /** The body of one top-level @media block (its inner rules end indented; the block closes at column 0). */
 const mediaBlock = (query) => new RegExp(`@media ${query.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")} \\{([\\s\\S]*?)\\n\\}\\n`).exec(cssSource)?.[1] ?? "";
+/** The body of one top-level @container block (the same shape). */
+const containerBlock = (query) => new RegExp(`@container ${query.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")} \\{([\\s\\S]*?)\\n\\}\\n`).exec(cssSource)?.[1] ?? "";
 
 test("F7a the History controls wrap instead of overflowing: the search takes what is left of its column, the dropdowns follow their words, nothing in the list is fixed-width", () => {
   const pad = px(cssSource, /--pad:\s*(\d+)px/);
@@ -3874,18 +3876,17 @@ test("X21e (240) a failed seat is 'Did not finish' in the failure colour even wh
   assert.ok(byClass(row, "seat-q1")[0].className.split(" ").includes("tone-bad"));
 });
 
-test("X21f (240) the Deliverable's seat list never reads one character per line: narrow, each reviewer is TWO rows (name + status, then the rest); the right column keeps a minimum width", async () => {
+test("X21f (240) the Deliverable's seat list never reads one character per line: narrow, each reviewer is TWO rows (name + verdict, then the state); the right column keeps a minimum width", async () => {
   // The right column (the state / reply words) cannot be squeezed to its one-character min-content.
-  const extra = cssRule(".seat-line-extra");
-  assert.match(extra, /min-width:\s*136px/, "the right column has a minimum width");
-  // Narrow: each reviewer takes two rows — the name + status line, then the supplementary line.
-  const narrow = mediaBlock("(max-width: 520px)");
+  assert.match(cssRule(".seat-state"), /min-width:\s*136px/, "the right column has a minimum width");
+  // Narrow: each reviewer takes two rows — the name + verdict line, then the state line under it.
+  const narrow = containerBlock("(max-width: 440px)");
   assert.ok(narrow, "a narrow rule exists");
-  assert.match(narrow, /\.seat-line-main\s*\{[^}]*flex:\s*1 1 100%/, "line 1 takes the whole width");
-  assert.match(narrow, /\.seat-line-extra\s*\{[^}]*flex:\s*1 1 100%/, "line 2 wraps under it");
-  assert.match(narrow, /\.seat-line-extra\s*\{[^}]*min-width:\s*0/, "and may use the full row");
-  // The words do not wrap per character: the supplementary line is a normal flex line.
-  assert.match(cssRule(".seat-line"), /display:\s*flex/);
+  assert.match(narrow, /\.seat-state\s*\{[^}]*grid-column:\s*name \/ end/, "line 2 starts under the name");
+  assert.match(narrow, /\.seat-state\s*\{[^}]*grid-row:\s*2/, "on a second row");
+  assert.match(narrow, /\.seat-state\s*\{[^}]*min-width:\s*0/, "and may use the full row");
+  // The words do not wrap per character: the verdict keeps its one line.
+  assert.match(cssRule(".seat-q1"), /white-space:\s*nowrap/);
   // The reviewer on screen has an arrow in the first column; the other rows keep that column empty, so the names line up.
   const ready = await consultOf([snapSeat("run_nq_sol", "PASS"), snapSeat("run_nq_astra", null, { runState: "completed", replied: true })], true);
   const root = panelRoot(ready, "en", SUI({ tab: "deliverable" })).root;
@@ -3893,7 +3894,9 @@ test("X21f (240) the Deliverable's seat list never reads one character per line:
   assert.deepEqual(marks.map((mark) => [mark.className, byClass(mark, "chev").length, mark.textContent]), [["seat-mark", 1, "this reviewer"], ["seat-mark", 0, ""]]);
   assert.equal(byClass(marks[0], "sr-only")[0].textContent, "this reviewer", "the words are for a screen reader and the hover text");
   assert.equal(marks[0].getAttribute("title"), "this reviewer");
-  assert.match(cssRule(".seat-mark"), /flex:\s*none;\s*width:\s*12px/);
+  // The arrow column is the first column of the list, as wide without an arrow as with one.
+  assert.match(cssRule("ul.seats"), /\[mark\] var\(--seat-mark\)/);
+  assert.match(cssRule(".seat-mark"), /grid-column:\s*mark/);
 });
 
 test("X22 (236b) the detail's words: a round says 第 N 轮 (no run number), a newer round exists, the reviewers are 审查人 — and the run reference stays out of the panel", async () => {

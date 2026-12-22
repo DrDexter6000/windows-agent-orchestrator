@@ -356,37 +356,28 @@ function verificationNode(verification, lang) {
 }
 
 /**
- * One reviewer of a review list, two lines (Owner 240): line 1 the name and the verdict word; line 2 the run's own
- * state and whether it answered. The lines keep a minimum width, and a narrow column wraps them one under the other —
- * never the right-hand words squeezed into one character per line. Every row starts with the same small column; the
- * reviewer on screen has an arrow in it.
+ * One reviewer of a review list (Owner 240; its columns aligned in batch 354): the arrow column, then three cells of
+ * the grid the LIST owns — the name, the verdict word, the run's own state and whether it answered — so a long name
+ * never pushes its verdict aside and every row's state starts at the same line. A list too narrow for the four
+ * columns puts the state on a second line under the name (CSS). Every row starts with the same small column; the
+ * reviewer on screen has an arrow in it, and a reviewer with a run to open is a button around its cells.
  */
 function seatRow(seat, scope, q1Declared, lang, actions, brands) {
   const seatFacts = { replied: seat.replied, runState: seat.runState, q1Declared };
   const verdict = seatWordOf(seat.q1, lang, seatFacts);
   const tone = seatToneOf(seat.q1, seatFacts);
   const state = t(lang, `at.runState.${["running", "pending", "submitted", "completed", "failed", "aborted", "timed_out"].includes(seat.runState) ? seat.runState : "unknown"}`);
-  const body = h(
-    "span",
-    { class: "seat-cells" },
-    h(
-      "span",
-      { class: "seat-line seat-line-main" },
-      laneNameNode(seat.lane, brands, "seat-lane"),
-      h("span", { class: `seat-q1 ${tone === "seat-unfinished" || seat.q1 === "FIX_FIRST" ? "tone-bad" : ""}`.trim(), text: verdict }),
-    ),
-    h(
-      "span",
-      { class: "seat-line seat-line-extra" },
-      h("span", { class: "seat-state muted", text: seat.replied === null ? state : `${state} · ${t(lang, seat.replied ? "sb.review.replied" : "sb.review.noReply")}` }),
-    ),
-  );
+  const cells = [
+    laneNameNode(seat.lane, brands, "seat-lane"),
+    h("span", { class: `seat-q1 ${tone === "seat-unfinished" || seat.q1 === "FIX_FIRST" ? "tone-bad" : ""}`.trim(), text: verdict }),
+    h("span", { class: "seat-state muted", text: seat.replied === null ? state : `${state} · ${t(lang, seat.replied ? "sb.review.replied" : "sb.review.noReply")}` }),
+  ];
   const word = t(lang, "sb.d.thisSeat");
   const mark = seat.current
     ? h("span", { class: "seat-mark", title: word }, chevron(false), h("span", { class: "sr-only", text: word }))
     : h("span", { class: "seat-mark" });
-  if (seat.runId === null || seat.current) return h("li", { class: "seat-row" }, mark, body);
-  return h("li", { class: "seat-row" }, mark, h("button", { type: "button", class: "seat-btn", "data-fk": `seat:${scope}:${seat.runId}`, on: { click: () => actions.openWorker(seat.runId) } }, body));
+  if (seat.runId === null || seat.current) return h("li", { class: "seat-row" }, mark, cells);
+  return h("li", { class: "seat-row" }, mark, h("button", { type: "button", class: "seat-btn", "data-fk": `seat:${scope}:${seat.runId}`, on: { click: () => actions.openWorker(seat.runId) } }, cells));
 }
 
 /**
@@ -415,7 +406,7 @@ function reviewsNode(reviews, lang, actions, brands) {
         "div",
         { class: "sb-review" },
         sectionHead(t(lang, "sb.d.reviews"), review.consultId === null ? null : h("span", { class: "mono", text: ` ${review.consultId}` })),
-        notes.length === 0 && early === null ? null : h("p", { class: "sb-line" }, notes, early),
+        notes.length === 0 && early === null ? null : h("p", { class: "sb-line seats-notes" }, notes, early),
         h("ul", { class: "seats" }, review.seats.map((seat) => seatRow(seat, `r${index}`, review.q1Declared, lang, actions, brands))),
         review.rowsTruncated ? h("p", { class: "muted", text: t(lang, "sb.d.seatsCut") }) : null,
       );
@@ -503,10 +494,14 @@ function deliverableNodes(vm, lang, sui, wanted, views, actions, brands) {
       sectionHead(t(lang, "sb.d.consult"), d.consultId === null ? null : h("span", { class: "mono", text: ` ${d.consultId}` })),
       // A review that asked for no verdict says nothing here: "运行自述" was unclear, and the seat rows below
       // already carry their own run facts (Owner 240).
-      notes.length === 0 ? null : h("p", { class: "sb-line" }, notes),
-      d.reviewedRunId === null
-        ? null
-        : h("p", { class: "sb-line" }, h("button", { type: "button", class: "link-btn", "data-fk": "reviewed", on: { click: () => actions.openWorker(d.reviewedRunId) }, text: t(lang, "sb.openReviewed") })),
+      notes.length === 0 && d.reviewedRunId === null ? null : h(
+        "p",
+        { class: "sb-line seats-notes" },
+        notes,
+        d.reviewedRunId === null
+          ? null
+          : h("button", { type: "button", class: "link-btn", "data-fk": "reviewed", on: { click: () => actions.openWorker(d.reviewedRunId) }, text: t(lang, "sb.openReviewed") }),
+      ),
       h("ul", { class: "seats" }, d.seats.map((seat) => seatRow(seat, "c", d.q1Declared, lang, actions, brands))),
       d.rowsTruncated ? h("p", { class: "muted", text: t(lang, "sb.d.seatsCut") }) : null,
     ];
