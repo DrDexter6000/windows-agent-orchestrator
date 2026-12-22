@@ -27,7 +27,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 
-import { computeRoutePlan, LANE_PLAN_ISSUES_MAX } from "../../src/application/routePlan.js";
+import { computeRoutePlan, LANE_PLAN_ISSUES_MAX, LANE_PLAN_ISSUE_MAX_CHARS } from "../../src/application/routePlan.js";
 import { ROUTE_PURPOSES } from "../../src/registry.js";
 
 const NOW = Date.parse("2026-12-21T08:00:00.000Z");
@@ -687,6 +687,20 @@ test("includeAdoptedCells：实际采纳的格（多跳 fallback 递归带下来
   });
   assert.equal(noAdopt.purposes.worker.pick, "a");
   assert.deepEqual(noAdopt.adoptedChains.worker, ["worker"], "未采纳 fallback：不在采纳链上");
+});
+
+test("351 修：单条超长诊断截短到上限（不让一条长诊断挤掉预检整段 lanePlan）", () => {
+  const plan = computeRoutePlan({
+    routes: routesOf({ worker: route([["a"]], "first") }),
+    routeIssues: ["x".repeat(600), "short"],
+    laneRows: rows({ a: {} }),
+    rotation: {},
+    nowMs: NOW,
+  });
+  assert.equal(plan.issues[0].length, LANE_PLAN_ISSUE_MAX_CHARS, "截到上限");
+  assert.ok(plan.issues[0].endsWith("…"), "截短处有省略号");
+  assert.equal(plan.issues[1], "short", "短的原样");
+  assert.equal(plan.purposes.worker.pick, "a", "用途照常");
 });
 
 test("351 修：公共 lanePlan.issues 有界汇总（前 N 条 + 一条汇总；不超限原样；用途照常）", () => {

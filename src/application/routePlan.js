@@ -39,10 +39,13 @@ import { ROUTE_PURPOSES } from "../registry.js";
  *  汇总行，保证诊断再多也不会把整段 lanePlan 挤成 null）。完整诊断见
  *  `wao registry validate`（直接读 routesFromDoc 的完整 issues）。 */
 export const LANE_PLAN_ISSUES_MAX = 12;
+/** 单条诊断的字数上限（预检单条 wire 上限 512；超长截短，不让一条长诊断挤掉整段）。 */
+export const LANE_PLAN_ISSUE_MAX_CHARS = 200;
 
 /** 公共 lanePlan 的有界诊断汇总：最多前 N 条 + 末尾一条"另有 K 条，见 validate"。 */
 function boundedRouteIssues(routeIssues) {
-  const all = Array.isArray(routeIssues) ? [...routeIssues] : [];
+  const all = (Array.isArray(routeIssues) ? routeIssues : []).map((issue) => (
+    issue.length > LANE_PLAN_ISSUE_MAX_CHARS ? `${issue.slice(0, LANE_PLAN_ISSUE_MAX_CHARS - 1)}…` : issue));
   if (all.length <= LANE_PLAN_ISSUES_MAX) return all;
   const rest = all.length - LANE_PLAN_ISSUES_MAX;
   return [
