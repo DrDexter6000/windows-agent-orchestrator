@@ -20,7 +20,7 @@ import {
 import { DISPATCH_LABEL_MAX_CHARS } from "../../application/dispatchLabel.js";
 // 第 346 批：会审席位路线核对（拒派 typed LaneOffRouteError 的具名文案；route
 // 回执值形状门经 runDispatch 转出的 core SSOT；路线状态路径测试缝）。
-import { LANE_OFF_ROUTE_CODE } from "../../application/routeCheck.js";
+import { LANE_OFF_ROUTE_CODE, ROUTE_PRUNED_LINE } from "../../application/routeCheck.js";
 import { ROUTE_FACT_VERDICTS, ROUTE_FACT_PURPOSE_MAX, ROUTE_FACT_WHY_MAX, ROUTE_FACT_EXPECTED_MAX, ROUTE_FACT_LANE_MAX } from "../../application/runDispatch.js";
 import { TERMINAL_STATES } from "../../transcript.js";
 import {
@@ -726,13 +726,14 @@ export function registerRunConsult(ctx) {
           const offenders = Array.isArray(error.seats)
             ? error.seats.join("；")
             : String(error.reason ?? "route reason unavailable");
+          const prunedNote = error.pruned === true ? ` ${ROUTE_PRUNED_LINE}.` : "";
           return {
             isError: true,
             content: [{
               type: "text",
               text: `run_consult refused: ${LANE_OFF_ROUTE_CODE}. Consult seat(s) fail the ${error.purpose} route `
                 + `(${offenders}). Seats the route expects: ${expectedText}. `
-                + `To insist on these seats, pass why: "<your reason>".`,
+                + `To insist on these seats, pass why: "<your reason>".${prunedNote}`,
             }],
           };
         }

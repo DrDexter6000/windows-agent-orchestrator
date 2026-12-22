@@ -39,6 +39,7 @@ import {
   WORKER_ROUTE_PURPOSES,
   CONSULT_ROUTE_PURPOSES,
   LANE_OFF_ROUTE_CODE,
+  ROUTE_PRUNED_LINE,
 } from "../../src/application/routeCheck.js";
 import { normalizeRouteFact, ROUTE_FACT_VERDICTS } from "../../src/runManager.js";
 
@@ -250,7 +251,7 @@ test("带 why 照派 off_route_why；why 过脱敏链与既有长度帽（80，�
   } finally { h.cleanup(); }
 });
 
-test('降级：路线表写坏（整表降级）→ unchecked + 恰一行「路线不可用，未核对」，照派', async () => {
+test("当前用途结构坏（格形不对）→ 该用途作废 → unchecked + 恰一行「路线不可用，未核对」，照派", async () => {
   const h = await makeHandle({ routes: { worker: { order: "not-a-cell" } } });
   try {
     const r = await checkWorkerDispatchRoute({
@@ -304,42 +305,49 @@ test("降级口径：整表读坏 → unchecked + 一行且不写轮换；用途
   } finally { h2.cleanup(); }
 });
 
-test("局部 issue 不关整表：另一用途含退役车道（解析 issue），worker 与 delivery-review 照常核对、族系仍拦", async () => {
+test("无关用途结构坏不影响当前用途；当前用途自己的结构 issue → unchecked（不是顶层 issue）", async () => {
   const h = await makeHandle({
     routes: {
       worker: ROUTES_RAW.worker,
-      // retired-x 不在车道表 → 解析 issue + 该条目从 order 剔除；worker 不受牵连。
-      image: { order: [["retired-x"]], mode: "first", escalate: [] },
+      // 无关用途结构坏（mode 非法）：只作废 image，worker 照常核对。
+      image: { order: [["glm-a"]], mode: "最快" },
     },
   });
   try {
     const r = await checkWorkerDispatchRoute({
       ...checkBase(h.dir), purpose: "worker", lane: "glm-a", laneHandle: h.handle, lanesDoc: h.lanesDoc,
     });
-    assert.equal(r.status, "checked", "局部 issue 不关整表");
+    assert.equal(r.status, "checked", "无关用途结构坏不连累 worker");
     assert.equal(r.fact.verdict, "ok");
     assert.equal(r.line, null);
-    // image 自己的路线有 issue → image 用途 unchecked（别的用途 worker 不受影响）。
+    // 作废的用途自己 → unchecked（按未给处理，但与"没写"的 skipped 分开）。
     const img = await checkWorkerDispatchRoute({
       ...checkBase(h.dir), purpose: "image", lane: "glm-a", laneHandle: h.handle, lanesDoc: h.lanesDoc,
     });
-    assert.equal(img.status, "unchecked", "当前用途自己的 issue → unchecked");
+    assert.equal(img.status, "unchecked", "当前用途结构坏 → unchecked");
+    assert.equal(img.fact.verdict, "unchecked");
     assert.equal(img.line, "路线不可用，未核对");
-    // 偏离 + firm 仍拒派（族系/路线核对能力不受局部 issue 影响）。
-    await assert.rejects(
-      () => checkWorkerDispatchRoute({
-        ...checkBase(h.dir), purpose: "worker", lane: "exp-z", laneHandle: h.handle, lanesDoc: h.lanesDoc,
-      }),
-      (error) => error.reasonCode === LANE_OFF_ROUTE_CODE,
-    );
+    assert.equal(img.rotationEligible, false);
   } finally { h.cleanup(); }
+
+  // 仅当前用途写坏（别的用途没有路线）：同样 unchecked，不是 skipped。
+  const h2 = await makeHandle({ routes: { worker: { order: [["glm-a"]], mode: "最快" } } });
+  try {
+    const own = await checkWorkerDispatchRoute({
+      ...checkBase(h2.dir), purpose: "worker", lane: "glm-a", laneHandle: h2.handle, lanesDoc: h2.lanesDoc,
+    });
+    assert.equal(own.status, "unchecked", "routes[\"worker\"] 属于当前用途，不是顶层 issue");
+    assert.equal(own.line, "路线不可用，未核对");
+  } finally { h2.cleanup(); }
 });
 
-test("当前用途自己的路线 issue → unchecked：车道被剔出格 / escalate 形状不合法 / 格里有空串", async () => {
+test("当前用途结构坏 → 作废 → unchecked：mode 非法 / order 为空 / 格形不对 / fallback 不合法 / 条目不是对象", async () => {
   const cases = [
-    { name: "车道被剔出格", routes: { worker: { order: [["retired-x", "glm-a"]], mode: "first" } } },
-    { name: "escalate 形状不合法", routes: { worker: { order: [["glm-a"]], mode: "first", escalate: "glm-b" } } },
-    { name: "格里有空串", routes: { worker: { order: [["", "glm-a"]], mode: "first" } } },
+    { name: "mode 非法", routes: { worker: { order: [["glm-a"]], mode: "最快" } } },
+    { name: "order 为空", routes: { worker: { order: [], mode: "first" } } },
+    { name: "格形不对", routes: { worker: { order: [42], mode: "first" } } },
+    { name: "fallback 指向不存在用途", routes: { worker: { order: [["glm-a"]], mode: "first", fallback: "nope" } } },
+    { name: "条目不是对象", routes: { worker: "not-an-object" } },
   ];
   for (const { name, routes } of cases) {
     const h = await makeHandle({ routes });
@@ -357,31 +365,162 @@ test("当前用途自己的路线 issue → unchecked：车道被剔出格 / esc
   }
 });
 
-test("别的用途 issue 与顶层 issue（routes.notes / routes.quota）不影响当前用途；routes[\"worker\"] 不被误当顶层", async () => {
+test("当前用途只有非结构 issue（车道被剔出格 / escalate 形状不对 / 空串）→ 照常核对剩下的路线，只加一行剔除提示", async () => {
+  const cases = [
+    { name: "车道被剔出格", routes: { worker: { order: [["retired-x", "glm-a"]], mode: "first" } } },
+    { name: "escalate 形状不合法", routes: { worker: { order: [["glm-a"]], mode: "first", escalate: "glm-b" } } },
+    { name: "格里有空串", routes: { worker: { order: [["", "glm-a"]], mode: "first" } } },
+    { name: "escalate 有退役车道", routes: { worker: { order: [["glm-a"]], mode: "first", escalate: ["retired-x"] } } },
+  ];
+  for (const { name, routes } of cases) {
+    const h = await makeHandle({ routes });
+    try {
+      const r = await checkWorkerDispatchRoute({
+        ...checkBase(h.dir), purpose: "worker", lane: "glm-a", laneHandle: h.handle, lanesDoc: h.lanesDoc,
+      });
+      assert.equal(r.status, "checked", `${name} → 照常核对（不整用途降级）`);
+      assert.equal(r.fact.verdict, "ok", `${name}: 剩余路线仍符合 → ok`);
+      assert.deepEqual(r.fact.expected, ["glm-a"], `${name}: 用剩下的路线格`);
+      assert.equal(r.line, "路线有剔除项，已按剩余路线核对", `${name}: 恰一行剔除提示`);
+      assert.ok(!r.line.includes("\n"), `${name}: 一行`);
+      assert.equal(r.rotationEligible, true, `${name}: 真核对过 → 记轮换`);
+    } finally { h.cleanup(); }
+  }
+});
+
+test("只坏 escalate 一条：核对照常（本用途 escalate 被去掉，选中的首选车道 ok + 一行提示）", async () => {
   const h = await makeHandle({
-    routes: {
-      worker: ROUTES_RAW.worker,
-      image: { order: [["retired-x"]], mode: "first", escalate: [] },
-      quota: { watchBelowPct: 500 },
-      notes: ["合法一条", 42],
-    },
+    routes: { worker: { order: [["glm-a", "glm-b"]], mode: "first", escalate: 42 } },
   });
   try {
     const r = await checkWorkerDispatchRoute({
+      ...checkBase(h.dir), purpose: "worker", lane: "glm-b", laneHandle: h.handle, lanesDoc: h.lanesDoc,
+    });
+    assert.equal(r.status, "checked");
+    assert.equal(r.fact.verdict, "ok");
+    assert.deepEqual(r.fact.expected, ["glm-a", "glm-b"]);
+    assert.equal(r.line, "路线有剔除项，已按剩余路线核对");
+  } finally { h.cleanup(); }
+});
+
+test("fallback 指向作废用途：只切断 fallback 边，按自身路线核对；偏离仍拒派", async () => {
+  const h = await makeHandle({
+    routes: {
+      worker: { order: [["glm-a"]], mode: "first", escalate: ["exp-z"], fallback: "plan-review" },
+      "plan-review": { order: [["rev-1"]], mode: "最快" },
+    },
+  });
+  try {
+    // fallback 边被切断（非结构 issue），worker 按自身 order 核对 → 首选 glm-a ok + 剔除提示。
+    const ok = await checkWorkerDispatchRoute({
       ...checkBase(h.dir), purpose: "worker", lane: "glm-a", laneHandle: h.handle, lanesDoc: h.lanesDoc,
     });
-    assert.equal(r.status, "checked", "别的用途/顶层 issue 不影响当前用途");
-    assert.equal(r.fact.verdict, "ok");
-    assert.equal(r.line, null);
-    // 顶层/别的用途 issue 在场，当前用途自己的 issue 缺失 → 仍照常核对。
-    const h2 = await makeHandle({ routes: { worker: { order: [["retired-x"]], mode: "first" } } });
-    try {
-      const own = await checkWorkerDispatchRoute({
-        ...checkBase(h2.dir), purpose: "worker", lane: "glm-a", laneHandle: h2.handle, lanesDoc: h2.lanesDoc,
+    assert.equal(ok.status, "checked", "依赖者不作废：按自身路线核对");
+    assert.equal(ok.fact.verdict, "ok");
+    assert.deepEqual(ok.fact.expected, ["glm-a"], "自身 order 格");
+    assert.equal(ok.line, ROUTE_PRUNED_LINE);
+    // 偏离且 firm 没带 why → 照拒（不再被 unchecked 放行）。
+    await assert.rejects(
+      () => checkWorkerDispatchRoute({
+        ...checkBase(h.dir), purpose: "worker", lane: "glm-b", laneHandle: h.handle, lanesDoc: h.lanesDoc,
+      }),
+      (error) => error.reasonCode === LANE_OFF_ROUTE_CODE,
+    );
+    // 自身 escalate 仍保留（不用 fallback 也能加用）。
+    await assert.rejects(
+      () => checkWorkerDispatchRoute({
+        ...checkBase(h.dir), purpose: "worker", lane: "exp-z", laneHandle: h.handle, lanesDoc: h.lanesDoc,
+      }),
+      (error) => error.inEscalate === true,
+    );
+  } finally { h.cleanup(); }
+});
+
+test("fallback 成环只作废环上用途：环外依赖者照常核对、偏离照拒，环上用途 unchecked", async () => {
+  const h = await makeHandle({
+    routes: {
+      worker: { order: [["glm-a"]], mode: "first", fallback: "image" },
+      image: { order: [["kimi-c"]], mode: "first", fallback: "worker" },
+      // 环外依赖者：fallback 指向环上的 worker → 只切断边，保留自己的 order/escalate。
+      "frontend-design": { order: [["glm-b"]], mode: "first", escalate: [], fallback: "worker" },
+    },
+  });
+  try {
+    const ok = await checkWorkerDispatchRoute({
+      ...checkBase(h.dir), purpose: "frontend-design", lane: "glm-b", laneHandle: h.handle, lanesDoc: h.lanesDoc,
+    });
+    assert.equal(ok.status, "checked", "环外依赖者照常核对");
+    assert.equal(ok.fact.verdict, "ok");
+    assert.deepEqual(ok.fact.expected, ["glm-b"], "按自身 order 核对");
+    assert.equal(ok.line, ROUTE_PRUNED_LINE);
+    await assert.rejects(
+      () => checkWorkerDispatchRoute({
+        ...checkBase(h.dir), purpose: "frontend-design", lane: "glm-a", laneHandle: h.handle, lanesDoc: h.lanesDoc,
+      }),
+      (error) => error.reasonCode === LANE_OFF_ROUTE_CODE,
+      "环外依赖者偏离且 firm → 照拒",
+    );
+    for (const purpose of ["worker", "image"]) {
+      const r = await checkWorkerDispatchRoute({
+        ...checkBase(h.dir), purpose, lane: purpose === "worker" ? "glm-a" : "kimi-c",
+        laneHandle: h.handle, lanesDoc: h.lanesDoc,
       });
-      assert.equal(own.status, "unchecked", "routes[\"worker\"] 属于当前用途，不是顶层 issue");
-      assert.equal(own.line, "路线不可用，未核对");
-    } finally { h2.cleanup(); }
+      assert.equal(r.status, "unchecked", `${purpose} 在环上 → unchecked`);
+      assert.equal(r.line, "路线不可用，未核对");
+    }
+  } finally { h.cleanup(); }
+});
+
+test("拒派也带剔除提示：worker 与会审的 lane_off_route 都含同一条（错误码/零副作用不变）", async () => {
+  const h = await makeHandle({
+    routes: {
+      worker: { order: [["glm-a"]], mode: "first", escalate: "not-an-array" },
+      "plan-review": { order: [["rev-1"]], mode: "rotate", escalate: "not-an-array" },
+    },
+  });
+  try {
+    await assert.rejects(
+      () => checkWorkerDispatchRoute({
+        ...checkBase(h.dir), purpose: "worker", lane: "glm-b", laneHandle: h.handle, lanesDoc: h.lanesDoc,
+      }),
+      (error) => {
+        assert.equal(error.reasonCode, LANE_OFF_ROUTE_CODE);
+        assert.equal(error.pruned, true);
+        assert.ok(error.message.includes(ROUTE_PRUNED_LINE), `worker 拒派带剔除提示：${error.message}`);
+        return true;
+      },
+    );
+    await assert.rejects(
+      () => checkConsultSeats({
+        ...checkBase(h.dir), purpose: "plan-review", seats: ["exp-z"],
+        laneHandle: h.handle, lanesDoc: h.lanesDoc, agentsById: AGENTS_BY_ID,
+      }),
+      (error) => {
+        assert.equal(error.reasonCode, LANE_OFF_ROUTE_CODE);
+        assert.equal(error.pruned, true);
+        assert.ok(error.message.includes(ROUTE_PRUNED_LINE), `会审拒派带剔除提示：${error.message}`);
+        return true;
+      },
+    );
+  } finally { h.cleanup(); }
+});
+
+test("采纳链上有非结构 issue（fallback 用途有车道被剔出）→ 照常核对 + 一行剔除提示", async () => {
+  const h = await makeHandle({
+    routes: {
+      worker: { order: [["glm-a"]], mode: "first", fallback: "plan-review" },
+      "plan-review": { order: [["retired-x", "rev-1"]], mode: "rotate", escalate: [] },
+    },
+    holds: { "glm-a": { dispatchHold: "夹具：暂停" } },
+  });
+  try {
+    const r = await checkWorkerDispatchRoute({
+      ...checkBase(h.dir), purpose: "worker", lane: "rev-1", laneHandle: h.handle, lanesDoc: h.lanesDoc,
+    });
+    assert.equal(r.status, "checked", "非结构 issue 不整用途降级");
+    assert.equal(r.fact.verdict, "ok");
+    assert.deepEqual(r.fact.expected, ["rev-1"], "采纳 fallback 路线剩下的格");
+    assert.equal(r.line, "路线有剔除项，已按剩余路线核对");
   } finally { h.cleanup(); }
 });
 
@@ -523,6 +662,47 @@ test("会审带 --why：偏离照派 off_route_why，理由进事实（脱敏后
   } finally { h.cleanup(); }
 });
 
+test("会审席位认实际采纳链的 order：首格暂停经 fallback 借车道，借来的席位无理由照派通过", async () => {
+  const h = await makeHandle({
+    routes: {
+      "plan-review": { order: [["rev-1"]], mode: "rotate", escalate: [], fallback: "worker" },
+      worker: { order: [["rev-2"], ["rev-3"]], mode: "first", escalate: [] },
+    },
+    holds: { "rev-1": { dispatchHold: "夹具：暂停" } },
+  });
+  try {
+    // rev-1 暂停 → plan-review 采纳 worker 路线（pick=rev-2，采纳链 [plan-review, worker]）。
+    // 席位核对允许集 = 链上各用途 order 格成员 ∪ 本用途 escalate → rev-2 允许且无需理由。
+    const r = await checkConsultSeats({
+      ...checkBase(h.dir), purpose: "plan-review", seats: ["rev-2"],
+      holdOf: (id) => (id === "rev-1" ? "夹具：暂停" : null),
+      laneHandle: h.handle, lanesDoc: h.lanesDoc, agentsById: AGENTS_BY_ID,
+    });
+    assert.equal(r.status, "checked");
+    assert.equal(r.fact.verdict, "ok", "借来的车道无理由照派（旧实现会拒派）");
+    assert.deepEqual(r.fact.expected, ["rev-1", "rev-2", "rev-3"], "允许集含采纳链上各用途的 order 格成员");
+    assert.deepEqual(r.lines, []);
+  } finally { h.cleanup(); }
+});
+
+test("会审当前用途只有非结构 issue（escalate 形状不对被去掉）→ 照常核对 + 一行剔除提示", async () => {
+  const h = await makeHandle({
+    routes: {
+      "plan-review": { order: [["rev-1"]], mode: "rotate", escalate: "not-an-array" },
+    },
+  });
+  try {
+    const r = await checkConsultSeats({
+      ...checkBase(h.dir), purpose: "plan-review", seats: ["rev-1"],
+      laneHandle: h.handle, lanesDoc: h.lanesDoc, agentsById: AGENTS_BY_ID,
+    });
+    assert.equal(r.status, "checked");
+    assert.equal(r.fact.verdict, "ok");
+    assert.ok(r.lines.includes("路线有剔除项，已按剩余路线核对"));
+    assert.equal(r.lines.length, 1, "恰一行剔除提示");
+  } finally { h.cleanup(); }
+});
+
 // ── 轮换记录 ─────────────────────────────────────────────────────────────────
 
 test("rotate 路线读轮换状态：上一单是 a → pick=b；派 b 照派、派 a 拒派", async () => {
@@ -597,7 +777,7 @@ test("缺省路线状态路径：不传 routeStatePath 时走 defaultRouteStateP
   const rootSkipped = mkdtempSync(join(tmpdir(), "wao-routecheck-pkgroot-skip-"));
   const rootUnchecked = mkdtempSync(join(tmpdir(), "wao-routecheck-pkgroot-unchecked-"));
   const hs = await makeHandle({ routes: { worker: ROUTES_RAW.worker } });
-  const hu = await makeHandle({ routes: { worker: { order: [["retired-x"]], mode: "first" } } });
+  const hu = await makeHandle({ routes: { worker: { order: [["glm-a"]], mode: "最快" } } });
   try {
     const skipped = await checkWorkerDispatchRoute({
       ...checkBase(hs.dir), routeStatePath: undefined, packageRoot: rootSkipped,

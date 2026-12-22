@@ -207,28 +207,15 @@ function headerLine(nowMs, quotaById) {
   return line;
 }
 
-/** pick 所在格的其余车道（显示层的"（同组备用 …）"）：路线表解析结果里该用途的
- *  order 格含 pick 且格内不止一条时给其余车道；pick 不在本路线任何格（fallback
- *  兜底来的）或路线表读不出时不注——不猜。 */
-function pickCellPeers(routesResult, name, pick) {
-  if (pick == null) return null;
-  const route = routesResult?.routes?.purposes?.[name];
-  if (!route || !Array.isArray(route.order)) return null;
-  for (const cell of route.order) {
-    const ids = Array.isArray(cell) ? cell : [cell];
-    if (ids.includes(pick) && ids.length > 1) return ids.filter((id) => id !== pick);
-  }
-  return null;
-}
-
 /** 会审两用途：一屏行在首选之后列多席候选（按 routePlan 的轮换候选序，
  *  资格判据与会审席位核对共用 consultSeatRules——fallback 借来的别用途车道、
  *  被暂停的席位不列；escalate 里的席位另标"加码，要理由"。） */
 const MULTI_SEAT_PURPOSES = new Set(CONSULT_ROUTE_PURPOSES);
 
 /** 派工路线块的文本（每个用途一行；理由与"多席依次"/"加码（要理由）"同一行）。
- *  车道列只写选中的车道；"同组备用 …"放理由段的开头（不撑宽车道列）。行太长时
- *  按本屏的显示宽折行（续行同样缩进两格），不把一屏撑出终端宽度。 */
+ *  车道列只写选中的车道；"同组备用 …"（取 routePlan 算出的实际采纳格
+ *  adoptedCells——fallback 借来的格也照实列）放理由段的开头（不撑宽车道列）。
+ *  行太长时按本屏的显示宽折行（续行同样缩进两格），不把一屏撑出终端宽度。 */
 function routePlanBlock(lanePlan, routesResult, width = 120, holdOf = null) {
   const names = Object.keys(lanePlan.purposes);
   if (names.length === 0) {
@@ -240,15 +227,27 @@ function routePlanBlock(lanePlan, routesResult, width = 120, holdOf = null) {
   }
   const rows = names.map((name) => {
     const plan = lanePlan.purposes[name];
-    const peers = pickCellPeers(routesResult, name, plan.pick);
+    // 同组备用直接取已算出的实际采纳格（不再按首选车道反查本用途 order）。
+    const adoptedCell = Array.isArray(lanePlan.adoptedCells?.[name]) ? lanePlan.adoptedCells[name] : [];
+    const peers = plan.pick != null && adoptedCell.length > 1 && adoptedCell.includes(plan.pick)
+      ? adoptedCell.filter((id) => id !== plan.pick)
+      : null;
     const pickText = `→ ${plan.pick ?? "（无可用车道）"}`;
     const parts = [];
     if (peers) parts.push(`同组备用 ${peers.join("、")}`);
     if (MULTI_SEAT_PURPOSES.has(name)) {
       // 取 candidates（已含首选时不重复首选；防御性补上缺席的 pick），再按会审
-      // 核对同一判据过滤：只留本用途 order∪escalate 里且没被暂停的席位。
-      const route = routesResult?.routes?.purposes?.[name] ?? null;
-      const seatRules = consultSeatRules(route);
+      // 核对同一判据过滤：只留"实际采纳链上各用途的 order 格成员 ∪ 本用途
+      // escalate"里且没被暂停的席位（与 checkConsultSeats 同一份 consultSeatRules
+      // ——fallback 借来的车道也在允许集里，一屏首选照派不会被拒）。
+      const chain = Array.isArray(lanePlan.adoptedChains?.[name]) && lanePlan.adoptedChains[name].length > 0
+        ? lanePlan.adoptedChains[name]
+        : [name];
+      const seatRules = consultSeatRules({
+        purpose: name,
+        routes: routesResult?.routes ?? null,
+        chain,
+      });
       const seats = [...plan.candidates];
       if (plan.pick != null && !seats.includes(plan.pick)) seats.unshift(plan.pick);
       const eligible = [];
@@ -562,6 +561,20 @@ export async function lanesCommand(args, config) {
   // 读数缺失时的兜底观测时间：与"此刻"用同一个时钟缝（同一命令一次观察）。
   const quotaObservedAt = quotaById ? new Date(nowMs).toISOString() : null;
 
+  // 路线表解析只读一次：算路线、详情页的路线位置、一屏路线块共用同一份
+  // （不再为展示面另调一次 handle.routes()）。
+  let routesResult;
+  try {
+    routesResult = typeof laneHandle?.routes === "function"
+      ? laneHandle.routes()
+      : { routes: null, issues: [], meta: { issues: [], invalidPurposes: [] } };
+  } catch {
+    routesResult = { routes: null, issues: [], meta: { issues: [], invalidPurposes: [] } };
+  }
+  if (routesResult === null || typeof routesResult !== "object") {
+    routesResult = { routes: null, issues: [], meta: { issues: [], invalidPurposes: [] } };
+  }
+
   // 派工路线与额度状态（344 批起缺省算）：车道表可用时经 application/lanePlan.js
   // 的 computeLanePlan（命令层与预检共用这一个函数）。路线状态文件路径可注入
   // （config.routeStatePath 测试缝——测试绝不碰真实路径），缺省 = 本检出根下的
@@ -578,6 +591,10 @@ export async function lanesCommand(args, config) {
       routeStatePath: typeof config?.routeStatePath === "string" && config.routeStatePath.length > 0
         ? config.routeStatePath
         : defaultRouteStatePath(),
+      // 一屏显示也要实际采纳格/采纳链（"同组备用"与"多席依次"的允许集与核对
+      // 同一判据）；内部派生字段在 --json 出口剥掉——公共 lanePlan 形状不变。
+      includeAdoptedCells: true,
+      routesResult,
     })
     : { plan: null, quotaStates: {} };
   const lanePlanView = lanePlan?.plan ?? null;
@@ -600,7 +617,9 @@ export async function lanesCommand(args, config) {
       const payload = quotaById
         ? {
           ...view,
-          ...(lanePlanView !== null ? { lanePlan: lanePlanView } : {}),
+          ...(lanePlanView !== null
+            ? { lanePlan: { purposes: lanePlanView.purposes, notes: lanePlanView.notes, issues: lanePlanView.issues } }
+            : {}),
           lanes: view.lanes.map((row) => ({ ...row, quota: quotaReadingFor(quotaById, row.id, quotaObservedAt) })),
           registryLanes: view.registryLanes.map((row) => ({ ...row, quota: quotaReadingFor(quotaById, row.id, quotaObservedAt) })),
           registryPath,
@@ -641,8 +660,6 @@ export async function lanesCommand(args, config) {
       out.push(`  额度状态: ${quotaStates[detailRow.id].reason}`);
     }
     // 它出现在哪些用途的路线里、处于什么位置（首选/候选/可加用/跳过/在路线里）。
-    let routesResult = null;
-    try { routesResult = typeof laneHandle?.routes === "function" ? laneHandle.routes() : null; } catch { routesResult = null; }
     const participation = routeParticipationOf(detailRow.id, lanePlanView, routesResult);
     if (participation !== null) out.push(`  路线: ${participation}`);
     // 344 批起缺省一屏不再带的表头口径收在这里（不丢事实）：sourceNotes。
@@ -664,13 +681,11 @@ export async function lanesCommand(args, config) {
     const out = [];
     out.push(headerLine(nowMs, quotaById));
     // 派工路线（343 批的面貌、344 批的版式）：每个用途一行（过长按显示宽折行）；
-    // 没写路线表时不输出这一块（plan=null）。"（同组备用 …）"按路线表解析结果找
-    // pick 所在的格；会审两用途在首选后列"多席依次"（candidates）；加码车道标
+    // 没写路线表时不输出这一块（plan=null）。"（同组备用 …）"用实际采纳格
+    // （adoptedCells）；会审两用途在首选后列"多席依次"（candidates）；加码车道标
     // "加码（要理由）"。
     if (lanePlanView !== null) {
       out.push("");
-      let routesResult = null;
-      try { routesResult = typeof laneHandle?.routes === "function" ? laneHandle.routes() : null; } catch { routesResult = null; }
       const holdOf = (laneId) => {
         try { return laneDispatchHold(laneHandle, laneId); } catch { return null; }
       };

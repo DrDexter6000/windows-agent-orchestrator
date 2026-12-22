@@ -27,7 +27,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 
-import { computeRoutePlan } from "../../src/application/routePlan.js";
+import { computeRoutePlan, LANE_PLAN_ISSUES_MAX, LANE_PLAN_ISSUE_MAX_CHARS } from "../../src/application/routePlan.js";
 import { ROUTE_PURPOSES } from "../../src/registry.js";
 
 const NOW = Date.parse("2026-12-21T08:00:00.000Z");
@@ -649,11 +649,15 @@ test("includeAdoptedCells：实际采纳的格（多跳 fallback 递归带下来
     assert.deepEqual(Object.keys(plan).sort(), SEVEN_KEYS, `公共用途 ${name} 恰七键`);
   }
   assert.equal("adoptedCells" in pub, false, "公共输出不带内部派生字段");
+  assert.equal("adoptedChains" in pub, false, "公共输出不带采纳链内部派生字段");
 
   const internal = computeRoutePlan({ routes, laneRows, rotation: {}, nowMs: NOW, includeAdoptedCells: true });
   assert.deepEqual(internal.adoptedCells.worker, ["c", "d"], "多跳 fallback 实际采纳的格");
   assert.deepEqual(internal.adoptedCells["plan-review"], ["c", "d"], "中间用途也带下实际采纳的格");
   assert.deepEqual(internal.adoptedCells.image, ["c", "d"], "首跳用途的格");
+  assert.deepEqual(internal.adoptedChains.worker, ["worker", "plan-review", "image"], "多跳采纳链（含本用途）");
+  assert.deepEqual(internal.adoptedChains["plan-review"], ["plan-review", "image"], "中间用途的采纳链");
+  assert.deepEqual(internal.adoptedChains.image, ["image"], "未采纳 fallback 时只有自己");
   for (const [name, plan] of Object.entries(internal.purposes)) {
     assert.deepEqual(Object.keys(plan).sort(), SEVEN_KEYS, `内部选项不改变用途 ${name} 的七键形状`);
   }
@@ -668,4 +672,59 @@ test("includeAdoptedCells：实际采纳的格（多跳 fallback 递归带下来
   });
   assert.equal(fallbackOwn.purposes.worker.pick, "x");
   assert.deepEqual(fallbackOwn.adoptedCells.worker, ["b", "x"], "兜底 pick 所在格");
+  assert.deepEqual(fallbackOwn.adoptedChains.worker, ["worker"], "兜底没采纳 fallback：采纳链只有本用途");
+
+  // fallback 没被采纳（本路线还有可用 pick）→ 采纳链只有本用途。
+  const noAdopt = computeRoutePlan({
+    routes: routesOf({
+      worker: route([["a"]], "first", { fallback: "plan-review" }),
+      "plan-review": route([["b"]], "first"),
+    }),
+    laneRows: rows({ a: {}, b: {} }),
+    rotation: {},
+    nowMs: NOW,
+    includeAdoptedCells: true,
+  });
+  assert.equal(noAdopt.purposes.worker.pick, "a");
+  assert.deepEqual(noAdopt.adoptedChains.worker, ["worker"], "未采纳 fallback：不在采纳链上");
+});
+
+test("351 修：单条超长诊断截短到上限（不让一条长诊断挤掉预检整段 lanePlan）", () => {
+  const plan = computeRoutePlan({
+    routes: routesOf({ worker: route([["a"]], "first") }),
+    routeIssues: ["x".repeat(600), "short"],
+    laneRows: rows({ a: {} }),
+    rotation: {},
+    nowMs: NOW,
+  });
+  assert.equal(plan.issues[0].length, LANE_PLAN_ISSUE_MAX_CHARS, "截到上限");
+  assert.ok(plan.issues[0].endsWith("…"), "截短处有省略号");
+  assert.equal(plan.issues[1], "short", "短的原样");
+  assert.equal(plan.purposes.worker.pick, "a", "用途照常");
+});
+
+test("351 修：公共 lanePlan.issues 有界汇总（前 N 条 + 一条汇总；不超限原样；用途照常）", () => {
+  const many = Array.from({ length: 20 }, (_, i) => `issue-${i + 1}`);
+  const plan = computeRoutePlan({
+    routes: routesOf({ worker: route([["a"]], "first") }),
+    routeIssues: many,
+    laneRows: rows({ a: {} }),
+    rotation: {},
+    nowMs: NOW,
+  });
+  assert.equal(plan.issues.length, LANE_PLAN_ISSUES_MAX + 1, "N 条 + 汇总行");
+  assert.deepEqual(plan.issues.slice(0, LANE_PLAN_ISSUES_MAX), many.slice(0, LANE_PLAN_ISSUES_MAX),
+    "保留前 N 条");
+  assert.equal(plan.issues.at(-1), `另有 ${20 - LANE_PLAN_ISSUES_MAX} 条，见 \`wao registry validate\``,
+    "末尾汇总指向 registry validate");
+  assert.equal(plan.purposes.worker.pick, "a", "公共用途字段照常给出");
+  // 不超限：原样透出，不加汇总行。
+  const short = computeRoutePlan({
+    routes: null,
+    routeIssues: ["routes 必须是对象"],
+    laneRows: rows({ a: {} }),
+    rotation: {},
+    nowMs: NOW,
+  });
+  assert.deepEqual(short.issues, ["routes 必须是对象"]);
 });

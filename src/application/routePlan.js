@@ -35,6 +35,25 @@
 
 import { ROUTE_PURPOSES } from "../registry.js";
 
+/** 公共 lanePlan.issues 的条数上限（lead_preflight 的 wire 上限是 16；留余量放
+ *  汇总行，保证诊断再多也不会把整段 lanePlan 挤成 null）。完整诊断见
+ *  `wao registry validate`（直接读 routesFromDoc 的完整 issues）。 */
+export const LANE_PLAN_ISSUES_MAX = 12;
+/** 单条诊断的字数上限（预检单条 wire 上限 512；超长截短，不让一条长诊断挤掉整段）。 */
+export const LANE_PLAN_ISSUE_MAX_CHARS = 200;
+
+/** 公共 lanePlan 的有界诊断汇总：最多前 N 条 + 末尾一条"另有 K 条，见 validate"。 */
+function boundedRouteIssues(routeIssues) {
+  const all = (Array.isArray(routeIssues) ? routeIssues : []).map((issue) => (
+    issue.length > LANE_PLAN_ISSUE_MAX_CHARS ? `${issue.slice(0, LANE_PLAN_ISSUE_MAX_CHARS - 1)}…` : issue));
+  if (all.length <= LANE_PLAN_ISSUES_MAX) return all;
+  const rest = all.length - LANE_PLAN_ISSUES_MAX;
+  return [
+    ...all.slice(0, LANE_PLAN_ISSUES_MAX),
+    `另有 ${rest} 条，见 \`wao registry validate\``,
+  ];
+}
+
 const isPlainObject = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
 const held = (row) => row?.held === true;
 const inPeak = (row) => row?.peak != null && row.peak.state === "peak";
@@ -237,6 +256,7 @@ function planPurpose(name, route, ctx, fallbackOf) {
     .map(({ lane, reason }) => `${lane} ${reason}，跳过`);
 
   if (adopted !== null) {
+    const adoptedChain = [name, ...(Array.isArray(adopted.inner.adoptedChain) ? adopted.inner.adoptedChain : [])];
     return {
       plan: {
         pick: adopted.inner.plan.pick,
@@ -248,6 +268,7 @@ function planPurpose(name, route, ctx, fallbackOf) {
         firm,
       },
       adoptedCell,
+      adoptedChain,
     };
   }
 
@@ -281,6 +302,7 @@ function planPurpose(name, route, ctx, fallbackOf) {
   return {
     plan: { pick: pickRow === null ? null : pickRow.id, candidates, reason, skipped, escalate, escalateSurplus, firm },
     adoptedCell,
+    adoptedChain: [name],
   };
 }
 
@@ -295,15 +317,19 @@ function planPurpose(name, route, ctx, fallbackOf) {
  * @param {object} [input.rotation] 轮换记录（routeState 文件的 rotation：用途 → {lane, runId, at}）
  * @param {number} input.nowMs 此刻（纯函数：时钟由参数给）
  * @param {number} [input.candidateCap] 候选条数上限（下一批多席会审的席数；缺省 3）
- * @param {boolean} [input.includeAdoptedCells] 仅内部调用方（routeCheck）用：为 true 时
- *   额外返回 `adoptedCells`（用途 → 实际采纳的格成员数组），供核对层直接消费；
- *   缺省 false——公共输出形状不变（purposes 的每个用途恰七键，顶层仍只有
- *   purposes/notes/issues 三键）。
- * @returns {{purposes: object, notes: object[], issues: object[], adoptedCells?: object}}
+ * @param {boolean} [input.includeAdoptedCells] 仅内部调用方（routeCheck / 一屏显示）用：
+ *   为 true 时额外返回 `adoptedCells`（用途 → 实际采纳的格成员数组）与 `adoptedChains`
+ *   （用途 → 实际采纳链上的用途名数组，含当前用途；未采纳 fallback 时只有自己），供
+ *   核对层与会审席位允许集直接消费；缺省 false——公共输出形状不变（purposes 的每个
+ *   用途恰七键，顶层仍只有 purposes/notes/issues 三键）。
+ * @returns {{purposes: object, notes: object[], issues: object[], adoptedCells?: object,
+ *   adoptedChains?: object}}
  *   purposes：用途 → { pick, candidates, reason, skipped, escalate, escalateSurplus, firm }
  *   （只含路线表写了的用途，按用途闭集顺序）；notes=路线表的 notes；issues=路线表的
- *   解析 issue（routeIssues 原样透出）；adoptedCells 仅在 includeAdoptedCells=true 时
- *   在场（用途 → 实际采纳的格成员数组；pick=null 时为空数组）。
+ *   解析 issue 的有界汇总（最多 LANE_PLAN_ISSUES_MAX 条，超量时末尾一条"另有 K 条，
+ *   见 `wao registry validate`"——完整诊断在 registry validate）；adoptedCells/
+ *   adoptedChains 仅在 includeAdoptedCells=true 时在场（用途 → 实际采纳的格成员数组 /
+ *   采纳链用途数组）。
  */
 export function computeRoutePlan({
   routes = null, routeIssues = [], laneRows, rotation = {}, nowMs, candidateCap = 3,
@@ -311,10 +337,13 @@ export function computeRoutePlan({
 } = {}) {
   const purposes = {};
   const notes = Array.isArray(routes?.notes) ? [...routes.notes] : [];
-  const issues = Array.isArray(routeIssues) ? [...routeIssues] : [];
+  const issues = boundedRouteIssues(routeIssues);
   if (!isPlainObject(routes) || !isPlainObject(routes.purposes)) {
     const empty = { purposes, notes, issues };
-    if (includeAdoptedCells === true) empty.adoptedCells = {};
+    if (includeAdoptedCells === true) {
+      empty.adoptedCells = {};
+      empty.adoptedChains = {};
+    }
     return empty;
   }
   const rowsById = laneRows instanceof Map ? laneRows : new Map(Object.entries(isPlainObject(laneRows) ? laneRows : {}));
@@ -338,11 +367,16 @@ export function computeRoutePlan({
   const output = { purposes, notes, issues };
   if (includeAdoptedCells === true) {
     const adoptedCells = {};
+    const adoptedChains = {};
     for (const name of Object.keys(purposes)) {
-      const cell = cache.get(name)?.adoptedCell;
+      const cached = cache.get(name);
+      const cell = cached?.adoptedCell;
       adoptedCells[name] = Array.isArray(cell) ? [...cell] : [];
+      const chain = cached?.adoptedChain;
+      adoptedChains[name] = Array.isArray(chain) && chain.length > 0 ? [...chain] : [name];
     }
     output.adoptedCells = adoptedCells;
+    output.adoptedChains = adoptedChains;
   }
   return output;
 }

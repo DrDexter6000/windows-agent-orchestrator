@@ -17,15 +17,20 @@
 //     不符合且 firm、没带 why：拒派 lane_off_route（零副作用）；不符合但不
 //     firm：照派带回执行；带了 why：照派，理由进运行记录。所选车道在 escalate
 //     里按"不符合"处理。
-//   - 会审席位（plan-review/delivery-review）：席位被暂停或不在该用途的
-//     order ∪ escalate 里，没带 why：拒。delivery-review 另核族系——席位与被审
-//     作者同族系、或席位之间同族系，没带 why：拒；任一侧族系未知（UNKNOWN 或
-//     读不出）不拦，回执行提示"族系未知，未核对"。轮换顺序只提示不拒。
+//   - 会审席位（plan-review/delivery-review）：席位被暂停或不在"实际采纳链上各用途的
+//     order 格成员 ∪ 本用途 escalate"里，没带 why：拒。delivery-review 另核族系——
+//     席位与被审作者同族系、或席位之间同族系，没带 why：拒；任一侧族系未知（UNKNOWN
+//     或读不出）不拦，回执行提示"族系未知，未核对"。轮换顺序只提示不拒。
 //   - 降级：路线表没写（或表在场但该用途没写）→ 整个核对关掉（无行、无事实、
-//     不记轮换——老用户与测试夹具完全不变）；写坏/算路线失败/当前用途自己的
-//     路线解析 issue（routes["<用途>"] 前缀）→ 照派，回执带一行"路线不可用，未核对"。
-//     别的用途的 issue 与顶层 issue（routes / routes.notes / routes.quota）不
-//     影响当前用途。
+//     不记轮换——老用户与测试夹具完全不变）；顶层 routes 不是对象 / 算路线失败 /
+//     当前用途被作废（结构坏、成环；只看 routes().meta 的结构化结果
+//     invalidPurposes 与 issue——不解析中文文案）/ 实际采纳的 fallback 链上有用途
+//     被作废 → 照派，回执带一行"路线不可用，未核对"。fallback 指向已作废用途时
+//     解析只切断那条边（非结构 issue），当前用途按自身路线照常核对。当前用途（或
+//     采纳链上）只有非结构 issue（车道被剔出格、escalate 被去掉、fallback 边被
+//     切断）→ 照常核对剩下的路线，仅加一行"路线有剔除项，已按剩余路线核对"；
+//     拒派错误里也带同一条。顶层 notes/quota 的 issue 不影响核对；别的用途的
+//     issue 与当前用途无关。
 //
 // 备料一律走 preflightLanePlan（与 lead_preflight / wao lanes 同一个入口）：
 // 额度只借快照（不真读、总预算内）、路线状态文件只读不写。轮换记录（
@@ -56,18 +61,19 @@ export const LANE_OFF_ROUTE_CODE = "lane_off_route";
  * 派生值可回显）。CLI 直接把 message 打给操作者。
  */
 export class LaneOffRouteError extends Error {
-  constructor({ purpose, lane, expected, reason, inEscalate = false, seats = null }) {
+  constructor({ purpose, lane, expected, reason, inEscalate = false, seats = null, pruned = false }) {
     const expectedText = expected.length > 0 ? expected.join("、") : "路线此刻没有可用 pick";
+    const prunedText = pruned === true ? `。${ROUTE_PRUNED_LINE}` : "";
     if (seats !== null) {
       super(
         `拒派（${LANE_OFF_ROUTE_CODE}）：${purpose} 会审席位不合格——${seats.join("；")}。`
-        + `按路线该用这些席位：${expectedText}。坚持本次席位请加 --why "<理由>"`,
+        + `按路线该用这些席位：${expectedText}。坚持本次席位请加 --why "<理由>"${prunedText}`,
       );
     } else {
       const why = inEscalate ? `（${lane} 在路线的 escalate 里，同样要理由）` : "";
       super(
         `拒派（${LANE_OFF_ROUTE_CODE}）：按 ${purpose} 路线此刻该派 ${expectedText}——${reason}。`
-        + `坚持派 ${lane} 请加 --why "<理由>"${why}`,
+        + `坚持派 ${lane} 请加 --why "<理由>"${why}${prunedText}`,
       );
     }
     this.name = "LaneOffRouteError";
@@ -78,6 +84,7 @@ export class LaneOffRouteError extends Error {
     this.reason = reason;
     this.inEscalate = inEscalate;
     this.seats = seats;
+    this.pruned = pruned === true;
   }
 }
 
@@ -123,16 +130,32 @@ export function routeReceiptValue(fact) {
 }
 
 /**
+ * 路线表解析的结构化视图（routes().meta）：缺省空（对象注入缝/旧形状句柄没有
+ * meta 时不猜中文文案，按无结构化 issue 处理）。
+ */
+function routeMetaOf(routesResult) {
+  const meta = routesResult && typeof routesResult === "object" ? routesResult.meta : null;
+  const issues = Array.isArray(meta?.issues)
+    ? meta.issues.filter((issue) => issue && typeof issue === "object" && !Array.isArray(issue))
+    : [];
+  const invalidPurposes = Array.isArray(meta?.invalidPurposes)
+    ? meta.invalidPurposes.filter((purpose) => typeof purpose === "string")
+    : [];
+  return { issues, invalidPurposes };
+}
+
+/**
  * 一次路线计算的备料 + 降级口径（worker 与会审共用）：
  *   - { status: "skipped" }         —— 没写路线表，或表正常但**该用途没写**：
  *                                      与"没写路线表完全不变"同口径（无行、
  *                                      无事实、不记轮换）；
- *   - { status: "unchecked", plan } —— 整表读坏（routes=null 带 issue）、算路
- *                                      抛错、handle.routes()/effectiveEntries()
- *                                      自己抛错（整段备料同一个 try）：照派 +
- *                                      "路线不可用"行。**局部 issue 不关整表**
- *                                      ——表解析在、当前用途正常算出就照常核对；
- *   - { status: "checked", plan, purposePlan, route, routeTable } —— 真核对。
+ *   - { status: "unchecked", plan } —— 顶层 routes 不是对象、算路抛错、
+ *                                      handle.routes()/effectiveEntries() 自己抛错、
+ *                                      当前用途被作废（meta.invalidPurposes）或实际
+ *                                      采纳链上有用途被作废：照派 + "路线不可用"行；
+ *   - { status: "checked", plan, purposePlan, route, routeTable, adoptedCell,
+ *     adoptedChain, pruned } —— 真核对；pruned=当前用途或采纳链上有非结构 issue
+ *     （车道被剔出格 / escalate 被去掉）→ 照常核对剩下的路线，只加一行剔除提示。
  *
  * 路线状态文件的缺省路径兜底在 routeCheck 一处（所有调用面共用）；缺省根可由
  * packageRoot 注入（测试用，仍走 defaultRouteStatePath() 同一实现）；测试一律
@@ -140,7 +163,7 @@ export function routeReceiptValue(fact) {
  * （凭据/认证面不进核对）；inventory 缺席——清单 issue 只影响展示，不影响路线
  * 数学。route = 该用途的路线表原始条目（order/escalate/fallback 原文——escalate
  * 判定与会审 allowed 都读它，不用已按车道行过滤过的 plan 投影）。
- * handle.routes() 只读一次：第一次的结果带下来复用（routeTable/issues 判定与
+ * handle.routes() 只读一次：第一次的结果带下来复用（routeTable/meta 判定与
  * preflightLanePlan 算出路线共用同一份）。
  */
 async function computePlanForCheck({
@@ -154,38 +177,55 @@ async function computePlanForCheck({
         try { registryAgents[id] = normalizeAgent(id, raw); } catch { /* 坏条目不接线 */ }
       }
     }
-    // 第一次读 handle.routes() 的结果带下来：后面判定表/用途 issue 与交给
+    // 第一次读 handle.routes() 的结果带下来：后面判定表/用途作废与交给
     // preflightLanePlan 算路线都复用这一份（不调第二次）。
     let routesResult;
     try {
-      routesResult = typeof handle?.routes === "function" ? handle.routes() : { routes: null, issues: [] };
+      routesResult = typeof handle?.routes === "function"
+        ? handle.routes()
+        : { routes: null, issues: [], meta: { issues: [], invalidPurposes: [] } };
     } catch {
-      routesResult = { routes: null, issues: [] };
+      routesResult = { routes: null, issues: [], meta: { issues: [], invalidPurposes: [] } };
     }
     if (routesResult === null || typeof routesResult !== "object") {
-      routesResult = { routes: null, issues: [] };
+      routesResult = { routes: null, issues: [], meta: { issues: [], invalidPurposes: [] } };
     }
     const routeTable = routesResult.routes ?? null;
     const routeIssues = Array.isArray(routesResult.issues) ? routesResult.issues : [];
+    const routeMeta = routeMetaOf(routesResult);
     if (routeTable === null) {
-      // 没写路线表（无 issue）→ skipped（完全不变）；整表读坏（有 issue）→ unchecked。
-      return routeIssues.length === 0
-        ? { status: "skipped", plan: null, purposePlan: null, route: null, routeTable: null, purpose }
-        : { status: "unchecked", plan: null, purposePlan: null, route: null, routeTable: null, purpose };
+      // 没写路线表 → skipped（完全不变）；顶层 routes 不是对象（结构化 issue：
+      // purpose=null, field="routes"）→ unchecked。旧形状句柄没有 meta 但带
+      // routeIssues 时按有 issue 处理（不解析文案）。
+      const topLevelBad = routeMeta.issues.some(
+        (issue) => issue.purpose == null && issue.field === "routes" && issue.structural === true,
+      ) || (routeMeta.issues.length === 0 && routeIssues.length > 0);
+      return topLevelBad
+        ? { status: "unchecked", plan: null, purposePlan: null, route: null, routeTable: null, purpose }
+        : { status: "skipped", plan: null, purposePlan: null, route: null, routeTable: null, purpose };
     }
+    const invalidPurposes = new Set(routeMeta.invalidPurposes);
     const route = routeTable?.purposes?.[purpose] ?? null;
-    // 当前用途自己的路线解析 issue（registry issue 带 routes["<用途>"] 前缀：车道
-    // 被剔出格、escalate 形状不合法被置空、格里有空串…）→ 该用途路线不可用：
-    // unchecked 照派 + 一行"路线不可用，未核对"，不记轮换。别的用途的 issue 与
-    // 顶层 issue（routes / routes.notes / routes.quota）不影响当前用途——精确按
-    // 带引号的用途键前缀匹配，避免把 routes["worker"] 误配成顶层 routes。
-    const ownIssue = routeIssues.some((issue) => isPurposeRouteIssue(issue, purpose));
-    if (ownIssue) {
+    // 当前用途被作废（结构坏 / 成环）：按未给处理但区别于"没写"——作废是降级
+    // （unchecked），没写是 skipped。结构化判据不看中文文案。
+    if (invalidPurposes.has(purpose)) {
       return { status: "unchecked", plan: null, purposePlan: null, route, routeTable, purpose };
     }
     if (route === null) {
       // 表在场但该用途没写：当作没写——skipped（无行、无事实、不记轮换）。
       return { status: "skipped", plan: null, purposePlan: null, route: null, routeTable, purpose };
+    }
+    // 声明 fallback 链上有用途被作废（防御：解析已切断指向作废用途的 fallback 边）→ unchecked。
+    {
+      const seen = new Set();
+      let atName = purpose;
+      while (typeof atName === "string" && atName.length > 0 && !seen.has(atName)) {
+        if (invalidPurposes.has(atName)) {
+          return { status: "unchecked", plan: null, purposePlan: null, route, routeTable, purpose };
+        }
+        seen.add(atName);
+        atName = routeTable?.purposes?.[atName]?.fallback ?? null;
+      }
     }
     const plan = await preflightLanePlan({
       laneHandle: handle,
@@ -206,22 +246,26 @@ async function computePlanForCheck({
     }
     const purposePlan = plan.purposes?.[purpose] ?? null;
     if (purposePlan === null || typeof purposePlan !== "object") {
-      // 该用途没算出来：整表读坏（routes=null）→ unchecked；表正常但用途没写
-      // → skipped（当作没写：无行、无事实、不记轮换）。
-      return routeTable === null
-        ? { status: "unchecked", plan, purposePlan: null, route: null, routeTable, purpose }
-        : { status: "skipped", plan, purposePlan: null, route: null, routeTable, purpose };
+      // 该用途没算出来：表正常但用途没写 → skipped（当作没写：无行、无事实、
+      // 不记轮换）。
+      return { status: "skipped", plan, purposePlan: null, route: null, routeTable, purpose };
     }
     const adoptedCell = Array.isArray(plan.adoptedCells?.[purpose]) ? plan.adoptedCells[purpose] : [];
-    return { status: "checked", plan, purposePlan, route, routeTable, purpose, adoptedCell };
+    const adoptedChain = Array.isArray(plan.adoptedChains?.[purpose]) && plan.adoptedChains[purpose].length > 0
+      ? plan.adoptedChains[purpose]
+      : [purpose];
+    // 实际采纳的 fallback 链上有用途被作废 → unchecked。
+    if (adoptedChain.some((name) => invalidPurposes.has(name))) {
+      return { status: "unchecked", plan, purposePlan: null, route, routeTable, purpose };
+    }
+    // 非结构 issue（车道被剔出格 / escalate 被去掉）：只提示剔除项，不整用途降级。
+    const chainSet = new Set([purpose, ...adoptedChain]);
+    const pruned = routeMeta.issues.some((issue) => typeof issue.purpose === "string"
+      && issue.purpose.length > 0 && issue.structural === false && chainSet.has(issue.purpose));
+    return { status: "checked", plan, purposePlan, route, routeTable, purpose, adoptedCell, adoptedChain, pruned };
   } catch {
     return { status: "unchecked", plan: null, purposePlan: null, route: null, routeTable: null, purpose };
   }
-}
-
-/** issue 是否属于该用途自己（registry 的用途 issue 前缀恰为 routes["<用途>"]）。 */
-function isPurposeRouteIssue(issue, purpose) {
-  return typeof issue === "string" && issue.startsWith(`routes["${purpose}"]`);
 }
 
 /** 路线状态文件路径：显式 routeStatePath 优先；缺省仍走 defaultRouteStatePath()
@@ -231,8 +275,16 @@ function resolveRouteStatePath({ routeStatePath, packageRoot }) {
   return defaultRouteStatePath(packageRoot !== undefined ? { packageRoot } : undefined);
 }
 
-/** 降级行（表坏/算不出/当前用途路线写坏）：恰一行，照派。 */
+/** 降级行（表坏/算不出/当前用途或采纳链作废）：恰一行，照派。 */
 const UNCHECKED_LINE = "路线不可用，未核对";
+/** 剔除项提示行（当前用途/采纳链上只有非结构 issue）：照常核对剩下的路线，恰一行。 */
+export const ROUTE_PRUNED_LINE = "路线有剔除项，已按剩余路线核对";
+
+/** 把剔除项提示并进文本行（恰一行；原本没有行就用它自己）。 */
+function withPrunedLine(line, pruned) {
+  if (!pruned) return line;
+  return typeof line === "string" && line.length > 0 ? `${line}；${ROUTE_PRUNED_LINE}` : ROUTE_PRUNED_LINE;
+}
 
 /**
  * worker 类用途的派发核对（CLI run 与 MCP run_dispatch 共用同一函数）。
@@ -283,6 +335,7 @@ export async function checkWorkerDispatchRoute({
     };
   }
   const purposePlan = checked.purposePlan;
+  const pruned = checked.pruned === true;
   // pick 所在格直接取 routePlan 算出的"实际采纳的格"（多跳 fallback 也带下来了；
   // 不从 reason 文案反推）。
   const expected = Array.isArray(checked.adoptedCell) ? checked.adoptedCell : [];
@@ -290,7 +343,7 @@ export async function checkWorkerDispatchRoute({
     return {
       status: "checked",
       fact: buildRouteFact({ verdict: "ok", purpose, expected, why: undefined, redactString }),
-      line: null,
+      line: pruned ? ROUTE_PRUNED_LINE : null,
       rotationEligible,
       purpose,
       lane,
@@ -303,7 +356,10 @@ export async function checkWorkerDispatchRoute({
     return {
       status: "checked",
       fact: buildRouteFact({ verdict: "off_route_why", purpose, expected, why, redactString }),
-      line: `路线偏离（带理由照派）：按 ${purpose} 路线该派 ${expectedTextOf(expected)}；所选 ${lane}`,
+      line: withPrunedLine(
+        `路线偏离（带理由照派）：按 ${purpose} 路线该派 ${expectedTextOf(expected)}；所选 ${lane}`,
+        pruned,
+      ),
       rotationEligible,
       purpose,
       lane,
@@ -314,7 +370,10 @@ export async function checkWorkerDispatchRoute({
     return {
       status: "checked",
       fact: buildRouteFact({ verdict: "unsure", purpose, expected, why: undefined, redactString }),
-      line: `路线偏离照派（路线不 firm）：按 ${purpose} 路线该派 ${expectedTextOf(expected)}；所选 ${lane}`,
+      line: withPrunedLine(
+        `路线偏离照派（路线不 firm）：按 ${purpose} 路线该派 ${expectedTextOf(expected)}；所选 ${lane}`,
+        pruned,
+      ),
       rotationEligible,
       purpose,
       lane,
@@ -328,6 +387,7 @@ export async function checkWorkerDispatchRoute({
       ? purposePlan.reason
       : "路线给的理由缺席",
     inEscalate,
+    pruned,
   });
 }
 
@@ -338,12 +398,23 @@ function expectedTextOf(expected) {
 /**
  * 会审席位的允许集与资格判据（会审核对与 `wao lanes` 一屏"多席依次"共用同一份，
  * 不在命令层另抄一套）：
- *   - allowed：路线表原文 order 各格成员拍平 + escalate，按出现顺序去重；
+ *   - chain：routePlan 给出的实际采纳链（含本用途；未采纳 fallback 时只有本用途；
+ *     缺省按 [purpose]）；
+ *   - allowed：采纳链上各用途的 order 格成员（按链序）+ 本用途 escalate，按出现
+ *     顺序去重——fallback 借来的车道在允许集里（一屏首选与席位核对同一判据）；
  *   - check(seat, holdOf)：未被暂停且在 allowed 里才算 accepted（与 checkConsultSeats
- *     的拒派判据逐字同源）；escalate 里的席位带 requiresWhy（一屏据此标注"要理由"）。
- * @param {{order?: unknown, escalate?: unknown}|null|undefined} route 路线表用途原文
+ *     的拒派判据逐字同源）；本用途 escalate 里的席位带 requiresWhy（一屏据此标注
+ *     "要理由"）。
+ * @param {object} input
+ * @param {string} input.purpose 本用途名
+ * @param {{purposes?: object}|null|undefined} input.routes 解析后的路线表
+ * @param {string[]} [input.chain] 实际采纳链（含本用途）
  */
-export function consultSeatRules(route) {
+export function consultSeatRules({ purpose, routes, chain } = {}) {
+  const purposes = routes && typeof routes === "object" ? routes.purposes : null;
+  const chainNames = Array.isArray(chain) && chain.length > 0
+    ? chain.filter((name) => typeof name === "string" && name.length > 0)
+    : (typeof purpose === "string" && purpose.length > 0 ? [purpose] : []);
   const orderIds = [];
   const escalateIds = [];
   const allowed = [];
@@ -353,10 +424,14 @@ export function consultSeatRules(route) {
     list.push(id);
     if (!seen.has(id)) { seen.add(id); allowed.push(id); }
   };
-  for (const ids of (Array.isArray(route?.order) ? route.order : [])) {
-    if (Array.isArray(ids)) for (const id of ids) push(orderIds, id);
+  for (const name of chainNames) {
+    const route = purposes?.[name];
+    for (const ids of (Array.isArray(route?.order) ? route.order : [])) {
+      if (Array.isArray(ids)) for (const id of ids) push(orderIds, id);
+    }
   }
-  for (const id of (Array.isArray(route?.escalate) ? route.escalate : [])) push(escalateIds, id);
+  const ownRoute = purpose !== undefined ? purposes?.[purpose] : null;
+  for (const id of (Array.isArray(ownRoute?.escalate) ? ownRoute.escalate : [])) push(escalateIds, id);
   const allowedSet = new Set(allowed);
   const escalateSet = new Set(escalateIds);
   return {
@@ -415,9 +490,13 @@ export async function checkConsultSeats({
     };
   }
   const purposePlan = checked.purposePlan;
-  // 允许的席位集与资格判据（order∪escalate、未暂停）——与一屏"多席依次"同一个
-  // 共享函数，不在这里另写一份。
-  const seatRules = consultSeatRules(checked.route);
+  // 允许的席位集与资格判据（采纳链上各用途的 order 格成员 ∪ 本用途 escalate、
+  // 未暂停）——与一屏"多席依次"同一个共享函数，不在这里另写一份。
+  const seatRules = consultSeatRules({
+    purpose,
+    routes: checked.routeTable,
+    chain: checked.adoptedChain,
+  });
   const allowed = seatRules.allowed;
 
   const lines = [];
@@ -472,6 +551,7 @@ export async function checkConsultSeats({
       expected: allowed,
       reason: offenders.join("；"),
       seats: offenders,
+      pruned: checked.pruned === true,
     });
   }
 
@@ -484,6 +564,7 @@ export async function checkConsultSeats({
     lines.push(`轮换提示：按 ${purpose} 路线候选顺序 ${candidates.join("、")}；本次 ${seatList.join("、")}`);
   }
   if (familyUnknown) lines.push("族系未知，未核对");
+  if (checked.pruned === true) lines.push(ROUTE_PRUNED_LINE);
   if (offenders.length > 0) {
     lines.push(`路线偏离（带理由照派）：${offenders.join("；")}`);
   }
