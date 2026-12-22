@@ -362,7 +362,7 @@ test("M9-5B-07: >8 evidence → truncated, signalEventTypes capped", async () =>
 });
 
 // ---------------------------------------------------------------------
-// M9-5B-08: no recommendation/advice/retry/nextStep in output or description.
+// M9-5B-08: no recommendation/advice/retry in output or description; fixed nextStep is allowed.
 // ---------------------------------------------------------------------
 
 test("M9-5B-08: no prescription fields in output or tool description", async () => {
@@ -381,7 +381,8 @@ test("M9-5B-08: no prescription fields in output or tool description", async () 
       const descDumped = JSON.stringify(rd.description ?? "");
       const res = await client.callTool({ name: "run_diagnose", arguments: { runId: "r" } });
       const outputDumped = JSON.stringify(res);
-      for (const forbidden of ["recommendation", "advice", "suggest", "retry", "nextStep", "next_step", "应该", "建议", "换 worker", "重派"]) {
+      assert.ok(descDumped.includes("nextStep"), "description 如实说明独立的 nextStep");
+      for (const forbidden of ["recommendation", "advice", "suggest", "retry", "next_step", "应该", "建议", "换 worker", "重派"]) {
         assert.ok(!descDumped.toLowerCase().includes(forbidden.toLowerCase()), `description has no '${forbidden}'`);
         assert.ok(!outputDumped.toLowerCase().includes(forbidden.toLowerCase()), `output has no '${forbidden}'`);
       }
@@ -391,6 +392,28 @@ test("M9-5B-08: no prescription fields in output or tool description", async () 
     }
   } finally {
     cleanupDir(dir);
+  }
+});
+
+test("b355: run_diagnose passes the MCP-surface nextStep through the strict output schema", async () => {
+  let seenSurface = null;
+  const expected = "上游中途断开，可 `run_continue` 续上同一会话；连续发生就换路线下一格。";
+  const server = createWaoMcpServer({
+    registryPath: "/server/r.json", runDir: "/server/runs",
+    getRunDiagnosisFn: async ({ surface }) => {
+      seenSurface = surface;
+      return { runId: "r", state: "failed", terminal: true, category: "provider_disconnect", code: null, evidence: [], nextStep: expected };
+    },
+  });
+  const client = await buildInMemoryClient(server);
+  try {
+    const res = await client.callTool({ name: "run_diagnose", arguments: { runId: "r" } });
+    const parsed = JSON.parse(res.content.find((b) => b.type === "text").text);
+    assert.equal(seenSurface, "mcp");
+    assert.equal(parsed.nextStep, expected);
+  } finally {
+    await client.close();
+    await server.close();
   }
 });
 

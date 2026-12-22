@@ -281,6 +281,11 @@ const CATALOG = Object.freeze({
       "It is a factual category, not an instruction to retry or switch workers.",
     ],
   }),
+  "diagnosis.provider_policy": Object.freeze({
+    id: "diagnosis.provider_policy",
+    meaning: "The provider's content policy flagged and rejected this request.",
+    doesNotMean: ["It is a factual category, not a prescription or a fix."],
+  }),
   "diagnosis.config_conflict": Object.freeze({
     id: "diagnosis.config_conflict",
     meaning: "The failure category is a configuration conflict.",

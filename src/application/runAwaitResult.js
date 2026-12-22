@@ -113,6 +113,7 @@ import { PACKAGING_FAILURE_CODES } from "../deliveryFailureCodes.js";
 // 第 344 批：单人审计（角色=auditor 的运行）在 Lead 取结果的出口附采纳提醒——
 // 纯判定与原文在 roleContract.js（shared 层）；终态返回路径把它随同一份快照带给调用面。
 import { reviewAdoptionAdvisoryForEvents } from "./roleContract.js";
+import { diagnosisNextStep } from "./runNextStep.js";
 
 // waitMs is a single composition budget. 0 = pure point-in-time (read once,
 // return immediately). 决定 0095：MCP 调用面的缺省改为 45000（已观测最紧的
@@ -337,7 +338,7 @@ function collectCompactFromSnapshot(events, runId, agentId, env, projectFn) {
 // Closed-set safe facts ONLY:
 //   - terminalState ∈ TERMINAL_STATES;
 //   - diagnosis { category ∈ DIAGNOSIS_CATEGORIES, code ∈ DIAGNOSIS_CODES
-//     | null (provider_auth/provider_capacity → their category code,
+//     | null (provider_auth/provider_capacity/provider_policy → their category code,
 //     no_effect → completed_empty), signalCount (count of evidence signals) };
 //   - delivery { requested, readiness ∈ DELIVERY_READINESS_STATES, available,
 //     failureCode ∈ PACKAGING_FAILURE_CODES | null, verificationStatus ∈
@@ -374,8 +375,8 @@ export function projectTerminalOutcome(events, runId, terminalState, injectables
     const diagnosis = {
       category: DIAGNOSIS_CATEGORIES.includes(diag.category) ? diag.category : "unknown",
       // M12-21: code is surfaced only for a valid (category, code) pair —
-      // provider_auth/provider_capacity → their category code; no_effect →
-      // completed_empty; null otherwise. Same pair discipline as run_diagnose.
+      // provider_auth/provider_capacity/provider_policy → their category code;
+      // no_effect → completed_empty; null otherwise. Same pair discipline as run_diagnose.
       code: isValidDiagnosisCode(diag.category, diag.code) ? diag.code : null,
       signalCount: Array.isArray(diag.evidence) ? diag.evidence.length : 0,
     };
@@ -644,6 +645,8 @@ export async function runAwaitResult(input) {
       events, runId, currentState: state, terminal: true, readFailure: false,
       waitedMs: 0, windowMs: waitMs,
     });
+    const outcome = projectTerminalOutcome(events, runId, state);
+    const nextStep = diagnosisNextStep({ surface: "mcp", events, runId, category: outcome?.diagnosis?.category ?? null });
     return {
       runId,
       agentId,
@@ -661,7 +664,8 @@ export async function runAwaitResult(input) {
       result: collectCompactFromSnapshot(events, runId, agentId, input.env, projectFn),
       // M12-9 Package C: terminal AND cleanly observed → project the bounded
       // outcome from THIS snapshot (diagnosis + delivery SSOTs, single read).
-      outcome: projectTerminalOutcome(events, runId, state),
+      outcome,
+      ...(nextStep !== null ? { nextStep } : {}),
       // M12-14: additive closed-set isolation reason (null unless a safe
       // workdir_escape settlement with an exact-member reason was persisted).
       isolationFailureReason: projectIsolationFailureReason(events, runId, state),
@@ -830,6 +834,8 @@ export async function runAwaitResult(input) {
         events: currentEvents, runId, currentState, terminal: true, readFailure: false,
         waitedMs: _now() - begin, windowMs: waitMs,
       });
+      const outcome = projectTerminalOutcome(currentEvents, runId, currentState);
+      const nextStep = diagnosisNextStep({ surface: "mcp", events: currentEvents, runId, category: outcome?.diagnosis?.category ?? null });
       return {
         runId,
         agentId: termAgentId,
@@ -847,7 +853,8 @@ export async function runAwaitResult(input) {
         result: collectCompactFromSnapshot(currentEvents, runId, termAgentId, input.env, projectFn),
         // M12-9 Package C: terminal during wait → project the bounded outcome
         // from THIS (terminal-observing) snapshot. Single read — no extra I/O.
-        outcome: projectTerminalOutcome(currentEvents, runId, currentState),
+        outcome,
+        ...(nextStep !== null ? { nextStep } : {}),
         // M12-14: additive closed-set isolation reason from the same snapshot.
         isolationFailureReason: projectIsolationFailureReason(currentEvents, runId, currentState),
         // 批 119：同上（收口判定 SSOT；只供下钻选择，不进 wire）。

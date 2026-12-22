@@ -34,6 +34,7 @@ import { checkOwnerLiveness } from "./ownerLiveness.js";
 // imports summarizeLiveness from here).
 import { projectObservation, READ_FAILURE_REASONS } from "./runObservationProjection.js";
 import { isTranscriptQuiet, vitalSignAgeMs } from "./runQuietAdvisory.js";
+import { diagnosisNextStep } from "./runNextStep.js";
 
 // 决定 0095：下限从 180000 降到 30000（约 60s 就掐 MCP 调用的宿主也能用一次
 // 短等待）；服务校验区间 [RUN_WAIT_MIN_MS, RUN_WAIT_MAX_MS] 仍是唯一校验处。
@@ -350,6 +351,7 @@ export async function runWait(input) {
       events, runId, currentState: state, terminal: true, readFailure: false,
       waitedMs: 0, windowMs: waitMs,
     });
+    const nextStep = diagnosisNextStep({ surface: "cli", events, runId });
     return {
       runId,
       agentId,
@@ -369,6 +371,7 @@ export async function runWait(input) {
       // 第 331a 批续修：worker 停手提问的终态——CLI 普通 runs wait 的下一步据此
       // 改说读问题/答复，不再说"等收口"。
       ...(isWorkerQuestionTerminal(events, runId) ? { workerQuestion: true } : {}),
+      ...(nextStep !== null ? { diagnosisNextStep: nextStep } : {}),
     };
   }
 
@@ -440,6 +443,7 @@ export async function runWait(input) {
         events: currentEvents, runId, currentState, terminal: true, readFailure: false,
         waitedMs: _now() - startNow, windowMs: waitMs,
       });
+      const nextStep = diagnosisNextStep({ surface: "cli", events: currentEvents, runId });
       return {
         runId,
         agentId,
@@ -457,6 +461,7 @@ export async function runWait(input) {
         observation,
         termination,
         ...(isWorkerQuestionTerminal(currentEvents, runId) ? { workerQuestion: true } : {}),
+        ...(nextStep !== null ? { diagnosisNextStep: nextStep } : {}),
       };
     }
 

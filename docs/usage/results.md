@@ -162,23 +162,24 @@ compact 输出在 full 全部安全 base 字段之外，仅 compact 额外返回
 
 ## MCP `run_diagnose`：诊断失败原因
 
-`run_diagnose` 让 MCP host 诊断一个 run 的失败原因分类。它与 CLI `runs diagnose` 共用同一 application service，不 shell-out CLI。只读：不追加 transcript event、不修改 terminal state、不给处方或建议。
+`run_diagnose` 让 MCP host 诊断一个 run 的失败原因分类。它与 CLI `runs diagnose` 共用同一 application service，不 shell-out CLI。只读：不追加 transcript event、不修改 terminal state；诊断证据只给事实，`nextStep` 是固定提示，处置由 Lead 定。
 
 输入：`runId`，可选 `expectedWorkspaceRoot`（给了就核验归属，不过即固定拒绝、不回显路径；省略按 `runId` 直读）。`runDir`、`raw`、`includeEvidence` 等是 server-owned，模型不能传。参数与形状见 [docs/surface/mcp-tools.md](../surface/mcp-tools.md)。
 
-`category` 是闭集 enum，含 `provider_capacity` 与 delivery worktree 越界的 `workdir_escape`。`signalEventTypes` 只保留 evidence 的 event type：最多 8 条，每条 ≤64 字符，异常映射为 `unknown`。绝不返回原始事实与错误文本、命令、路径、提示词、进程与会话标识、provider stderr 或环境变量，也绝不返回 recommendation/advice/retry/nextStep。例外：`workdir_escape` 时可带 `isolationViolation`（闭集原因与去向，越界才带脱敏路径）。失败返回固定 `run_diagnose failed`。
+`category` 是闭集 enum，含 `provider_capacity`、`provider_policy` 与 delivery worktree 越界的 `workdir_escape`。`signalEventTypes` 只保留 evidence 的 event type：最多 8 条，每条 ≤64 字符，异常映射为 `unknown`。绝不返回原始事实与错误文本、命令、路径、提示词、进程与会话标识、provider stderr 或环境变量；`nextStep` 只给固定提示，可带 `run_activity` / `run_continue`（MCP）或对应 CLI 命令。例外：`workdir_escape` 时可带 `isolationViolation`（闭集原因与去向，越界才带脱敏路径）。失败返回固定 `run_diagnose failed`。
 
 诊断码 `code` 是可空闭集字段，按类别配对校验：
 
 - `provider_auth` → `subscription_access_disabled` / `organization_policy_denied` / `api_key_missing` / `unauthorized` / `invalid_credential`
 - `provider_capacity` → `rate_limited` / `quota_exhausted` / `overloaded`
+- `provider_policy` → `content_flagged`
 - `no_effect` → `completed_empty`
 - `unknown` → `lanes_merge_spec_missing` / `lanes_changed_since_dispatch` / `lanes_merge_unavailable`（运行起跑前被拒，处理见排障手册 §4.7）；`read_only_worktree_required`（只读运行的隔离工作树建不出来：先确认工作目录在 Git 仓库内，再把 `--cwd` 指到仓库内重派；排障同见 §4.7）
 - 其余类别恒为 `null`；非法、越集或错配的（类别, 码）组合折叠为 `null`。
 
 `overloaded` 是上游模型满载的瞬时容量事实（如 codex 的 "Selected model is at capacity."）：等一会儿按原任务重派，或换一条车道；WAO 不自动重试、不自动换车道。
 
-`provider_capacity` 只从 failed 终态的持久 `run.error` 分类；非终态 runtime 的 `rate_limit_event` 不会被升级为失败。所有 code 都是安全事实标签，永不回显原始错误文本/path/command/key/payload。WAO 不根据这些事实自动重试、换 worker 或停止其他 run——处置归 Lead。CLI `runs diagnose` 显示同一 category 与 code。
+`provider_capacity` 只从 failed 终态的持久 `run.error` 分类；非终态 runtime 的 `rate_limit_event` 不会被升级为失败。所有 code 都是安全事实标签，永不回显原始错误文本/path/command/key/payload。WAO 不根据这些事实自动重试、换 worker 或停止其他 run——处置归 Lead。CLI `runs diagnose` 的 JSON 与文本都显示同一 category、code 与按 CLI 面渲染的 `nextStep`。
 
 空转完成（`category=no_effect`，线路 `code=completed_empty`）：进程 exit 0 / parser `done(completed)` 只是传输完成，不是 worker 产出可用结果的证据——收口与判类合同见[架构](../02-architecture.md) §2.5「完成收口兜底」，排障判读见[排障手册](../troubleshooting.md) §6.3。`run_diagnose` 与 `run_await_result` 都把 `category=no_effect` 与 `code=completed_empty` 同时透出到 wire——`completed_empty` 是可机读的"空转完成"事实。
 
@@ -198,7 +199,7 @@ compact 输出在 full 全部安全 base 字段之外，仅 compact 额外返回
 
 披露由已返回的机器事实机械选择：不推断、不给处方、不选文件、不遍历 cursor；内容全是静态字符串，不含 transcript/provider/仓库文本。上限（≤4 条、序列化 ≤2048 字节、字段 ≤160 字符）由共享模块硬性强制；≤4 条同时反映到 schema `maxItems`，2048 B 与单字段长度是各自的限制。代表性披露：
 
-- `run_await_result` 终态 compact 可用 → `run_activity`（timeline，medium）+ `run_collect`（evidence，medium）；`too_large` → `run_collect` 优先；非终态 / 静默 / read_failure / attention → `run_status`（timeline，low）+ `run_activity`。`observation.outcome` 闭集含 `attention`：可信、非终态快照上看到可数苗头时提前返回，只有这次返回带 `nextStep`；三条原因、默认每 30 分钟定时叫醒、`acknowledgedAttentionIds` 与跨进程去重边界见[监督](supervise.md)的 attention 节。
+- `run_await_result` 终态 compact 可用 → `run_activity`（timeline，medium）+ `run_collect`（evidence，medium）；`too_large` → `run_collect` 优先；非终态 / 静默 / read_failure / attention → `run_status`（timeline，low）+ `run_activity`。`observation.outcome` 闭集含 `attention`：可信、非终态快照上看到可数苗头时提前返回；attention 与具名终态诊断会带 `nextStep`。三条原因、默认每 30 分钟定时叫醒、`acknowledgedAttentionIds` 与跨进程去重边界见[监督](supervise.md)的 attention 节。
 - `run_status` 失败终态 → `run_diagnose`（diagnosis，low）+ `run_activity`；completed → `run_activity` + `run_collect` compact（low）。
 - `run_diagnose` 类别 `delivery_packaging_failed` → `run_delivery`（delivery，low）+ `run_activity`；其它失败类别 → `run_activity` + `run_collect` compact。
 - `run_collect` compact 可用 → `run_collect` full（evidence，medium）+ `run_activity`；full 带 `nextCursor` → 续页 + `run_activity`；单页读完 → `run_activity`。

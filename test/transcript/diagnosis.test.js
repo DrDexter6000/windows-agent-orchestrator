@@ -26,6 +26,7 @@ import {
   isValidDiagnosisCode,
   PROVIDER_DIAGNOSIS_CODES,
   PROVIDER_CAPACITY_DIAGNOSIS_CODES,
+  PROVIDER_POLICY_DIAGNOSIS_CODES,
   NO_EFFECT_DIAGNOSIS_CODES,
   DISPATCH_RESOLUTION_DIAGNOSIS_CODES,
   READ_ONLY_WORKTREE_DIAGNOSIS_CODES,
@@ -1806,7 +1807,7 @@ test("M12-21C: valid completion (assistant text) bound → none, no marker proje
 test("M12-24: DIAGNOSIS_CODES is the single general SSOT (auth ∪ capacity ∪ no-effect ∪ dispatch-resolution ∪ read-only-worktree)", () => {
   assert.deepEqual(
     [...DIAGNOSIS_CODES],
-    [...PROVIDER_DIAGNOSIS_CODES, ...PROVIDER_CAPACITY_DIAGNOSIS_CODES, ...NO_EFFECT_DIAGNOSIS_CODES, ...DISPATCH_RESOLUTION_DIAGNOSIS_CODES, ...READ_ONLY_WORKTREE_DIAGNOSIS_CODES],
+    [...PROVIDER_DIAGNOSIS_CODES, ...PROVIDER_CAPACITY_DIAGNOSIS_CODES, ...PROVIDER_POLICY_DIAGNOSIS_CODES, ...NO_EFFECT_DIAGNOSIS_CODES, ...DISPATCH_RESOLUTION_DIAGNOSIS_CODES, ...READ_ONLY_WORKTREE_DIAGNOSIS_CODES],
   );
   // completed_empty is present and is the only no-effect code.
   assert.ok(DIAGNOSIS_CODES.includes("completed_empty"));
@@ -3741,4 +3742,74 @@ test("第 331a 批: worker_question 终态 → 具名诊断类别（control_plan
   const obs = projectObservation({ events, runId, currentState: "failed", terminal: true, waitedMs: 0, windowMs: 0 });
   assert.equal(obs.termination?.source, "control_plane");
   assert.equal(obs.observation.outcome, "terminal");
+});
+
+// ---------------------------------------------------------------------------
+// 第 355 批：上游内容策略拒绝与 MiniMax 断连都先于通用 evidence-passed 归类。
+// ---------------------------------------------------------------------------
+
+const PROVIDER_POLICY_RUN = "run_provider_policy_flagged";
+const PROVIDER_POLICY_FACT_TEXT = "provider content policy flagged the request (content_flagged)";
+
+function providerPolicyEvents(error) {
+  return [
+    { type: "run.state_change", to: "running", reason: "start", runId: PROVIDER_POLICY_RUN, ts: "2026-12-22T10:00:01.000Z" },
+    { type: "run.evidence_audit", passed: true, runId: PROVIDER_POLICY_RUN, ts: "2026-12-22T10:04:54.000Z" },
+    { type: "run.error", phase: "wait", runId: PROVIDER_POLICY_RUN, ts: "2026-12-22T10:04:55.000Z", error },
+    { type: "run.state_change", to: "failed", reason: "backend_error", runId: PROVIDER_POLICY_RUN, ts: "2026-12-22T10:04:55.000Z" },
+  ];
+}
+
+test("上游内容过滤: cybersecurity 原文与 content was flagged → provider_policy/content_flagged，已有产出也不吞分类", () => {
+  for (const error of [
+    "This content was flagged for possible cybersecurity risk",
+    "OpenAI upstream: content was flagged by the provider safety policy",
+  ]) {
+    const d = diagnoseFailure(providerPolicyEvents(error), PROVIDER_POLICY_RUN);
+    assert.equal(d.category, "provider_policy");
+    assert.equal(d.code, "content_flagged");
+    assert.deepEqual(d.evidence, [{ eventType: "run.error", fact: PROVIDER_POLICY_FACT_TEXT }]);
+    assert.ok(!JSON.stringify(d.evidence).includes("cybersecurity"), "证据不回显上游原文");
+  }
+  assert.equal(isValidDiagnosisCode("provider_policy", "content_flagged"), true);
+  assert.equal(isValidDiagnosisCode("provider_policy", "rate_limited"), false);
+  assert.equal(isValidDiagnosisCode("provider_capacity", "content_flagged"), false);
+  assert.deepEqual([...PROVIDER_POLICY_DIAGNOSIS_CODES], ["content_flagged"]);
+});
+
+test("上游内容过滤: 只认本运行最后一条 run.error，不把普通叙述或较早错误升级", () => {
+  const unrelated = diagnoseFailure(providerPolicyEvents("worker discussed content flagging in general"), PROVIDER_POLICY_RUN);
+  assert.notEqual(unrelated.category, "provider_policy");
+
+  const earlier = providerPolicyEvents("This content was flagged for possible cybersecurity risk");
+  earlier.splice(3, 0, { type: "run.error", phase: "wait", runId: PROVIDER_POLICY_RUN, ts: "2026-12-22T10:04:55.100Z", error: "process exited with code 1" });
+  const d = diagnoseFailure(earlier, PROVIDER_POLICY_RUN);
+  assert.notEqual(d.category, "provider_policy", "较早的过滤文本不抢最后一条进程错误");
+});
+
+test("上游分类: spawn 路径或 stderr 尾碰巧含匹配短语，不得冒充上游自报错误", () => {
+  for (const error of [
+    "spawn D:/tools/content was flagged/helper.js ENOENT",
+    "spawn D:/tools/upstream error: terminated/helper.js ENOENT",
+  ]) {
+    const runId = "run_spawn_provider_signal";
+    const d = diagnoseFailure([
+      { type: "run.state_change", to: "running", reason: "start", runId },
+      { type: "run.error", phase: "spawn", error, runId },
+      { type: "run.state_change", to: "failed", reason: "spawn_error", runId },
+    ], runId);
+    assert.equal(d.category, "crash", error);
+    assert.notEqual(d.category, "provider_policy");
+    assert.notEqual(d.category, "provider_disconnect");
+  }
+});
+
+test("MiniMax 上游断开: 有通过的证据审计也归 provider_disconnect，不再落通用后端失败", () => {
+  const events = minimaxTerminatedEvents(MINIMAX_TERMINATED_ERROR, [
+    { type: "run.evidence_audit", passed: true, runId: MINIMAX_TERMINATED_RUN, ts: "2026-12-22T10:04:54.000Z" },
+  ]);
+  const d = diagnoseFailure(events, MINIMAX_TERMINATED_RUN);
+  assert.equal(d.category, "provider_disconnect");
+  assert.equal(d.code, null);
+  assert.deepEqual(d.evidence, [{ eventType: "run.error", fact: MINIMAX_TERMINATED_FACT_TEXT }]);
 });

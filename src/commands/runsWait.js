@@ -39,7 +39,7 @@ import {
   judgeRunSettlementOnce,
   SETTLEMENT_MAX_UNTRUSTED_ROUNDS as RUNS_WAIT_SETTLED_MAX_UNTRUSTED_ROUNDS,
 } from "../application/runSettlementWait.js";
-import { runWaitNextStep, buildNextStep, runnerUnprovenReport, quoteRunDirFlag } from "../application/runNextStep.js";
+import { runWaitNextStep, buildNextStep, runnerUnprovenReport, quoteRunDirFlag, diagnosisNextStep } from "../application/runNextStep.js";
 // 第 164 批（TD-395）：等待器的可数苗头与摘要；CLI 只负责提前返回后的渲染、
 // --ack 校验与重挂命令拼装。
 import {
@@ -309,7 +309,7 @@ export async function runsWaitCommand(args, config, deps = {}) {
       terminationSource: result.termination?.source ?? null,
       transcriptQuiet: result.transcriptQuiet === true,
     });
-    const nextStep = runWaitNextStep({
+    const nextStep = result.diagnosisNextStep ?? runWaitNextStep({
       surface: "cli",
       terminal: result.terminal === true,
       vitalSignAgeMs: Number.isFinite(result.vitalSignAgeMs) ? result.vitalSignAgeMs : null,
@@ -320,7 +320,8 @@ export async function runsWaitCommand(args, config, deps = {}) {
     const roleAdvisory = result.terminal === true
       ? await auditorAdvisoryFor({ runId, runDir, readTranscriptFn: deps.readTranscriptFn })
       : null;
-    console.log(JSON.stringify({ ...result, semanticNotes, nextStep, ...(roleAdvisory ? { roleAdvisory } : {}) }, null, 2));
+    const { diagnosisNextStep: _internalNextStep, ...publicResult } = result;
+    console.log(JSON.stringify({ ...publicResult, semanticNotes, nextStep, ...(roleAdvisory ? { roleAdvisory } : {}) }, null, 2));
     return;
   }
   console.log(`Run: ${result.runId} (${result.state})`);
@@ -334,7 +335,7 @@ export async function runsWaitCommand(args, config, deps = {}) {
     console.log(`Hint: ${result.waitWindowHint}`);
   }
   // 决定 0095：有界等待的出口一句话（终态与到期都给；不终断言 worker 状态）。
-  console.log(`Next step: ${runWaitNextStep({
+  console.log(`Next step: ${result.diagnosisNextStep ?? runWaitNextStep({
     surface: "cli",
     terminal: result.terminal === true,
     vitalSignAgeMs: Number.isFinite(result.vitalSignAgeMs) ? result.vitalSignAgeMs : null,
@@ -789,7 +790,10 @@ async function renderSettledOutcomeForKind({ outcome, runId, runDir, deps = {} }
         events: outcome.events, runId, runDir,
         readTranscriptFn: deps.readTranscriptFn ?? readTranscript,
       });
-    const nextStep = buildNextStep({
+    const diagnosisStep = situation === "settled_line" && s.reason !== "delivery_settled" && s.facts.state === "failed"
+      ? diagnosisNextStep({ surface: "cli", events: outcome.events, runId })
+      : null;
+    const nextStep = diagnosisStep ?? buildNextStep({
       surface: "cli",
       situation,
       runId,

@@ -869,6 +869,26 @@ test("A2: runAwaitResult.js reuses M12-2A projection + shared reconstruction (no
   assert.ok(!/createSecretRedactor|sanitizeControls|extractAssistantTexts/.test(src), "no duplicated redaction/parser internals");
 });
 
+test("b355: resumed provider_capacity without a new commit exposes the continuation nextStep", async () => {
+  const runDir = mkdtempSync(join(tmpdir(), "wao-b355-await-next-"));
+  try {
+    const runId = "run_b355_await_capacity";
+    const events = [
+      { type: "session.created", backend: "process", backendSessionId: "s1", runId, agentId: "coder_low" },
+      { type: "run.started", backend: "claude-code", runId, agentId: "coder_low" },
+      { type: "run.session_reuse", mode: "run_lineage", turn: "resume", rootRunId: "run_parent", runId, agentId: "coder_low" },
+      { type: "run.error", phase: "wait", error: "429 Too many requests", runId, agentId: "coder_low" },
+      { type: "run.state_change", to: "failed", reason: "backend_error", runId, agentId: "coder_low" },
+    ];
+    const { runAwaitResult } = await import("../../src/application/runAwaitResult.js");
+    const out = await runAwaitResult({ runId, runDir, waitMs: 0, readTranscriptFn: async () => events });
+    assert.equal(out.terminal, true);
+    assert.equal(out.outcome.diagnosis.category, "provider_capacity");
+    assert.equal(out.outcome.diagnosis.code, "rate_limited");
+    assert.equal(out.nextStep, "续跑不能换车道；等额度恢复后再续，或从上一次交付的提交新开一个运行派到别的车道，并在任务书里写明那个提交。");
+  } finally { rmrfRetry(runDir); }
+});
+
 test("A3: runAwaitResult.js is snapshot-only — no collectRunMessages import (no collect side effects)", async () => {
   const { readFileSync: rf } = await import("node:fs");
   const { fileURLToPath } = await import("node:url");

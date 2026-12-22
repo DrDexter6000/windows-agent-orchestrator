@@ -370,3 +370,68 @@ test("b254: spawn ENOENT under LOCALAPPDATA via real getRunDiagnosis → MSIX hi
     cleanupDir(dir);
   }
 });
+
+// 第 355 批：上游策略拒绝、上游断连，以及续跑限流后的下一步都经共享服务透出。
+test("b355: provider policy and disconnect diagnoses carry their exact nextStep", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "wao-b355-diag-next-"));
+  try {
+    const runDir = join(dir, "runs");
+    const seed = (runId, error) => writeTranscript(runDir, runId, [
+      jl({ type: "run.started", runId, agentId: "coder_low", backend: "codex", ts: "2026-12-22T00:00:00.000Z" }),
+      jl({ type: "run.evidence_audit", runId, agentId: "coder_low", passed: true, ts: "2026-12-22T00:00:01.000Z" }),
+      jl({ type: "run.error", runId, agentId: "coder_low", phase: "wait", error, ts: "2026-12-22T00:00:02.000Z" }),
+      jl({ type: "run.state_change", runId, agentId: "coder_low", from: "running", to: "failed", reason: "backend_error", ts: "2026-12-22T00:00:03.000Z" }),
+    ].join(""));
+
+    seed("run_b355_policy", "This content was flagged for possible cybersecurity risk");
+    const policy = await getRunDiagnosis({ runId: "run_b355_policy", runDir, surface: "mcp" });
+    assert.equal(policy.category, "provider_policy");
+    assert.equal(policy.code, "content_flagged");
+    assert.equal(policy.nextStep, "上游拒绝了这段内容，换说法不保证能过；可改派别的车道，中途消息可在 `run_activity` 里读。");
+
+    seed("run_b355_disconnect", "BYOK provider minimax_api upstream error: terminated");
+    const disconnect = await getRunDiagnosis({ runId: "run_b355_disconnect", runDir, surface: "mcp" });
+    assert.equal(disconnect.category, "provider_disconnect");
+    assert.equal(disconnect.nextStep, "上游中途断开，可 `run_continue` 续上同一会话；连续发生就换路线下一格。");
+
+    const cliPolicy = await getRunDiagnosis({ runId: "run_b355_policy", runDir, surface: "cli" });
+    assert.equal(cliPolicy.nextStep, "上游拒绝了这段内容，换说法不保证能过；可改派别的车道，中途消息可在 `wao tail <runId>` 里读。");
+    const cliDisconnect = await getRunDiagnosis({ runId: "run_b355_disconnect", runDir, surface: "cli" });
+    assert.equal(cliDisconnect.nextStep, "上游中途断开，可 `wao runs continue` 续上同一会话；连续发生就换路线下一格。");
+  } finally {
+    cleanupDir(dir);
+  }
+});
+
+test("b355: resumed provider_capacity without a new commit carries the continuation nextStep only in that state", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "wao-b355-diag-capacity-"));
+  try {
+    const runDir = join(dir, "runs");
+    const seed = (runId, { resumed, delivered = false }) => writeTranscript(runDir, runId, [
+      jl({ type: "run.started", runId, agentId: "coder_low", backend: "codex", ts: "2026-12-22T00:00:00.000Z" }),
+      ...(resumed ? [jl({ type: "run.session_reuse", runId, agentId: "coder_low", mode: "run_lineage", turn: "resume", rootRunId: "run_parent", ts: "2026-12-22T00:00:00.100Z" })] : []),
+      ...(delivered ? [jl({ type: "run.delivery_created", runId, agentId: "coder_low", delivery: { deliveryCommit: "d".repeat(40) }, ts: "2026-12-22T00:00:00.200Z" })] : []),
+      jl({ type: "run.error", runId, agentId: "coder_low", phase: "wait", error: "429 Too many requests", ts: "2026-12-22T00:00:02.000Z" }),
+      jl({ type: "run.state_change", runId, agentId: "coder_low", from: "running", to: "failed", reason: "backend_error", ts: "2026-12-22T00:00:03.000Z" }),
+    ].join(""));
+    const expected = "续跑不能换车道；等额度恢复后再续，或从上一次交付的提交新开一个运行派到别的车道，并在任务书里写明那个提交。";
+
+    seed("run_b355_resume_capacity", { resumed: true });
+    const resumed = await getRunDiagnosis({ runId: "run_b355_resume_capacity", runDir });
+    assert.equal(resumed.category, "provider_capacity");
+    assert.equal(resumed.code, "rate_limited");
+    assert.equal(resumed.nextStep, expected);
+
+    seed("run_b355_first_capacity", { resumed: false });
+    const first = await getRunDiagnosis({ runId: "run_b355_first_capacity", runDir });
+    assert.equal(first.category, "provider_capacity");
+    assert.equal(first.nextStep, undefined, "普通首派的限流不套用续跑提示");
+
+    seed("run_b355_resume_delivered", { resumed: true, delivered: true });
+    const delivered = await getRunDiagnosis({ runId: "run_b355_resume_delivered", runDir });
+    assert.equal(delivered.category, "provider_capacity");
+    assert.equal(delivered.nextStep, undefined, "续跑已有新提交时不套用无新提交提示");
+  } finally {
+    cleanupDir(dir);
+  }
+});

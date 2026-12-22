@@ -21,6 +21,7 @@
 // Architectural contract: pure, no I/O, no clock (age 由调用方传入毫秒), no
 // src/commands/*, src/mcp/*, MCP SDK, or zod.
 
+import { diagnoseFailure } from "../diagnosis.js";
 import {
   VITAL_SIGN_RECENT_SECONDS,
   LEAD_ADVISORY_QUIET_SECONDS,
@@ -57,6 +58,8 @@ export const NEXT_STEP_SURFACES = Object.freeze(["mcp", "cli"]);
 // continuation_refused（第 265 批）是 run_continue 其它闭集拒绝的统一出口：每句都
 // 说清"这是哪类运行（只读 / 交付 / 普通）、为什么续不了、该怎么做"；CLI 与 MCP
 // 两个适配面都经 buildContinuationRefusedNextStep 取同一份文案（唯一来源）。
+// 第 355 批：diagnosisNextStep 另给内容策略拒绝、上游断连，以及续跑限流且无新
+// 提交这三种具名诊断的固定提示；诊断服务与 CLI/MCP 等待面共用。
 export const NEXT_STEP_SITUATIONS = Object.freeze([
   "wait_vital_recent",
   "wait_vital_ageing",
@@ -104,6 +107,36 @@ export const CONTINUATION_REFUSAL_NEXT_STEP_REASONS = Object.freeze([
 // 续接父运行的种类（内部事实，不透出 wire）：只读 / 交付 / 普通。文案用它说清
 // "这是哪类运行"；未知时用中性说法，不猜。
 const CONTINUATION_PARENT_KINDS = Object.freeze(["read_only", "delivery", "ordinary"]);
+
+export const PROVIDER_POLICY_NEXT_STEP = Object.freeze({
+  mcp: "上游拒绝了这段内容，换说法不保证能过；可改派别的车道，中途消息可在 `run_activity` 里读。",
+  cli: "上游拒绝了这段内容，换说法不保证能过；可改派别的车道，中途消息可在 `wao tail <runId>` 里读。",
+});
+export const PROVIDER_DISCONNECT_NEXT_STEP = Object.freeze({
+  mcp: "上游中途断开，可 `run_continue` 续上同一会话；连续发生就换路线下一格。",
+  cli: "上游中途断开，可 `wao runs continue` 续上同一会话；连续发生就换路线下一格。",
+});
+export const RESUMED_CAPACITY_NEXT_STEP =
+  "续跑不能换车道；等额度恢复后再续，或从上一次交付的提交新开一个运行派到别的车道，并在任务书里写明那个提交。";
+
+/**
+ * 诊断类别的固定下一步。续跑限流只认 run_lineage 的 resume 子运行，且本运行
+ * 还没有自己的 delivery_created；首派与已经产生新提交的续跑都不套这句话。
+ */
+export function diagnosisNextStep({ surface, events, runId, category = null } = {}) {
+  if (!NEXT_STEP_SURFACES.includes(surface)) {
+    throw new Error(`diagnosisNextStep: surface must be "mcp" or "cli", got: ${JSON.stringify(surface)}`);
+  }
+  const resolved = category ?? diagnoseFailure(events, runId).category;
+  if (resolved === "provider_policy") return PROVIDER_POLICY_NEXT_STEP[surface];
+  if (resolved === "provider_disconnect") return PROVIDER_DISCONNECT_NEXT_STEP[surface];
+  if (resolved !== "provider_capacity" || !Array.isArray(events)) return null;
+  const bound = events.filter((event) => event?.runId === runId);
+  const resumed = bound.some((event) => event.type === "run.session_reuse"
+    && event.mode === "run_lineage" && event.turn === "resume");
+  const hasNewCommit = bound.some((event) => event.type === "run.delivery_created");
+  return resumed && !hasNewCommit ? RESUMED_CAPACITY_NEXT_STEP : null;
+}
 
 // 第 265 批续修 2：派发时落盘的"没建谱系的原因"（CONTINUABLE_OFF_REASONS 全集，
 // 由续接调用方从 run.background_submitted 读出）；不在集合内按未知处理。

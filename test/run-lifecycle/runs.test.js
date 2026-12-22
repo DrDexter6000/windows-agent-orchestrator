@@ -1486,6 +1486,27 @@ test("Lead 体验批 Q5a: diagnose --format json 补 state/terminal（additive�
   }
 });
 
+test("b355: runs diagnose JSON/文本都带 code 与按 CLI 面渲染的 nextStep", async () => {
+  const dir = await makeRunDir();
+  try {
+    await writeJsonl(dir, "run_b355_diagnose", [
+      { type: "run.started", ts: "2026-12-22T10:00:00.000Z" },
+      { type: "run.error", phase: "wait", error: "This content was flagged for possible cybersecurity risk" },
+      { type: "run.state_change", from: "running", to: "failed", reason: "backend_error" },
+    ]);
+    const expected = "上游拒绝了这段内容，换说法不保证能过；可改派别的车道，中途消息可在 `wao tail <runId>` 里读。";
+    const json = JSON.parse(cli(["runs", "diagnose", "run_b355_diagnose", "--format", "json"], dir));
+    assert.equal(json.category, "provider_policy");
+    assert.equal(json.code, "content_flagged");
+    assert.equal(json.nextStep, expected);
+    const text = cli(["runs", "diagnose", "run_b355_diagnose"], dir);
+    assert.match(text, /code:\s+content_flagged/);
+    assert.ok(text.includes(`nextStep: ${expected}`));
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test("Lead 体验批 Q1: kimi-web run 的 collect 走转录重建（错适配器根修）——不触活服务、backend 如实上报", async () => {
   const dir = await makeRunDir();
   try {

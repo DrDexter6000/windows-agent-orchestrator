@@ -1045,8 +1045,12 @@ test("M12-10-H: deterministic 17-tool wire at or below the frozen ceiling", asyn
 // 载荷内，SHA 如实翻新：
 // 06ae4d0b078db9b5f3f8d866f85e1ad5f8e16c3ef69eef1a1931f3b9138d7d48
 // →0e582539b1db69bfd5f6e6dac5bbf439f851917b5605fc9402a4d097cd0e18b9。
+// 第 355 批（本批任务书授权按实测重冻；additive）：诊断 enums 增
+// provider_policy/content_flagged，run_diagnose 出参增可选 nextStep——均在
+// stripped 载荷内，SHA 如实翻新；描述压缩使 wire/desc/hostVisible 三条冻结帽不抬。
+// 0e582539...→7c91e59abc6ef3605b3eb478bf938ebeacad2e127688129e2ab7693cafa03ca0。
 const DESC_STRIPPED_CONTRACT_SHA =
-  "0e582539b1db69bfd5f6e6dac5bbf439f851917b5605fc9402a4d097cd0e18b9";
+  "7c91e59abc6ef3605b3eb478bf938ebeacad2e127688129e2ab7693cafa03ca0";
 // 第 222 批（本批任务书授权重冻；additive）：lead_preflight 的 lanes 出参加固定
 // 说明 quotaPoolNote（字符串，上界=laneProfile QUOTA_POOL_NOTE 常量长度）——
 // outputSchema 在 stripped 载荷内，SHA 如实翻新；描述与 inputSchema 零改动

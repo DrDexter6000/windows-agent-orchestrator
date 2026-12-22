@@ -298,6 +298,44 @@ test("CLI rotate 路线读轮换状态：上一单是 glm-a → 选 glm-b 放行
   } finally { h2.cleanup(); }
 });
 
+test("frontend-design 借 worker 的 rotate 路线：连派两单轮到下一格，worker 轮换记录不变", async () => {
+  const h = await makeEnv({
+    routes: {
+      "frontend-design": { order: [["frontend-only"]], mode: "rotate", escalate: [], fallback: "worker" },
+      worker: { order: [["glm-a"], ["glm-b"]], mode: "rotate", escalate: [] },
+    },
+  });
+  try {
+    writeFileSync(h.routeStatePath, JSON.stringify({
+      version: 1,
+      rotation: { worker: { lane: "glm-b", runId: "run_worker_before", at: "2023-11-14T22:13:20.000Z" } },
+      regenTight: {},
+    }), "utf8");
+
+    const firstOut = await withCapturedConsole(async () => {
+      await runCommand(["glm-a", "--prompt", "first", "--purpose", "frontend-design", "--format", "json"], h.cfg);
+    });
+    const first = JSON.parse(firstOut.stdout.join("\n"));
+    assert.equal(first.route, "ok");
+    let doc = JSON.parse(readFileSync(h.routeStatePath, "utf8"));
+    assert.equal(doc.rotation["frontend-design"].lane, "glm-a");
+    assert.equal(doc.rotation["frontend-design"].runId, first.runId);
+    assert.deepEqual(doc.rotation.worker, { lane: "glm-b", runId: "run_worker_before", at: "2023-11-14T22:13:20.000Z" });
+
+    const secondOut = await withCapturedConsole(async () => {
+      await runCommand(["glm-b", "--prompt", "second", "--purpose", "frontend-design", "--format", "json"], h.cfg);
+    });
+    const second = JSON.parse(secondOut.stdout.join("\n"));
+    assert.equal(second.route, "ok", "第二单按 frontend-design 的上一轮 glm-a 轮到 glm-b");
+    const started = await readStartedFact(h.cfg, second.runId);
+    assert.deepEqual(started?.route?.expected, ["glm-b"]);
+    doc = JSON.parse(readFileSync(h.routeStatePath, "utf8"));
+    assert.equal(doc.rotation["frontend-design"].lane, "glm-b");
+    assert.equal(doc.rotation["frontend-design"].runId, second.runId);
+    assert.deepEqual(doc.rotation.worker, { lane: "glm-b", runId: "run_worker_before", at: "2023-11-14T22:13:20.000Z" });
+  } finally { h.cleanup(); }
+});
+
 // ── 后台派发（dispatchRunFn 缝——不 fork 真实 runner） ────────────────────────
 
 test("后台派发：routeFact 穿线 dispatchRun，受理后记轮换；拒派在 fork 之前", async () => {

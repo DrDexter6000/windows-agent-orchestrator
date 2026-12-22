@@ -518,7 +518,7 @@ test("第 331a 批续修：空结尾 assistant 消息不遮住有效提问（与
 const SHARED_CLAUSE_SECRETS_PREFIX = "- Do not read credential or secret stores";
 const SHARED_CLAUSE_FINISH_PREFIX = "- Do not end your turn while a command, subagent or background task you started is still running";
 
-test("只读执行合同：三条只读条款 + 两条共用条款在场，交付合同不带只读头", async () => {
+test("只读执行合同：三条只读条款 + 三条共用条款在场，交付合同不带只读头", async () => {
   const { composeReadOnlyExecutionContract, composeDeliveryExecutionContract } =
     await import("../../src/application/roleContract.js");
   const ro = composeReadOnlyExecutionContract();
@@ -530,7 +530,7 @@ test("只读执行合同：三条只读条款 + 两条共用条款在场，交�
   assert.match(ro, /Read-only forms \(log, show, diff, grep, status, branch --list, worktree list, config --get\) are fine/, "只读条款②：只读形式放行");
   assert.match(ro, /create a new directory under the system temporary directory and write only there/, "只读条款③：实验写系统临时目录");
   assert.match(ro, /Never write to, or run a writing git command against, your working directory, the source repository or any other existing checkout/, "只读条款③：绝不写既有检出");
-  // 两条共用条款逐字在场
+  // 凭据与命令收尾两条共用条款逐字在场（脚本运行条款由下一条测试钉）
   const roLines = ro.split("\n");
   assert.ok(roLines.some((l) => l.startsWith(SHARED_CLAUSE_SECRETS_PREFIX)), "共用条款（凭据/环境变量）在场");
   assert.ok(roLines.some((l) => l.startsWith(SHARED_CLAUSE_FINISH_PREFIX)), "共用条款（命令收尾）在场");
@@ -540,7 +540,7 @@ test("只读执行合同：三条只读条款 + 两条共用条款在场，交�
   assert.ok(!delivery.includes("READ-ONLY EXECUTION CONTRACT"), "交付合同不夹带只读合同正文");
 });
 
-test("两条共用条款在只读合同与交付合同里逐字同一份（各出现恰一次）", async () => {
+test("凭据与命令收尾共用条款在只读合同与交付合同里逐字同一份（各出现恰一次）", async () => {
   const { composeReadOnlyExecutionContract, composeDeliveryExecutionContract } =
     await import("../../src/application/roleContract.js");
   const ro = composeReadOnlyExecutionContract();
@@ -557,6 +557,21 @@ test("两条共用条款在只读合同与交付合同里逐字同一份（各�
   // 共用条款是整行（不是拼进别的条款）
   assert.ok(delivery.split("\n").some((l) => l === ro.split("\n").find((l2) => l2.startsWith(SHARED_CLAUSE_SECRETS_PREFIX))),
     "同一份 = 整行逐字相等，不是重写");
+});
+
+test("第 355 批：.js/.cjs/.mjs 必须经 node 运行——只读、交付、带授权清单的交付合同各一次", async () => {
+  const { composeReadOnlyExecutionContract, composeDeliveryExecutionContract } =
+    await import("../../src/application/roleContract.js");
+  const clause = "- Run .js/.cjs/.mjs files with `node <file>`; never run a script path as a command (Windows would pop up an open-with dialog).";
+  assert.ok(!clause.includes('"'), "条款不使用双引号，避免 argv 转义成本");
+  for (const [label, contract] of [
+    ["只读合同", composeReadOnlyExecutionContract()],
+    ["交付合同", composeDeliveryExecutionContract()],
+    ["带授权清单的交付合同", composeDeliveryExecutionContract({ allowedPaths: ["src"] })],
+  ]) {
+    assert.equal(contract.split(clause).length - 1, 1, `${label}逐字携带脚本运行条款恰一次`);
+    assert.ok(contract.split("\n").includes(clause), `${label}：条款是独立整行`);
+  }
 });
 
 // 第 149 批：worker 曾按命令行匹配（含本运行 run id）停 node 进程，把 WAO 自己的 runner
@@ -645,7 +660,8 @@ test("第 149 批: 真实组装的交付/只读合同（身份头 + WQ 纪律 + 
 // 条数降为 14。第 344 批：auditor.md 改带 {{REVIEW_FINDING_RULES}} 占位行，加载时展开成
 // 口径原文（+738 字节 / +240 字符进命令行）后 14 条样本（pad 0 都放不下）再次整体越界，
 // 同一重冻做法：条数降为 11（12 条两种身份头 pad 0 都放不下），重钉余量见下一条。
-test("第 149 批: codex .cmd 带 11 条授权路径的紧样本在预算内", async () => {
+// 第 355 批：共享合同加 node 运行条款后 11 条的 lane/role 样本越界，同法降为 10 条。
+test("第 149 批: codex .cmd 带 10 条授权路径的紧样本在预算内", async () => {
   const { composeDeliveryExecutionContract, composeRoleContractWithIdentity, loadRoleContract } =
     await import("../../src/application/roleContract.js");
   const { compileInvocation } = await import("../../src/backends/processBackend.js");
@@ -656,7 +672,7 @@ test("第 149 批: codex .cmd 带 11 条授权路径的紧样本在预算内", a
     .sort((a, b) => b.body.length - a.body.length)[0];
   const codex = new CodexBackend();
   const agent = { model: { id: "gpt-5.5" }, reasoning: { effort: "xhigh" } };
-  const paths = Array.from({ length: 11 }, (_, i) => `src/${"d".repeat(71)}/f${String(i).padStart(2, "0")}.js`);
+  const paths = Array.from({ length: 10 }, (_, i) => `src/${"d".repeat(71)}/f${String(i).padStart(2, "0")}.js`);
   const savedComSpec = process.env.ComSpec;
   process.env.ComSpec = "C:\\Windows\\System32\\cmd.exe";
   try {
@@ -666,7 +682,7 @@ test("第 149 批: codex .cmd 带 11 条授权路径的紧样本在预算内", a
       const builtArgs = getBuildArgs(codex)(agent, { prompt: "p", roleContract });
       assert.doesNotThrow(
         () => compileInvocation({ binary: "C:\\bin\\t.cmd", builtArgs, platform: "win32" }),
-        `codex .cmd 11 条授权路径（${identity ? "lane/role" : "agentId"} 身份头）在预算内`,
+        `codex .cmd 10 条授权路径（${identity ? "lane/role" : "agentId"} 身份头）在预算内`,
       );
     }
   } finally {
@@ -687,6 +703,8 @@ test("第 149 批: codex .cmd 带 11 条授权路径的紧样本在预算内", a
 // 同 2026-12-20 的重冻做法：样本条数降为 14→11（12 条两种身份头 pad 0 都已放不下），
 // 同一样本实测余量 87 / 60，基线重钉为 83 / 56（留 4 字符余量）。这个样本只在 codex 走 .cmd
 // 启动时才算数；平常 WAO 直接用 node 跑 codex.js。正文再要加长，先看这里。
+// 第 355 批：共享合同加 node 运行条款后改测 10 条，英文条款实测余量 48 / 21，
+// 基线重钉为 44 / 17（同留 4 字符余量）。
 test("第 155 批 + b194: auditor.md 以重钉后的基线余量，在更接近真实安装路径的 codex .cmd 下仍能启动", async () => {
   const { composeDeliveryExecutionContract, composeRoleContractWithIdentity, loadRoleContract } =
     await import("../../src/application/roleContract.js");
@@ -705,13 +723,13 @@ test("第 155 批 + b194: auditor.md 以重钉后的基线余量，在更接近�
   assert.ok(Buffer.byteLength(longest.body, "utf8") <= 3640, `auditor.md 加载正文 ${Buffer.byteLength(longest.body, "utf8")} 字节不超过 2894 + 口径原文 738 + 8`);
   const codex = new CodexBackend();
   const agent = { model: { id: "gpt-5.5" }, reasoning: { effort: "xhigh" } };
-  const paths = Array.from({ length: 11 }, (_, i) => `src/${"d".repeat(71)}/f${String(i).padStart(2, "0")}.js`);
+  const paths = Array.from({ length: 10 }, (_, i) => `src/${"d".repeat(71)}/f${String(i).padStart(2, "0")}.js`);
   const savedComSpec = process.env.ComSpec;
   process.env.ComSpec = "C:\\Windows\\System32\\cmd.exe";
   try {
     for (const [label, identity, baselineMargin] of [
-      ["agentId", undefined, 83],
-      ["lane/role", { laneId: "coder_hq", roleId: longest.id }, 56],
+      ["agentId", undefined, 44],
+      ["lane/role", { laneId: "coder_hq", roleId: longest.id }, 17],
     ]) {
       for (const pad of [0, baselineMargin]) {
         const role = composeRoleContractWithIdentity({
@@ -725,20 +743,18 @@ test("第 155 批 + b194: auditor.md 以重钉后的基线余量，在更接近�
         );
       }
     }
-    // 新边界（第 344 批，口径原文进命令行后）：12 条同形状的 auditor 样本（两种身份头
-    // pad 0）已整体越界——14 条样本更放不下，显式报预算错误拒绝，绝不静默截断
-    // （第 324 批同款写法）。
-    const paths14 = Array.from({ length: 14 }, (_, i) => `src/${"d".repeat(71)}/f${String(i).padStart(2, "0")}.js`);
-    for (const identity of [undefined, { laneId: "coder_hq", roleId: longest.id }]) {
-      const role = composeRoleContractWithIdentity({ roleContract: longest.body, agentId: "coder_hq", ...(identity ? { identity } : {}) });
-      const roleContract = `${composeDeliveryExecutionContract({ allowedPaths: paths14, backendSupplement: codex.deliveryContractSupplement })}\n\n---\n\n${role}`;
-      const builtArgs = getBuildArgs(codex)(agent, { prompt: "p", roleContract });
-      assert.throws(
-        () => compileInvocation({ binary: "C:\\tools\\bin\\codex.cmd", builtArgs, platform: "win32" }),
-        /exceeds the conservative command-line budget/,
-        `auditor 同形状 14 条（${identity ? "lane/role" : "agentId"} 身份头）加口径原文后越界被拒`,
-      );
-    }
+    // 当前真实边界：两种身份头都容纳 10 条；11 条的 lane/role 样本显式报预算错误，
+    // 绝不静默截断（第 324 批同款写法）。
+    const paths11 = Array.from({ length: 11 }, (_, i) => `src/${"d".repeat(71)}/f${String(i).padStart(2, "0")}.js`);
+    const identity = { laneId: "coder_hq", roleId: longest.id };
+    const role = composeRoleContractWithIdentity({ roleContract: longest.body, agentId: "coder_hq", identity });
+    const roleContract = `${composeDeliveryExecutionContract({ allowedPaths: paths11, backendSupplement: codex.deliveryContractSupplement })}\n\n---\n\n${role}`;
+    const builtArgs = getBuildArgs(codex)(agent, { prompt: "p", roleContract });
+    assert.throws(
+      () => compileInvocation({ binary: "C:\\tools\\bin\\codex.cmd", builtArgs, platform: "win32" }),
+      /exceeds the conservative command-line budget/,
+      "auditor 同形状 11 条 lane/role 超预算被拒；当前两种身份头只能容纳 10 条",
+    );
   } finally {
     if (savedComSpec === undefined) delete process.env.ComSpec;
     else process.env.ComSpec = savedComSpec;

@@ -22,6 +22,7 @@ import {
 import { getRunDiagnosis } from "../../application/runDiagnosis.js";
 import { selectDrilldowns } from "../../application/runDrilldowns.js";
 import { selectSemanticNotes } from "../../application/runSemanticsNotes.js";
+import { NEXT_STEP_MAX_LEN } from "../../application/runNextStep.js";
 import { RUN_STATES } from "../../transcript.js";
 
 export const DIAGNOSE_WORKSPACE_MISMATCH_TEXT = boundWorkspaceMismatchText("run_diagnose");
@@ -80,7 +81,7 @@ export const RUN_DIAGNOSE_OUTPUT = z.object({
   terminal: z.boolean(),
   category: DIAGNOSIS_CATEGORY_ENUM,
   // Nullable closed-set diagnosis code derived from the single DIAGNOSIS_CODES
-  // SSOT (provider-auth, provider-capacity, and completed-empty facts). A
+  // SSOT (provider-auth, provider-capacity, provider-policy, and completed-empty facts). A
   // non-null code is allowed only for a valid category/code pair; any other
   // pairing or an
   // attacker-controlled value projects to null (fail closed, no raw echo),
@@ -89,6 +90,7 @@ export const RUN_DIAGNOSE_OUTPUT = z.object({
   signalEventTypes: z.array(z.string().min(1).max(DIAGNOSE_MAX_TYPE_CHARS)).max(DIAGNOSE_MAX_SIGNALS),
   signalCount: z.number().int().nonnegative(),
   signalsTruncated: z.boolean(),
+  nextStep: z.string().min(1).max(NEXT_STEP_MAX_LEN).optional(),
   // 第 141b 批：仅 category === "workdir_escape" 且有可信字段时带。
   isolationViolation: RUN_DIAGNOSE_ISOLATION_VIOLATION.optional(),
   // M12-8B: REQUIRED bounded progressive-disclosure metadata (see
@@ -112,10 +114,9 @@ export const RUN_DIAGNOSE_DESCRIPTION =
   // 必须保留：Lead decides（M12-10-G/X-02 钉）；semanticNotes + 详情 URI；
   // 禁用词见 M9-5B-08（recommendation/advice/suggest/retry 等）。
   "Diagnose a run's failure category and signal event types. Read-only, idempotent; safe " +
-  "machine fields only. Optional expectedWorkspaceRoot (absolute Git worktree top-level): " +
-  "when given, the run must belong to it or the call is refused; when omitted the read is " +
-  "direct by runId. The Lead decides; facts only. Self-explaining semanticNotes; " +
-  "wao://semantics/{id}.";
+  "machine fields only. Optional expectedWorkspaceRoot (Git root): require run ownership when " +
+  "given; otherwise read directly by runId. The Lead decides; evidence is factual, nextStep " +
+  "separate. Self-explaining semanticNotes; wao://semantics/{id}.";
 
 // ===== registerRunDiagnose(ctx)：第 230 批（TD-410）自 src/mcp/server.js 原样搬入的
 // 注册块（纯搬迁，行为不变）；ctx 携带 createWaoMcpServer 的局部接线，server.js
@@ -147,6 +148,7 @@ export function registerRunDiagnose(ctx) {
         const diag = await diagnosisService({
           runId,
           runDir,
+          surface: "mcp",
           ...(authorizedWorkspaceRoot !== undefined ? { authorizedWorkspaceRoot } : {}),
         });
         // Safe projection: only event TYPES from evidence (no raw fact/error/path).
@@ -161,8 +163,8 @@ export function registerRunDiagnose(ctx) {
           });
         const signalEventTypes = allTypes.slice(0, DIAGNOSE_MAX_SIGNALS);
         // M12-6 FR-02 / M12-21: closed-set code projection via the (category,
-        // code) pair check. provider_auth carries a provider code; no_effect
-        // carries completed_empty; every other category is null. An invalid
+        // code) pair check. provider_auth/provider_capacity/provider_policy carry
+        // their codes; no_effect carries completed_empty; uncoded categories are null. An invalid
         // pairing or attacker-controlled value fails closed to null, never raw.
         const code = isValidDiagnosisCode(diag.category, diag.code)
           ? diag.code
@@ -179,6 +181,7 @@ export function registerRunDiagnose(ctx) {
           signalEventTypes,
           signalCount: allTypes.length,
           signalsTruncated: allTypes.length > DIAGNOSE_MAX_SIGNALS,
+          ...(typeof diag.nextStep === "string" && diag.nextStep.length > 0 ? { nextStep: diag.nextStep } : {}),
         };
         // 第 141b 批：越界类别的机读事实。服务给出的 isolationViolation 在这里当
         // 不可信输入再过一遍同一个清理（闭集成员、控制字符转义、统一限长、

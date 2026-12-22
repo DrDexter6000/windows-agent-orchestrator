@@ -28,6 +28,8 @@
 //     Lead 口径）；本路线没有可用 pick（含格被清空的空路线）且 fallback 给出
 //     **真能用**的 pick 才采用——它自己兜底出来的不可用车道不压过本路线，本路线
 //     自己兜底（取第一条没用尽、也没暂停的；高峰可以）；
+//     借备用路线只借格与模式：整条 fallback 链的轮换读取都按发起用途的记录，
+//     受理后的写入也按发起用途，绝不推进被借用途自己的轮换；
 //   - 候选：从 pick 开始（pick 非 null 时 candidates[0] 恒为 pick），按本次挑选
 //     顺序展开、不紧张的在前紧张的在后，再做族系去重（未知族系不去重）与条数
 //     上限，供下一批多席会审按序取席；
@@ -99,9 +101,10 @@ function cellRowOf(ids, rowOf) {
  * @param {string} name 用途
  * @param {object} route 解析后的路线 {order, mode, escalate, fallback}
  * @param {object} ctx {rowOf, rotation, candidateCap}
- * @param {(name: string) => object|null} fallbackOf 目标用途的结果（resolve 递归）
+ * @param {(name: string, rotationName: string) => object|null} fallbackOf 目标用途的结果（resolve 递归）
+ * @param {string} rotationName 发起用途；fallback 整条链都读它的轮换记录
  */
-function planPurpose(name, route, ctx, fallbackOf) {
+function planPurpose(name, route, ctx, fallbackOf, rotationName = name) {
   const { rowOf, rotation, candidateCap } = ctx;
   const orderCellsRaw = Array.isArray(route.order) ? route.order : [];
   const rawEscalateIds = Array.isArray(route.escalate) ? route.escalate : [];
@@ -129,7 +132,7 @@ function planPurpose(name, route, ctx, fallbackOf) {
   const escalateCellCount = escalateSurplus.length;
   const isEscalateCell = (idx) => idx < escalateCellCount;
   const allIdxs = [...cells.keys()];
-  const prevLane = rotation?.[name]?.lane ?? null;
+  const prevLane = rotation?.[rotationName]?.lane ?? null;
   const hasRecord = prevLane != null;
   const prevIdx = allIdxs.findIndex((i) => cells[i].includes(prevLane));
   const prevInRoute = prevIdx !== -1;
@@ -152,7 +155,7 @@ function planPurpose(name, route, ctx, fallbackOf) {
   const pool = rotIdxs.map((i) => cellRows[i]).filter((row) => row !== null);
 
   const inner = route.fallback != null && route.fallback !== name
-    ? fallbackOf(route.fallback)
+    ? fallbackOf(route.fallback, rotationName)
     : null;
   let pickRow = null;
   let pickWhy = null;
@@ -387,19 +390,29 @@ export function computeRoutePlan({
   const rowsById = laneRows instanceof Map ? laneRows : new Map(Object.entries(isPlainObject(laneRows) ? laneRows : {}));
   const rowOf = (id) => rowsById.get(id) ?? null;
   // fallback 的解析已保证不成环；这里仍按深度防御（链上用途至多闭集大小）。
-  const cache = new Map(); // 用途 → { plan, adoptedCell }
-  const resolve = (name, depth = 0) => {
-    if (cache.has(name)) return cache.get(name);
+  // 同一条被借路线可能既要按自己的记录算，又要按某个发起用途的记录算；
+  // 缓存键必须带发起用途，否则先算的一种会污染另一种。
+  const cache = new Map(); // 发起用途 + 路线用途 → { plan, adoptedCell }
+  const cacheKey = (name, rotationName) => `${rotationName}\0${name}`;
+  const resolve = (name, rotationName = name, depth = 0) => {
+    const key = cacheKey(name, rotationName);
+    if (cache.has(key)) return cache.get(key);
     if (depth > ROUTE_PURPOSES.length) return null;
     const route = routes.purposes[name];
     if (route == null) return null;
-    const result = planPurpose(name, route, { rowOf, rotation, candidateCap }, (fbName) => resolve(fbName, depth + 1));
-    cache.set(name, result);
+    const result = planPurpose(
+      name,
+      route,
+      { rowOf, rotation, candidateCap },
+      (fbName, origin) => resolve(fbName, origin, depth + 1),
+      rotationName,
+    );
+    cache.set(key, result);
     return result;
   };
   for (const name of ROUTE_PURPOSES) {
     if (routes.purposes[name] == null) continue;
-    const resolved = resolve(name);
+    const resolved = resolve(name, name);
     purposes[name] = resolved === null ? null : resolved.plan;
   }
   const output = { purposes, notes, issues };
@@ -408,7 +421,7 @@ export function computeRoutePlan({
     const adoptedChains = {};
     const adoptedChainCells = {};
     for (const name of Object.keys(purposes)) {
-      const cached = cache.get(name);
+      const cached = cache.get(cacheKey(name, name));
       const cell = cached?.adoptedCell;
       adoptedCells[name] = Array.isArray(cell) ? [...cell] : [];
       const chain = cached?.adoptedChain;

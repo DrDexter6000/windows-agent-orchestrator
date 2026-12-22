@@ -526,6 +526,7 @@ const EN = {
   "wk.fail.deliveryPackagingFailed": "Delivery packaging failed",
   "wk.fail.providerAuth": "Model service login denied",
   "wk.fail.providerCapacity": "Model service rate-limited, out of quota or overloaded",
+  "wk.fail.providerPolicy": "Provider refused the content",
   "wk.fail.configConflict": "Conflicting configuration",
   "wk.fail.timeout": "Timed out",
   "wk.fail.budget": "Over budget",
@@ -1123,6 +1124,7 @@ const ZH = {
   "wk.fail.deliveryPackagingFailed": "交付打包失败",
   "wk.fail.providerAuth": "模型服务认证被拒",
   "wk.fail.providerCapacity": "模型方限流、额度用尽或满载",
+  "wk.fail.providerPolicy": "上游拒绝了内容",
   "wk.fail.configConflict": "配置冲突",
   "wk.fail.timeout": "超时了",
   "wk.fail.budget": "超出预算",
@@ -1254,6 +1256,7 @@ const FAILURE_CODE_KEYS = Object.freeze({
 const FAILURE_CATEGORY_KEYS = Object.freeze({
   provider_auth: "wk.fail.providerAuth",
   provider_capacity: "wk.fail.providerCapacity",
+  provider_policy: "wk.fail.providerPolicy",
   config_conflict: "wk.fail.configConflict",
   timeout: "wk.fail.timeout",
   budget: "wk.fail.budget",

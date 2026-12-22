@@ -221,6 +221,26 @@ test("P12: failed provider_disconnect → provider", async () => {
   assert.equal(r.termination.source, "provider");
 });
 
+test("P12b: failed provider_policy → provider + provider semantic notes", async () => {
+  const { projectObservation } = await import("../../src/application/runObservationProjection.js");
+  const { selectSemanticNotes } = await import("../../src/application/runSemanticsNotes.js");
+  const events = [
+    { type: "run.error", phase: "wait", error: "This content was flagged for possible cybersecurity risk", runId: "r" },
+    { type: "run.state_change", to: "failed", reason: "backend_error", runId: "r" },
+  ];
+  const r = projectObservation({
+    events, runId: "r", currentState: "failed", terminal: true,
+    readFailure: false, waitedMs: 0, windowMs: 0,
+  });
+  assert.equal(r.termination.source, "provider");
+  const ids = selectSemanticNotes("run_await_result", {
+    observationOutcome: "observed", outcome: "terminal", terminal: true,
+    terminationSource: r.termination.source, diagnosisCategory: "provider_policy",
+  }).map((note) => note.id);
+  assert.ok(ids.includes("termination.provider"));
+  assert.ok(ids.includes("diagnosis.provider_policy"));
+});
+
 test("P13: failed backend_error / backend_stream_ended → backend", async () => {
   const { projectObservation } = await import("../../src/application/runObservationProjection.js");
   for (const reason of ["backend_error", "backend_stream_ended"]) {
