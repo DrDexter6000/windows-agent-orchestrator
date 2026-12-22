@@ -528,7 +528,7 @@ test("R1 (354) the seat list is ONE table: every row has its name, verdict and s
   assert.ok(listRule.includes("display: grid"), "the list is the grid");
   assert.match(listRule, /\[name\]\s*minmax\(\s*0\s*,\s*max-content\s*\)\s*\[verdict\]\s*max-content/, "the name shares the list's column but can shrink instead of pushing the verdict out");
   assert.match(listRule, /\[state\]\s*minmax\(\s*0\s*,\s*1fr\s*\)\s*\[end\]/, "the state takes what is left and can shrink to its own minimum");
-  assert.ok(listRule.includes("container-type: inline-size"), "the wrap is measured against the width of the list itself");
+  assert.ok(listRule.includes("container: seats / inline-size"), "the wrap is measured against the width of the list itself");
   assert.ok(rule(".seat-row").includes("grid-template-columns: subgrid"), "a row borrows the columns of the list");
   assert.ok(rule(".seat-row").includes("grid-column: 1 / -1"), "and spans all of them");
   assert.ok(rule(".seat-btn").includes("grid-template-columns: subgrid"), "the button around the cells of a row borrows them too");

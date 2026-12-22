@@ -3891,7 +3891,7 @@ test("X21f (354r2) the seat grid folds before its longest English or Chinese ver
   });
   const verdictMax = Math.ceil(Math.max(...verdictWidths));
   const oneLineMin = mark + 3 * gap + nameMax + verdictMax + stateMin;
-  const foldAt = px(cssSource, /@container \(max-width:\s*(\d+)px\)\s*\{\s*\.seat-state/);
+  const foldAt = px(cssSource, /@container seats \(max-width:\s*(\d+)px\)\s*\{\s*\.seat-state/);
   assert.ok(foldAt >= oneLineMin, `fold at ${foldAt}px, before the ${oneLineMin}px one-line minimum can overflow`);
 
   assert.match(listRule, /\[name\]\s*minmax\(\s*0\s*,\s*max-content\s*\)/, "the name track can shrink");
@@ -3903,7 +3903,7 @@ test("X21f (354r2) the seat grid folds before its longest English or Chinese ver
   assert.match(cssRule(".seat-lane"), /white-space:\s*nowrap/);
   assert.match(cssRule(".seat-q1"), /white-space:\s*nowrap/);
 
-  const narrow = containerBlock(`(max-width: ${foldAt}px)`);
+  const narrow = containerBlock(`seats (max-width: ${foldAt}px)`);
   assert.ok(narrow, "the computed fold threshold selects the narrow rule");
   assert.match(narrow, /\.seat-state\s*\{[^}]*grid-column:\s*name \/ end/, "line 2 starts under the name");
   assert.match(narrow, /\.seat-state\s*\{[^}]*grid-row:\s*2/, "on a second row");

@@ -1002,7 +1002,7 @@ ul.seats {
   margin: 4px 0;
   padding: 0;
   list-style: none;
-  container-type: inline-size;
+  container: seats / inline-size; /* named: the fold below measures this list, not any other container */
 }
 .seat-row {
   display: grid;
@@ -1051,7 +1051,7 @@ ul.seats {
 .seats-notes { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 8px; padding-inline-start: calc(var(--seat-mark) + var(--seat-gap)); }
 .seats-notes .tag { margin-left: 0; }
 
-@container (max-width: 520px) {
+@container seats (max-width: 520px) {
   .seat-state { grid-column: name / end; grid-row: 2; min-width: 0; }
   .seat-btn { min-height: 0; align-content: normal; }
 }
