@@ -433,6 +433,13 @@ export function registerRunAwaitResult(ctx) {
         // 的语义失败不附、也不消耗提醒。
         const content = [{ type: "text", text: JSON.stringify(parsed) }];
         if (parsed.observationOutcome === "observed") appendLeadReminderLine(content, { leadReminder, root: binding.root });
+        // 第 344 批：单人审计（角色=auditor 的运行）终态结果的采纳提醒——附在
+        // 文本通道末尾（appendLeadReminderLine 同款：只提醒，不进 strict wire 形状、
+        // 不消耗提醒面）。服务只在干净观测的终态快照上给出该字段。
+        if (parsed.observationOutcome === "observed" && parsed.terminal === true
+          && typeof result.roleAdvisory === "string" && result.roleAdvisory.length > 0) {
+          content.push({ type: "text", text: result.roleAdvisory });
+        }
         return {
           content,
           structuredContent: parsed,

@@ -14,6 +14,8 @@ import { join, resolve } from "node:path";
 import { execSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { loadLanesConfig } from "../../src/dispatchResolution.js";
+// 第 344 批续修：角色钉的 sha 与写入端同一来源（loadRoleContract 展开后的正文）。
+import { loadRoleContract, roleContractSha256 } from "../../src/application/roleContract.js";
 import { registryFromDoc } from "../../src/registry.js";
 
 // 第 266 批：dispatchRun 收**入口合成的注册表句柄**（服务不再读盘）。测试入口=本
@@ -132,7 +134,7 @@ test("BG-4（0114）：别名后台派发同样带 lane/role 执行，run.starte
     assert.equal(started.roleId, "researcher");
     assert.equal(started.sessionReuseDecision, undefined, "alias 没有 fresh 注记");
     assert.equal(started.rolePin.systemPrompt, "config/roles/researcher.md");
-    assert.equal(started.rolePin.sha256, sha(researcherMd));
+    assert.equal(started.rolePin.sha256, roleContractSha256(loadRoleContract("config/roles/researcher.md")), "钉住 sha=加载器展开后正文的指纹（运行时算出）");
   } finally {
     cleanupDir(dir);
   }
@@ -181,7 +183,8 @@ test("BG-2: runBackground 重解析 explicit——角色库帽生效+注记落�
     assert.equal(started.resolvedFrom, "explicit");
     assert.equal(started.roleId, "researcher");
     assert.equal(started.rolePin.systemPrompt, "config/roles/researcher.md", "角色库帽经钉住机制生效");
-    assert.equal(started.rolePin.sha256, sha(researcherMd), "钉住 sha=真实角色文件正文指纹（运行时算出）");
+    assert.equal(started.rolePin.sha256, roleContractSha256(loadRoleContract("config/roles/researcher.md")), "钉住 sha=加载器展开后正文的指纹（运行时算出）");
+    assert.notEqual(roleContractSha256(loadRoleContract("config/roles/researcher.md")), sha(researcherMd), "展开后 sha ≠ 原始文件字节 sha（researcher.md 带占位行）");
 
     // 解析失败（未知 lane）：具名 fail-closed——run.error + failed 终态，零 spawn。
     // 忠实预写 dispatchRun 的管道事实（background_submitted + pending），真后台

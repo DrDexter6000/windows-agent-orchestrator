@@ -245,8 +245,14 @@ export function registerRunCollect(ctx) {
         if (typeof raw.commitAppend === "function") {
           await raw.commitAppend();
         }
+        const content = [{ type: "text", text: JSON.stringify(parsed) }];
+        // 第 344 批：单人审计（角色=auditor 的运行）结果的采纳提醒——附在文本通道
+        // 末尾（run_await_result 同款：只提醒，不进 strict wire 形状、不碰审计事件）。
+        if (typeof raw.roleAdvisory === "string" && raw.roleAdvisory.length > 0) {
+          content.push({ type: "text", text: raw.roleAdvisory });
+        }
         return {
-          content: [{ type: "text", text: JSON.stringify(parsed) }],
+          content,
           structuredContent: parsed,
         };
       } catch (e) {

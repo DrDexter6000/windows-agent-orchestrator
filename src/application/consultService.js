@@ -67,15 +67,17 @@ import {
 } from "./consultSeatRoute.js";
 import { proveWorkspaceRoot } from "./workspaceBinding.js";
 import { backendFor as defaultBackendFor } from "../backends/factory.js";
-// 第 155 批（TD-385）：会审轮次与第 2 轮起的提醒（只提醒，不阻止）；算法的唯一定义处。
+// 第 155 批（TD-385）：会审轮次与每轮提醒（第 344 批起含第 1 轮的采纳提醒；只提醒，不阻止）；算法的唯一定义处。
 import {
-  CONSULT_ROUND_ADVISORY,
   ConsultFollowsRefusalError,
   consultRoundFacts,
   consultRoundOfRecord,
   resolveNewConsultRound,
 } from "./consultRound.js";
-export { CONSULT_ROUND_ADVISORY, ConsultFollowsRefusalError };
+export { ConsultFollowsRefusalError };
+// 第 344 批：报问题口径只有一份（roleContract.js，shared 层）——会审席固定合同由
+// "席位专属句 + REVIEW_FINDING_RULES + 测试范围句"拼成，角色合同经占位行引用同一段。
+import { REVIEW_FINDING_RULES } from "./roleContract.js";
 // 决定 0055 判定权威（2026-10-10 kimi 诊断批引入；2026-11-03 改接只读观察投影）：
 // 席位写入证据不再自数 transcript 事件，复用只读观察投影的工作树内写入事实。
 import { projectReadOnlyObservation } from "./runReadOnlyObservation.js";
@@ -436,11 +438,14 @@ function prepareDispatchError(error, env) {
 export const CONSULT_SEAT_CONTRACT_MARKER = "\n\n---\n【会审席边界（固定合同，席位级）】";
 
 /** 标记之后的固定合同正文（每席同一句；席位 prompt 的实际后缀 = 标记 + 这句 + 声明字段段）。
- * 第 155 批（TD-385）起末尾带审查口径：以全局为重，边缘情形可以提但要标【边缘】。
- * 第 329 批起末尾带测试范围：评审席位曾自行跑宿主项目全量测试——耗时长，与 Lead 自己的
- * 合并门禁同时跑翻倍占机，席位自己的跑动也代替不了门禁。
- * 第 330 批起修复方向写清改哪里、怎么改、为什么，已知坑和不推荐的做法一并写（Owner 12-18：事先讲细、少返工）。 */
-export const CONSULT_SEAT_CONTRACT_TEXT = "你只负责逐问给出意见。禁止实现方案、派发或召集其他 agent。任务书中的后续阶段是评审对象，不是执行授权。不得代 Lead 作验收、排期或开阶段决定；缺证据时报告缺口。以全局为重：先报影响正确性、数据安全、可用性和既定约定的问题；边缘或概率极小的情形可以提，但须在该条开头标注【边缘】，并写明触发条件与可能性。每条必改用一句修复方向写清改哪里、怎么改、为什么（不写代码）；已知坑和不推荐的做法一并写明（没有就不写）；根子在结构上时点明并给结构层面的改法，不只堵症状。只跑回答问题需要的定向测试；除非任务书要求，不跑项目的全量测试，合并门禁归 Lead。";
+ * 第 344 批起由三段拼成：席位专属句 + REVIEW_FINDING_RULES（报问题口径的唯一一份，
+ * roleContract.js）+ 测试范围句——口径原文不再抄进本文件。第 155 批起末尾带审查口径；
+ * 第 329 批起末尾带测试范围（评审席位曾自行跑宿主项目全量测试——耗时长，与 Lead 自己的
+ * 合并门禁同时跑翻倍占机，席位自己的跑动也代替不了门禁）；第 330 批修复方向写清改哪里、
+ * 怎么改、为什么（Owner 12-18：事先讲细、少返工）——这些口径正文现都活在 REVIEW_FINDING_RULES 里。 */
+const CONSULT_SEAT_CONTRACT_SEAT_PART = "你只负责逐问给出意见。禁止实现方案、派发或召集其他 agent。任务书中的后续阶段是评审对象，不是执行授权。不得代 Lead 作验收、排期或开阶段决定；缺证据时报告缺口。";
+const CONSULT_SEAT_CONTRACT_TEST_SCOPE = "只跑回答问题需要的定向测试；除非任务书要求，不跑项目的全量测试，合并门禁归 Lead。";
+export const CONSULT_SEAT_CONTRACT_TEXT = `${CONSULT_SEAT_CONTRACT_SEAT_PART}${REVIEW_FINDING_RULES}${CONSULT_SEAT_CONTRACT_TEST_SCOPE}`;
 
 /** 发布过的旧固定合同正文（旧会审 prompt 落盘的就是它们）。读侧剥离时依次尝试当前版与
  * 这些历史版——改文案时旧句挪进这里，否则旧记录的任务书会露出旧合同（R155-A2 逐版钉）。 */
@@ -449,6 +454,7 @@ const CONSULT_SEAT_CONTRACT_TEXT_HISTORY = Object.freeze([
   "你只负责逐问给出意见。禁止实现方案、派发或召集其他 agent。任务书中的后续阶段是评审对象，不是执行授权。不得代 Lead 作验收、排期或开阶段决定；缺证据时报告缺口。以全局为重：先报影响正确性、数据安全、可用性和既定约定的问题；边缘或概率极小的情形可以提，但须在该条开头标注【边缘】，并写明触发条件与可能性。", // 第 155–266 批
   "你只负责逐问给出意见。禁止实现方案、派发或召集其他 agent。任务书中的后续阶段是评审对象，不是执行授权。不得代 Lead 作验收、排期或开阶段决定；缺证据时报告缺口。以全局为重：先报影响正确性、数据安全、可用性和既定约定的问题；边缘或概率极小的情形可以提，但须在该条开头标注【边缘】，并写明触发条件与可能性。每条必改附一句修复方向（改哪里、按什么口径，不写代码）；根子在结构上时点明并给结构层面的改法，不只堵症状。", // 第 267–328 批
   "你只负责逐问给出意见。禁止实现方案、派发或召集其他 agent。任务书中的后续阶段是评审对象，不是执行授权。不得代 Lead 作验收、排期或开阶段决定；缺证据时报告缺口。以全局为重：先报影响正确性、数据安全、可用性和既定约定的问题；边缘或概率极小的情形可以提，但须在该条开头标注【边缘】，并写明触发条件与可能性。每条必改附一句修复方向（改哪里、按什么口径，不写代码）；根子在结构上时点明并给结构层面的改法，不只堵症状。只跑回答问题需要的定向测试；除非任务书要求，不跑项目的全量测试，合并门禁归 Lead。", // 第 329 批
+  "你只负责逐问给出意见。禁止实现方案、派发或召集其他 agent。任务书中的后续阶段是评审对象，不是执行授权。不得代 Lead 作验收、排期或开阶段决定；缺证据时报告缺口。以全局为重：先报影响正确性、数据安全、可用性和既定约定的问题；边缘或概率极小的情形可以提，但须在该条开头标注【边缘】，并写明触发条件与可能性。每条必改用一句修复方向写清改哪里、怎么改、为什么（不写代码）；已知坑和不推荐的做法一并写明（没有就不写）；根子在结构上时点明并给结构层面的改法，不只堵症状。只跑回答问题需要的定向测试；除非任务书要求，不跑项目的全量测试，合并门禁归 Lead。", // 第 330–343 批
 ]);
 
 /**
@@ -865,7 +871,8 @@ export async function runConsult({
   const createdAt = new Date(nowFn()).toISOString();
 
   // 第 155 批（TD-385）：轮次在任何派发之前算出（follows 读不出 = 具名拒绝，零派发）。
-  // 第 2 轮起经 advisory 通道打一行提醒——只提醒，不阻止、不改任何结果。历史扫描可能很慢，
+  // 每轮经 advisory 通道打一行提醒（第 344 批起第 1 轮也带采纳提醒；第 2 轮起再接轮数句）
+  // ——只提醒，不阻止、不改任何结果。历史扫描可能很慢，
   // 所以放在席位等待计时（startNow）开始之前：查询耗时不吃席位的等待预算。
   const followsId = typeof follows === "string" ? follows : undefined;
   let followedRecord = null;
@@ -1754,8 +1761,8 @@ export async function rerenderConsultFromRecord({
     }
   }
 
-  // 第 155 批（TD-385）：记录里写了 round 直接用；旧记录按谱系现算（不回写）。第 2 轮起
-  // 带 {round, roundAdvisory}，第 1 轮结果与改前逐字节相同。
+  // 第 155 批（TD-385）：记录里写了 round 直接用；旧记录按谱系现算（不回写）。每一轮
+  // 都带 {round, roundAdvisory}（第 344 批起第 1 轮也带采纳提醒）。
   const roundFacts = consultRoundFacts(
     await consultRoundOfRecord(record, { consultsDir, lineageDirs, runDir, readTranscriptFn, readdirFn, readFileFn }),
   );
@@ -2004,7 +2011,7 @@ export function projectConsultReceipt(result, { pageMeasure } = {}) {
     view: "receipt",
     consultId: result.consultId,
     recordPath: result.recordPath,
-    // 第 155 批：第 2 轮起（result 带了才有）回执携带 round 与提醒原文；第 1 轮不带。
+    // 第 155 批：每一轮（第 344 批起含第 1 轮）回执携带 round 与提醒原文（result 带了才有）。
     ...(typeof result.roundAdvisory === "string" ? { round: result.round, roundAdvisory: result.roundAdvisory } : {}),
     // 第 163 批：本轮冻结的目标提交 SHA（整场会审所有席位共用；记录/读取同源）。
     ...(isConsultTargetSha(result.targetSha) ? { targetSha: result.targetSha } : {}),
