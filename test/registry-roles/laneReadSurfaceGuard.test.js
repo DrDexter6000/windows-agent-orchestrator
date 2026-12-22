@@ -67,8 +67,8 @@ const ALLOWED = Object.freeze([
   // ── 入口：CLI 命令处理函数（每次调用恰一次）──
   {
     path: "src/commands/consult.js",
-    counts: { handleRead: 6 },
-    reason: "CLI consult 入口：合成一次句柄（席位解析/身份事实/每席派发共用）",
+    counts: { handleRead: 5 },
+    reason: "CLI consult 入口：合成一次句柄（席位解析/身份事实/每席派发共用）；346 批：旧计数 6 含一处被引号带偏的注释误计，真实为 5",
   },
   {
     path: "src/commands/lanes.js",

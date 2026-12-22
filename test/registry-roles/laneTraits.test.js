@@ -206,7 +206,9 @@ export function importEdgeOffenders(files) {
     "src/application/laneFactsLine.js": new Set(["src/commands/run.js", "src/mcp/server.js", "src/mcp/tools/run_dispatch.js", "src/application/consultService.js"]),
     "src/application/laneRules.js": new Set(["src/commands/run.js", "src/mcp/server.js", "src/mcp/tools/run_dispatch.js", "src/mcp/tools/shared.js", "src/application/consultService.js"]),
     "src/application/lanesView.js": new Set(["src/commands/lanes.js", "src/application/lanePlan.js"]),
-    "src/application/lanePlan.js": new Set(["src/commands/lanes.js", "src/application/leadPreflight.js"]),
+    // 346 批：routeCheck（派发时按路线核对）经 lanePlan 取路线结果；路线数学只用
+    // routeLaneRows 的 id/族系/暂停/高峰/额度，不读评分与成本档。
+    "src/application/lanePlan.js": new Set(["src/commands/lanes.js", "src/application/leadPreflight.js", "src/application/routeCheck.js"]),
     "src/commands/lanes.js": new Set(["src/commands/wao.js"]),
     "src/application/leadPreflight.js": new Set(["src/mcp/server.js", "src/mcp/tools/lead_preflight.js", "src/mcp/tools/shared.js"]),
   };
