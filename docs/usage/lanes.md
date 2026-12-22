@@ -84,7 +84,7 @@ read_when: 配置一条车道、写 Owner 的个人设定、kimi / deepseek / mi
 
 ### 车道画像的维护
 
-画像在 `config/lane-traits.json`，Lead 只看其中的硬事实（额度池、高峰、上下文、注意事项）；在役实测看 `npm run lane-stats`。Owner 口头给的选车道规矩当场写进 `routes`（顺序、加码车道或 `notes`）；被事实推翻时可改，动手前向 Owner 确认。
+画像在 `config/lane-traits.json`，只放硬事实（成本说明、额度池、高峰、上下文、注意事项）；旧文件里的 `ratings`、`ratedAgainst`、`scale`、`costTierScale` 已退役，读到只给一条可删观察；在役实测看 `npm run lane-stats`。Owner 口头给的选车道规矩当场写进 `routes`（顺序、加码车道或 `notes`）；被事实推翻时可改，动手前向 Owner 确认。
 
 ### 旧格式迁移
 
