@@ -27,7 +27,7 @@ read_when: 配置一条车道、写 Owner 的个人设定、kimi / deepseek / mi
 - **`config/agents.json`（gitignored）**：这台机器的差异与 Owner 的个人设定——
   - `laneOverrides`：键=车道 id（`{}` 即启用；zcode、kimi 另需本机值）；值的顶层键**整键替换**车道默认值（`"args": []` 清空默认参数，`"env": {}` 同理）；不能写四轴与档位；WAO 不读的键 `registry validate` 会提示。
   - `agents`：自包含试验条目，永不与车道表合并；键不能与车道 id 撞名。
-  - `routes`、`lanePolicy`（可选）：见「Owner 的个人设定」。
+  - `routes`、`lanePolicy`（可选）：见「Owner 的个人设定：潮汐派工（Tide Routing）路线与车道政策」。
 
 任何路径的 `--registry` 都这样与本安装车道表合成。默认接线有两项放宽权限：claude-code 的 `--dangerously-skip-permissions`、deepseek-acp 的 `DSH_PERMISSION_MODE=danger-full-access`（worker 无人值守，答不了权限提示）。某台机器要保留权限提示或沙箱，就用 `[]`/`{}` 覆盖（deepseek 先看下文「deepseek 车道的目录权限前提」）。
 
@@ -64,7 +64,7 @@ read_when: 配置一条车道、写 Owner 的个人设定、kimi / deepseek / mi
 
 车道画像、认证简表与就绪探测一屏见 `npm run cli -- wao lanes`；开工时 `lead_preflight` 带一份紧凑表，证据与样本出处看 `wao lanes --evidence`，各车道的额度余量与重置时间看 `wao lanes --quota`（显式才读；读 Claude 会发一条约 900 token 的 haiku，配了 `serveWorkspaceDir` 的 kimi 会拉起没在跑的 serve，GLM 要有 `ZHIPU_API_KEY`）。
 
-### Owner 的个人设定
+### Owner 的个人设定：潮汐派工（Tide Routing）路线与车道政策
 
 ```jsonc
 "routes": { // 派工路线：用途 worker、frontend-design、image、plan-review、delivery-review
@@ -80,7 +80,7 @@ read_when: 配置一条车道、写 Owner 的个人设定、kimi / deepseek / mi
 }
 ```
 
-都可不写（没启用的车道也能写）。`routes` 驱动 `wao lanes`、预检 `lanePlan` 与派发核对（见[派发](dispatch.md)）；`lanePolicy` 不进派发解析/运行记录，`dispatchHold`/`use` 在 `wao lanes`、`lead_preflight` 里提示，CLI 派发时 `dispatchHold` 另打一行；会审写了该用途路线时，暂停的席位要 `--why` 才放行。旧键 `ownerRules` 与 `lanePolicy` 的 `costTier`、`ratings`、`ratedAgainst` 已退役：读到不报错、不生效，`wao registry validate` 每类提示一行可删。认证跳过 `dispatchHold` 车道；看板读额度两者都跳过：`hideOnDashboard` 车道照常可派，车道页无卡、历史页「按订阅」不列，同一订阅要全藏才不少算 token。写错只作废那一处，`wao registry validate` 指出位置；写进 `laneOverrides` 整表报错。
+都可不写（没启用的车道也能写）。`routes` 就是潮汐派工的路线，驱动 `wao lanes`、预检 `lanePlan` 与派发核对（见[派发](dispatch.md)）；`escalate` 里的车道额度富余（照平均速度用到重置还多出一天以上的量）时自动进轮换、排最前、免理由；`lanePolicy` 不进派发解析/运行记录，`dispatchHold`/`use` 在 `wao lanes`、`lead_preflight` 里提示，CLI 派发时 `dispatchHold` 另打一行；会审写了该用途路线时，暂停的席位要 `--why` 才放行。旧键 `ownerRules` 与 `lanePolicy` 的 `costTier`、`ratings`、`ratedAgainst` 已退役：读到不报错、不生效，`wao registry validate` 每类提示一行可删。认证跳过 `dispatchHold` 车道；看板读额度两者都跳过：`hideOnDashboard` 车道照常可派，车道页无卡、历史页「按订阅」不列，同一订阅要全藏才不少算 token。写错只作废那一处，`wao registry validate` 指出位置；写进 `laneOverrides` 整表报错。
 
 ### 车道画像的维护
 
