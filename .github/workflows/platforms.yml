@@ -50,7 +50,12 @@ jobs:
           echo "platform=$platform" >> "$GITHUB_OUTPUT"
       - name: 从零安装
         if: steps.scope.outputs.code == 'true'
-        run: npm ci && npm link
+        run: |
+          # 测试会提交，开发机都有 git 身份，这里的机器没有。
+          git config --global user.name wao-ci
+          git config --global user.email wao-ci@example.invalid
+          npm ci
+          npm link
       - name: 待修清单只减不增
         if: steps.scope.outputs.code == 'true'
         run: |
@@ -87,7 +92,12 @@ jobs:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with: { node-version: 22 }
       - name: 从零安装
-        run: npm ci && npm link
+        run: |
+          # 测试会提交，开发机都有 git 身份，这里的机器没有。
+          git config --global user.name wao-ci
+          git config --global user.email wao-ci@example.invalid
+          npm ci
+          npm link
       - name: 真跑一遍
         if: ${{ !cancelled() }}
         run: npm run -s install-smoke -- --out install-smoke.json

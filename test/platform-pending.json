@@ -1706,6 +1706,13 @@
     },
     {
       "platform": "linux",
+      "file": "application/ownerWorkerDetail.test.js",
+      "subtest": "隔离违规·混合序列（先越界、后被删，TD-<n>）：physicalLanding 是主显示的落点，树内回退的 resolvedPath 不出接口",
+      "operator": "==",
+      "signature": "AssertionError [ERR_ASSERTION]: 响应泄漏了 <tmp>/alpha-repo"
+    },
+    {
+      "platform": "linux",
       "file": "application/reviewRules.test.js",
       "subtest": "R<n>-EX<n>: 等价路径判定——./前缀、反斜杠、绝对路径都命中；别的目录同名文件不命中",
       "operator": "strictEqual",
@@ -1717,6 +1724,13 @@
       "subtest": "TD-<n>: 回收锁跨进程——持有者活着时立即拒绝，持有者被杀后立刻取得（不靠 <n> 秒陈旧）",
       "operator": "strictEqual",
       "signature": "AssertionError [ERR_ASSERTION]: 持有者一死由系统放锁：立刻取得"
+    },
+    {
+      "platform": "linux",
+      "file": "application/serveReviveAndHusk.test.js",
+      "subtest": "TD-<n>a: pickInstanceByPort——pid 存活者胜出；无存活取最新心跳；空集 null",
+      "operator": "strictEqual",
+      "signature": "AssertionError [ERR_ASSERTION]: 复活后新旧 json 并存——存活者胜出"
     },
     {
       "platform": "linux",
@@ -1825,97 +1839,6 @@
     },
     {
       "platform": "linux",
-      "file": "backends/containmentChain.test.js",
-      "subtest": "containment chain / antigravity-cli: absolute outside escape → write_intent 段拦截，reason 闭集成员 write_intent_lexical_outside",
-      "operator": "strictEqual",
-      "signature": "AssertionError [ERR_ASSERTION]: TD-<n> recorded path is present"
-    },
-    {
-      "platform": "linux",
-      "file": "backends/containmentChain.test.js",
-      "subtest": "containment chain / antigravity-cli: edit absolute outside escape → write_intent 段拦截，reason 闭集成员 write_intent_lexical_outside",
-      "operator": "strictEqual",
-      "signature": "AssertionError [ERR_ASSERTION]: TD-<n> recorded path is present"
-    },
-    {
-      "platform": "linux",
-      "file": "backends/containmentChain.test.js",
-      "subtest": "containment chain / claude-code: absolute outside escape → write_intent 段拦截，reason 闭集成员 write_intent_lexical_outside",
-      "operator": "strictEqual",
-      "signature": "AssertionError [ERR_ASSERTION]: TD-<n> recorded path is present"
-    },
-    {
-      "platform": "linux",
-      "file": "backends/containmentChain.test.js",
-      "subtest": "containment chain / codex 传输层: absolute outside escape → file_written 段拦截，reason 闭集成员 file_written_lexical_outside",
-      "operator": "strictEqual",
-      "signature": "AssertionError [ERR_ASSERTION]: TD-<n> recorded path is present"
-    },
-    {
-      "platform": "linux",
-      "file": "backends/containmentChain.test.js",
-      "subtest": "containment chain / codex: absolute outside escape → file_written 段拦截，reason 闭集成员 file_written_lexical_outside",
-      "operator": "strictEqual",
-      "signature": "AssertionError [ERR_ASSERTION]: TD-<n> recorded path is present"
-    },
-    {
-      "platform": "linux",
-      "file": "backends/containmentChain.test.js",
-      "subtest": "containment chain / deepseek-acp: absolute outside escape → write_intent 段拦截，reason 闭集成员 write_intent_lexical_outside",
-      "operator": "strictEqual",
-      "signature": "AssertionError [ERR_ASSERTION]: TD-<n> recorded path is present"
-    },
-    {
-      "platform": "linux",
-      "file": "backends/containmentChain.test.js",
-      "subtest": "containment chain / kimi-web: absolute outside escape → file_written 段拦截，reason 闭集成员 file_written_lexical_outside",
-      "operator": "strictEqual",
-      "signature": "AssertionError [ERR_ASSERTION]: TD-<n> recorded path is present"
-    },
-    {
-      "platform": "linux",
-      "file": "backends/containmentChain.test.js",
-      "subtest": "containment chain / minimax-code: absolute outside escape → write_intent 段拦截，reason 闭集成员 write_intent_lexical_outside",
-      "operator": "strictEqual",
-      "signature": "AssertionError [ERR_ASSERTION]: TD-<n> recorded path is present"
-    },
-    {
-      "platform": "linux",
-      "file": "backends/containmentChain.test.js",
-      "subtest": "containment chain / minimax-code: edit absolute outside escape → write_intent 段拦截，reason 闭集成员 write_intent_lexical_outside",
-      "operator": "strictEqual",
-      "signature": "AssertionError [ERR_ASSERTION]: TD-<n> recorded path is present"
-    },
-    {
-      "platform": "linux",
-      "file": "backends/containmentChain.test.js",
-      "subtest": "containment chain / zcode: absolute outside escape → file_written 段拦截，reason 闭集成员 file_written_lexical_outside",
-      "operator": "strictEqual",
-      "signature": "AssertionError [ERR_ASSERTION]: TD-<n> recorded path is present"
-    },
-    {
-      "platform": "linux",
-      "file": "backends/containmentChain.test.js",
-      "subtest": "containment chain TD-<n> / kimi-web: 同一快照里两个写条目撞了 item_id（一个树内、一个树外）——两条路径都被检查，树外那条判 workdir_escape",
-      "operator": "fail",
-      "signature": "TypeError: Cannot read properties of undefined (reading 'includes')"
-    },
-    {
-      "platform": "linux",
-      "file": "backends/containmentChain.test.js",
-      "subtest": "containment chain TD-<n> / kimi-web: 意图路径在树内、整轮收口时条目路径在树外——file_written 报收口路径，判 workdir_escape（意图不能替真实路径背书）",
-      "operator": "fail",
-      "signature": "TypeError: Cannot read properties of undefined (reading 'includes')"
-    },
-    {
-      "platform": "linux",
-      "file": "backends/containmentChain.test.js",
-      "subtest": "containment chain TD-<n> / zcode: 意图路径在树内、completed 帧路径在树外——file_written 报完成帧路径，判 workdir_escape（意图不能替真实路径背书）",
-      "operator": "fail",
-      "signature": "TypeError: Cannot read properties of undefined (reading 'includes')"
-    },
-    {
-      "platform": "linux",
       "file": "backends/deepSeekAcp.test.js",
       "kind": "file",
       "signature": "subtestsFailed"
@@ -1991,16 +1914,16 @@
     },
     {
       "platform": "linux",
-      "file": "backends/processBackend.test.js",
-      "kind": "file",
-      "signature": "subtestsFailed"
+      "file": "backends/oauthDirSweep.test.js",
+      "subtest": "TD-<n> sweep: 遗留目录（无标记）><n>h 可删；≤<n>h 与恰 <n>h 边界 skip legacy-young",
+      "operator": "strictEqual",
+      "signature": "AssertionError [ERR_ASSERTION]: 只有超 <n>h 的遗留目录被删"
     },
     {
       "platform": "linux",
       "file": "backends/processBackend.test.js",
-      "subtest": "TD-A: 不传 silentTimeout → 行为不变（向后兼容）",
-      "operator": "fail",
-      "signature": "Error [ERR_TEST_FAILURE]: test timed out after <n>ms"
+      "kind": "file",
+      "signature": "testTimeoutFailure"
     },
     {
       "platform": "linux",
@@ -2008,13 +1931,6 @@
       "subtest": "abort 能杀掉长时进程",
       "operator": "strictEqual",
       "signature": "AssertionError [ERR_ASSERTION]: process should be dead after abort"
-    },
-    {
-      "platform": "linux",
-      "file": "backends/processBackend.test.js",
-      "subtest": "signal abort 让 events 流终止",
-      "operator": "fail",
-      "signature": "Error [ERR_TEST_FAILURE]: test timed out after <n>ms"
     },
     {
       "platform": "linux",
@@ -2352,6 +2268,20 @@
     },
     {
       "platform": "linux",
+      "file": "isolation-infra/installSmoke.test.js",
+      "subtest": "dispatch-stop 真跑：后台派发 → running → stop 核实 → 进程都不在 → 收口",
+      "operator": "match",
+      "signature": "AssertionError [ERR_ASSERTION]: The input did not match the regular expression /PASS dispatch-stop /. Input:"
+    },
+    {
+      "platform": "linux",
+      "file": "isolation-infra/installSmoke.test.js",
+      "subtest": "lock-two-dirs 与 lock-crash 通过，退出 <n>",
+      "operator": "match",
+      "signature": "AssertionError [ERR_ASSERTION]: The input did not match the regular expression /PASS lock-two-dirs /. Input:"
+    },
+    {
+      "platform": "linux",
       "file": "isolation-infra/isolation.test.js",
       "subtest": "<n>: 克隆已建出而检出失败 → 抛错且删掉半建目录",
       "operator": "rejects",
@@ -2363,12 +2293,6 @@
       "subtest": "<n> S<n>：--apply 写回后 laneOverrides[glm-flash] 恰为 { binary: foundPath }",
       "operator": "strictEqual",
       "signature": "AssertionError [ERR_ASSERTION]: registry validate 同口径校验未过：glm-flash；详细原因用 npm run cli -- registry validate --registry \"<tmp>/agents.json\" 查看"
-    },
-    {
-      "platform": "linux",
-      "file": "isolation-infra/ownerDashboardCli.test.js",
-      "kind": "file",
-      "signature": "subtestsFailed"
     },
     {
       "platform": "linux",
@@ -2457,9 +2381,30 @@
     {
       "platform": "linux",
       "file": "isolation-infra/ownerDashboardCli.test.js",
+      "subtest": "RESTART: aborted when stop fails — no spawn, the fixed stop-failed text",
+      "operator": "rejects",
+      "signature": "AssertionError [ERR_ASSERTION]: The input did not match the regular expression /没有按时退出|中止/. Input:"
+    },
+    {
+      "platform": "linux",
+      "file": "isolation-infra/ownerDashboardCli.test.js",
       "subtest": "STATUS (<n>b-fix): prints the reuse-check verdict and names WHICH check failed",
       "operator": "fail",
       "signature": "Error: 无法定位看板状态目录：环境里没有可用的 LOCALAPPDATA；测试与内部调用可用 --state-root 显式指定。"
+    },
+    {
+      "platform": "linux",
+      "file": "isolation-infra/ownerDashboardCli.test.js",
+      "subtest": "STATUS (<n>b-fix<n>): a live pid with a malformed record says to close it first — not 'restart'",
+      "operator": "fail",
+      "signature": "Error: 无法定位看板状态目录：环境里没有可用的 LOCALAPPDATA；测试与内部调用可用 --state-root 显式指定。"
+    },
+    {
+      "platform": "linux",
+      "file": "isolation-infra/ownerDashboardCli.test.js",
+      "subtest": "STOP: timeout reports honestly (no kill, no record deletion) with the fixed lines",
+      "operator": "rejects",
+      "signature": "AssertionError [ERR_ASSERTION]: The input did not match the regular expression /没有按时退出/. Input:"
     },
     {
       "platform": "linux",
@@ -2547,23 +2492,107 @@
     {
       "platform": "linux",
       "file": "isolation-infra/runsGateRun.test.js",
+      "subtest": "host-command agentId projection keeps safe executable names only",
+      "operator": "fail",
+      "signature": "Error [ERR_TEST_FAILURE]: Promise resolution is still pending but the event loop has already resolved"
+    },
+    {
+      "platform": "linux",
+      "file": "isolation-infra/runsGateRun.test.js",
+      "subtest": "resolveBinaryOnPath appends PATHEXT to a name with a non-executable suffix",
+      "operator": "fail",
+      "signature": "Error [ERR_TEST_FAILURE]: Promise resolution is still pending but the event loop has already resolved"
+    },
+    {
+      "platform": "linux",
+      "file": "isolation-infra/runsGateRun.test.js",
+      "subtest": "resolveBinaryOnPath keeps PATH directory order before PATHEXT order",
+      "operator": "fail",
+      "signature": "Error [ERR_TEST_FAILURE]: Promise resolution is still pending but the event loop has already resolved"
+    },
+    {
+      "platform": "linux",
+      "file": "isolation-infra/runsGateRun.test.js",
       "subtest": "runs gate --run Ctrl+C kills the tree, waits for child close, releases, and exits <n>",
       "operator": "fail",
-      "signature": "Error [ERR_TEST_FAILURE]: test timed out after <n>ms"
+      "signature": "Error [ERR_TEST_FAILURE]: Promise resolution is still pending but the event loop has already resolved"
+    },
+    {
+      "platform": "linux",
+      "file": "isolation-infra/runsGateRun.test.js",
+      "subtest": "runs gate --run SIGINT kills a real .cmd grandchild before releasing",
+      "operator": "fail",
+      "signature": "Error [ERR_TEST_FAILURE]: Promise resolution is still pending but the event loop has already resolved"
     },
     {
       "platform": "linux",
       "file": "isolation-infra/runsGateRun.test.js",
       "subtest": "runs gate --run SIGTERM kills the tree, releases, and exits <n>",
       "operator": "fail",
-      "signature": "Error [ERR_TEST_FAILURE]: test timed out after <n>ms"
+      "signature": "Error [ERR_TEST_FAILURE]: Promise resolution is still pending but the event loop has already resolved"
     },
     {
       "platform": "linux",
       "file": "isolation-infra/runsGateRun.test.js",
       "subtest": "runs gate --run bare command missing from PATH fails before gate creation",
       "operator": "fail",
-      "signature": "Error: missing command must fail before gate creation"
+      "signature": "Error [ERR_TEST_FAILURE]: Promise resolution is still pending but the event loop has already resolved"
+    },
+    {
+      "platform": "linux",
+      "file": "isolation-infra/runsGateRun.test.js",
+      "subtest": "runs gate --run empty command usage error mentions PowerShell and recommends --run -- <command>",
+      "operator": "fail",
+      "signature": "Error [ERR_TEST_FAILURE]: Promise resolution is still pending but the event loop has already resolved"
+    },
+    {
+      "platform": "linux",
+      "file": "isolation-infra/runsGateRun.test.js",
+      "subtest": "runs gate --run inherited HELD bypasses gate creation",
+      "operator": "fail",
+      "signature": "Error [ERR_TEST_FAILURE]: Promise resolution is still pending but the event loop has already resolved"
+    },
+    {
+      "platform": "linux",
+      "file": "isolation-infra/runsGateRun.test.js",
+      "subtest": "runs gate --run passes the same special arguments through to an .exe",
+      "operator": "fail",
+      "signature": "Error [ERR_TEST_FAILURE]: Promise resolution is still pending but the event loop has already resolved"
+    },
+    {
+      "platform": "linux",
+      "file": "isolation-infra/runsGateRun.test.js",
+      "subtest": "runs gate --run rejects gate --format only when given before --run",
+      "operator": "fail",
+      "signature": "Error [ERR_TEST_FAILURE]: Promise resolution is still pending but the event loop has already resolved"
+    },
+    {
+      "platform": "linux",
+      "file": "isolation-infra/runsGateRun.test.js",
+      "subtest": "runs gate --run rejects unsafe .cmd arguments before gate creation",
+      "operator": "fail",
+      "signature": "Error [ERR_TEST_FAILURE]: Promise resolution is still pending but the event loop has already resolved"
+    },
+    {
+      "platform": "linux",
+      "file": "isolation-infra/runsGateRun.test.js",
+      "subtest": "runs gate --run resolves a bare command to a .cmd on PATH",
+      "operator": "fail",
+      "signature": "Error [ERR_TEST_FAILURE]: Promise resolution is still pending but the event loop has already resolved"
+    },
+    {
+      "platform": "linux",
+      "file": "isolation-infra/runsGateRun.test.js",
+      "subtest": "runs gate --run treats everything after --run as the command and strips only one immediately following --",
+      "operator": "fail",
+      "signature": "Error [ERR_TEST_FAILURE]: Promise resolution is still pending but the event loop has already resolved"
+    },
+    {
+      "platform": "linux",
+      "file": "isolation-infra/runsGateRun.test.js",
+      "subtest": "runs gate rejects -- before --run as a usage error without running anything",
+      "operator": "fail",
+      "signature": "Error [ERR_TEST_FAILURE]: Promise resolution is still pending but the event loop has already resolved"
     },
     {
       "platform": "linux",
@@ -2808,20 +2837,6 @@
     },
     {
       "platform": "linux",
-      "file": "registry-roles/m12-3-workdirContainment.test.js",
-      "subtest": "M<n>-<n>-ISO-R<n>: delivery run rejects an absolute file_written outside effectiveCwd before packaging",
-      "operator": "fail",
-      "signature": "TypeError: Cannot read properties of undefined (reading 'includes')"
-    },
-    {
-      "platform": "linux",
-      "file": "registry-roles/m12-3-workdirContainment.test.js",
-      "subtest": "M<n>-<n>-ISO-R<n>: junction to an outside directory fails before packaging",
-      "operator": "fail",
-      "signature": "TypeError: Cannot read properties of undefined (reading 'endsWith')"
-    },
-    {
-      "platform": "linux",
       "file": "registry-roles/registry.test.js",
       "subtest": "D<n>: 每个 backend 的任何非 null provider 值 → 同一固定文案",
       "operator": "doesNotThrow",
@@ -2830,8 +2845,9 @@
     {
       "platform": "linux",
       "file": "registry-roles/reliabilityCertification.test.js",
-      "kind": "file",
-      "signature": "subtestsFailed"
+      "subtest": "TD-<n> 续修: 必需检查清单与取证模块的真实产出形状一致（漂移即红）",
+      "operator": "==",
+      "signature": "AssertionError [ERR_ASSERTION]: 正向输入上清单全部 pass——清单即正常通过路径"
     },
     {
       "platform": "linux",
@@ -3087,115 +3103,10 @@
     },
     {
       "platform": "linux",
-      "file": "transcript/m12-14-isolationReason.test.js",
-      "subtest": "M<n>-<n>-W<n>: file_written lexical outside persists file_written_lexical_outside",
-      "operator": "fail",
-      "signature": "TypeError: Cannot read properties of undefined (reading 'includes')"
-    },
-    {
-      "platform": "linux",
-      "file": "transcript/m12-14-isolationReason.test.js",
-      "subtest": "M<n>-<n>-W<n>: file_written through an outside junction persists file_written_physical_outside",
-      "operator": "strictEqual",
-      "signature": "AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:"
-    },
-    {
-      "platform": "linux",
-      "file": "transcript/m12-14-isolationReason.test.js",
-      "subtest": "M<n>-<n>-W<n>: write_intent lexical outside persists write_intent_lexical_outside",
-      "operator": "fail",
-      "signature": "TypeError: Cannot read properties of undefined (reading 'includes')"
-    },
-    {
-      "platform": "linux",
-      "file": "transcript/m12-14-isolationReason.test.js",
-      "subtest": "M<n>-<n>-W<n>: write_intent through an outside junction ancestor persists write_intent_physical_outside",
-      "operator": "strictEqual",
-      "signature": "AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:"
-    },
-    {
-      "platform": "linux",
-      "file": "transcript/m12-14-isolationReason.test.js",
-      "subtest": "TD-<n>-B: an injected exact secret withholds resolvedPath and never persists the plaintext",
-      "operator": "fail",
-      "signature": "TypeError: Cannot read properties of undefined (reading 'includes')"
-    },
-    {
-      "platform": "linux",
-      "file": "transcript/m12-14-isolationReason.test.js",
-      "subtest": "TD-<n>-C: a secret-shaped token is replaced and withholds the normalized resolvedPath",
-      "operator": "fail",
-      "signature": "TypeError: Cannot read properties of undefined (reading 'includes')"
-    },
-    {
-      "platform": "linux",
-      "file": "transcript/m12-14-isolationReason.test.js",
-      "subtest": "TD-<n>-D: a throwing destination-roots reader degrades to destination other; the violation is unchanged",
-      "operator": "fail",
-      "signature": "TypeError: Cannot read properties of undefined (reading 'includes')"
-    },
-    {
-      "platform": "linux",
-      "file": "transcript/m12-14-isolationReason.test.js",
-      "subtest": "TD-<n>-D: an inside intent does not relax a post-write physical_outside verdict",
-      "operator": "strictEqual",
-      "signature": "AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:"
-    },
-    {
-      "platform": "linux",
-      "file": "transcript/m12-14-isolationReason.test.js",
-      "subtest": "TD-<n>-S<n>-a: intent while the leaf file link exists is blocked as write_intent_physical_outside",
-      "operator": "strictEqual",
-      "signature": "AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:"
-    },
-    {
-      "platform": "linux",
-      "file": "transcript/m12-14-isolationReason.test.js",
-      "subtest": "TD-<n>-S<n>b-a: intent while the junction exists is blocked as write_intent_physical_outside",
-      "operator": "strictEqual",
-      "signature": "AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:"
-    },
-    {
-      "platform": "linux",
-      "file": "transcript/m12-4b-writeIntent.test.js",
-      "subtest": "M<n>-<n>B-F: absolute outside intent fails before execution with isolation facts",
-      "operator": "==",
-      "signature": "AssertionError [ERR_ASSERTION]: the reported outside path is recorded redacted"
-    },
-    {
-      "platform": "linux",
-      "file": "transcript/m12-4b-writeIntent.test.js",
-      "subtest": "M<n>-<n>B-F: sibling-prefix outside intent fails before execution with isolation facts",
-      "operator": "==",
-      "signature": "AssertionError [ERR_ASSERTION]: the reported outside path is recorded redacted"
-    },
-    {
-      "platform": "linux",
       "file": "transcript/runDiagnosis.test.js",
       "subtest": "b<n>: spawn ENOENT under LOCALAPPDATA via real getRunDiagnosis → MSIX hint present; outside → absent",
       "operator": "strictEqual",
       "signature": "AssertionError [ERR_ASSERTION]: 原有启动失败事实 + 一条可能原因"
-    },
-    {
-      "platform": "linux",
-      "file": "transcript/td399-isolationRecheck.test.js",
-      "subtest": "TD-<n>-R<n>: a persistent file_written physical_outside fails with a redacted physicalLanding",
-      "operator": "strictEqual",
-      "signature": "AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:"
-    },
-    {
-      "platform": "linux",
-      "file": "transcript/td399-isolationRecheck.test.js",
-      "subtest": "TD-<n>-R<n>: a persistent write_intent physical_outside fails with physicalLanding (gate branch <n>)",
-      "operator": "strictEqual",
-      "signature": "AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:"
-    },
-    {
-      "platform": "linux",
-      "file": "transcript/td399-isolationRecheck.test.js",
-      "subtest": "TD-<n>-R<n>: an outside observation is never laundered by later ENOENT redos (TD-<n> relaxation stays closed)",
-      "operator": "strictEqual",
-      "signature": "AssertionError [ERR_ASSERTION]: the landing comes from the last OUTSIDE observation, not from the later ENOENT"
     },
     {
       "platform": "linux",
