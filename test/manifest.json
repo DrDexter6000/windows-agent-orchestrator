@@ -110,6 +110,7 @@
       "isolation-infra/ownerDashboardV2Tasks.test.js",
       "isolation-infra/ownerDashboardV2Workers.test.js",
       "isolation-infra/panelReadiness.test.js",
+      "isolation-infra/platformPending.test.js",
       "isolation-infra/playbookCatalog.test.js",
       "isolation-infra/playbookCli.test.js",
       "isolation-infra/reporter.test.js",
