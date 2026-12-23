@@ -91,7 +91,7 @@
       }
     },
     "kimi": {
-      "cost": "Kimi 订阅，有周额度与 5 小时额度，触顶返回 403（quota_exhausted）",
+      "cost": "Kimi 订阅，有 5 小时额度与更长一档的额度（每周或每月，随套餐），触顶返回 403（quota_exhausted）",
       "quotaPool": "Kimi 订阅",
       "caveats": [
         "笔记本待机时本地 serve 的 OAuth 刷新会超时，席位失败",
@@ -110,7 +110,7 @@
       "effortNote": "effort 经 prompts 的 thinking 下发（low/high/max；k3.1-pro 只有思考模式，关闭思考不可配）；本车道不配，用官方默认 high"
     },
     "kimi-flash": {
-      "cost": "Kimi 订阅，有周额度与 5 小时额度，触顶返回 403（quota_exhausted）",
+      "cost": "Kimi 订阅，有 5 小时额度与更长一档的额度（每周或每月，随套餐），触顶返回 403（quota_exhausted）",
       "quotaPool": "Kimi 订阅",
       "caveats": [
         "笔记本待机时本地 serve 的 OAuth 刷新会超时，席位失败",

@@ -948,6 +948,12 @@ test("344 续修：重置时间跟判定窗口（最长带重置的窗口，通�
     ]);
     assert.match(weekly, /21% \/ 45% · 3\.7 天后重置/, "重置跟最长的带重置窗口（每周），不是 5 小时那条");
     assert.ok(!weekly.includes("0.1 天"), "不再写 5 小时窗口的 0.1 天");
+    // 列头只说 5 小时与每周：月窗口在格里自己标"每月"，不会被读成周额度。
+    const monthly = await rowWithWindows([
+      { windowMins: 300, usedPercent: 0, resetsAt: TBL_NOW / 1000 + 2 * 3600, nextRegen: null },
+      { windowMins: 44640, usedPercent: 16.7, resetsAt: TBL_NOW / 1000 + 20 * 86_400, nextRegen: null },
+    ]);
+    assert.match(monthly, /0% \/ 每月 16\.7% · 20 天后重置/, "月窗口标出每月");
     // 不到 1 小时：分钟（向上取整，不出现 0 分钟）。
     const mins = await rowWithWindows([{ windowMins: 300, usedPercent: 10, resetsAt: TBL_NOW / 1000 + 30 * 60, nextRegen: null }]);
     assert.match(mins, / · 30 分钟后重置/, "不到 1 小时写 N 分钟后重置");
@@ -1167,6 +1173,28 @@ test("220 批 wao lanes <车道>：额度行写法——读数时间、每个窗
         + "每周 已用 81%（重置 2027-01-15 16:10 UTC+08:00）；重置券 2 张；可正常用量: 是；与 astra 共用",
       "额度行：读数时间 + 各窗口（说人话长度与本地重置时刻）+ 重置券 + 可正常用量 + 共用注记",
     );
+  } finally {
+    if (prevTz === undefined) delete process.env.TZ; else process.env.TZ = prevTz;
+    cleanupDir(dir);
+  }
+});
+
+test("363 批 wao lanes <车道>：月窗口（28–31 天）写「每月」；界外的照写分钟数", async () => {
+  const { dir, traitsResult } = makeQuotaEnv({ wired: true });
+  const readers = fakeQuotaReaders(() => qOkReading({
+    limits: [{ limitId: "codex", limitName: "Codex", windows: [
+      { windowMins: 44640, usedPercent: 16.7, resetsAt: Q_RESETS[1], nextRegen: null },
+      { windowMins: 40320, usedPercent: 5, resetsAt: Q_RESETS[0], nextRegen: null },
+      { windowMins: 40319, usedPercent: 5, resetsAt: Q_RESETS[0], nextRegen: null },
+    ] }],
+  }));
+  const prevTz = process.env.TZ;
+  process.env.TZ = "Asia/Shanghai";
+  try {
+    const { text } = await runLanes(dir, traitsResult, ["sol"], { laneQuota: readers.laneQuota });
+    assert.match(quotaValueOf(text), /每月 已用 16\.7%（重置 2027-01-15 16:10 UTC\+08:00）/, "31 天 = 每月");
+    assert.match(quotaValueOf(text), /每月 已用 5%（重置 2027-01-15 16:00 UTC\+08:00）/, "28 天也是每月");
+    assert.match(quotaValueOf(text), /40319 分钟/, "31 天之外照写分钟数");
   } finally {
     if (prevTz === undefined) delete process.env.TZ; else process.env.TZ = prevTz;
     cleanupDir(dir);

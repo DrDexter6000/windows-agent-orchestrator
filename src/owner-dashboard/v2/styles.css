@@ -2040,11 +2040,11 @@ button.seat:hover { background: var(--accent-soft); }
 .q-none { margin: 0; font-size: 12px; line-height: 16px; color: var(--mute); }
 .q-none.tone-warn { color: var(--warn); }
 
-/* The line under the cells: the two window icons' legend, the read age, the refresh button. */
-.q-foot { display: flex; justify-content: space-between; align-items: center; gap: 10px; font-size: 12px; color: var(--mute); margin-top: 8px; }
-.q-key { display: flex; align-items: center; gap: 6px; }
-.q-key .ico:nth-of-type(2), .q-key .q-tick { margin-left: 6px; }
-.q-age { margin-left: auto; font-variant-numeric: tabular-nums; }
+/* The line under the cells: the window icons' legend, the read age, the refresh button. */
+.q-foot { display: flex; flex-wrap: wrap; white-space: nowrap; justify-content: flex-end; align-items: center; gap: 10px; font-size: 12px; color: var(--mute); margin-top: 8px; }
+.q-key { display: flex; margin-right: auto; align-items: center; gap: 6px; }
+.q-key .ico:nth-of-type(n+2), .q-key .q-tick { margin-left: 6px; }
+.q-age { font-variant-numeric: tabular-nums; }
 .q-btn {
   flex: none;
   font: inherit;

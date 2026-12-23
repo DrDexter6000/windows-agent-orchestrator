@@ -4,9 +4,14 @@
 // hideOnDashboard 藏掉的车道各读一次额度，读的是同一份（collectLaneQuota 的缓存键相同）
 // 就合并成一格订阅。
 //
-// 没有定时器：请求进来先用手上的结果应答；从没读过、或距上次读取**开始**满 10 分钟（手动刷新
-// 满 30 秒），就在后台起一次。没有页面开着就不读。读数走全机共用的快照 store
-// （quotaSnapshot.js）：常规一轮不 force——10 分钟内别的进程真读过就直接用文件里的；
+// 没有定时器：请求进来先用手上的结果应答；从没读过、或手上读数里最旧那份满 10 分钟
+// （手动刷新满 30 秒，按上一轮开始算），就在后台起一次；整轮没读成 30 秒后再试，手动
+// 刷新随时可以。没有页面开着就不读。常规一轮只重读到期的几份：看板自己的快照 store 用
+// 略短的 9 分钟新鲜线（QUOTA_BOARD_SNAPSHOT_TTL_MS，由 10 分钟推出）——observedAt 前后
+// 只差几秒的几份在同一轮里一起到期，一轮重读，不连着起好几轮小读取。真读失败的那份记
+// 10 分钟冷却（从这次尝试算）：它很旧的 observedAt 不起轮，别的份到期的轮也不顺带提前
+// 重读它；冷却期快照里被别的进程写进的新鲜读数照常借用。读数走全机共用的快照 store
+// （quotaSnapshot.js）：常规一轮不 force——新鲜线内别的进程真读过就直接用文件里的；
 // 手动刷新那一轮 force，跳过快照一定真读。应答只有下面投影挑出的字段，没有错误原文。
 // readAt 是本轮各订阅读数 observedAt 里最早的（读的是文件里的旧格时不虚报新鲜）；
 // 没有读数时记开始读的时刻。
@@ -22,6 +27,7 @@ import { resolve } from "node:path";
 import { normalizeAgent, readRegistry } from "../registry.js";
 import { stoppedBalanceFlags } from "./quotaState.js";
 import { quotaBrandFor } from "../backends/factory.js";
+import { quotaReadingFailed } from "../backends/quotaRead.js";
 import { collectLaneQuota } from "./laneQuota.js";
 import { computeQuotaState } from "./quotaState.js";
 import { createQuotaSnapshotStore, QUOTA_SNAPSHOT_TTL_MS } from "./quotaSnapshot.js";
@@ -51,8 +57,14 @@ export const EMPTY_QUOTA_BOARD = Object.freeze({
   hiddenLanes: Object.freeze([]),
 });
 
+/** 手上最旧读数满这 10 分钟就起下一轮常规读取（不按上一轮开始算）；一份读数都没有时按它
+ *  一轮；真读失败的那份从尝试起隔它才再真读。手动刷新的门是 30 秒（按上一轮开始算）。 */
 export const QUOTA_BOARD_MIN_INTERVAL_MS = QUOTA_SNAPSHOT_TTL_MS;
 export const QUOTA_BOARD_REFRESH_MIN_INTERVAL_MS = 30_000;
+/** 看板自己的快照 store 新鲜线：比全机缺省略短 1 分钟（由 10 分钟推出）。observedAt
+ *  前后只差几秒的几份在同一轮里一起到期，一轮重读，不连着起好几轮小读取。快照 store
+ *  的缺省 10 分钟（quotaSnapshot.js）与 Lead 侧 30 分钟（laneQuota.js）都不动。 */
+export const QUOTA_BOARD_SNAPSHOT_TTL_MS = QUOTA_SNAPSHOT_TTL_MS - 60_000;
 
 /** 主额度项（没有名字的那一项；都有名字取第一项）的窗口，短的在前、长度未知的在最后。
  *  服务端把信号都标好，页面只认标记：
@@ -234,9 +246,44 @@ export function createQuotaBoard({
   registryPath, readRegistryFn = readRegistry, brandFor = quotaBrandFor, collect = collectLaneQuota, now = Date.now,
   snapshotPath, routeStatePath, lockClock = Date.now,
 }) {
-  // 全机共用的快照 store：常规一轮不 force（别的进程 10 分钟内读过就用文件），手动
-  // 刷新那轮 force；同轮里同键的读取由 store 在途合并。
-  const store = createQuotaSnapshotStore({ path: snapshotPath, now });
+  // 全机共用的快照 store：常规一轮不 force（新鲜线内别的进程读过就用文件），手动
+  // 刷新那轮 force。新鲜线用看板自己的 9 分钟（QUOTA_BOARD_SNAPSHOT_TTL_MS），不是缺省
+  // 的 10 分钟——常规一轮只重读到期的几份。
+  const store = createQuotaSnapshotStore({ path: snapshotPath, now, ttlMs: QUOTA_BOARD_SNAPSHOT_TTL_MS });
+  // 真读失败的等待期：缓存键 → { until, reading }，只有上次真读失败的键才有条目。until 前
+  // 不再真读这份——它很旧的 observedAt 不得让 5 秒轮询连着起轮，别的份到期的轮也不得顺带
+  // 提前读它；期间快照里有新鲜格（别的进程写的）就用，没有就沿用失败那次的应答。手动
+  // 刷新不等。没有条目的键一律交给 store.read，由它判新鲜与重置时刻。
+  const failures = new Map();
+
+  async function readOnce(key, load, force) {
+    const waiting = failures.get(key);
+    if (!force && waiting !== undefined && now() < waiting.until) {
+      waiting.reading = store.peek(key) ?? waiting.reading;
+      return waiting.reading;
+    }
+    let until = null; // 非 null = 这次真读失败
+    const reading = await store.read(key, async () => {
+      const attemptAtMs = now();
+      const produced = await load().catch(() => quotaReadingFailed("unexpected_shape", new Date(attemptAtMs).toISOString()));
+      if (produced?.status !== "ok") until = attemptAtMs + QUOTA_BOARD_MIN_INTERVAL_MS;
+      return produced;
+    }, { force });
+    if (until === null) failures.delete(key);
+    else failures.set(key, { until, reading }); // reading 是旧格兜底，或原样的失败读数
+    return reading;
+  }
+
+  /** 一轮用的 cache：共用一份额度的几条车道，不论谁先准备好，一轮里只读一次、只记一次账。 */
+  function roundCache() {
+    const reads = new Map();
+    return {
+      read(key, load, { force = false } = {}) {
+        if (!reads.has(key)) reads.set(key, readOnce(key, load, force === true));
+        return reads.get(key);
+      },
+    };
+  }
   // 路线状态文件（滚动恢复类的紧张标记）：路径可注入（测试缝，绝不碰真实路径）；
   // 缺省 = 模块检出根下的生产路径（惰性解析）。
   const fixedRouteStatePath = typeof routeStatePath === "string" && routeStatePath.length > 0
@@ -248,7 +295,9 @@ export function createQuotaBoard({
     return lazyRouteStatePath;
   };
   let board = EMPTY_QUOTA_BOARD;
-  let startedAt = -Infinity;
+  let startedAt = -Infinity; // 上一轮的开始时刻：手动刷新的 30 秒门按它
+  let nextRegularAt = 0; // 下一轮常规读取可起的时刻：手上最旧读数满 10 分钟（冷却键按其冷却结束）
+  let retryNotBefore = 0; // 整轮没读成后的退避：这之前常规请求不再起新轮
   let inflight = null;
   let closed = false;
 
@@ -258,7 +307,7 @@ export function createQuotaBoard({
       const handle = await readRegistryFn(registryPath);
       const { lanes, agents, laneBrands, hiddenLanes } = lanesOf(handle, brandFor);
       board = { ...board, laneBrands, hiddenLanes }; // logo 不等额度读完
-      const { readings, cacheKeys } = await collect({ lanes, agents }, { cache: store, now, force });
+      const { readings, cacheKeys } = await collect({ lanes, agents }, { cache: roundCache(), now, force });
       const rules = quotaRulesOf(handle);
       const quotaStates = await statesFor({
         lanes, readings, cacheKeys,
@@ -272,17 +321,38 @@ export function createQuotaBoard({
         readAt: readAtOf(readings, startedAtMs),
         subscriptions: projectSubscriptions({ lanes, readings, cacheKeys, laneBrands, quotaStates, rules }),
       };
+      // 下一轮常规门：对本轮每份读数算到期时刻取最早——有等待条目的键按条目的
+      // until，其余按读数 observedAt + 10 分钟（没有缓存键的失败读数同样按它，不空转）；
+      // 一份都算不出（没有读数、或 observedAt 都不可解析）才按本轮开始 + 10 分钟。
+      let dueAtMs = null;
+      for (const [laneId, reading] of readings) {
+        const key = cacheKeys.get(laneId);
+        const waiting = key !== undefined ? failures.get(key) : undefined;
+        let candidate = waiting !== undefined ? waiting.until : null;
+        if (candidate === null) {
+          const at = Date.parse(reading?.observedAt ?? "");
+          if (Number.isFinite(at)) candidate = at + QUOTA_BOARD_MIN_INTERVAL_MS;
+        }
+        if (candidate !== null && (dueAtMs === null || candidate < dueAtMs)) dueAtMs = candidate;
+      }
+      nextRegularAt = dueAtMs ?? startedAtMs + QUOTA_BOARD_MIN_INTERVAL_MS;
+      retryNotBefore = 0;
     } catch {
-      // 这一轮没读成（多半是注册表正在被改写）：留着上次的结果和时间；照常轮询的从这一轮开始算 30 秒后再试，手动刷新随时可以。
-      startedAt += QUOTA_BOARD_REFRESH_MIN_INTERVAL_MS - QUOTA_BOARD_MIN_INTERVAL_MS;
+      // 这一轮没读成（多半是注册表正在被改写）：留着上次的结果和时间；从这一轮开始算
+      // 30 秒后常规请求再试，手动刷新随时可以。
+      retryNotBefore = startedAtMs + QUOTA_BOARD_REFRESH_MIN_INTERVAL_MS;
+      startedAt = -Infinity; // 刷新门立即开
     }
   }
 
   return {
     read({ refresh = false } = {}) {
-      const wait = refresh ? QUOTA_BOARD_REFRESH_MIN_INTERVAL_MS : QUOTA_BOARD_MIN_INTERVAL_MS;
-      if (!closed && inflight === null && now() - startedAt >= wait) {
-        startedAt = now();
+      const at = now();
+      const due = refresh === true
+        ? at - startedAt >= QUOTA_BOARD_REFRESH_MIN_INTERVAL_MS
+        : at >= nextRegularAt && at >= retryNotBefore;
+      if (!closed && inflight === null && due) {
+        startedAt = at;
         inflight = round(refresh === true).finally(() => { inflight = null; });
       }
       return { ...board, refreshing: inflight !== null };

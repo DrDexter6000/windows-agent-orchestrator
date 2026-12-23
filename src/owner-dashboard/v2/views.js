@@ -17,7 +17,7 @@
 import { PAGES, TASK_TYPES, TRACK_STAGES } from "./model.js";
 import { pickedLanesOf } from "./workers.js";
 import { BRANDS, WINDOW_ICONS } from "./brands.js";
-import { formatAgo, formatClock, formatDuration, formatDurationClock, formatTps, formatWhen, failureWords, t, tn } from "./i18n.js";
+import { formatAgo, formatClock, formatDuration, formatDurationClock, formatMonthDay, formatTps, formatWhen, failureWords, t, tn } from "./i18n.js";
 
 // ===== DOM helpers =====
 
@@ -926,6 +926,9 @@ function historyMoreNode(hidden, lang, actions) {
 
 const HOUR_MS = 3_600_000;
 
+/** A calendar-month window: 28–31 days, the span a natural month arrives as. */
+const isMonthWindow = (mins) => mins !== null && mins >= 40320 && mins <= 44640;
+
 /** The money word: ¥ / $ for the two named currencies, the code itself for every other. */
 const moneyWord = ({ currency, total }) => (currency === "CNY" ? "¥" : currency === "USD" ? "$" : `${currency} `) + total.toFixed(2);
 
@@ -947,13 +950,15 @@ function qBarNode(left, timeLeft) {
   return bar;
 }
 
-/** The words of one window's reset: regenerating hourly, never started, soon (a clock away) or a weekday away. */
+/** The words of one window's reset: regenerating hourly, never started, soon (a clock away), a weekday away —
+ *  or, past 7 days (where "Wednesday" reads like THIS Wednesday), the date. */
 function qResetWords(win, lang, refMs) {
   if (win.regen === true) return t(lang, "q.regen");
   if (win.resetMs === null) return t(lang, "q.notStarted");
   const rest = win.resetMs - refMs;
   if (rest <= 24 * HOUR_MS) return t(lang, "q.reset.in", { t: formatDurationClock(lang, Math.max(0, rest)) });
-  return t(lang, "q.reset.at", { t: `${t(lang, `wd.${new Date(win.resetMs).getDay()}`)} ${formatClock(win.resetMs)}` });
+  if (rest <= 7 * 24 * HOUR_MS) return t(lang, "q.reset.at", { t: `${t(lang, `wd.${new Date(win.resetMs).getDay()}`)} ${formatClock(win.resetMs)}` });
+  return t(lang, "q.reset.date", { d: formatMonthDay(lang, win.resetMs), t: formatClock(win.resetMs) });
 }
 
 /** "Running ahead of the refill": the hours the quota can sit untouched before TIME catches up with it —
@@ -967,16 +972,17 @@ function qLagNode(win, timeLeft, lang) {
   return h("span", { class: "lag", text, title: t(lang, "q.lag.title") });
 }
 
-/** One window row: the icon (300 min the clock, a week the calendar, any other length its duration in words, an
- *  unknown one nothing), the reset words, the percent, the bar. The warning colour lives on the BAR, never on the
- *  border: a subscription window running behind the refill gets an orange gap between its fill and the time tick
- *  (plus the "ahead" figure); a rolling-refill window in the tight state turns all orange (no tick, no figure);
- *  a window used to 100% turns its percent orange. A surplus window carries the small quiet-green "surplus"
- *  word at the bar's right instead of any ahead figure. Everything else stays neutral. */
+/** One window row: the icon (300 min the clock, a week or a month the calendar, any other length its duration
+ *  in words, an unknown one nothing), the reset words, the percent, the bar. The warning colour lives on the
+ *  BAR, never on the border: a subscription window running behind the refill gets an orange gap between its
+ *  fill and the time tick (plus the "ahead" figure); a rolling-refill window in the tight state turns all
+ *  orange (no tick, no figure); a window used to 100% turns its percent orange. A surplus window carries the
+ *  small quiet-green "surplus" word at the bar's right instead of any ahead figure. Everything else stays neutral. */
 function qWindowNode(win, lang, refMs, quotaState = null) {
   const lead = win.mins === 300 ? windowIconNode("hours5", t(lang, "q.legend.hours5"))
     : win.mins === 10080 ? windowIconNode("week", t(lang, "q.legend.week"))
-      : win.mins === null ? null : formatDuration(lang, win.mins * 60_000);
+      : isMonthWindow(win.mins) ? windowIconNode("month", t(lang, "q.legend.month"))
+        : win.mins === null ? null : formatDuration(lang, win.mins * 60_000);
   const timeLeft = qTimeLeft(win, refMs);
   // 只认服务端的标记：behind（订阅类紧张，画缺口与"超前"数字，图形三缺一就不画）、
   // low / used（只把百分比变橙）、rolling-tight（整条变橙）、surplus（额度条右侧
@@ -1079,6 +1085,8 @@ function quotaNodes(quota, lang, ui, open, actions, refMs) {
   const age = quota.refreshing === true
     ? t(lang, "q.refreshing")
     : quota.readAtMs === null ? t(lang, "q.read.never") : t(lang, "q.read.ago", { ago: formatAgo(lang, Math.max(0, refMs - quota.readAtMs)) });
+  // The month joins the legend only while a card on the page actually shows a month window.
+  const showsMonth = quota.cells.some((cell) => cell.windows.some((win) => isMonthWindow(win.mins)));
   parts.push(h(
     "div",
     { class: "q-foot" },
@@ -1088,6 +1096,8 @@ function quotaNodes(quota, lang, ui, open, actions, refMs) {
       h("span", { text: t(lang, "q.legend.hours5") }),
       windowIconNode("week", t(lang, "q.legend.week")),
       h("span", { text: t(lang, "q.legend.week") }),
+      showsMonth ? windowIconNode("month", t(lang, "q.legend.month")) : null,
+      showsMonth ? h("span", { text: t(lang, "q.legend.month") }) : null,
       h("i", { class: "q-tick" }),
       h("span", { text: t(lang, "q.legend.time") })),
     h("span", { class: "q-age", text: age }),

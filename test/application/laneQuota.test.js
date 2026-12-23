@@ -473,7 +473,7 @@ test("collectLaneQuota：不传 cache 走快照 store（overrides.snapshotPath �
   assert.equal(readCalls(calls).length, 1, "第二次调用命中快照文件，不起读取器——缺省确实是快照 store");
 });
 
-test("Lead 侧新鲜线 30 分钟：快照格 10–30 分钟之间直接用，不重复真读；过 30 分钟才重读（看板的 10 分钟线不变）", async (t) => {
+test("Lead 侧新鲜线 30 分钟：快照格 10–30 分钟之间直接用，不重复真读；过 30 分钟才重读（快照文件缺省的 10 分钟线不变）", async (t) => {
   // snapshotPath 缝与缺省 store 同一个建法（leadStoreOptions）——缝的行为就是缺省的行为。
   const base = join(dirname(fileURLToPath(import.meta.url)), "..", "..", ".wao", "runs");
   mkdirSync(base, { recursive: true });
@@ -484,7 +484,7 @@ test("Lead 侧新鲜线 30 分钟：快照格 10–30 分钟之间直接用，�
   const input = { lanes: [lane("solo")], agents: { solo: agent("solo") } };
   const overrides = { readerFor, snapshotPath: join(dir, "snapshot.json"), now: clock.now };
   assert.equal(QUOTA_LEAD_FRESHNESS_MS, 30 * 60_000, "Lead 侧新鲜线是 30 分钟");
-  assert.notEqual(QUOTA_LEAD_FRESHNESS_MS, QUOTA_SNAPSHOT_TTL_MS, "看板的 10 分钟线（快照文件缺省）保持不变");
+  assert.notEqual(QUOTA_LEAD_FRESHNESS_MS, QUOTA_SNAPSHOT_TTL_MS, "快照文件缺省的 10 分钟线保持不变");
   await collectLaneQuota(input, overrides);
   assert.equal(readCalls(calls).length, 1);
   clock.advance(QUOTA_SNAPSHOT_TTL_MS + 1); // 10 分钟过一点：旧 10 分钟线该重读，Lead 侧 30 分钟线直接用
