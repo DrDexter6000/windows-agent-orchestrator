@@ -5,6 +5,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
+import { randomBytes } from "node:crypto";
 import { once } from "node:events";
 
 import {
@@ -26,6 +27,7 @@ import {
   countChildProcesses,
 } from "../../src/platform/processInfo.js";
 import { snapshotDescendants } from "../../src/backends/processActivity.js";
+import { defaultRunnerScan } from "../../src/application/runSettle.js";
 
 const SELF = 50;
 // pid ppid pgid
@@ -87,11 +89,37 @@ test("killProcessTree 非 Windows: 一直有新子孙也最多三轮", () => {
   assert.deepEqual(fake.signals.map(([pid]) => pid), [200, 100, 201, 202]);
 });
 
-test("killProcessTree 非 Windows: 取不到进程表只杀目标；退出码分目标已不在与出错", () => {
-  const failed = posixKill({ tables: () => { throw new Error("no table"); } });
-  assert.deepEqual(killProcessTree(100, failed.options), { called: true, exitCode: 0 });
-  assert.deepEqual(failed.signals, [[100, "SIGKILL"]]);
+test("processTreeTargets: 祖先在目标组里也不按组杀", () => {
+  // 本进程另起了组，父进程 10 还在 400 组里。
+  const ps = ["1 0 1", "10 1 400", "50 10 50", "70 1 400"].join("\n");
+  assert.deepEqual(processTreeTargets(ps, 400, SELF), [400]);
+});
 
+test("killProcessTree 非 Windows: 进程表读不到不等于没有子孙——只敢动自己起的直接子进程，退出码给 null", async () => {
+  // 两种读不到：取表给 null，或直接抛。
+  for (const unreadable of [() => null, () => { throw new Error("no table"); }]) {
+    const other = posixKill({ tables: unreadable });
+    assert.deepEqual(killProcessTree(100, other.options), { called: true, exitCode: null });
+    assert.deepEqual(other.signals, [], "不知道谁是祖先，一个信号都不发");
+
+    const own = posixKill({ tables: unreadable });
+    assert.deepEqual(killProcessTree(100, { ...own.options, ownChild: true }), { called: true, exitCode: null });
+    assert.deepEqual(own.signals, [[100, "SIGKILL"]]);
+  }
+
+  const waited = posixKill({ tables: () => null });
+  assert.deepEqual(await killProcessTreeAndWait(100, waited.options), { ok: false });
+
+  const started = posixKill({ tables: () => null });
+  startKillProcessTree(100, started.options);
+  assert.deepEqual(started.signals, [[100, "SIGKILL"]]);
+
+  const later = posixKill({ tables: (n) => (n === 0 ? table("100 50 100", "101 100 100") : null) });
+  assert.deepEqual(killProcessTree(100, later.options), { called: true, exitCode: null });
+  assert.deepEqual(later.signals, [[101, "SIGKILL"], [100, "SIGKILL"]], "已发的信号保留");
+});
+
+test("killProcessTree 非 Windows: 退出码分目标已不在与出错；不该杀的 pid 不发信号", () => {
   const gone = posixKill({ tables: () => table(), failures: { 100: "ESRCH" } });
   assert.deepEqual(killProcessTree(100, gone.options), { called: true, exitCode: 128 });
 
@@ -163,18 +191,31 @@ test("macOS 的 ps 输出: 时间表与进程清单", () => {
     [...parsePsTimeTable("    1     0  12:00.50\n  200     1   0:00.01\n junk\n")],
     [[1, { ppid: 0, cpu100ns: 7_205_000_000, ioBytes: 0 }], [200, { ppid: 1, cpu100ns: 100_000, ioBytes: 0 }]],
   );
-  const names = "  100 node\n  101 node\n  102 Google Chrome\n  103 node\n";
+  const names = "  100 node\n  101 node\n  102 Google Chrome\n  103 node\n  104 \n";
   const commands = [
-    "  100     1 01:00 /usr/local/bin/node /w/wao.js --run-id run_a",
-    "  101     1 00:10 (node)",
-    "  102     1 00:10 /Applications/Google Chrome.app/Contents/MacOS/Google Chrome --x",
-    "  103     1 00:00 <defunct>",
+    "  100     1 01:00 S    /usr/local/bin/node /w/wao.js --run-id run_a",
+    "  101     1 00:10 Ss   (node)",
+    "  102     1 00:10 R+   /Applications/Google Chrome.app/Contents/MacOS/Google Chrome --x",
+    "  103     1 00:00 Z    (node)",
+    "  104     1 00:10 S    /opt/bin/node x.js",
   ].join("\n");
   assert.deepEqual(parsePsCommandList(names, commands, 100_000), [
     { pid: 100, ppid: 1, name: "node", commandLine: "/usr/local/bin/node /w/wao.js --run-id run_a", startedAtMs: 40_000 },
     { pid: 101, ppid: 1, name: "node", commandLine: null, startedAtMs: 90_000 },
     { pid: 102, ppid: 1, name: "Google Chrome", commandLine: "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome --x", startedAtMs: 90_000 },
+    { pid: 104, ppid: 1, name: "node", commandLine: "/opt/bin/node x.js", startedAtMs: 90_000 },
   ]);
+});
+
+test("macOS 进程清单: 先查命令行，再查名字", async () => {
+  const seen = [];
+  const execFileFn = (cmd, args, options, callback) => {
+    seen.push(args.join(" "));
+    callback(null, args.includes("-axwwo") ? "  100     1 01:00 S    /usr/bin/node a.js\n" : "  100 node\n");
+  };
+  const rows = await listProcessCommandLines({ platform: "darwin", execFileFn });
+  assert.deepEqual(seen, ["-axwwo pid=,ppid=,etime=,stat=,command=", "-axo pid=,ucomm="]);
+  assert.deepEqual(rows.map((row) => [row.pid, row.name]), [[100, "node"]]);
 });
 
 // ---- Linux 的 /proc 夹具 ----
@@ -246,10 +287,40 @@ test("Linux 进程表: 读不到的进程跳过、僵尸不算、I/O 读不到�
 test("Linux 进程清单: 名字认可执行文件；刚退出的跳过；读不到命令行为 null", async () => {
   assert.deepEqual(await listProcessCommandLines({ platform: "linux", io: PROC }), [
     { pid: 100, ppid: 1, name: "node", commandLine: "node /w/wao.js --run-id run_a", startedAtMs: 1_700_000_005_000 },
-    { pid: 101, ppid: 100, name: "node", commandLine: null, startedAtMs: 1_700_000_006_000 },
+    { pid: 101, ppid: 100, name: null, commandLine: null, startedAtMs: 1_700_000_006_000 },
   ]);
   assert.equal(listProcessCommandLines({ platform: "win32" }), null);
   await assert.rejects(() => listProcessCommandLines({ platform: "linux", io: fakeProc({}) }));
+});
+
+test("Linux 进程清单: 命令行被拒且可执行文件读不到时名字为 null；内核线程仍用 stat 名", async () => {
+  const io = fakeProc({
+    "/proc/stat": "btime 1700000000\n",
+    "/proc/7/stat": statLine(7, "kworker/0:1", "S", 2),
+    "/proc/7/cmdline": "",
+    "/proc/8/stat": statLine(8, "MainThread", "S", 1),
+    "/proc/9/stat": statLine(9, "MainThread", "S", 1),
+  }, {
+    links: { "/proc/9/exe": "/usr/bin/node" },
+    errors: { "/proc/8/cmdline": "EACCES", "/proc/9/cmdline": "EACCES" },
+  });
+  const rows = await listProcessCommandLines({ platform: "linux", io });
+  assert.deepEqual(
+    rows.map((row) => [row.pid, row.name, row.commandLine]),
+    [[7, "kworker/0:1", null], [8, null, null], [9, "node", null]],
+  );
+});
+
+test("countChildProcesses: Linux 不读 io；macOS 把超时传给 ps", async () => {
+  const reads = [];
+  const io = { ...PROC, readFile: (path) => { reads.push(path); return PROC.readFile(path); } };
+  assert.equal(await countChildProcesses(100, { platform: "linux", io }), 2);
+  assert.deepEqual(reads.filter((path) => path.endsWith("/io")), []);
+
+  let timeout;
+  const execFileFn = (cmd, args, options, callback) => { timeout = options.timeout; callback(null, "101 100 0:00.00\n"); };
+  assert.equal(await countChildProcesses(100, { platform: "darwin", execFileFn, timeoutMs: 1234 }), 1);
+  assert.equal(timeout, 1234);
 });
 
 test("readProcessName: Linux 读 comm，macOS 用 ps；查不到 → null", async () => {
@@ -286,21 +357,46 @@ test("结束进程树的取表: Linux 读 /proc（不起 ps），进程组号照
   startKillProcessTree(100, options);
   assert.deepEqual(signals, [101, 102, 100]);
 
-  const unreadable = { ...io, readdir: () => { throw fail("EACCES"); } };
-  assert.equal(readProcessGroupTable({ platform: "linux", io: unreadable }), "");
+  // 读不到、或一行也没有（本进程自己总该在表里）→ null。
+  for (const unreadable of [{ ...io, readdir: () => { throw fail("EACCES"); } }, fakeProc({})]) {
+    assert.equal(readProcessGroupTable({ platform: "linux", io: unreadable }), null);
+  }
 });
 
-test("结束进程树的取表: macOS 走 ps；ps 起不来或退出非零 → 空表", () => {
+test("结束进程树的取表: macOS 走 ps；ps 起不来、退出非零或没有输出 → null", () => {
   let seen;
   const ps = (cmd, args) => { seen = [cmd, args]; return { status: 0, stdout: "    1     0     1\n  200     1   200\n" }; };
   assert.equal(readProcessGroupTable({ platform: "darwin", spawnSyncFn: ps }), "    1     0     1\n  200     1   200\n");
   assert.deepEqual(seen, ["ps", ["-axo", "pid=,ppid=,pgid="]]);
-  for (const broken of [() => ({ status: 1, stdout: "1 0 1" }), () => ({ status: null }), () => { throw new Error("ENOENT"); }]) {
-    assert.equal(readProcessGroupTable({ platform: "darwin", spawnSyncFn: broken }), "");
+  for (const broken of [
+    () => ({ status: 1, stdout: "1 0 1" }),
+    () => ({ status: null }),
+    () => ({ status: 0, stdout: "" }),
+    () => { throw new Error("ENOENT"); },
+  ]) {
+    assert.equal(readProcessGroupTable({ platform: "darwin", spawnSyncFn: broken }), null);
   }
 });
 
 // ---- 真进程（本机系统的那条路，不按平台跳过）----
+test("真进程: defaultRunnerScan 认得出带 --run-id 的 node，它结束后认不出", async () => {
+  const runId = `run_${randomBytes(12).toString("hex")}`;
+  const notBeforeMs = Date.now(); // 读不到命令行的进程只算此后创建的
+  const child = spawn(process.execPath, ["-e", "setTimeout(() => {}, 120000)", "--", "--run-id", runId], {
+    stdio: "ignore", windowsHide: true,
+  });
+  const exited = once(child, "exit");
+  try {
+    await once(child, "spawn");
+    assert.deepEqual(await defaultRunnerScan(runId, undefined, notBeforeMs), { alive: true });
+    child.kill("SIGKILL");
+    await exited;
+    assert.deepEqual(await defaultRunnerScan(runId, undefined, notBeforeMs), { alive: false });
+  } finally {
+    if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
+  }
+});
+
 const isAlive = (pid) => {
   try { process.kill(pid, 0); return true; } catch (error) { return error.code !== "ESRCH"; }
 };

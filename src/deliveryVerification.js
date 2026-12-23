@@ -197,7 +197,7 @@ function _tailString(tail, totalBytes) {
 
 // Best-effort (never throws) — the process may have already exited.
 function _killProcessTree(pid) {
-  killProcessTree(pid, { pidFlag: "/PID", spawnOptions: { stdio: "ignore", windowsHide: true } });
+  killProcessTree(pid, { pidFlag: "/PID", spawnOptions: { stdio: "ignore", windowsHide: true }, ownChild: true });
 }
 
 // ===== Timeout validation =====

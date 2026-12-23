@@ -14,7 +14,8 @@ const MAX_KILL_ROUNDS = 3;
 // ancestors and pid 1 are never listed, nor reached through. A root that leads
 // its process group (its pgid is its pid, or it has already left the table)
 // also takes the group's members, which is how children adopted after their
-// parent exited are still found. knownPids are walked from as well.
+// parent exited are still found — unless selfPid or one of its ancestors is in
+// that group. knownPids are walked from as well.
 export function processTreeTargets(psOutput, rootPid, selfPid, knownPids = []) {
   const parents = new Map();
   const groups = new Map();
@@ -30,8 +31,9 @@ export function processTreeTargets(psOutput, rootPid, selfPid, knownPids = []) {
   for (let pid = selfPid; pid !== undefined && !spared.has(pid); pid = parents.get(pid)) spared.add(pid);
   if (spared.has(rootPid)) return [];
   const tree = new Set([rootPid, ...knownPids.filter((pid) => !spared.has(pid))]);
-  // Never by the group selfPid is in, nor by one the root does not lead.
-  const leads = groups.get(selfPid) !== rootPid && (!parents.has(rootPid) || groups.get(rootPid) === rootPid);
+  // Never by a group this process or an ancestor is in, nor by one the root does not lead.
+  const shared = [...spared].some((pid) => pid > 1 && groups.get(pid) === rootPid);
+  const leads = !shared && (!parents.has(rootPid) || groups.get(rootPid) === rootPid);
   if (leads) {
     const members = new Set([...groups].filter(([pid, pgid]) => pgid === rootPid && !spared.has(pid)).map(([pid]) => pid));
     // Members whose parent is outside the group start the walk; the rest follow
@@ -46,25 +48,27 @@ export function processTreeTargets(psOutput, rootPid, selfPid, knownPids = []) {
 
 /**
  * 进程表，每行 `pid ppid pgid`。Linux 读 /proc（精简镜像里没有 ps），其它系统用
- * ps。读不到 → ""：这时只结束目标本身。
+ * ps。读不到（一行也没有也算：本进程自己总该在表里）→ null。
  */
 export function readProcessGroupTable({ platform = process.platform, io, spawnSyncFn = spawnSync } = {}) {
   try {
     if (platform === "linux") {
-      return linuxProcesses(io).map(({ pid, ppid, pgrp }) => `${pid} ${ppid} ${pgrp}\n`).join("");
+      return linuxProcesses(io).map(({ pid, ppid, pgrp }) => `${pid} ${ppid} ${pgrp}\n`).join("") || null;
     }
     const result = spawnSyncFn("ps", ["-axo", "pid=,ppid=,pgid="], {
       encoding: "utf8", timeout: 5000, maxBuffer: 16 * 1024 * 1024, stdio: ["ignore", "pipe", "ignore"],
     });
-    return result.status === 0 ? String(result.stdout) : "";
+    return (result.status === 0 && String(result.stdout)) || null;
   } catch {
-    return "";
+    return null;
   }
 }
 
 // SIGKILL the tree, then look again for descendants that appeared meanwhile.
 // ownChild: the root must be a child of selfPid — a table naming another parent
-// means the pid is not (or no longer) the process to end.
+// means the pid is not (or no longer) the process to end. An unreadable table
+// tells neither the descendants (exitCode null) nor which pids are ancestors of
+// selfPid, so only an ownChild root is still signalled then.
 function killPosixTree(rootPid, {
   platform, io, spawnSyncFn, listTable = () => readProcessGroupTable({ platform, io, spawnSyncFn }),
   kill = process.kill.bind(process), selfPid = process.pid, ownChild = false,
@@ -72,33 +76,40 @@ function killPosixTree(rootPid, {
   const signalled = new Set();
   let rootGone = false;
   let failed = false;
+  const signal = (pid) => {
+    signalled.add(pid);
+    try {
+      kill(pid, "SIGKILL");
+    } catch (error) {
+      if (error?.code !== "ESRCH") failed = true;
+      else if (pid === rootPid) rootGone = true;
+    }
+  };
   for (let round = 0; round < MAX_KILL_ROUNDS; round += 1) {
-    let table = "";
+    let table = null;
     try { table = listTable(); } catch { /* as an unreadable table */ }
+    if (table === null) {
+      failed = true;
+      if (ownChild && round === 0) processTreeTargets("", rootPid, selfPid).forEach(signal);
+      break;
+    }
     if (ownChild && round === 0) {
       const parent = new RegExp(`^\\s*${rootPid}\\s+(\\d+)`, "m").exec(table)?.[1];
       if (parent !== undefined && Number(parent) !== selfPid) break;
     }
     const fresh = processTreeTargets(table, rootPid, selfPid, [...signalled]).filter((pid) => !signalled.has(pid));
     if (fresh.length === 0) break;
-    for (const pid of fresh) {
-      signalled.add(pid);
-      try {
-        kill(pid, "SIGKILL");
-      } catch (error) {
-        if (error?.code !== "ESRCH") failed = true;
-        else if (pid === rootPid) rootGone = true;
-      }
-    }
+    fresh.forEach(signal);
   }
-  if (signalled.size === 0) return { called: false, exitCode: null };
+  if (signalled.size === 0 && !failed) return { called: false, exitCode: null };
   return { called: true, exitCode: failed ? null : rootGone ? TARGET_GONE_EXIT_CODE : 0 };
 }
 
 /**
- * 同步结束进程树。
+ * 同步结束进程树。目标是本进程起的直接子进程时传 ownChild: true（非 Windows 上
+ * 进程表读不到时仍结束它；Windows 不看这一项）。
  * @returns {{called:boolean, exitCode:number|null}} exitCode：0 = 已结束；非零 =
- *   目标已不在；null = 动作本身出错。
+ *   目标已不在；null = 动作本身出错，或进程表读不到、整棵树结束没结束不知道。
  */
 export function killProcessTree(pid, {
   platform = process.platform, spawnOptions = { windowsHide: true, stdio: "pipe" }, pidFlag = "/pid", ...posix

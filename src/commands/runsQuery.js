@@ -89,7 +89,7 @@ async function runHostCommand(compiled, handle, deps) {
     // 各系统都结束整棵树，不转发原信号（它只决定退出码 130 / 143）：只转给直接子
     // 进程的话，孙进程会在租约释放后继续跑。终端 Ctrl+C 本来就发给整个前台进程组。
     try {
-      (deps.killProcessTree ?? killProcessTree)(child.pid);
+      (deps.killProcessTree ?? killProcessTree)(child.pid, { ownChild: true });
     } catch { /* child already exited */ }
   };
   const onSigint = () => terminate("SIGINT");

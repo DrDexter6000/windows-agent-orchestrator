@@ -226,9 +226,10 @@ export function buildRunnerScanScript(runId, notBeforeMs = null) {
 /**
  * Linux / macOS 的 runner 判定（纯函数），判据与扫描脚本一致：名字以 node 开头、
  * 命令行带三种写法之一（不分大小写）；排除扫描进程自身与全部祖先（防环、步数
- * 上限）；命令行读不到的 node 进程计入盲区（同样按创建时间收窄）。清单里连扫描
- * 进程自己都没有 = 清单不可信，按扫描失败。
- * @param {{pid:number, ppid:number, name:string, commandLine:string|null, startedAtMs:number|null}[]} rows
+ * 上限）；命令行读不到的 node 进程计入盲区（同样按创建时间收窄；名字也不可信
+ *（null）的照 node 算）。清单里连扫描进程自己都没有 = 清单不可信，按扫描失败。
+ * 边界：清单里看不见的进程（另一个容器里的、`hidepid` 挂载下别的用户的）判不出来。
+ * @param {{pid:number, ppid:number, name:string|null, commandLine:string|null, startedAtMs:number|null}[]} rows
  * @param {string} runId
  * @param {number|null} [notBeforeMs]
  * @param {number} [selfPid]
@@ -240,7 +241,8 @@ export function judgeRunnerProcesses(rows, runId, notBeforeMs = null, selfPid = 
   const excluded = new Set();
   for (let pid = selfPid; pid && !excluded.has(pid) && excluded.size < 64; pid = byPid.get(pid)?.ppid) excluded.add(pid);
   const tokens = ["--run-id", "--resume-run-id", "resume"].map((flag) => `${flag} ${runId}`.toLowerCase());
-  const nodes = rows.filter((row) => !excluded.has(row.pid) && row.name.toLowerCase().startsWith("node"));
+  const maybeNode = (row) => (row.name === null ? row.commandLine === null : row.name.toLowerCase().startsWith("node"));
+  const nodes = rows.filter((row) => !excluded.has(row.pid) && maybeNode(row));
   const hit = nodes.some((row) => tokens.some((token) => row.commandLine?.toLowerCase().includes(token)));
   if (hit) return { alive: true };
   const cut = Number.isFinite(notBeforeMs) ? notBeforeMs - 5000 : -Infinity;

@@ -227,6 +227,7 @@ test("runs gate --run Ctrl+C kills the tree, waits for child close, releases, an
   const fx = fixture("wao-runs-gate-sigint-");
   const listenersBefore = new Set(process.listeners("SIGINT"));
   let child;
+  let killOptions;
   try {
     const pending = runsCommand(["gate", "--run", "--", process.execPath], {}, {
       createGate: (identity) => realGate(fx, identity),
@@ -235,7 +236,8 @@ test("runs gate --run Ctrl+C kills the tree, waits for child close, releases, an
         child.pid = 424242;
         return child;
       },
-      killProcessTree: (pid) => {
+      killProcessTree: (pid, options) => {
+        killOptions = options;
         assert.equal(pid, 424242);
         queueMicrotask(() => child.emit("close", null, "SIGINT"));
         return { called: true, exitCode: 0 };
@@ -249,6 +251,7 @@ test("runs gate --run Ctrl+C kills the tree, waits for child close, releases, an
       await pending;
     });
     assert.equal(exitCode, 130);
+    assert.deepEqual(killOptions, { ownChild: true });
     assert.equal(existsSync(fx.leasePath), false);
     assert.deepEqual(process.listeners("SIGINT").filter((listener) => !listenersBefore.has(listener)), []);
   } finally {

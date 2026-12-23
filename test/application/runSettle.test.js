@@ -951,7 +951,7 @@ test("SET-31: 默认 runner 扫描——进程出错、旧式裸计数都判失�
   assert.match(calls[0].command, /--resume-run-id run_20260101000000000abcdef/);
 });
 
-test("SET-54: 非 Windows 的 runner 判定——同样的三种写法、只认 node、排除自身和祖先、盲区按创建时间收窄", () => {
+test("SET-63: 非 Windows 的 runner 判定——同样的三种写法、只认 node、排除自身和祖先、盲区按创建时间收窄", () => {
   const runId = "run_20260101000000000abcdef";
   const row = (pid, ppid, name, commandLine, startedAtMs = 1_000_000) => ({ pid, ppid, name, commandLine, startedAtMs });
   const self = [row(10, 1, "bash", "bash"), row(20, 10, "node", `node wao.js runs settle --run-id ${runId}`), row(30, 20, "node", "node scan")];
@@ -967,6 +967,9 @@ test("SET-54: 非 Windows 的 runner 判定——同样的三种写法、只认 
   assert.deepEqual(judge([row(40, 1, "node", null, null)], 2_000_000), { failed: true }, "读不到创建时间的照旧计入");
   assert.deepEqual(judge([row(40, 1, "node", null, 2_000_000 - 5_001)], 2_000_000), { alive: false });
   assert.deepEqual(judge([row(40, 1, "node", null, 2_000_000 - 5_000)], 2_000_000), { failed: true });
+  assert.deepEqual(judge([row(40, 1, null, null)]), { failed: true }, "名字也不可信的行按 node 计");
+  assert.deepEqual(judge([row(40, 1, null, null, 2_000_000 - 5_001)], 2_000_000), { alive: false });
+  assert.deepEqual(judge([row(40, 1, "kworker/0:1", null)]), { alive: false }, "内核线程");
   assert.deepEqual(judgeRunnerProcesses([row(40, 1, "node", "node x")], runId, null, 30), { failed: true }, "清单里没有扫描进程自己");
 });
 

@@ -46,7 +46,7 @@ export function parsePsTimeTable(text) {
   return table;
 }
 
-/** `ps -axo pid=,ucomm=` 与 `ps -axwwo pid=,ppid=,etime=,command=` → 进程清单。 */
+/** `ps -axo pid=,ucomm=` 与 `ps -axwwo pid=,ppid=,etime=,stat=,command=` → 进程清单。 */
 export function parsePsCommandList(nameText, commandText, now) {
   const names = new Map();
   for (const line of String(nameText).split("\n")) {
@@ -55,15 +55,15 @@ export function parsePsCommandList(nameText, commandText, now) {
   }
   const rows = [];
   for (const line of String(commandText).split("\n")) {
-    const match = /^\s*(\d+)\s+(\d+)\s+(\S+)(?:\s+(.*?))?\s*$/.exec(line);
+    const match = /^\s*(\d+)\s+(\d+)\s+(\S+)\s+(\S+)(?:\s+(.*?))?\s*$/.exec(line);
     if (!match) continue;
-    const [, pid, ppid, etime, command = ""] = match;
-    if (command === "<defunct>") continue;
+    const [, pid, ppid, etime, stat, command = ""] = match;
+    if (stat.startsWith("Z")) continue; // 已退出、等回收
     const seconds = parsePsSeconds(etime);
     rows.push({
       pid: Number(pid),
       ppid: Number(ppid),
-      name: names.get(Number(pid)) ?? basename(command.split(" ")[0]),
+      name: names.get(Number(pid)) || basename(command.split(" ")[0]),
       // ps 读不到参数时只给 "(名字)"。
       commandLine: command === "" || /^\(.*\)$/.test(command) ? null : command,
       startedAtMs: seconds === null ? null : now - seconds * 1000,
@@ -109,19 +109,21 @@ function linuxCommandList(io) {
   const boot = linuxBootSeconds(io);
   const rows = [];
   for (const { pid, ppid, name, startTicks } of linuxProcesses(io)) {
-    let text = "";
+    let text = null; // 读取被拒绝时保持 null
     try {
       text = io.readFile(`/proc/${pid}/cmdline`, "utf8");
     } catch (error) {
       if (error?.code === "ENOENT" || error?.code === "ESRCH") continue; // 刚退出
     }
-    const argv = String(text).split("\0").filter(Boolean);
+    const argv = String(text ?? "").split("\0").filter(Boolean);
     const exe = readOrNull(() => io.readlink(`/proc/${pid}/exe`));
+    const path = exe?.replace(/ \(deleted\)$/, "") ?? argv[0];
     rows.push({
       pid,
       ppid,
-      // stat 里的名字进程自己能改（新版 Node 会写成 "MainThread"），先认可执行文件。
-      name: basename(exe?.replace(/ \(deleted\)$/, "") ?? argv[0] ?? name),
+      // stat 里的名字进程自己能改（新版 Node 会写成 "MainThread"），先认可执行文件；
+      // 两个路径都没有时：命令行读到空串的是内核线程，用 stat 名；被拒绝的不可信。
+      name: path !== undefined ? basename(path) : text === null ? null : name,
       commandLine: argv.length > 0 ? argv.join(" ") : null,
       startedAtMs: boot === null ? null : linuxStartMs(boot, startTicks),
     });
@@ -129,11 +131,11 @@ function linuxCommandList(io) {
   return rows;
 }
 
-function runPs(args, execFileFn) {
+function runPs(args, execFileFn, timeoutMs = QUERY_TIMEOUT_MS) {
   return new Promise((resolve, reject) => {
     (execFileFn ?? execFile)(
       "ps", args,
-      { env: { ...process.env, LC_ALL: "C" }, timeout: QUERY_TIMEOUT_MS, maxBuffer: 16 * 1024 * 1024 },
+      { env: { ...process.env, LC_ALL: "C" }, timeout: timeoutMs, maxBuffer: 16 * 1024 * 1024 },
       (error, stdout) => (error ? reject(error) : resolve(String(stdout ?? ""))),
     );
   });
@@ -192,8 +194,10 @@ export async function readProcessStartTimeMs(pid, { platform = process.platform,
  * Linux / macOS 的全部进程读数 Map<pid, {ppid, cpu100ns, ioBytes}>。其它系统
  * → null（Windows 的进程表由 processActivity 自己查）；整张表读不到则抛。
  */
-export async function readProcessTable({ platform = process.platform, execFileFn, io = NODE_IO } = {}) {
-  if (platform === "darwin") return parsePsTimeTable(await runPs(["-axo", "pid=,ppid=,time="], execFileFn));
+export async function readProcessTable({ platform = process.platform, execFileFn, timeoutMs, io = NODE_IO } = {}) {
+  if (platform === "darwin") {
+    return parsePsTimeTable(await runPs(["-axo", "pid=,ppid=,time="], execFileFn, timeoutMs));
+  }
   if (platform !== "linux") return null;
   const table = new Map();
   for (const { pid, ppid, cpuTicks } of linuxProcesses(io)) {
@@ -205,16 +209,18 @@ export async function readProcessTable({ platform = process.platform, execFileFn
 
 /**
  * 带命令行的进程清单 [{pid, ppid, name, commandLine, startedAtMs}]，读不到命令行
- * 的为 null；整张表读不到则抛。Windows → null（不是 Promise）：那边的扫描在
- * PowerShell 内匹配（runSettle），命令行原文不出那个进程。
+ * 的为 null，名字也不可信的（只在 Linux）name 为 null；整张表读不到则抛。
+ * Windows → null（不是 Promise）：那边的扫描在 PowerShell 内匹配（runSettle），
+ * 命令行原文不出那个进程。
  */
 export function listProcessCommandLines({ platform = process.platform, execFileFn, io = NODE_IO } = {}) {
   if (platform === "win32") return null;
   return (async () => {
     if (platform === "linux") return linuxCommandList(io);
     if (platform !== "darwin") throw new Error(`no process listing for ${platform}`);
+    // 先查命令行、再查名字：两次之间新生的进程就不会缺名字。
+    const commands = await runPs(["-axwwo", "pid=,ppid=,etime=,stat=,command="], execFileFn);
     const names = await runPs(["-axo", "pid=,ucomm="], execFileFn);
-    const commands = await runPs(["-axwwo", "pid=,ppid=,etime=,command="], execFileFn);
     return parsePsCommandList(names, commands, Date.now());
   })();
 }
@@ -259,9 +265,12 @@ export async function countChildProcesses(pid, {
       );
     });
   }
+  const isChild = (row) => row.ppid === Number(pid);
   try {
-    const table = await readProcessTable({ platform, execFileFn, io });
-    return table === null ? -1 : [...table.values()].filter((row) => row.ppid === Number(pid)).length;
+    // Linux 直接数 stat：不必为每个进程读 io。
+    if (platform === "linux") return linuxProcesses(io).filter(isChild).length;
+    const table = await readProcessTable({ platform, execFileFn, timeoutMs, io });
+    return table === null ? -1 : [...table.values()].filter(isChild).length;
   } catch {
     return -1;
   }
