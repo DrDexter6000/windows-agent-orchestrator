@@ -9,13 +9,15 @@
 //   { platform, file, subtest, operator, signature }  one failing test
 //   { platform, file, kind: "file" }                  the file did not run to the
 //       end (timeout, crash, no report). Never covers a test's own failure.
+//   { platform, file, kind: "smoke" }                 a check of scripts/install-smoke.mjs;
+//       file is its id. Added by hand: `generate` keeps them.
 
 import { posix } from "node:path";
 
 export const PLATFORM_PENDING_NAME = "platform-pending.json";
 const PENDING_PLATFORMS = Object.freeze(["linux", "darwin"]);
 
-const entryId =(e) => JSON.stringify([e.platform, e.file, e.kind ?? null, e.subtest ?? null, e.operator ?? null, e.signature ?? null]);
+const entryId = (e) => JSON.stringify([e.platform, e.file, e.kind ?? null, e.subtest ?? null, e.operator ?? null, e.signature ?? null]);
 
 // ── Path normalization ───────────────────────────────────────────────────────
 // Character sets, not RegExp: the failure classification surface is plain string
@@ -140,11 +142,11 @@ export function validatePlatformPending(parsed, manifestFiles = null) {
     if (!e || typeof e !== "object" || Array.isArray(e)) { errors.push(`${at} must be an object`); return; }
     if (!PENDING_PLATFORMS.includes(e.platform)) errors.push(`${at}.platform must be one of ${PENDING_PLATFORMS.join("|")} (got ${JSON.stringify(e.platform)})`);
     if (typeof e.file !== "string" || e.file.length === 0) errors.push(`${at}.file must be a non-empty string`);
-    else if (manifestFiles && !manifestFiles.has(e.file)) errors.push(`${at}.file is not in the manifest: ${e.file}`);
+    else if (manifestFiles && e.kind !== "smoke" && !manifestFiles.has(e.file)) errors.push(`${at}.file is not in the manifest: ${e.file}`);
     if ("kind" in e) {
-      if (e.kind !== "file") errors.push(`${at}.kind must be "file"`);
+      if (e.kind !== "file" && e.kind !== "smoke") errors.push(`${at}.kind must be "file" or "smoke"`);
       for (const key of ["subtest", "operator", "signature"]) {
-        if (key in e) errors.push(`${at}.${key} does not belong on a file entry`);
+        if (key in e) errors.push(`${at}.${key} does not belong on a ${e.kind} entry`);
       }
     } else {
       for (const key of ["subtest", "signature"]) {
@@ -169,7 +171,7 @@ export function regeneratePlatformPending(current, report, platform) {
   if (report.suiteError || report.suiteAborted) throw new Error("the report has wave-level errors, so its failure list is incomplete");
   const entries = new Map();
   const add = (e) => entries.set(entryId(e), e);
-  current.entries.filter((e) => e.platform !== platform).forEach(add);
+  current.entries.filter((e) => e.platform !== platform || e.kind === "smoke").forEach(add);
   const unregistered = [];
   for (const { path, failureSignatures } of report.firstRound.failures) {
     if (!failureSignatures || (failureSignatures.tests.length === 0 && !failureSignatures.fileLevel)) {
@@ -209,4 +211,4 @@ export function comparePlatformPending(baseEntries, currentEntries) {
   return { added, changed, removed: [...unpairedBase.values()].flat() };
 }
 
-export const describeEntry = (e) => `${e.platform} ${e.file} :: ${e.kind === "file" ? "kind=file" : e.subtest}`;
+export const describeEntry = (e) => `${e.platform} ${e.file} :: ${e.kind ? `kind=${e.kind}` : e.subtest}`;

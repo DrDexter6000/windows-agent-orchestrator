@@ -187,10 +187,13 @@ test("a large failing file is truncated in failureDetail but matched in full", a
 });
 
 // ── The list: validation, generate, check ────────────────────────────────────
+// An install-smoke check: `file` is the check's id, so it is not a manifest file.
+const smokeEntry = { platform: "linux", file: "lock-crash", kind: "smoke" };
+
 test("validation names every malformed entry", () => {
   const manifestFiles = new Set(["a.test.js"]);
   const good = entry("a.test.js", "one", "x");
-  assert.equal(validatePlatformPending(listOf(good, fileEntry("a.test.js"), { ...good, operator: null }), manifestFiles).ok, true);
+  assert.equal(validatePlatformPending(listOf(good, fileEntry("a.test.js"), { ...good, operator: null }, smokeEntry), manifestFiles).ok, true);
   const { signature, ...noSignature } = good;
   const { operator, ...noOperator } = good;
   for (const [bad, expected] of [
@@ -221,7 +224,7 @@ test("generate: the same report then matches in full; the other platform stays; 
 
   const darwin = entry("a.test.js", "mac only", "Error: mac", { platform: "darwin" });
   const stale = entry("a.test.js", "gone", "Error: gone");
-  const { list, unregistered } = regeneratePlatformPending(listOf(stale, darwin), first.out, "linux");
+  const { list, unregistered } = regeneratePlatformPending(listOf(stale, darwin, smokeEntry), first.out, "linux");
   assert.deepEqual(unregistered, []);
   assert.deepEqual(list.entries.map((e) => `${e.platform} ${e.file} ${e.subtest ?? e.kind}`), [
     "darwin a.test.js mac only",
@@ -230,6 +233,7 @@ test("generate: the same report then matches in full; the other platform stays; 
     "linux b.test.js a",
     "linux b.test.js z",
     "linux c.test.js file",
+    "linux lock-crash smoke",
   ]);
   assert.deepEqual(regeneratePlatformPending(list, first.out, "linux").list, list);
   assert.equal(validatePlatformPending(list, new Set(files)).ok, true);

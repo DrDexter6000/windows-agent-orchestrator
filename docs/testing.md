@@ -38,7 +38,7 @@
 | 发版 | 见 `docs/milestone-discipline.md` §9 |
 
 - 每个任务两步，互不短路：`npm run install-smoke`（从零安装后真的派发、停止、抢锁）与 `npm test`。用 Node 22。
-- **待修清单** `test/platform-pending.json` 登记 Linux、macOS 上已知的红，细到单条测试和失败特征。清单里的旧红不拦；清单外的红、同一条测试换了失败原因、超时、崩溃都拦。条目只许减不许加，由 workflow 与 main 上的清单比对；修好了就在同一批里删掉。清单不空的系统，对外不说支持。
+- **待修清单** `test/platform-pending.json` 登记 Linux、macOS 上已知的红，细到单条测试和失败特征（install-smoke 细到检查项）；从那个系统的全量报告用 `npm run platform-pending -- generate` 生成。清单里的旧红不拦；清单外的红、同一条测试换了失败原因、超时、崩溃都拦。条目只许减不许加，由 workflow 与 main 上的清单比对；修好了就在同一批里删掉。清单不空的系统，对外不说支持。
 - 按系统跳过测试只用于那个系统才有的东西（`.cmd`、WMI、ACL、junction），写明理由，不拿来躲红。
 - 只在某个系统出的 bug，先补一条在该系统上会红的测试，再修。
 - 系统差异只放 `src/platform/`，`test/isolation-infra/platformCensus.test.js` 拦下别处的新增；碰到旧的就顺手搬进去，不专门重构。

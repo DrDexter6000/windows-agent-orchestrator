@@ -55,7 +55,7 @@ test("某项失败后面照跑：退出 1，结果 JSON 记下每一项", () => 
   assert.deepEqual(report.results.map((r) => r.id), ["global-entry", "lock-two-dirs", "lock-crash"]);
   assert.equal(report.results[0].ok, false);
   for (const [i, r] of report.results.entries()) {
-    assert.equal(lines[i], `[install-smoke] ${r.ok ? "PASS" : "FAIL"} ${r.id} ${r.detail}`);
+    assert.equal(lines[i], `[install-smoke] ${r.ok ? "PASS" : r.pending ? "PENDING" : "FAIL"} ${r.id} ${r.detail}`);
     assert.equal(typeof r.durationMs, "number");
   }
 }));

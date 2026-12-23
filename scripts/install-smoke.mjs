@@ -6,8 +6,8 @@
 //
 //   npm run install-smoke -- [--only id,id] [--out <结果.json>]
 //
-// 每项打印一行 `[install-smoke] PASS|FAIL <id> <一句话>`，一项失败后面的照跑；全过退出 0，
-// 否则 1（参数写错 2）。临时文件都在脚本自己的 mkdtemp 里，结束时整个删掉。
+// 每项打印一行 `[install-smoke] PASS|FAIL|PENDING <id> <一句话>`，一项失败后面的照跑；全过退出 0，
+// 否则 1（参数写错 2）。PENDING = 失败但已登记在 test/platform-pending.json（kind:"smoke"），不算失败。临时文件都在脚本自己的 mkdtemp 里，结束时整个删掉。
 
 import { spawn } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
@@ -19,6 +19,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { isPidAlive, readOwnerLease } from "../src/application/ownerLiveness.js";
 import { killProcessTree } from "../src/application/runStop.js";
 import { gitProbeEnv } from "../src/delivery.js";
+import { PLATFORM_PENDING_NAME, activeEntries } from "./platformPending.mjs";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 
@@ -282,6 +283,8 @@ function parseArgs(argv) {
 }
 
 async function main({ only, out }) {
+  const list = JSON.parse(readFileSync(join(ROOT, "test", PLATFORM_PENDING_NAME), "utf8"));
+  const pending = new Set(activeEntries(list.entries, process.platform).filter((e) => e.kind === "smoke").map((e) => e.file));
   const tmp = mkdtempSync(join(tmpdir(), "wao-install-smoke-"));
   const results = [];
   try {
@@ -314,8 +317,10 @@ async function main({ only, out }) {
         detail = error.message;
       }
       detail = String(detail).replace(/\s+/g, " ").trim();
-      console.log(`[install-smoke] ${ok ? "PASS" : "FAIL"} ${id} ${detail}`);
-      results.push({ id, ok, detail, durationMs: Date.now() - started });
+      const known = pending.has(id);
+      console.log(`[install-smoke] ${ok ? "PASS" : known ? "PENDING" : "FAIL"} ${id} ${detail}`);
+      if (ok && known) console.log(`[install-smoke] PENDING-NOW-GREEN ${id}`);
+      results.push({ id, ok, pending: known, detail, durationMs: Date.now() - started });
     }
   } finally {
     try {
@@ -324,7 +329,7 @@ async function main({ only, out }) {
       console.error(`[install-smoke] 临时目录没删干净：${tmp}（${error.code}）`);
     }
   }
-  const ok = results.every((result) => result.ok);
+  const ok = results.every((result) => result.ok || result.pending);
   if (out) writeFileSync(resolve(out), `${JSON.stringify({ ok, results }, null, 2)}\n`);
   return ok ? 0 : 1;
 }

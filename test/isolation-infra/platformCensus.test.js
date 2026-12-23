@@ -91,7 +91,8 @@ function readSources() {
 // 只记现状。数字变小照改；变大先想能不能放进 src/platform/。
 // application/runAttention.js 与 backends/deepSeekAcp.js 的字面量里含按工具名分类的名单。
 const REGISTERED = {
-  "scripts/canonical-test.mjs": [3, 2],
+  "scripts/canonical-test.mjs": [5, 3],
+  "scripts/install-smoke.mjs": [1, 0],
   "scripts/migration/registry-lane-overrides.mjs": [1, 0],
   "scripts/reliability/componentDrills.mjs": [0, 1],
   "scripts/reliability/containmentEvidence.mjs": [1, 0],
