@@ -56,7 +56,7 @@ function suiteOf(file, failures, { fileFailure = failures.length > 0 ? ECHO : nu
 }
 
 const entry = (file, subtest, signature, extra = {}) => ({ platform: "linux", file, subtest, operator: "strictEqual", signature, ...extra });
-const fileEntry = (file) => ({ platform: "linux", file, kind: "file" });
+const fileEntry = (file, signature = "testTimeoutFailure") => ({ platform: "linux", file, kind: "file", signature });
 const listOf = (...entries) => ({ schemaVersion: 1, entries });
 
 async function run(files, suites, { entries = [], platform = "linux", report } = {}) {
@@ -114,7 +114,8 @@ test("a file entry covers a file that did not finish, never a test's own failure
   const verdict = async (suites, entries) => (await run(["a.test.js"], suites, { entries })).out.finalVerdict;
   const onlyFile = [fileEntry("a.test.js")];
 
-  assert.equal(await verdict([], onlyFile), "pass", "no report for the file");
+  assert.equal(await verdict([], [fileEntry("a.test.js", "no report")]), "pass", "no report for the file");
+  assert.equal(await verdict([], onlyFile), "fail", "a registered timeout does not cover a missing report");
   assert.equal(await verdict([suiteOf("a.test.js", [], { fileFailure: TIMED_OUT })], onlyFile), "pass", "file timeout");
   assert.equal(await verdict([suiteOf("a.test.js", [assertion])], onlyFile), "fail", "plain assertion failure");
 
@@ -273,7 +274,7 @@ test("CLI: generate writes the list; check exits 1 only when it gained an entry"
     writeFileSync(join(testDir, "manifest.json"), JSON.stringify({ groups: { pure: ["a.test.js"] } }), "utf8");
     writeFileSync(reportPath, JSON.stringify({
       platformPending: { platform: "linux" },
-      firstRound: { failures: [{ path: "a.test.js", failureSignatures: { tests: [{ name: "one", operator: null, signature: "x" }], fileLevel: false } }] },
+      firstRound: { failures: [{ path: "a.test.js", failureSignatures: { tests: [{ name: "one", operator: null, signature: "x" }], fileLevel: null } }] },
     }), "utf8");
     const lines = [];
     const cli = (...argv) => runPlatformPendingCli(argv, { testDir, log: (l) => lines.push(l), error: (l) => lines.push(l) });

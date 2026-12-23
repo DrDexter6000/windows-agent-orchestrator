@@ -54,7 +54,10 @@ jobs:
       - name: 待修清单只减不增
         if: steps.scope.outputs.code == 'true'
         run: |
-          git show origin/main:test/platform-pending.json > "$RUNNER_TEMP/base.json" || rm -f "$RUNNER_TEMP/base.json"
+          # main 上还没有清单时才算首次建表；读取出错一律判红。
+          if [ -n "$(git ls-tree --name-only origin/main test/platform-pending.json)" ]; then
+            git show origin/main:test/platform-pending.json > "$RUNNER_TEMP/base.json"
+          fi
           npm run -s platform-pending -- check --base "$RUNNER_TEMP/base.json"
       - name: 真跑一遍
         if: ${{ !cancelled() && steps.scope.outputs.code == 'true' }}

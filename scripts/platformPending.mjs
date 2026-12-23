@@ -7,8 +7,9 @@
 //
 // Entry shapes (file is written as in test/manifest.json):
 //   { platform, file, subtest, operator, signature }  one failing test
-//   { platform, file, kind: "file" }                  the file did not run to the
-//       end (timeout, crash, no report). Never covers a test's own failure.
+//   { platform, file, kind: "file", signature }       the file itself failed; signature
+//       is node's failureType, or "no report", so a crash does not hide behind a
+//       registered timeout. Never covers a test's own failure.
 //   { platform, file, kind: "smoke" }                 a check of scripts/install-smoke.mjs;
 //       file is its id. Added by hand: `generate` keeps them.
 
@@ -73,7 +74,7 @@ export function normalizePaths(text, roots) {
 // Built from the untruncated wave report. null = the reporter recorded no
 // complete list, so the file cannot be pending.
 export function collectFailureSignatures(suite, { fileEcho, nameOf, signatureOf }) {
-  if (!suite) return { tests: [], fileLevel: true }; // the file never reported
+  if (!suite) return { tests: [], fileLevel: "no report" };
   if (!Array.isArray(suite.allFailures)) return null;
   const tests = new Map();
   for (const t of suite.allFailures) {
@@ -84,7 +85,7 @@ export function collectFailureSignatures(suite, { fileEcho, nameOf, signatureOf 
     const item = { name: nameOf(t.name), operator: t.operator ?? null, signature: signatureOf(t.stack) || "(no stack)" };
     tests.set(JSON.stringify(item), item);
   }
-  return { tests: [...tests.values()], fileLevel: Boolean(suite.fileFailure) && !fileEcho };
+  return { tests: [...tests.values()], fileLevel: suite.fileFailure && !fileEcho ? suite.fileFailure.failureType ?? "unknown" : null };
 }
 
 // ── Adjudication ─────────────────────────────────────────────────────────────
@@ -96,7 +97,7 @@ export function activeEntries(entries, platform) {
 // whole file on the normal red path.
 function covered(own, failures) {
   if (failures.tests.length === 0 && !failures.fileLevel) return false;
-  if (failures.fileLevel && !own.some((e) => e.kind === "file")) return false;
+  if (failures.fileLevel && !own.some((e) => e.kind === "file" && e.signature === failures.fileLevel)) return false;
   return failures.tests.every((t) => own.some((e) => e.kind !== "file"
     && e.subtest === t.name && e.operator === t.operator && e.signature === t.signature));
 }
@@ -145,7 +146,8 @@ export function validatePlatformPending(parsed, manifestFiles = null) {
     else if (manifestFiles && e.kind !== "smoke" && !manifestFiles.has(e.file)) errors.push(`${at}.file is not in the manifest: ${e.file}`);
     if ("kind" in e) {
       if (e.kind !== "file" && e.kind !== "smoke") errors.push(`${at}.kind must be "file" or "smoke"`);
-      for (const key of ["subtest", "operator", "signature"]) {
+      if (e.kind === "file" && (typeof e.signature !== "string" || e.signature.length === 0)) errors.push(`${at}.signature must be a non-empty string`);
+      for (const key of e.kind === "file" ? ["subtest", "operator"] : ["subtest", "operator", "signature"]) {
         if (key in e) errors.push(`${at}.${key} does not belong on a ${e.kind} entry`);
       }
     } else {
@@ -179,7 +181,7 @@ export function regeneratePlatformPending(current, report, platform) {
       continue;
     }
     for (const t of failureSignatures.tests) add({ platform, file: path, subtest: t.name, operator: t.operator, signature: t.signature });
-    if (failureSignatures.fileLevel) add({ platform, file: path, kind: "file" });
+    if (failureSignatures.fileLevel) add({ platform, file: path, kind: "file", signature: failureSignatures.fileLevel });
   }
   const sorted = [...entries.keys()].sort().map((id) => entries.get(id));
   return { list: { schemaVersion: 1, entries: sorted }, unregistered };
