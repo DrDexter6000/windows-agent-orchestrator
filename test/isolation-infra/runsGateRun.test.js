@@ -205,7 +205,7 @@ test("runs gate --run reports spawn failure, exits nonzero, and releases", async
   const savedError = console.error;
   try {
     console.error = (...args) => errors.push(args.join(" "));
-    const exitCode = await withExitCode(() => runsCommand(["gate", "--run", "--", "missing-host-command.exe"], {}, {
+    const exitCode = await withExitCode(() => runsCommand(["gate", "--run", "--", process.execPath], {}, {
       createGate: (identity) => realGate(fx, identity),
       spawn: () => {
         const child = new EventEmitter();

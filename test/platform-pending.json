@@ -94,6 +94,13 @@
     },
     {
       "platform": "linux",
+      "file": "application/ownerWorkerDetail.test.js",
+      "subtest": "隔离违规·混合序列（先越界、后被删，TD-<n>）：physicalLanding 是主显示的落点，树内回退的 resolvedPath 不出接口",
+      "operator": "==",
+      "signature": "AssertionError [ERR_ASSERTION]: 响应泄漏了 <tmp>/alpha-repo"
+    },
+    {
+      "platform": "linux",
       "file": "application/reviewRules.test.js",
       "subtest": "R<n>-EX<n>: 等价路径判定——./前缀、反斜杠、绝对路径都命中；别的目录同名文件不命中",
       "operator": "strictEqual",
