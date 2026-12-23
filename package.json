@@ -25,6 +25,7 @@
     "harness-inventory": "node scripts/wao-node.cjs scripts/reliability/harness-inventory.mjs",
     "lane-stats": "node scripts/wao-node.cjs scripts/lane-stats-cli.mjs",
     "map": "node scripts/wao-node.cjs scripts/map.mjs",
+    "install-smoke": "node scripts/wao-node.cjs scripts/install-smoke.mjs",
     "platform-pending": "node scripts/wao-node.cjs scripts/platform-pending.mjs"
   },
   "bin": {
