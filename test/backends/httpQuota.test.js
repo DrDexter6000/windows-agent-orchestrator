@@ -105,7 +105,7 @@ test("kimi：给哪个窗口出哪个——只有月、只有周都照出，mont
   const sec = (iso) => Math.floor(Date.parse(iso) / 1000); // resetsAt 的单位是 Unix 秒
   const body = (usages) => ({ code: 0, data: { kind: "ok", quota: { usages, extraUsage: null } } });
   const windowsOf = async (usages) => (await read(kimi, json(body(usages)))).reading.limits[0].windows;
-  // 新套餐的真实形状：月窗口（12-13 → 1-13 是 31 天 = 44640 分钟）；monthCode 在场不取。
+  // 没有周额度的套餐的真实形状：月窗口（12-13 → 1-13 是 31 天 = 44640 分钟）；monthCode 在场不取。
   assert.deepEqual(await windowsOf({ limit5h: five, monthTotal: month, monthCode: month }), [
     win(300, 0, sec(five.resetAt)), win(44640, 16.7, sec(month.resetAt)),
   ]);

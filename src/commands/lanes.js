@@ -115,13 +115,16 @@ function padDisplayEnd(text, width) {
 
 // ── 额度读数的文本写法（220 批起；详情视图沿用）──────────────────────────────
 
-// 窗口长度说人话：300 分钟="5 小时"，10080="每周"，一个自然月（28–31 天）="每月"，
+/** 月窗口：一个自然月，28–31 天。 */
+const isMonthWindow = (mins) => mins >= 40320 && mins <= 44640;
+
+// 窗口长度说人话：300 分钟="5 小时"，10080="每周"，月窗口="每月"，
 // 其它写分钟数，未知如实写未知。
 function windowLengthText(mins) {
   if (mins === null) return "窗口长度未知";
   if (mins === 300) return "5 小时";
   if (mins === 10080) return "每周";
-  if (mins >= 40320 && mins <= 44640) return "每月";
+  if (isMonthWindow(mins)) return "每月";
   return `${mins} 分钟`;
 }
 
@@ -312,7 +315,7 @@ function resetDurationText(msLeft) {
   return `${Math.round((msLeft / 86_400_000) * 10) / 10} 天后重置`;
 }
 
-/** "已用"列的一格：每个窗口的已用百分比（短的在前）+ 判定窗口的重置时间，或
+/** "已用"列的一格：每个窗口的已用百分比（短的在前；列头只说 5 小时与每周，月窗口自己标"每月"）+ 判定窗口的重置时间，或
  *  余额，或"滚动恢复"；读不到/没有数据写 —。重置时间跟判定窗口走——最长的那条
  *  带重置时刻的窗口（通常是每周；与 quotaState 的订阅判定同一选择），不是最短
  *  的那条；时刻已过的读数不注（马上会被重读替换）。 */
@@ -320,7 +323,7 @@ function usedCellOf(reading, quotaState, nowMs) {
   if (reading.status !== "ok") return "—";
   const windows = mainWindowsOf(reading);
   if (windows.length > 0) {
-    let text = windows.map((w) => `${w.usedPercent}%`).join(" / ");
+    let text = windows.map((w) => `${isMonthWindow(w.windowMins) ? "每月 " : ""}${w.usedPercent}%`).join(" / ");
     const resetWin = windows
       .filter((w) => Number.isFinite(w.resetsAt))
       .reduce((best, w) => (best === null || (w.windowMins ?? -1) > (best.windowMins ?? -1) ? w : best), null);

@@ -948,6 +948,12 @@ test("344 续修：重置时间跟判定窗口（最长带重置的窗口，通�
     ]);
     assert.match(weekly, /21% \/ 45% · 3\.7 天后重置/, "重置跟最长的带重置窗口（每周），不是 5 小时那条");
     assert.ok(!weekly.includes("0.1 天"), "不再写 5 小时窗口的 0.1 天");
+    // 列头只说 5 小时与每周：月窗口在格里自己标"每月"，不会被读成周额度。
+    const monthly = await rowWithWindows([
+      { windowMins: 300, usedPercent: 0, resetsAt: TBL_NOW / 1000 + 2 * 3600, nextRegen: null },
+      { windowMins: 44640, usedPercent: 16.7, resetsAt: TBL_NOW / 1000 + 20 * 86_400, nextRegen: null },
+    ]);
+    assert.match(monthly, /0% \/ 每月 16\.7% · 20 天后重置/, "月窗口标出每月");
     // 不到 1 小时：分钟（向上取整，不出现 0 分钟）。
     const mins = await rowWithWindows([{ windowMins: 300, usedPercent: 10, resetsAt: TBL_NOW / 1000 + 30 * 60, nextRegen: null }]);
     assert.match(mins, / · 30 分钟后重置/, "不到 1 小时写 N 分钟后重置");

@@ -79,8 +79,8 @@ const SOURCES = Object.freeze({
   },
   "minimaxi.com": minimaxSource("www.minimaxi.com"),
   "minimax.io": minimaxSource("api.minimax.io"),
-  // 本机的 kimi serve，地址由上下文给。上游给哪个窗口就出哪个（老套餐周、月都有，
-  // 新套餐只有月）；monthCode 是月总量里的一部分，不取。
+  // 本机的 kimi serve，地址由上下文给。上游给哪个窗口就出哪个（各套餐给的不同，
+  // 有的没有周额度）；monthCode 是月总量里的一部分，不取。
   "kimi-serve": {
     brand: "kimi",
     accepted: (body) => body.code === 0,
