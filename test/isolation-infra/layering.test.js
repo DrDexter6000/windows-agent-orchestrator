@@ -83,12 +83,11 @@ const SHARED_MEMBERS = Object.freeze(new Set([
   // only）；消费方 cli.js、mcp/stdio.js、backgroundRunner.js（adapters）与
   // backends/kimiServeIdleWatch.js（backends），故归最底层 shared。
   "src/entryPoint.js",
-  // 第 187 批（TD-398 第二步）登记：按名字命名的 Windows 命名管道独占锁（第 163 批
-  // TD-371 / 决定 0140 的实现）。零相对出边（node:net/crypto/async_hooks/fs/path only），
+  // 按名字命名的跨进程独占锁。出边只有 node 内建模块（crypto/async_hooks/fs/path）与
+  // 同层的 src/platform/exclusiveLockHandle.js（各系统的独占实现），
   // 被 adapters/application/core/backends 各层消费（transcript.js、lineageClose.js、
   // sessionReuse.js、gitLocalExclude.js、serveMaintenance.js、backends/kimiServeStart.js），
-  // 是标准的最底层叶子工具。上一批（第 186 批）暂登记在 CORE_TOP（唯一消费方是 core 的
-  // transcript.js）；本批 backends 也要直接消费它，而 backends 在 core 之下、不能上向
+  // 是标准的最底层叶子工具。backends 直接消费它，而 backends 在 core 之下、不能上向
   // import，故归 shared。src/application/exclusiveLock.js 是兼容再导出（application→shared
   // 下向，合法）。
   "src/exclusiveLock.js",
