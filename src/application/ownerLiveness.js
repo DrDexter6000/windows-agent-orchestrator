@@ -12,13 +12,13 @@
 //
 // Architectural contract:
 //   - Does NOT import src/commands/*, src/mcp/*, MCP SDK, or zod.
-//   - Uses only node builtins (fs/path for the lease read; child_process/os
-//     for the pid-identity judgment below).
+//   - Uses only node builtins (fs/path for the lease read; os for the
+//     pid-identity judgment below) and platform/processInfo.js (shared).
 
 import { existsSync, readFileSync } from "node:fs";
-import { execFile } from "node:child_process";
 import os from "node:os";
 import { join } from "node:path";
+import { readProcessStartTimeMs } from "../platform/processInfo.js";
 
 /**
  * Default owner heartbeat staleness threshold (10 seconds).
@@ -252,8 +252,6 @@ export function readOwnerLease(runDir, runId, now, thresholdMs = DEFAULT_OWNER_L
  */
 export const PID_IDENTITY_TOLERANCE_MS = 5000;
 
-const PROCESS_CREATION_TIME_TIMEOUT_MS = 10000;
-
 export const PID_IDENTITY_VERDICTS = Object.freeze(["gone", "same", "unknown"]);
 
 export const PID_IDENTITY_BASES = Object.freeze([
@@ -265,37 +263,12 @@ export const PID_IDENTITY_BASES = Object.freeze([
 ]);
 
 /**
- * Read a process creation time (epoch ms) on Windows via PowerShell.
- * Resolves null on ANY failure (missing process, non-zero exit, timeout,
- * unparseable output) — the caller maps null to "unknown", never to a guess.
- * The spawn is injectable for tests (execFileFn); it never gets a shell and
- * never receives anything but the numeric pid.
+ * Read a process creation time (epoch ms) — per system, see
+ * platform/processInfo.js. Resolves null on ANY failure; the caller maps null
+ * to "unknown", never to a guess.
  */
-function _defaultProcessCreationTime(execFileFn, pid) {
-  return new Promise((resolve) => {
-    try {
-      execFileFn(
-        "powershell.exe",
-        [
-          "-NoProfile",
-          "-NonInteractive",
-          "-Command",
-          `(Get-Process -Id ${pid} -ErrorAction Stop).StartTime.ToUniversalTime().ToString('o')`,
-        ],
-        { timeout: PROCESS_CREATION_TIME_TIMEOUT_MS, windowsHide: true },
-        (err, stdout) => {
-          if (err) {
-            resolve(null);
-            return;
-          }
-          const parsed = Date.parse(String(stdout ?? "").trim());
-          resolve(Number.isFinite(parsed) ? parsed : null);
-        },
-      );
-    } catch {
-      resolve(null);
-    }
-  });
+function _defaultProcessCreationTime(deps, pid) {
+  return readProcessStartTimeMs(pid, { platform: deps.platform, execFileFn: deps.execFileFn });
 }
 
 /**
@@ -317,13 +290,13 @@ function _defaultProcessCreationTime(execFileFn, pid) {
  * callers persist it verbatim in stop/settle facts.
  *
  * Every input is injectable: signal-0 probe (isAliveFn), boot-time reading
- * (bootTimeFn), creation-time probe (creationTimeFn — the whole PowerShell
- * read), clock (nowFn), and the spawn primitive (execFileFn, used only when
- * creationTimeFn is not supplied).
+ * (bootTimeFn), creation-time probe (creationTimeFn — the whole system
+ * read), clock (nowFn), and, when creationTimeFn is not supplied, the system
+ * (platform) and the spawn primitive (execFileFn).
  *
  * @param {number} pid — positive integer
  * @param {number} anchorAt — epoch ms when the pid was recorded
- * @param {{isAliveFn?:Function, bootTimeFn?:Function, creationTimeFn?:Function, nowFn?:Function, execFileFn?:Function}} [deps]
+ * @param {{isAliveFn?:Function, bootTimeFn?:Function, creationTimeFn?:Function, nowFn?:Function, execFileFn?:Function, platform?:string}} [deps]
  * @returns {Promise<{verdict:"gone"|"same"|"unknown", basis:string}>}
  */
 export async function identifyProcessIdentity(pid, anchorAt, deps = {}) {
@@ -365,7 +338,7 @@ export async function identifyProcessIdentity(pid, anchorAt, deps = {}) {
   // the anchor (+ tolerance) cannot be the recorded one.
   const creationTimeFn = typeof deps.creationTimeFn === "function"
     ? deps.creationTimeFn
-    : (p) => _defaultProcessCreationTime(deps.execFileFn ?? execFile, p);
+    : (p) => _defaultProcessCreationTime(deps, p);
   let createdAt;
   try {
     createdAt = await creationTimeFn(pid);

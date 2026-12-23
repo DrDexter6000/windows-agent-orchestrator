@@ -82,9 +82,10 @@ async function runHostCommand(compiled, handle, deps) {
   const terminate = (signal) => {
     interruptedSignal ??= signal;
     if (childFinished || !child) return;
+    // 各系统都结束整棵树，不转发原信号（它只决定退出码 130 / 143）：只转给直接子
+    // 进程的话，孙进程会在租约释放后继续跑。终端 Ctrl+C 本来就发给整个前台进程组。
     try {
-      if (process.platform === "win32") (deps.killProcessTree ?? killProcessTree)(child.pid);
-      else child.kill(signal);
+      (deps.killProcessTree ?? killProcessTree)(child.pid);
     } catch { /* child already exited */ }
   };
   const onSigint = () => terminate("SIGINT");

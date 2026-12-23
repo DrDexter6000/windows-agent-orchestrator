@@ -78,6 +78,7 @@ import {
   THINKING_TRUNCATION_MARKER,
 } from "../secretRedaction.js";
 import { buildChildEnv, compileInvocation } from "./processBackend.js";
+import { startKillProcessTree } from "../platform/processTree.js";
 import {
   accumulateDshUsage,
   createDshRequestTracker,
@@ -1511,10 +1512,7 @@ export class DeepSeekAcpBackend {
   _kill(child) {
     if (!child || child.exitCode !== null || child.signalCode) return;
     try {
-      spawn("taskkill", ["/pid", String(child.pid), "/T", "/F"], {
-        windowsHide: true,
-        stdio: "ignore",
-      });
+      startKillProcessTree(child.pid);
     } catch {
       try { child.kill("SIGKILL"); } catch { /* already exited */ }
     }

@@ -129,7 +129,7 @@ const TABLE_TEXT = [
 test("snapshotRunProcesses: 不适用 → null；无 jobName → 只取进程表（job: null, jobNote: null）", async () => {
   let calls = 0;
   const run = async (cmd) => { calls += 1; return TABLE_TEXT; };
-  assert.equal(await snapshotRunProcesses(100, { run, platform: "linux" }), null);
+  assert.equal(await snapshotRunProcesses(100, { run, platform: "aix" }), null);
   assert.equal(await snapshotRunProcesses(0, { run, platform: "win32" }), null);
   assert.equal(calls, 0);
   const snap = await snapshotRunProcesses(100, { run, platform: "win32" });

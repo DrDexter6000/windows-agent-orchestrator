@@ -47,9 +47,9 @@ test("descendantsOf: 父子环不会死循环", () => {
   assert.deepEqual([...descendantsOf(table, 10).keys()].sort(), [20, 30]);
 });
 
-test("snapshotDescendants: 不适用（非 Windows / 非法 pid）→ null；命令失败或结果里找不到宿主 → 抛错（瞬时，可重取）", async () => {
+test("snapshotDescendants: 不适用（不认识的系统 / 非法 pid）→ null；命令失败或结果里找不到宿主 → 抛错（瞬时，可重取）", async () => {
   const run = async () => TABLE;
-  assert.equal(await snapshotDescendants(100, { run, platform: "linux" }), null);
+  assert.equal(await snapshotDescendants(100, { run, platform: "aix" }), null);
   assert.equal(await snapshotDescendants(0, { run, platform: "win32" }), null);
   assert.equal(await snapshotDescendants(undefined, { run, platform: "win32" }), null);
   await assert.rejects(

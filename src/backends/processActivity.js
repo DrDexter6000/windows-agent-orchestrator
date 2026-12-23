@@ -3,8 +3,8 @@
 // 停滞门取证用的两项本机读数（决定 0067，Owner 2026-10-12："没有任何生命体征才由
 // 控制面收口；输出交付物、进程活跃度/变化都算生命体征"）：
 //
-//   1. 进程树活跃度（Windows）：某个宿主进程的**后代进程**在一段时间窗内有没有
-//      在干活——CPU 时间有没有涨、I/O 字节有没有涨、有没有进程新生或退出。
+//   1. 进程树活跃度：某个宿主进程的**后代进程**在一段时间窗内有没有在干活——
+//      CPU 时间有没有涨、I/O 字节有没有涨、有没有进程新生或退出。
 //   2. 工作树变化：运行的工作目录里，已改动/未跟踪文件的集合与其 mtime、大小
 //      在窗内有没有变。
 //
@@ -17,6 +17,8 @@
 // 构建、后台任务）都是它的子孙。
 //
 // 诚实边界：
+//   - Linux / macOS 的读数来自 platform/processInfo.js（macOS 没有 I/O，记 0）；
+//     父进程退出后子进程被系统收养，断链的后代同样看不到。下面几条说 Windows。
 //   - 父子关系取自 Win32_Process.ParentProcessId。父进程退出后子进程仍带着旧父
 //     pid：祖先链断了的活跃后代看不到；旧父 pid 被系统复用时树的归属可能错判
 //     ——未做创建时间校验。两次取样之间出生又退出的短命进程也看不到。
@@ -30,8 +32,8 @@
 //     只有走树。）
 //   - 后代读数是全体求和：与任务无关的插件进程持续耗 CPU / I/O、反复崩溃重启
 //     的 helper，都会被读成"有活动"。
-//   - 取不到分两种：不适用（非 Windows、pid 非法）返回 null——调用方当作"没有
-//     这项证词"，不当作"有活动"；快照命令失败、超时或结果里找不到宿主进程（它
+//   - 取不到分两种：不适用（不认识的系统、pid 非法）返回 null——调用方当作
+//     "没有这项证词"，不当作"有活动"；快照命令失败、超时或结果里找不到宿主进程（它
 //     明明在跑）则抛错——那是瞬时故障，调用方应重取，不该据此下结论。
 //   - 工作树项只看 git 认得的已改动/未跟踪文件（被 .gitignore 排除的写入看不
 //     到）；非 git 目录或 git 不可用时返回 null。
@@ -40,6 +42,7 @@ import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 import { stat } from "node:fs/promises";
 import { join } from "node:path";
+import { readProcessTable } from "../platform/processInfo.js";
 
 // 降频满载的机器上 PowerShell 起进程本身可超 10s。
 const SNAPSHOT_TIMEOUT_MS = 30_000;
@@ -101,13 +104,18 @@ function defaultRun(command) {
 }
 
 /**
- * 取一次某宿主进程后代的快照。
+ * 取一次某宿主进程后代的快照。Windows 走 PowerShell（run），Linux / macOS 走
+ * platform/processInfo.js。
  * @returns {Promise<Map<number, {cpu100ns: number, ioBytes: number}>|null>} 不适用 → null
  * @throws 快照命令失败/超时，或结果里找不到宿主进程（瞬时故障，可重取）
  */
-export async function snapshotDescendants(rootPid, { run = defaultRun, platform = process.platform } = {}) {
-  if (platform !== "win32" || !Number.isInteger(rootPid) || rootPid <= 0) return null;
-  const found = descendantsOf(parseProcessTable(await run(SNAPSHOT_COMMAND)), rootPid);
+export async function snapshotDescendants(rootPid, { run = defaultRun, platform = process.platform, io } = {}) {
+  if (!Number.isInteger(rootPid) || rootPid <= 0) return null;
+  const table = platform === "win32"
+    ? parseProcessTable(await run(SNAPSHOT_COMMAND))
+    : await readProcessTable({ platform, io });
+  if (table === null) return null;
+  const found = descendantsOf(table, rootPid);
   if (found === null) throw new Error("host process not found in the process table");
   return found;
 }
@@ -193,19 +201,24 @@ export function parseJobSnapshotLine(text) {
  *   在场但不符合生成格式（^Local\wao-job-…）= 不查作业、按不可用处理
  *   （jobNote: "invalid job name"），进程表照常
  * @returns {Promise<{tree: Map<number,{cpu100ns:number,ioBytes:number}>, host:{cpu100ns:number,ioBytes:number}|null, job:{cpu100ns:number,ioBytes:number,totalProcesses:number,activeProcesses:number}|null, jobNote:string|null}|null>}
- *   不适用（非 Windows / pid 非法）→ null
+ *   不适用（不认识的系统 / pid 非法）→ null；作业读数只有 Windows 有
  * @throws 快照命令失败/超时，或结果里找不到宿主进程（瞬时故障，可重取）
  */
 // 作业名先按生成格式校验（attachProcessJob 产出的形状）；不符不查作业、按不可
 // 用处理——这也是把名字嵌进 PowerShell 单引号串前的注入防线。
 const JOB_NAME_PATTERN = /^Local\\wao-job-\d+-[0-9a-f]{32}$/;
 
-export async function snapshotRunProcesses(rootPid, { jobName, run = defaultRun, platform = process.platform } = {}) {
-  if (platform !== "win32" || !Number.isInteger(rootPid) || rootPid <= 0) return null;
-  const useJob = typeof jobName === "string" && jobName.length > 0;
+export async function snapshotRunProcesses(rootPid, { jobName, run = defaultRun, platform = process.platform, io } = {}) {
+  if (!Number.isInteger(rootPid) || rootPid <= 0) return null;
+  // 作业对象只有 Windows 有；其它系统照"没有这项证词"处理。
+  const windows = platform === "win32";
+  const useJob = windows && typeof jobName === "string" && jobName.length > 0;
   const validName = useJob && JOB_NAME_PATTERN.test(jobName);
-  const text = await run(validName ? `${SNAPSHOT_COMMAND}; ${buildJobQueryCommand(jobName)}` : SNAPSHOT_COMMAND);
-  const table = parseProcessTable(text);
+  const text = windows
+    ? await run(validName ? `${SNAPSHOT_COMMAND}; ${buildJobQueryCommand(jobName)}` : SNAPSHOT_COMMAND)
+    : "";
+  const table = windows ? parseProcessTable(text) : await readProcessTable({ platform, io });
+  if (table === null) return null;
   // 缺席 = 没这项证词（jobNote: null）；在场但格式不符 = 不查作业、按不可用处理。
   const { job, jobNote } = !useJob
     ? { job: null, jobNote: null }

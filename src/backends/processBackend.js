@@ -6,6 +6,7 @@ import {
   createQuietSampler, snapshotDescendants, fingerprintWorkingTree, QUIET_SAMPLE_AFTER_MS, QUIET_SAMPLE_WINDOW_MS,
 } from "./processActivity.js";
 import { createSecretRedactor, isSecretEnvName } from "../secretRedaction.js";
+import { startKillProcessTree } from "../platform/processTree.js";
 import { NESTED_DISPATCH_BYPASS_ENV } from "../envPolicy.js";
 import { RESUMED_INSTRUCTIONS_HEADER } from "../application/roleContract.js";
 
@@ -175,8 +176,9 @@ export class ProcessBackend {
     this._quietClock = typeof quietClock === "function" ? quietClock : () => performance.now();
     this._quietSampleAfterMs = quietSampleAfterMs;
     this._quietSampleWindowMs = quietSampleWindowMs;
-    // 树杀用的 spawn（测试注入缝：taskkill 起不来时不该让承载命令崩掉）。
-    this._killSpawnFn = killSpawnFn ?? spawn;
+    // 树杀用的 spawn（测试注入缝：taskkill 起不来时不该让承载命令崩掉）。缺省
+    // null = 按本机系统结束进程树。
+    this._killSpawnFn = killSpawnFn;
     this._clock = typeof clock === "function" ? clock : null;
   }
 
@@ -798,11 +800,14 @@ export class ProcessBackend {
   _kill(child) {
     if (!child || child.exitCode !== null || child.signalCode) return;
     try {
-      const killer = this._killSpawnFn("taskkill", ["/pid", String(child.pid), "/T", "/F"], { windowsHide: true });
+      const killer = startKillProcessTree(child.pid, {
+        spawnFn: this._killSpawnFn, spawnOptions: { windowsHide: true },
+      });
       // taskkill 起不来（ENOENT 等）是子进程对象上的异步 'error'，不抛出；没有监听
       // 就是未捕获异常，会把承载本次读取/派发的进程整个带崩。吞掉错误——只当这次
       // 没杀成，结束流程里还有直接 SIGKILL 的兜底（codexQuota 的 endChild 等）。
-      killer.on("error", () => {});
+      // 非 Windows 当场发完信号，没有子进程对象可听。
+      killer?.on("error", () => {});
     } catch {
       try { child.kill("SIGKILL"); } catch { /* 已退出 */ }
     }

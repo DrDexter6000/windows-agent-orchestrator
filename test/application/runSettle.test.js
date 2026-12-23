@@ -35,7 +35,12 @@ import {
   QUIET_WINDOW_IGNORED_EVENT_TYPES,
   parseRunnerScanOutput,
   defaultRunnerScan,
+  judgeRunnerProcesses,
 } from "../../src/application/runSettle.js";
+
+// Windows 那条扫描路（PowerShell，execFileFn 可注入）。
+const windowsScan = (runId, execFileFn, notBeforeMs = null) =>
+  defaultRunnerScan(runId, execFileFn, notBeforeMs, { platform: "win32" });
 
 const NOW = Date.parse("2026-10-15T12:00:00.000Z");
 const OLD = "2026-09-01T00:00:00.000Z"; // 远早于 15 分钟静默窗
@@ -934,16 +939,58 @@ test("SET-31: 默认 runner 扫描——进程出错、旧式裸计数都判失�
     calls.push({ file, command: args[args.length - 1] });
     cb(err, stdout);
   };
-  assert.deepEqual(await defaultRunnerScan("run_20260101000000000abcdef", fakeExec("0")), { failed: true });
-  assert.deepEqual(await defaultRunnerScan("run_20260101000000000abcdef", fakeExec("", new Error("exit 1"))), { failed: true });
-  assert.deepEqual(await defaultRunnerScan("run_20260101000000000abcdef", fakeExec("wao-scan-ok:0:0")), { alive: false });
-  assert.deepEqual(await defaultRunnerScan("run_20260101000000000abcdef", fakeExec("wao-scan-ok:1:0")), { alive: true });
+  assert.deepEqual(await windowsScan("run_20260101000000000abcdef", fakeExec("0")), { failed: true });
+  assert.deepEqual(await windowsScan("run_20260101000000000abcdef", fakeExec("", new Error("exit 1"))), { failed: true });
+  assert.deepEqual(await windowsScan("run_20260101000000000abcdef", fakeExec("wao-scan-ok:0:0")), { alive: false });
+  assert.deepEqual(await windowsScan("run_20260101000000000abcdef", fakeExec("wao-scan-ok:1:0")), { alive: true });
   const throwing = () => { throw new Error("spawn failed"); };
-  assert.deepEqual(await defaultRunnerScan("run_20260101000000000abcdef", throwing), { failed: true });
+  assert.deepEqual(await windowsScan("run_20260101000000000abcdef", throwing), { failed: true });
   assert.equal(calls[0].file, "powershell.exe");
   assert.match(calls[0].command, /^\$ErrorActionPreference='Stop';/, "CIM 的非终止错误必须升级为终止错误");
   assert.match(calls[0].command, /--run-id run_20260101000000000abcdef/);
   assert.match(calls[0].command, /--resume-run-id run_20260101000000000abcdef/);
+});
+
+test("SET-54: 非 Windows 的 runner 判定——同样的三种写法、只认 node、排除自身和祖先、盲区按创建时间收窄", () => {
+  const runId = "run_20260101000000000abcdef";
+  const row = (pid, ppid, name, commandLine, startedAtMs = 1_000_000) => ({ pid, ppid, name, commandLine, startedAtMs });
+  const self = [row(10, 1, "bash", "bash"), row(20, 10, "node", `node wao.js runs settle --run-id ${runId}`), row(30, 20, "node", "node scan")];
+  const judge = (others, notBeforeMs = null) => judgeRunnerProcesses([...self, ...others], runId, notBeforeMs, 30);
+
+  assert.deepEqual(judge([]), { alive: false }, "扫描进程与祖先带同一 runId 也不算");
+  for (const flag of ["--run-id", "--resume-run-id", "resume"]) {
+    assert.deepEqual(judge([row(40, 1, "node-v22", `/opt/node x.js ${flag} ${runId}`)]), { alive: true }, flag);
+  }
+  assert.deepEqual(judge([row(40, 1, "Node", `node x.js --RUN-ID ${runId}`)]), { alive: true }, "与 -like 一样不分大小写");
+  assert.deepEqual(judge([row(40, 1, "bash", `bash -c 'wao resume ${runId}'`)]), { alive: false });
+  assert.deepEqual(judge([row(40, 1, "node", null)]), { failed: true });
+  assert.deepEqual(judge([row(40, 1, "node", null, null)], 2_000_000), { failed: true }, "读不到创建时间的照旧计入");
+  assert.deepEqual(judge([row(40, 1, "node", null, 2_000_000 - 5_001)], 2_000_000), { alive: false });
+  assert.deepEqual(judge([row(40, 1, "node", null, 2_000_000 - 5_000)], 2_000_000), { failed: true });
+  assert.deepEqual(judgeRunnerProcesses([row(40, 1, "node", "node x")], runId, null, 30), { failed: true }, "清单里没有扫描进程自己");
+});
+
+test("SET-55: 非 Windows 的默认扫描读进程清单；读不到整张表按扫描失败", async () => {
+  const runId = "run_20260101000000000abcdef";
+  const stat = (pid, ppid) => `${pid} (node) S ${ppid} 1 1 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 100 0 0`;
+  const files = {
+    "/proc/stat": "btime 1700000000\n",
+    [`/proc/${process.pid}/stat`]: stat(process.pid, 1),
+    [`/proc/${process.pid}/cmdline`]: "node\0test\0",
+    "/proc/999999999/stat": stat(999999999, 1),
+    "/proc/999999999/cmdline": `node\0wao.js\0--run-id\0${runId}\0`,
+  };
+  const io = {
+    readFile: (path) => {
+      if (Object.hasOwn(files, path)) return files[path];
+      throw Object.assign(new Error("ENOENT"), { code: "ENOENT" });
+    },
+    readdir: () => [String(process.pid), "999999999"],
+    readlink: () => "/usr/bin/node",
+  };
+  assert.deepEqual(await defaultRunnerScan(runId, undefined, null, { platform: "linux", io }), { alive: true });
+  const broken = { ...io, readdir: () => { throw new Error("EACCES"); } };
+  assert.deepEqual(await defaultRunnerScan(runId, undefined, null, { platform: "linux", io: broken }), { failed: true });
 });
 
 // ═══════════════════════════════════════════════════════════════════════════
@@ -1216,7 +1263,7 @@ test("SET-46: runner 扫描命令含三种 -like 匹配（--run-id / --resume-ru
     cb(null, stdout);
   };
   const runId = "run_20260101000000000abcdef";
-  assert.deepEqual(await defaultRunnerScan(runId, fakeExec("wao-scan-ok:0:0")), { alive: false });
+  assert.deepEqual(await windowsScan(runId, fakeExec("wao-scan-ok:0:0")), { alive: false });
   const command = calls[0].command;
   assert.match(command, new RegExp(`\\*--run-id ${runId}\\*`), "--run-id 匹配");
   assert.match(command, new RegExp(`\\*--resume-run-id ${runId}\\*`), "--resume-run-id 匹配");
@@ -1287,13 +1334,13 @@ test("SET-52: 扫描命令——命中只认 node 进程；notBeforeMs 给出时
     "$blind=@($all | Where-Object { $_.Name -like 'node*' -and -not $_.CommandLine }).Count;",
     "'wao-scan-ok:' + $hit + ':' + $blind",
   ].join(" ");
-  await defaultRunnerScan(runId, fakeExec("wao-scan-ok:0:0"));
-  assert.equal(calls[0].command, expectedCommand, "缺省命令逐字节（$hit 带 node 名过滤）");
+  await windowsScan(runId, fakeExec("wao-scan-ok:0:0"));
+  assert.equal(calls[0].command, expectedCommand,"缺省命令逐字节（$hit 带 node 名过滤）");
   assert.match(calls[0].command, /\$hit=@\(\$all \| Where-Object \{ \$_\.Name -like 'node\*' -and \(\$/, "$hit 先过滤 node 进程名再看命令行");
   // 收窄：$cut 用 epoch ms − 5000 换算；blind 行按 CreationDate（转 UTC）过滤，
   // 读不到 CreationDate 的照旧计入；命令行原文仍不出 PowerShell，回传仍只有计数。
   const notBefore = Date.parse("2026-10-30T08:00:00.000Z");
-  await defaultRunnerScan(runId, fakeExec("wao-scan-ok:0:1"), notBefore);
+  await windowsScan(runId, fakeExec("wao-scan-ok:0:1"), notBefore);
   const narrowed = calls[1].command;
   assert.match(narrowed, /\$cut=\[DateTimeOffset\]::FromUnixTimeMilliseconds\((\d+)\)\.UtcDateTime;/);
   assert.equal(
