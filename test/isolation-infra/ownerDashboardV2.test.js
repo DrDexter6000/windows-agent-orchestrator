@@ -3067,6 +3067,7 @@ test("V15 defense: behind marks that the page cannot draw honestly produce no ga
   assert.deepEqual(byClass(root, "gap").map((n) => n.style.left), [], "四个防御场景都不画缺口");
   assert.equal(byClass(root, "lag").length, 0, "也不写超前数字");
   const rows = byClass(root, "q-w");
+  assert.ok(rows.every((row) => row.className.split(" ").includes("low")), "缺口画不出来：百分比变橙，紧张仍看得见");
   assert.equal(rows.length, 4, "行照常画（只有缺口与数字受防御）");
 });
 

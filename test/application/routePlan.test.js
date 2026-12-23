@@ -86,14 +86,14 @@ test("first：第一格在高峰时不固定取第二格——按轮换记录在
 test("first：首选格能用但紧张——轮换且紧张的格留在池里，并进 skipped 与 reason", () => {
   const plan = computeRoutePlan({
     routes: routesOf({ worker: route([["a"], ["b"]], "first") }),
-    laneRows: rows({ a: { quota: quota("tight", "剩 30%", "剩余 30%，比值 0.8 < 1，紧张") }, b: {} }),
+    laneRows: rows({ a: { quota: quota("tight", "剩 30%", "额度剩 30%、时间剩 60%，比值 0.5 < 0.8，紧张") }, b: {} }),
     rotation: {},
     nowMs: NOW,
   }).purposes.worker;
   assert.equal(plan.pick, "b");
-  assert.deepEqual(plan.skipped, [{ lane: "a", reason: "紧张（剩余 30%，比值 0.8 < 1，紧张）" }],
+  assert.deepEqual(plan.skipped, [{ lane: "a", reason: "紧张（额度剩 30%、时间剩 60%，比值 0.5 < 0.8，紧张）" }],
     "能用但紧张、最终没被选中的车道进 skipped");
-  assert.match(plan.reason, /^a 紧张（剩余 30%，比值 0\.8 < 1，紧张），跳过；/);
+  assert.match(plan.reason, /^a 紧张（额度剩 30%、时间剩 60%，比值 0\.5 < 0\.8，紧张），跳过；/);
   assert.match(plan.reason, /b 剩 80%$/);
   // 池里只剩紧张的格：照取它（紧张不除名）。
   const onlyTight = computeRoutePlan({

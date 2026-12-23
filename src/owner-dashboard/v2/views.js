@@ -984,7 +984,8 @@ function qWindowNode(win, lang, refMs, quotaState = null) {
       : isMonthWindow(win.mins) ? windowIconNode("month", t(lang, "q.legend.month"))
         : win.mins === null ? null : formatDuration(lang, win.mins * 60_000);
   const timeLeft = qTimeLeft(win, refMs);
-  // 只认服务端的标记：behind（订阅类紧张，画缺口与"超前"数字，图形三缺一就不画）、
+  // 只认服务端的标记：behind（用得太快的紧张，画缺口与"超前"数字；缺口画不出来就只把
+  // 百分比变橙）、
   // low / used（只把百分比变橙）、rolling-tight（整条变橙）、surplus（额度条右侧
   // 写"富余"）。页面不反推阈值、也不自己挑判定窗口。
   const isSurplus = win.surplus === true;
@@ -994,7 +995,7 @@ function qWindowNode(win, lang, refMs, quotaState = null) {
   if (behind) classes.push("behind");
   if (rollingTight) classes.push("rolling-tight");
   if (win.used === true) classes.push("used");
-  if (win.low === true) classes.push("low");
+  if (win.low === true || (win.behind === true && !behind)) classes.push("low");
   let bar;
   if (behind) {
     // The orange gap between the fill (quota left) and the tick (time left); the tick stays on top of it.

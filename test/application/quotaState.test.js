@@ -138,6 +138,9 @@ test("订阅类边界留极小容差：0.8、1.2、5、20 正好在线上算正�
   const l5 = stateOf(okReading({ windows: [w(10080, 95, T0 + 0.35 * DAY)] }));
   assert.deepEqual([l5.state, l5.low], ["normal", false], "剩余恰 5% 不落 5% 底线");
   assert.ok(!l5.reason.includes("不足 5%"));
+  // 纸面上正好在线、浮点算出来差一丝的两个点：没有容差会判错。
+  assert.equal(stateOf(okReading({ windows: [w(43200, 89, T0 + 99 * HOUR)] })).state, "normal", "11% / 13.75% = 0.8");
+  assert.equal(stateOf(okReading({ windows: [w(10080, 90, T0 + 14 * HOUR)] })).state, "normal", "10% / 8.33% = 1.2");
   const s20 = stateOf(okReading({ windows: [w(300, 80, T0 + 2 * HOUR)] }));
   assert.deepEqual([s20.state, s20.low], ["normal", false], "短档剩余恰 20% 不落 20% 底线");
   assert.equal(s20.reason, "5 小时额度剩 20%，正常");
@@ -306,7 +309,7 @@ test("usedPercent 不是数的窗口不参与判定；没有可判窗口 → unk
   assert.equal(state.brief, "无法判定");
   const mixed = stateOf({ ...bad, limits: [{ limitId: null, limitName: null, windows: [
     { windowMins: 10080, usedPercent: NaN, resetsAt: null, nextRegen: null },
-    { windowMins: 10080, usedPercent: 50, resetsAt: T0 + 5 * DAY, nextRegen: null },
+    { windowMins: 10080, usedPercent: 50, resetsAt: sec(T0 + 5 * DAY), nextRegen: null },
   ] }] });
   assert.equal(mixed.state, "tight", "坏窗口不参与，可判的周窗口比值 0.7 紧张");
 });
@@ -325,14 +328,14 @@ test("computeQuotaState 带出判定窗口在主额度项窗口列表里的下�
   const rolling = stateOf(okReading({ windows: [{ windowMins: null, usedPercent: 85, resetsAt: null, nextRegen: { percent: 5, at: sec(T0 + 3600_000) } }] }));
   assert.equal(rolling.windowIndex, 0);
   const unknownLength = stateOf(okReading({ windows: [
-    { windowMins: null, usedPercent: 20, resetsAt: T0 + 3600_000, nextRegen: null },
+    { windowMins: null, usedPercent: 20, resetsAt: sec(T0 + 3600_000), nextRegen: null },
     { windowMins: 300, usedPercent: 10, resetsAt: null, nextRegen: null },
   ] }));
   assert.equal(unknownLength.windowIndex, null);
   const badFirst = { status: "ok", reasonCode: null,
     limits: [{ limitId: null, limitName: null, windows: [
       { windowMins: 10080, usedPercent: NaN, resetsAt: null, nextRegen: null },
-      { windowMins: 10080, usedPercent: 50, resetsAt: T0 + 5 * DAY, nextRegen: null },
+      { windowMins: 10080, usedPercent: 50, resetsAt: sec(T0 + 5 * DAY), nextRegen: null },
     ] }], resetCredits: null, ordinaryUsageAllowed: null, balances: [], observedAt: iso(T0), source: "fake" };
   assert.equal(stateOf(badFirst).windowIndex, 1, "坏窗口不参与判定，但下标保持原列表位置");
   const past = stateOf(okReading({ windows: [w(10080, 5, T0 - 3600_000)] }));
