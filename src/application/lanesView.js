@@ -235,7 +235,7 @@ export function buildLanesView({ handle = null, lanesDoc = null, traitsResult = 
 
 /** 没有额度状态时的车道行兜底：untracked（没有来源=当正常用）。 */
 const UNTRACKED_QUOTA = Object.freeze({
-  state: "untracked", reason: "没有额度来源，当正常用", brief: "无数据源", tight: null, rolling: false,
+  state: "untracked", reason: "没有额度来源，当正常用", brief: "无数据源", tight: null, low: false, rolling: false,
 });
 
 /**

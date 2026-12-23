@@ -1001,7 +1001,7 @@ function readPersonalLanePolicy(filePath) {
 //     "plan-review":     { "order": ["lane-a", "lane-b"], "mode": "rotate", "escalate": ["lane-x"] },
 //     "worker":          { "order": ["lane-d", ["lane-e", "lane-f"]], "mode": "first", "escalate": ["lane-y"],
 //                          "fallback": "plan-review" },
-//     "quota": { "watchBelowPct": 42.9, "regen": { "tightAtPct": 20, "clearAtPct": 40, "surplusAbovePct": 80 },
+//     "quota": { "regen": { "tightAtPct": 20, "clearAtPct": 40, "surplusAbovePct": 80 },
 //                "balanceStopBelow": { "CNY": 10 }, "usdToCny": 6.8 },
 //     "notes": ["至多 5 句个人准则，每句不超过 200 字"]
 //   }
@@ -1038,7 +1038,7 @@ export const ROUTE_NOTE_MAX_CHARS = 200;
 const quotaPctOf = (value) => (Number.isFinite(value) && value >= 0 && value <= 100 ? value : null);
 const quotaPosOf = (value) => (Number.isFinite(value) && value > 0 ? value : null);
 
-const ROUTE_QUOTA_KEYS = Object.freeze(["watchBelowPct", "regen", "balanceStopBelow", "usdToCny"]);
+const ROUTE_QUOTA_KEYS = Object.freeze(["regen", "balanceStopBelow", "usdToCny"]);
 const ROUTE_REGEN_KEYS = Object.freeze(["tightAtPct", "clearAtPct", "surplusAbovePct"]);
 
 /** routes.quota 的解析：坏字段逐个降级落回缺省（缺省在 application/quotaState.js），不参与结构判定；
@@ -1053,11 +1053,6 @@ function routeQuotaFromDoc(value, addIssue) {
   }
   for (const key of Object.keys(value)) {
     if (!ROUTE_QUOTA_KEYS.includes(key)) infos.push(`routes.quota.${escapeControlChars(key)} 是未知键（只认 ${ROUTE_QUOTA_KEYS.join("/")}），不生效`);
-  }
-  if (value.watchBelowPct !== undefined) {
-    const pct = quotaPctOf(value.watchBelowPct);
-    if (pct !== null) config.watchBelowPct = pct;
-    else addIssue(null, "quota", false, "routes.quota.watchBelowPct 不合法（0–100 的数），按缺省处理");
   }
   if (value.regen !== undefined) {
     if (isPlainObjectValue(value.regen)) {

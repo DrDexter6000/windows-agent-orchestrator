@@ -817,7 +817,7 @@ test("quotaState：每个订阅带服务端算的状态词；read_failed=unknown
   const { answer } = await settled({
     entries: [["sonnet", entry()], ["opus", entry()], ["kimi", entry()]],
     byLane: {
-      sonnet: [okReading({ windows: [w(10080, 10, T0 + 3.5 * 86_400_000)] }), "K1"], // 剩 90、离重置 3.5 天：多用出 >1 天 → surplus
+      sonnet: [okReading({ windows: [w(10080, 10, T0 + 3.5 * 86_400_000)] }), "K1"], // 剩 90、离重置 3.5 天：比值 1.8 > 1.2 → surplus
       opus: [failed, "K2"],
       kimi: [regenReading(85), "K3"], // 剩 15 ≤ 20 → tight
     },
@@ -830,20 +830,23 @@ test("quotaState：每个订阅带服务端算的状态词；read_failed=unknown
   ]);
 });
 
-test("quotaState：routes.quota 的规则从注册表句柄进来（没写/routes() 抛错用缺省）", async () => {
+test("quotaState：routes.quota 的规则从注册表句柄进来（没写/routes() 抛错用缺省；watchBelowPct 不再生效）", async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "wao-quota-board-rules-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const routeStatePath = join(dir, "route-state.json"); // 隔离紧张标记文件，不碰默认状态文件
   const rulesHandle = {
     ...handleOf([["sonnet", entry()]]),
-    routes: () => ({ routes: { purposes: {}, quota: { watchBelowPct: 10 }, notes: [] }, issues: [] }),
+    routes: () => ({ routes: { purposes: {}, quota: { regen: { tightAtPct: 10 }, watchBelowPct: 1 }, notes: [] }, issues: [] }),
   };
-  // 剩 35、比值 0.7 < 1：缺省线 42.9 → tight；句柄的 10 线 → normal。
-  const reading = okReading({ windows: [w(10080, 65, T0 + 3.5 * 86_400_000)] });
-  const withRules = await settled({ byLane: { sonnet: [reading, "K"] }, handle: rulesHandle });
-  assert.equal(withRules.answer.subscriptions[0].quotaState, "normal", "routes.quota 覆盖缺省线");
-  const withoutRules = await settled({ byLane: { sonnet: [reading, "K"] } });
+  // 滚动恢复剩 15%：缺省 tightAtPct=20 → tight；句柄 tightAtPct=10 → normal；句柄夹带的 watchBelowPct 不影响规则。
+  const reading = regenReading(85);
+  const withRules = await settled({ byLane: { sonnet: [reading, "K"] }, handle: rulesHandle, routeStatePath });
+  assert.equal(withRules.answer.subscriptions[0].quotaState, "normal", "routes.quota.regen 覆盖缺省线");
+  const withoutRules = await settled({ byLane: { sonnet: [reading, "K"] }, routeStatePath });
   assert.equal(withoutRules.answer.subscriptions[0].quotaState, "tight", "没写 routes.quota 用缺省");
   // routes() 抛错不连累这一轮（防御注入对象）。
   const throwing = { ...handleOf([["sonnet", entry()]]), routes: () => { throw new Error("bad handle"); } };
-  const defensive = await settled({ byLane: { sonnet: [reading, "K"] }, handle: throwing });
+  const defensive = await settled({ byLane: { sonnet: [reading, "K"] }, handle: throwing, routeStatePath });
   assert.equal(defensive.answer.subscriptions[0].quotaState, "tight", "routes() 抛错=缺省规则");
 });
 
@@ -914,31 +917,32 @@ test("quotaState 成员传播：多条车道共用同一个滚动恢复缓存键
 const toSec = (ms) => Math.floor(ms / 1000); // 读数窗口的 resetsAt 单位是 Unix 秒
 const DAY = 86_400_000;
 
-test("behind/used/low/stopped：tight 按下标标 behind 或 low；used 按原始 ≥100%；余额按停用线", async () => {
+test("behind/used/low/stopped：比值紧张标 behind、底线紧张标 low；used 按原始 ≥100%；余额按停用线", async () => {
   const { answer } = await settled({
-    entries: [["tightLane", entry()], ["normalLane", entry()], ["rollingLane", entry()], ["shortLane", entry()], ["edgeLane", entry()], ["usedLane", entry()]],
+    entries: [["tightLane", entry()], ["normalLane", entry()], ["rollingLane", entry()], ["shortLane", entry()], ["floorLongLane", entry()], ["edgeLane", entry()], ["usedLane", entry()]],
     byLane: {
-      // tight：判定窗口是周窗口（重置+长度齐的最长）——behind 标在 10080 上（按下标，
-      // 投影排序后 300min 在前也不串位）。
-      tightLane: [okReading({ windows: [w(300, 95, T0 + 2 * 3600_000), w(10080, 60, T0 + 3.5 * DAY)] }), "K1"],
+      // 比值紧张：5 小时剩 50% 不紧张；周剩 50%、离重置 5 天 → 比值 0.7 <0.8，判定窗口是周窗口（下标 1）。
+      tightLane: [okReading({ windows: [w(300, 50, T0 + 2 * 3600_000), w(10080, 50, T0 + 5 * DAY)] }), "K1"],
       // normal：无任何标记。
       normalLane: [okReading({ windows: [w(300, 20, T0 + 2 * 3600_000), w(10080, 10, T0 + 6.9 * DAY)] }), "K2"],
       // 滚动恢复类 tight：判定窗口 resetsAt=null、nextRegen 在场 → behind/low 都不带。
       rollingLane: [okReading({ windows: [w(10080, 85, null, { percent: 5, at: toSec(T0 + 3600_000) })] }), "K3"],
-      // tight 且判定窗口恰是 5 小时（没有更长的重置窗口）——behind 标在 300 上。
+      // 5 小时 20% 底线紧张：带 low，不带 behind。
       shortLane: [okReading({ windows: [w(300, 95, T0 + 3600_000)] }), "K4"],
+      // 周 5% 底线紧张（比值 1.68 ≥0.8）：带 low，不带 behind。
+      floorLongLane: [okReading({ windows: [w(10080, 97, T0 + 3 * 3600_000)] }), "K7"],
       // 99.6%：原始 <100 → 不带 used；余额低于停用线（¥5 < 缺省 ¥10）→ 余额带 stopped。
       edgeLane: [okReading({ windows: [w(10080, 99.6, T0 + 3.5 * DAY)], balances: [{ currency: "CNY", total: 5 }] }), "K5"],
-      // 窗口用到 100% → exhausted 且该窗口带 used（与 tight 的 behind 互斥：exhausted 判在 tight 前）。
+      // 窗口用到 100% → exhausted 且该窗口带 used（与 tight 的 behind/low 互斥：exhausted 判在 tight 前）。
       usedLane: [okReading({ windows: [w(300, 100, T0 + 2 * 3600_000)] }), "K6"],
     },
-    brands: { tightLane: "claude", normalLane: "claude", rollingLane: "kimi", shortLane: "codex", edgeLane: "deepseek", usedLane: "codex" },
+    brands: { tightLane: "claude", normalLane: "claude", rollingLane: "kimi", shortLane: "codex", floorLongLane: "glm", edgeLane: "deepseek", usedLane: "codex" },
   });
   const byLane = Object.fromEntries(answer.subscriptions.map((s) => [s.lanes[0], s]));
   assert.deepEqual(byLane.tightLane.quotaState, "tight");
-  assert.deepEqual(byLane.tightLane.windows.map((w) => [w.windowMins, w.behind ?? null, w.used ?? null]), [
-    [300, null, null], [10080, true, null],
-  ], "behind 按下标标在判定窗口（10080）；300min 未到 100% 不带 used");
+  assert.deepEqual(byLane.tightLane.windows.map((w) => [w.windowMins, w.behind ?? null, w.low ?? null, w.used ?? null]), [
+    [300, null, null, null], [10080, true, null, null],
+  ], "比值紧张 behind 按下标标在判定窗口（10080）且不标 low；300min 不带标记");
   assert.deepEqual(byLane.usedLane.quotaState, "exhausted");
   assert.deepEqual(byLane.usedLane.windows.map((w) => [w.windowMins, w.used ?? null, w.behind ?? null]), [
     [300, true, null],
@@ -947,12 +951,32 @@ test("behind/used/low/stopped：tight 按下标标 behind 或 low；used 按原�
   assert.ok(byLane.normalLane.windows.every((w) => w.behind === undefined && w.used === undefined && w.low === undefined), "normal 无任何标记");
   assert.deepEqual(byLane.rollingLane.quotaState, "tight");
   assert.ok(byLane.rollingLane.windows.every((w) => w.behind === undefined && w.low === undefined), "滚动恢复类紧张两个标记都不带（页面按 regen+tight 整条画橙）");
-  assert.deepEqual(byLane.shortLane.windows.map((w) => [w.windowMins, w.behind ?? null]), [[300, true]],
-    "判定窗口恰是 5 小时窗口时由它带——按下标，不按长度");
+  assert.deepEqual(byLane.shortLane.quotaState, "tight");
+  assert.deepEqual(byLane.shortLane.windows.map((w) => [w.windowMins, w.behind ?? null, w.low ?? null]), [[300, null, true]],
+    "5 小时 20% 底线紧张带 low、不带 behind");
+  assert.deepEqual(byLane.floorLongLane.quotaState, "tight");
+  assert.deepEqual(byLane.floorLongLane.windows.map((w) => [w.windowMins, w.behind ?? null, w.low ?? null]), [[10080, null, true]],
+    "长档 5% 底线紧张带 low、不带 behind");
   assert.deepEqual(byLane.edgeLane.quotaState, "exhausted", "余额低于停用线 → exhausted");
   assert.deepEqual(byLane.edgeLane.windows.map((w) => [w.windowMins, w.used ?? null]), [[10080, null]],
     "99.6% 不带 used（原始数 <100，取整后的剩余不参与）");
   assert.deepEqual(byLane.edgeLane.balances, [{ currency: "CNY", total: 5, stopped: true }], "余额行带 stopped");
+});
+
+test("看板标记：周富余但 5 小时剩 19% → 整格 tight，只有 5 小时判定窗口带 low（周不带 surplus/behind）", async () => {
+  const { answer } = await settled({
+    entries: [["k1", entry()]],
+    byLane: {
+      k1: [okReading({ windows: [w(10080, 20, T0 + 1 * DAY), w(300, 81, T0 + 2 * 3600_000)] }), "K-low"],
+    },
+    brands: { k1: "claude" },
+  });
+  const sub = answer.subscriptions[0];
+  assert.equal(sub.quotaState, "tight");
+  assert.deepEqual(sub.windows, [
+    { windowMins: 300, leftPercent: 19, resetsAt: new Date(T0 + 2 * 3600_000).toISOString(), regen: false, low: true },
+    { windowMins: 10080, leftPercent: 80, resetsAt: new Date(T0 + 1 * DAY).toISOString(), regen: false },
+  ]);
 });
 
 test("surplus：判定窗口带 surplus 标记（订阅类与滚动恢复类）；非判定窗口与正常/紧张不带", async () => {
