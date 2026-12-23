@@ -15,6 +15,19 @@ const HOUR = 60;
 const WEEK = 7 * 24 * HOUR;
 const oneLimit = (windows) => ({ limits: [{ limitId: null, limitName: null, windows }] });
 
+/** 月窗口的长度：按自然月，从重置时刻倒推一个月（UTC）；重置撞上大月月末时收进
+ *  上一个月的最后一天（3 月 31 日倒推是 2 月 28/29 日，不溢进 3 月）。 */
+const calendarMonthMins = (resetAt) => {
+  const reset = new Date(Date.parse(resetAt));
+  const back = new Date(Date.UTC(reset.getUTCFullYear(), reset.getUTCMonth() - 1, 1,
+    reset.getUTCHours(), reset.getUTCMinutes(), reset.getUTCSeconds(), reset.getUTCMilliseconds()));
+  back.setUTCDate(Math.min(reset.getUTCDate(), new Date(Date.UTC(reset.getUTCFullYear(), reset.getUTCMonth(), 0)).getUTCDate()));
+  return Math.round((reset.getTime() - back.getTime()) / 60_000);
+};
+
+/** 上游没给这一项就不出这个窗口（缺席≠数坏：给了但数坏了照进投影，由收口拦下）。 */
+const given = (mins, used) => (used === undefined ? null : [mins, used]);
+
 const minimaxSource = (host) => ({
   // 品牌（额度看板的订阅归属）：两个站点同一个 MiniMax 品牌。
   brand: "minimax",
@@ -66,11 +79,16 @@ const SOURCES = Object.freeze({
   },
   "minimaxi.com": minimaxSource("www.minimaxi.com"),
   "minimax.io": minimaxSource("api.minimax.io"),
-  // 本机的 kimi serve，地址由上下文给。
+  // 本机的 kimi serve，地址由上下文给。上游给哪个窗口就出哪个（老套餐周、月都有，
+  // 新套餐只有月）；monthCode 是月总量里的一部分，不取。
   "kimi-serve": {
     brand: "kimi",
     accepted: (body) => body.code === 0,
-    project: ({ data: { quota: { usages } } }) => oneLimit([[5 * HOUR, usages.limit5h], [WEEK, usages.limit7d]]
+    project: ({ data: { quota: { usages } } }) => oneLimit([
+      given(5 * HOUR, usages.limit5h),
+      given(WEEK, usages.limit7d),
+      given(calendarMonthMins(usages.monthTotal?.resetAt), usages.monthTotal),
+    ].filter((entry) => entry !== null)
       .map(([mins, used]) => quotaWindow(mins, strictNumber(used.usedRatio) * 100, Date.parse(used.resetAt)))),
   },
 });

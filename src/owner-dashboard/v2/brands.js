@@ -44,7 +44,7 @@ export const BRANDS = Object.freeze({
   ] },
 });
 
-/** The icons of the 5-hour and the weekly window. */
+/** The icons of the 5-hour, the weekly and the monthly window. */
 export const WINDOW_ICONS = Object.freeze({
   hours5: { viewBox: "0 0 24 24", paths: [
     { d: "M12 2.6a9.4 9.4 0 1 0 0 18.8a9.4 9.4 0 0 0 0-18.8zM12 6.6V12l4 2.6", stroke: 2.6 },
@@ -53,5 +53,11 @@ export const WINDOW_ICONS = Object.freeze({
     { d: "M3 5.2h18v16H3zM7.6 1.6v6M16.4 1.6v6", stroke: 2.6 },
     { d: "M3 9h18v2.4H3z" },
     { d: "M6.6 14h3v3h-3zM14.4 14h3v3h-3z" },
+  ] },
+  // The month: the same calendar frame as the week, its inside two rows of three small squares.
+  month: { viewBox: "0 0 24 24", paths: [
+    { d: "M3 5.2h18v16H3zM7.6 1.6v6M16.4 1.6v6", stroke: 2.6 },
+    { d: "M3 9h18v2.4H3z" },
+    { d: "M6 13.2h2.6v2.6H6zM10.7 13.2h2.6v2.6h-2.6zM15.4 13.2h2.6v2.6h-2.6zM6 17h2.6v2.2H6zM10.7 17h2.6v2.2h-2.6zM15.4 17h2.6v2.2h-2.6z" },
   ] },
 });

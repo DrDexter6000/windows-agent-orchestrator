@@ -171,9 +171,11 @@ const EN = {
   "q.refreshing": "Reading…",
   "q.legend.hours5": "5-hour",
   "q.legend.week": "Weekly",
+  "q.legend.month": "Monthly",
   "q.legend.time": "Time left",
   "q.reset.in": "resets in {t}",
   "q.reset.at": "resets {t}",
+  "q.reset.date": "resets {d} {t}",
   "q.regen": "refills every hour",
   "q.notStarted": "timer not started",
   "wd.0": "Sun",
@@ -776,9 +778,11 @@ const ZH = {
   "q.refreshing": "读取中",
   "q.legend.hours5": "5 小时",
   "q.legend.week": "每周",
+  "q.legend.month": "每月",
   "q.legend.time": "时间剩余",
   "q.reset.in": "{t} 后重置",
   "q.reset.at": "{t} 重置",
+  "q.reset.date": "{d} {t} 重置",
   "q.regen": "逐时回补",
   "q.notStarted": "未开始计时",
   "wd.0": "周日",
@@ -1375,6 +1379,16 @@ export function formatWhen(ms, nowMs = Date.now()) {
   const today = new Date(nowMs);
   if (date.toDateString() === today.toDateString()) return clock;
   return `${date.getMonth() + 1}-${String(date.getDate()).padStart(2, "0")} ${clock}`;
+}
+
+/**
+ * A month and day in the language's own words ("Jan 13" / "1月13日"), so a date far from today still
+ * says which one it is; unreadable -> "--:--". Used where "Wednesday" no longer says WHICH Wednesday
+ * (a quota reset over a week away).
+ */
+export function formatMonthDay(lang, ms) {
+  if (typeof ms !== "number" || !Number.isFinite(ms) || Number.isNaN(new Date(ms).getTime())) return "--:--";
+  return new Intl.DateTimeFormat(resolveLang(lang), { month: "short", day: "numeric" }).format(new Date(ms));
 }
 
 /** Local wall-clock HH:MM:SS (the Activity column); unreadable -> "--:--:--". Same in both languages. */

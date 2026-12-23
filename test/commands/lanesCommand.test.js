@@ -1173,6 +1173,28 @@ test("220 批 wao lanes <车道>：额度行写法——读数时间、每个窗
   }
 });
 
+test("363 批 wao lanes <车道>：月窗口（28–31 天）写「每月」；界外的照写分钟数", async () => {
+  const { dir, traitsResult } = makeQuotaEnv({ wired: true });
+  const readers = fakeQuotaReaders(() => qOkReading({
+    limits: [{ limitId: "codex", limitName: "Codex", windows: [
+      { windowMins: 44640, usedPercent: 16.7, resetsAt: Q_RESETS[1], nextRegen: null },
+      { windowMins: 40320, usedPercent: 5, resetsAt: Q_RESETS[0], nextRegen: null },
+      { windowMins: 40319, usedPercent: 5, resetsAt: Q_RESETS[0], nextRegen: null },
+    ] }],
+  }));
+  const prevTz = process.env.TZ;
+  process.env.TZ = "Asia/Shanghai";
+  try {
+    const { text } = await runLanes(dir, traitsResult, ["sol"], { laneQuota: readers.laneQuota });
+    assert.match(quotaValueOf(text), /每月 已用 16\.7%（重置 2027-01-15 16:10 UTC\+08:00）/, "31 天 = 每月");
+    assert.match(quotaValueOf(text), /每月 已用 5%（重置 2027-01-15 16:00 UTC\+08:00）/, "28 天也是每月");
+    assert.match(quotaValueOf(text), /40319 分钟/, "31 天之外照写分钟数");
+  } finally {
+    if (prevTz === undefined) delete process.env.TZ; else process.env.TZ = prevTz;
+    cleanupDir(dir);
+  }
+});
+
 test("220 批 wao lanes <车道>：读失败 → 读取失败（原因码）+ 一屏状态词读不到；未接线车道 → 无数据源（不读）", async () => {
   const { dir, traitsResult } = makeQuotaEnv({ wired: true });
   const readers = fakeQuotaReaders(() => quotaReadingFailed("timeout", Q_NOW_ISO, "codex-app-server"));

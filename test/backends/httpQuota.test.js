@@ -98,6 +98,34 @@ test("GLM：不认识的窗口单位与缺失的重置时刻如实为 null", asy
   assert.deepEqual(reading.limits[0].windows, [win(null, 3.3, null)]);
 });
 
+test("kimi：给哪个窗口出哪个——只有月、只有周都照出，monthCode 不取；月长按自然月从重置倒推（月末收进 2 月）", async () => {
+  const five = { usedRatio: 0, resetAt: "2026-12-23T15:13:27Z" };
+  const month = { usedRatio: 0.1673, resetAt: "2027-01-13T00:00:00Z" };
+  const week = { usedRatio: 0.5455, resetAt: "2026-12-17T20:13:27Z" };
+  const sec = (iso) => Math.floor(Date.parse(iso) / 1000); // resetsAt 的单位是 Unix 秒
+  const body = (usages) => ({ code: 0, data: { kind: "ok", quota: { usages, extraUsage: null } } });
+  const windowsOf = async (usages) => (await read(kimi, json(body(usages)))).reading.limits[0].windows;
+  // 新套餐的真实形状：月窗口（12-13 → 1-13 是 31 天 = 44640 分钟）；monthCode 在场不取。
+  assert.deepEqual(await windowsOf({ limit5h: five, monthTotal: month, monthCode: month }), [
+    win(300, 0, sec(five.resetAt)), win(44640, 16.7, sec(month.resetAt)),
+  ]);
+  // 只有周（别的套餐仍可能只有周）。
+  assert.deepEqual(await windowsOf({ limit7d: week }), [win(10080, 54.6, sec(week.resetAt))]);
+  // 月长跟着重置时刻走：3 月 15 日倒推 2 月 15 日是 28 天；3 月 31 日收进 2 月 28 日（2027 非闰年），不溢进 3 月。
+  assert.deepEqual(await windowsOf({ monthTotal: { usedRatio: 0, resetAt: "2027-03-15T00:00:00Z" } }),
+    [win(40320, 0, sec("2027-03-15T00:00:00Z"))]);
+  assert.deepEqual(await windowsOf({ monthTotal: { usedRatio: 0, resetAt: "2027-03-31T00:00:00Z" } }),
+    [win(44640, 0, sec("2027-03-31T00:00:00Z"))]);
+  // 三个都没有，或月项数坏（usedRatio 不是数）：整份照旧 unexpected_shape，不悄悄丢掉那一项。
+  const failed = quotaReadingFailed("unexpected_shape", OBSERVED_AT, QUOTA_SOURCE);
+  const failedShape = async (usages, label) => {
+    const { reading } = await read(kimi, json(body(usages)));
+    assert.deepEqual(reading, failed, label);
+  };
+  await failedShape({}, "三个都没有");
+  await failedShape({ limit5h: five, monthTotal: { usedRatio: null, resetAt: month.resetAt } }, "月项数坏不悄悄丢");
+});
+
 test("读不到：各归原因码，不带原文", async () => {
   const raise = (code) => async () => { throw Object.assign(new TypeError("RAW fetch failed"), { cause: { code } }); };
   const untilAborted = (_url, { signal }) => new Promise((_resolve, reject) => {

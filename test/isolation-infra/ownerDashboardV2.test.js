@@ -25,6 +25,7 @@ import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { createOwnerDashboardServer } from "../../src/ownerDashboardServer.js";
+import { WINDOW_ICONS } from "../../src/owner-dashboard/v2/brands.js";
 import * as i18n from "../../src/owner-dashboard/v2/i18n.js";
 import * as model from "../../src/owner-dashboard/v2/model.js";
 import * as api from "../../src/owner-dashboard/v2/api.js";
@@ -2103,6 +2104,71 @@ test("V12 section 01, the quota cells (real chain): a bare cell per running lane
   const busyBtn = find(busy, (n) => n.getAttribute("data-fk") === "q:refresh")[0];
   assert.deepEqual([busyBtn.getAttribute("aria-disabled"), busyBtn.getAttribute("disabled")], ["true", null]);
   assert.equal(busyBtn.textContent, "Reading…");
+});
+test("V12b the monthly window: the month icon on its row, a reset past 7 days written as a DATE (a weekday no longer says which one), the legend's month item only while a card shows one — EN and 中", async () => {
+  // The month icon shares the week's calendar frame; its inside is two rows of three small squares.
+  assert.equal(WINDOW_ICONS.month.paths[0].d, WINDOW_ICONS.week.paths[0].d);
+  assert.equal(WINDOW_ICONS.month.paths[1].d, WINDOW_ICONS.week.paths[1].d);
+  assert.equal(WINDOW_ICONS.month.paths[2].d,
+    "M6 13.2h2.6v2.6H6zM10.7 13.2h2.6v2.6h-2.6zM15.4 13.2h2.6v2.6h-2.6zM6 17h2.6v2.2H6zM10.7 17h2.6v2.2h-2.6zM15.4 17h2.6v2.2h-2.6z");
+  const bodies = await getShop();
+  const OPEN = (over = {}) => UI0({ folds: { "sec:quota": true }, ...over });
+  const mainAt = (quota) => workers.nowPage(mainOf(netOf(bodies, ["now"]), "now"), null, quota);
+  const DAY = 86_400_000;
+  const HOUR = 60 * MIN;
+  // refMs is the now body's generatedAt (= GEN_MS). Three windows: an hour short of a week (the weekday words
+  // stay), an hour past it (the date words begin), and a month window reset 2027-01-13 01:00 local.
+  const sub = (windows) => ({ brand: "kimi", lanes: ["kimi-lane"], status: "ok", quotaState: "normal", windows, balances: [] });
+  const weekWindow = (resetMs) => ({ windowMins: 10080, leftPercent: 90, resetsAt: new Date(resetMs).toISOString(), regen: false });
+  const quotaVm = mainAt({ body: {
+    refreshing: false,
+    readAt: new Date(GEN_MS - 6 * MIN).toISOString(),
+    subscriptions: [sub([
+      weekWindow(GEN_MS + 7 * DAY - HOUR),
+      weekWindow(GEN_MS + 7 * DAY + HOUR),
+      { windowMins: 44640, leftPercent: 83, resetsAt: "2027-01-13T01:00:00+08:00", regen: false },
+    ])],
+    laneBrands: {},
+  }, refreshing: false });
+  // The words follow the local clock: a fixed timezone keeps them assertable verbatim.
+  const prevTz = process.env.TZ;
+  process.env.TZ = "Asia/Shanghai";
+  try {
+    const root = region();
+    renderMain(root, quotaVm, "en", OPEN(), noopActions());
+    const rows = byClass(root, "q-w");
+    assert.equal(rows.length, 3);
+    const labelsOf = (row) => byTag(row, "svg").map((svg) => svg.getAttribute("aria-label"));
+    assert.match(rows[0].textContent, /resets Thu 17:42/, "within 7 days the weekday words stay");
+    assert.match(rows[1].textContent, /resets Dec 3 19:42/, "past 7 days the date replaces the weekday");
+    assert.match(rows[2].textContent, /resets Jan 13 01:00/, "the month window's reset is a date");
+    assert.deepEqual([labelsOf(rows[0]), labelsOf(rows[1]), labelsOf(rows[2])], [["Weekly"], ["Weekly"], ["Monthly"]]);
+    const legendLabels = (r) => byClass(r, "q-key").flatMap((key) => byTag(key, "svg").map((svg) => svg.getAttribute("aria-label")));
+    assert.deepEqual(legendLabels(root), ["5-hour", "Weekly", "Monthly"], "a card shows a month window: Monthly joins the legend");
+    const zhRoot = region();
+    renderMain(zhRoot, quotaVm, "zh", OPEN(), noopActions());
+    const zhRows = byClass(zhRoot, "q-w");
+    assert.match(zhRows[0].textContent, /周四 17:42 重置/);
+    assert.match(zhRows[1].textContent, /12月3日 19:42 重置/);
+    assert.match(zhRows[2].textContent, /1月13日 01:00 重置/);
+    assert.deepEqual(legendLabels(zhRoot), ["5 小时", "每周", "每月"]);
+    // No month window on the page: the legend stays exactly as it was (no month item).
+    const plainVm = mainAt({ body: {
+      refreshing: false,
+      readAt: new Date(GEN_MS - 6 * MIN).toISOString(),
+      subscriptions: [sub([weekWindow(GEN_MS + 3 * DAY)])],
+      laneBrands: {},
+    }, refreshing: false });
+    const plainRoot = region();
+    renderMain(plainRoot, plainVm, "en", OPEN(), noopActions());
+    assert.deepEqual(legendLabels(plainRoot), ["5-hour", "Weekly"]);
+    assert.ok(!byClass(plainRoot, "q-foot")[0].textContent.includes("Monthly"));
+    const plainZh = region();
+    renderMain(plainZh, plainVm, "zh", OPEN(), noopActions());
+    assert.ok(!byClass(plainZh, "q-foot")[0].textContent.includes("每月"));
+  } finally {
+    if (prevTz === undefined) delete process.env.TZ; else process.env.TZ = prevTz;
+  }
 });
 test("V13 Workers page: the project trigger shows the NAME in the accent, its menu clears it, and it survives the language switch (the page itself: ownerDashboardV2Workers.test.js)", async () => {
   const slug = "acme-8629bc9a";

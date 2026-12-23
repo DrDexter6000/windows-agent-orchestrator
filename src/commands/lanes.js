@@ -115,11 +115,13 @@ function padDisplayEnd(text, width) {
 
 // ── 额度读数的文本写法（220 批起；详情视图沿用）──────────────────────────────
 
-// 窗口长度说人话：300 分钟="5 小时"，10080="每周"，其它写分钟数，未知如实写未知。
+// 窗口长度说人话：300 分钟="5 小时"，10080="每周"，一个自然月（28–31 天）="每月"，
+// 其它写分钟数，未知如实写未知。
 function windowLengthText(mins) {
   if (mins === null) return "窗口长度未知";
   if (mins === 300) return "5 小时";
   if (mins === 10080) return "每周";
+  if (mins >= 40320 && mins <= 44640) return "每月";
   return `${mins} 分钟`;
 }
 

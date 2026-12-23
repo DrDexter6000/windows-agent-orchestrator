@@ -162,6 +162,15 @@ test("订阅类：取重置时刻已知的最长窗口；5 小时短窗口只在
   assert.equal(onlyShort.state, "tight");
 });
 
+test("Kimi 的月额度读数（5 小时 0%、月 16.73%、剩约 20 天）：月窗口自然成为判定窗口，富余", () => {
+  const result = stateOf(okReading({ windows: [w(300, 0, T0 + 5 * 3600_000), w(44640, 16.73, T0 + 20 * DAY)] }));
+  assert.deepEqual([result.state, result.tight, result.rolling], ["surplus", null, false]);
+  assert.equal(result.windowIndex, 1, "判定落在月窗口（重置与长度都齐的最长窗口）");
+  // 剩 83.3%，离重置 20 天：需用 64.52%，多出约 5.8 天的量 → 富余。
+  assert.equal(result.reason, "剩余 83.3%，照平均速度到重置只需 64.52%，多出约 5.8 天的量，富余");
+  assert.equal(result.brief, "剩 83.3%");
+});
+
 test("滚动恢复类：20/40/80 三线进出；介于 20–40 沿用上一次标记；tight 只对这类有值", () => {
   const rolling = (used, priorTight = null) => stateOf(
     okReading({ windows: [w(10080, used, null, { percent: 5, at: sec(T0 + 3600_000) })] }), null, priorTight,
