@@ -1,6 +1,6 @@
 # WAO Repository Contract
 
-WAO is a Windows-native control plane for supervised worker dispatch through local agent runtimes.
+WAO is a native control plane (Windows today; Linux and macOS in progress) for supervised worker dispatch through local agent runtimes.
 
 **Lean by default** (Owner: 简练就是美，灵活就是美；除非工程和技术必要，官僚就是丑). Prefer the smaller design, the shorter text and fewer rules, from architecture to wording; add a process step, rule, guard or abstraction only when engineering or technical necessity requires it.
 
@@ -10,7 +10,7 @@ WAO is a Windows-native control plane for supervised worker dispatch through loc
 
 1. WAO run state comes from the run's own transcript; agent memory may provide context but never overrides transcript facts.
 2. Workers receive a bounded task and role contract, not Lead orchestration context. The control plane owns dispatch, state, delivery, and handoff records.
-3. Runtime-specific behavior stays behind a Backend and parser. Shared orchestration code does not branch on runtime.
+3. Runtime-specific behavior stays behind a Backend and parser; new OS-specific behavior goes in `src/platform/`. Shared orchestration code does not branch on either.
 4. The control plane stays deterministic. Semantic decomposition, failure response, and final acceptance belong to the Lead.
 5. Production runtime carries exactly two Owner-approved third-party dependencies (`@modelcontextprotocol/sdk` and `zod`, both confined to `src/mcp/**`); adding any further requires explicit Owner approval. Keep `devDependencies` empty — introducing any dev toolchain (TypeScript, linters, AST parsers) likewise requires explicit Owner approval.
 6. WAO itself does not automatically perform semantic task decomposition; the Lead decides whether and how to split work.

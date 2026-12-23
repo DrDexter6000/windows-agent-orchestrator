@@ -31,6 +31,7 @@
 //（TD188），本 drill 的取证读法就是生产读取函数。
 
 import { mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
@@ -139,7 +140,8 @@ const evidence = {
   date: new Date().toISOString(),
   node: process.version,
   backend: backendName,
-  runtimeIdentity,
+  // 证据入库且公开：不写用户主目录。身份比对只看 fingerprint。
+  runtimeIdentity: { ...runtimeIdentity, binaryPath: runtimeIdentity.binaryPath.replace(homedir(), "%USERPROFILE%") },
   agentId: AGENT_ID,
   leadSession: "<fixed drill lead (simulates the MCP server's stable injection)>",
   marker: MARKER,

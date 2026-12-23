@@ -26,6 +26,7 @@
 // --registry-source <path> 可覆盖来源。注册表定位与 run 记录读取见 ../drillRuns.mjs。
 
 import { mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
@@ -95,7 +96,8 @@ const evidence = {
   date: new Date().toISOString(),
   node: process.version,
   dsh: runtimeIdentity.version,
-  runtimeIdentity,
+  // 证据入库且公开：不写用户主目录。身份比对只看 fingerprint。
+  runtimeIdentity: { ...runtimeIdentity, binaryPath: runtimeIdentity.binaryPath.replace(homedir(), "%USERPROFILE%") },
   agentId: AGENT_ID,
   scratchLane: { agentId: AGENT_ID, sourceLane: SOURCE_LANE, sessionReuse: lane.sessionReuse },
   leadSession: "<fixed drill lead (simulates the MCP server's stable injection)>",

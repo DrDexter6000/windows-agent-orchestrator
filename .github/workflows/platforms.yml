@@ -1,0 +1,136 @@
+# 三个系统的检查。规矩的家是 docs/testing.md「三个系统」；这里只有执行。
+# 没有 secrets、只读权限、没有定时任务、不调用付费模型、不自动合并或发版。
+name: platforms
+
+on:
+  push:
+    branches: [candidate]
+  workflow_dispatch:
+    inputs:
+      release:
+        description: 发版检查（加跑 macOS 全量、Windows 从零安装、Node 24 短检查）
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: platforms-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  # main 的规则认这个任务名。它从不整个跳过：任务级跳过也算通过，
+  # 会把同一提交上先前的红盖成绿。只改文档时跳过的是里面的步骤。
+  linux:
+    name: linux
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    outputs:
+      platform: ${{ steps.scope.outputs.platform }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { fetch-depth: 0, persist-credentials: false }
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with: { node-version: 22 }
+      - name: 看改动范围
+        id: scope
+        run: |
+          files=$(git diff --no-renames --name-only origin/main...HEAD)
+          echo "$files"
+          code=true; platform=false
+          if [ "$GITHUB_EVENT_NAME" = push ] && [ -n "$files" ] && ! grep -vE '\.md$|^config/lane-traits\.json$' <<<"$files" | grep -q . \
+            && ! grep -q '^config/roles/' <<<"$files"; then code=false; fi
+          if grep -qE '^src/platform/|^\.github/workflows/' <<<"$files"; then platform=true; fi
+          echo "code=$code" >> "$GITHUB_OUTPUT"
+          echo "platform=$platform" >> "$GITHUB_OUTPUT"
+      - name: 从零安装
+        if: steps.scope.outputs.code == 'true'
+        run: |
+          # 测试会提交，开发机都有 git 身份，这里的机器没有。
+          git config --global user.name wao-ci
+          git config --global user.email wao-ci@example.invalid
+          npm ci
+          npm link
+      - name: 待修清单只减不增
+        if: steps.scope.outputs.code == 'true'
+        run: |
+          # main 上还没有清单时才算首次建表；读取出错一律判红。
+          listed=$(git ls-tree --name-only origin/main test/platform-pending.json)
+          if [ -n "$listed" ]; then
+            git show origin/main:test/platform-pending.json > "$RUNNER_TEMP/base.json"
+          fi
+          npm run -s platform-pending -- check --base "$RUNNER_TEMP/base.json"
+      - name: 真跑一遍
+        if: ${{ !cancelled() && steps.scope.outputs.code == 'true' }}
+        run: npm run -s install-smoke -- --out install-smoke.json
+      - name: 全量测试
+        if: ${{ !cancelled() && steps.scope.outputs.code == 'true' }}
+        run: npm test
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: failure()
+        with:
+          name: linux
+          path: |
+            test-results.json
+            install-smoke.json
+          retention-days: 7
+
+  macos:
+    name: macos
+    needs: linux
+    if: ${{ !cancelled() && (needs.linux.outputs.platform == 'true' || inputs.release) }}
+    runs-on: macos-15
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { fetch-depth: 0, persist-credentials: false }
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with: { node-version: 22 }
+      - name: 从零安装
+        run: |
+          # 测试会提交，开发机都有 git 身份，这里的机器没有。
+          git config --global user.name wao-ci
+          git config --global user.email wao-ci@example.invalid
+          npm ci
+          npm link
+      - name: 真跑一遍
+        if: ${{ !cancelled() }}
+        run: npm run -s install-smoke -- --out install-smoke.json
+      - name: 全量测试
+        if: ${{ !cancelled() }}
+        run: npm test
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: failure()
+        with:
+          name: macos
+          path: |
+            test-results.json
+            install-smoke.json
+          retention-days: 7
+
+  # 发版才跑：Windows 从零安装（全量在本机跑过），以及 Node 24 的短检查。
+  release-install:
+    name: release-install (${{ matrix.os }}, node ${{ matrix.node }})
+    if: ${{ inputs.release }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: windows-2025, node: 22 }
+          - { os: windows-2025, node: 24 }
+          - { os: ubuntu-24.04, node: 24 }
+          - { os: macos-15, node: 24 }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with: { node-version: "${{ matrix.node }}" }
+      - run: npm ci && npm link
+      - run: npm run -s install-smoke

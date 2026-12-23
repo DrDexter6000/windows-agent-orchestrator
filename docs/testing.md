@@ -1,6 +1,6 @@
 # 运行 WAO 自己的测试
 
-本页是开发 WAO 时"何时跑全量、何时跑定向测试"以及"怎样用真实车道试用分支代码"的唯一权威。失败的判读与处置见 `docs/troubleshooting.md` §8。
+本页是开发 WAO 时"何时跑全量、何时跑定向测试"、"三个系统各在哪里跑"以及"怎样用真实车道试用分支代码"的唯一权威。失败的判读与处置见 `docs/troubleshooting.md` §8。
 
 ## 两种跑法
 
@@ -13,17 +13,35 @@
 |---|---|
 | 开发中 | 改动所在的测试文件，加上直接消费被改模块的测试 |
 | 送审前 | 改动涉及的测试文件，加上横切守卫组；新增、移动或删除了测试文件时再加上 `test/isolation-infra/canonicalRunner.test.js`（它核对 `test/manifest.json` 与磁盘一致） |
-| 合入 main 前 | 在最终候选上跑一次全量 |
+| 合入 main 前 | 在最终候选上跑一次全量（Windows） |
+| 推送到 GitHub 前 | 见下面「三个系统」 |
 | 只改文档（`.md`；会被注入 worker 的角色合同 `config/roles/*.md` 除外）的批次，合入前 | 横切守卫组，加上读这些文档的测试，不跑全量 |
 | 只改画像数据（`config/lane-traits.json`）的批次，合入前 | `test/registry-roles/laneTraits.test.js`、`test/application/laneProfile.test.js` 加横切守卫组，不跑全量 |
 
-**横切守卫组**：`test/isolation-infra/docs-consistency.test.js`、`test/isolation-infra/docsSurface.test.js`、`test/isolation-infra/staticRunsGuard.test.js`、`test/isolation-infra/desensitization.test.js`、`test/isolation-infra/controlBytes.test.js`、`test/mcp-surface/m12-10-tool-surface.test.js`、`test/isolation-infra/cliHelpCoverage.test.js`、`test/isolation-infra/workflowReachability.test.js`、`test/isolation-infra/transcriptPathGuard.test.js`、`test/isolation-infra/gitOptionalLocksGuard.test.js`、`test/isolation-infra/backendSwitchCensus.test.js`、`test/registry-roles/laneReadSurfaceGuard.test.js`。它们检查文档与代码一致、生成层是否需要再生成、测试有没有写进仓库的 `runs/`、被跟踪文件里有没有混进控制字节或非 UTF-8 内容、有没有凭据形状的字面量、MCP 工具面的字节上限、CLI 帮助有没有漏掉实现了的子命令与旗标、每个跟踪文件是否从入口经强边或中边可达、`src/` 有没有绕过唯一入口拼转录文件名、git 参数数组有没有带 `--no-optional-locks`、后端 id 字面量与读车道表的代码是否登记，除可达性守卫约 30 秒外都是几秒钟跑完，却最常抓到改动的连带问题。新增这类跨全仓的守卫时，把它加进这张清单。
+**横切守卫组**：`test/isolation-infra/docs-consistency.test.js`、`test/isolation-infra/docsSurface.test.js`、`test/isolation-infra/staticRunsGuard.test.js`、`test/isolation-infra/desensitization.test.js`、`test/isolation-infra/controlBytes.test.js`、`test/mcp-surface/m12-10-tool-surface.test.js`、`test/isolation-infra/cliHelpCoverage.test.js`、`test/isolation-infra/workflowReachability.test.js`、`test/isolation-infra/transcriptPathGuard.test.js`、`test/isolation-infra/gitOptionalLocksGuard.test.js`、`test/isolation-infra/backendSwitchCensus.test.js`、`test/isolation-infra/platformCensus.test.js`、`test/registry-roles/laneReadSurfaceGuard.test.js`。它们检查文档与代码一致、生成层是否需要再生成、测试有没有写进仓库的 `runs/`、被跟踪文件里有没有混进控制字节或非 UTF-8 内容、有没有凭据形状的字面量、MCP 工具面的字节上限、CLI 帮助有没有漏掉实现了的子命令与旗标、每个跟踪文件是否从入口经强边或中边可达、`src/` 有没有绕过唯一入口拼转录文件名、git 参数数组有没有带 `--no-optional-locks`、后端 id 字面量、读车道表的代码、直接读系统类型或调系统命令的代码是否登记，除可达性守卫约 30 秒外都是几秒钟跑完，却最常抓到改动的连带问题。新增这类跨全仓的守卫时，把它加进这张清单。
 
 **读这些文档的测试**：按文件名搜（`git grep -l -F '<文件名>' -- test`）列出的测试文件，不按完整路径搜，因为有的测试把路径分段拼出来；改了 `docs/usage.md` 或 `docs/usage/` 下的页面时，再加上 `git grep -l _usageDocs -- test` 列出的（它们经 `test/_usageDocs.mjs` 读整本使用手册，按路径搜不到）。新增别的读法的测试时，把它的找法补在这里。
 
 **最终候选**是合入后 main 将会是的那一版：分支已经基于当前 main（快进合入后两者逐字节相同），或者把 worker 交付采纳进来之后、推送之前的集成结果。并行会话先合入了 main 时，先把分支更新到新的 main 再跑。全量之后又改了被跟踪的文件，它就不再是最终候选：要么把改动留到下一批，要么重跑全量；补改的只有文档时，按上表只改文档那一行跑，绿了仍算最终候选。
 
 全局 `wao` 与宿主的 MCP 注册常常直接指向开发检出（本仓库的维护机器就是这样），main 上的错误会立刻影响正在用 WAO 的会话，所以合入前这一次全量不能省；例外只有上表只改文档、只改画像数据的两行。
+
+## 三个系统
+
+一份代码、一个版本号，Windows、Linux、macOS 跑同一条 `npm test`。能在本机跑的不上 GitHub；`.github/workflows/platforms.yml` 只跑 Linux 与本机跑不了的 macOS，发版时再加几项从零安装。
+
+| 时机 | 跑什么 |
+|---|---|
+| 开发中 | Windows 定向测试；动到系统差异时，再在 WSL 里跑相关测试 |
+| 推送到 GitHub | 把本机 main 的最新提交推到 `candidate` 分支，Linux 绿了，再把**同一个提交**推到 main；没绿的提交 GitHub 不收。只改文档或画像数据时自动跳过 |
+| 改了 `src/platform/` 或 workflow | 同一次推送里加跑 macOS；红了要处理，但不拦推送 |
+| 发版 | 手动运行 platforms workflow 并勾选 release；门见 `docs/milestone-discipline.md` §9 |
+
+- 每个任务两步，互不短路：`npm run install-smoke`（从零安装后真的派发、停止、抢锁）与 `npm test`。用 Node 22。
+- **待修清单** `test/platform-pending.json` 登记 Linux、macOS 上已知的红，细到单条测试和失败特征；从那个系统的全量报告用 `npm run platform-pending -- generate` 生成。install-smoke 按检查项登记（`kind:"smoke"`），手写。清单里的旧红不拦；清单外的红、同一条测试换了失败原因、超时、崩溃都拦。条目只许减不许加，由 workflow 与 main 上的清单比对；给原有条目换特征要在审查里说明原因。修好了就在同一批里删掉。
+- 按系统跳过测试只用于那个系统才有的东西（`.cmd`、WMI、ACL、junction），写明理由，不拿来躲红。
+- 只在某个系统出的 bug，先补一条在该系统上会红的测试，再修。
+- 系统差异只放 `src/platform/`，`test/isolation-infra/platformCensus.test.js` 拦下别处的新增；碰到旧的就顺手搬进去，不专门重构。
 
 ## 用真实车道试用分支代码
 

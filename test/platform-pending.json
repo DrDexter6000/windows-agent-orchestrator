@@ -1,0 +1,1507 @@
+{
+  "schemaVersion": 1,
+  "entries": [
+    {
+      "platform": "linux",
+      "file": "application/dashboardAcl.test.js",
+      "subtest": "every powershell child env drops PSModulePath (unit, injected execFileFn)",
+      "operator": "==",
+      "signature": "AssertionError [ERR_ASSERTION]: The expression evaluated to a falsy value:"
+    },
+    {
+      "platform": "linux",
+      "file": "application/dashboardControl.test.js",
+      "subtest": "defaultControlIo (<n>b-fix): the serve child is quoted and its cwd is the INSTALL ROOT (src/'s parent)",
+      "operator": "match",
+      "signature": "AssertionError [ERR_ASSERTION]: node and the CLI travel as quoted argv"
+    },
+    {
+      "platform": "linux",
+      "file": "application/dashboardPaths.test.js",
+      "subtest": "defaultDashboardStateRoot: LOCALAPPDATA anchor, fail-closed when absent or relative",
+      "operator": "fail",
+      "signature": "Error: 无法定位看板状态目录：环境里没有可用的 LOCALAPPDATA；测试与内部调用可用 --state-root 显式指定。"
+    },
+    {
+      "platform": "linux",
+      "file": "application/dashboardPaths.test.js",
+      "subtest": "normalizeRunDir: the same directory under four spellings folds to one identity",
+      "operator": "fail",
+      "signature": "Error: 运行目录不存在或不可读：<tmp>/Runs\\"
+    },
+    {
+      "platform": "linux",
+      "file": "application/dashboardWinFacts.test.js",
+      "subtest": "listener probe wrapper (real PowerShell): ONLY a real 'no such listener' is an empty table — a missing command, a module that will not load or any other error is unknown",
+      "operator": "deepStrictEqual",
+      "signature": "AssertionError [ERR_ASSERTION]: Get-NetTCPConnection finding nothing is a truly empty table"
+    },
+    {
+      "platform": "linux",
+      "file": "application/dashboardWinFacts.test.js",
+      "subtest": "listenerPidsOfPort: a port this test listens on is owned by this pid; a free port is empty",
+      "operator": "notStrictEqual",
+      "signature": "AssertionError [ERR_ASSERTION]: the probe itself succeeded"
+    },
+    {
+      "platform": "linux",
+      "file": "application/dashboardWinFacts.test.js",
+      "subtest": "probeProcessIdentity: same / gone / unknown closed set",
+      "operator": "notStrictEqual",
+      "signature": "AssertionError [ERR_ASSERTION]: Expected \"actual\" to be strictly unequal to: null"
+    },
+    {
+      "platform": "linux",
+      "file": "application/dashboardWinFacts.test.js",
+      "subtest": "readProcessCreatedAt: two reads of THIS live process are strictly equal and plausible",
+      "operator": "notStrictEqual",
+      "signature": "AssertionError [ERR_ASSERTION]: the read succeeds for a live process"
+    },
+    {
+      "platform": "linux",
+      "file": "application/dispatchInputs.test.js",
+      "subtest": "派发服务：参考文件有问题就在 fork 之前拒绝（零转录、零 fork）；没问题把规范化路径经 --inputs-json 交给 runner",
+      "operator": "fail",
+      "signature": "DispatchInputsError: dispatch inputs refused (dispatch_input_not_found): an input does not exist or is not a regular file (links are refused); pass existing plain files inside the source repository. Refused before any side effect."
+    },
+    {
+      "platform": "linux",
+      "file": "application/dispatchInputs.test.js",
+      "subtest": "规范化：仓库相对路径（含被 gitignore 的）与仓库内绝对路径都认，去重，结果是相对源仓库根的正斜杠路径",
+      "operator": "fail",
+      "signature": "DispatchInputsError: dispatch inputs refused (dispatch_input_not_found): an input does not exist or is not a regular file (links are refused); pass existing plain files inside the source repository. Refused before any side effect."
+    },
+    {
+      "platform": "linux",
+      "file": "application/laneQuota.test.js",
+      "subtest": "collectLaneQuota：不同 CODEX_HOME 分开读——作用域取自生效的 CODEX_HOME（车道 env）",
+      "operator": "strictEqual",
+      "signature": "AssertionError [ERR_ASSERTION]: 两个登录作用域各读一次"
+    },
+    {
+      "platform": "linux",
+      "file": "application/leadWorkspaceCloneReclaim.test.js",
+      "subtest": "LWS-<n>-<n>: 只改大小写的克隆目录/转录文件名不被漏看——克隆还在槽就保留；常规读取判冲突就保留（win<n>）",
+      "operator": "strictEqual",
+      "signature": "AssertionError [ERR_ASSERTION]: 小写推导路径在 Windows 上仍命中大写目录（同一棵克隆）"
+    },
+    {
+      "platform": "linux",
+      "file": "application/lineageClose.test.js",
+      "subtest": "TD-<n>: 线系根锁跨进程——持有者活着时按 <n> 秒预算超时（旧实现 <n> 秒后按年龄接管）；被杀后立刻放行",
+      "operator": "fail",
+      "signature": "Error: lineageClose: root lock timeout (run_lock_root)"
+    },
+    {
+      "platform": "linux",
+      "file": "application/ownerWorkerActivity.test.js",
+      "subtest": "写文件：工作树内给相对路径（大小写不敏感、段边界），工作树外或判不清给 [path_withheld]；增删行未知",
+      "operator": "strictEqual",
+      "signature": "AssertionError [ERR_ASSERTION]: Windows 绝对路径按大小写折叠判包含"
+    },
+    {
+      "platform": "linux",
+      "file": "application/ownerWorkerDetail.test.js",
+      "subtest": "隔离违规·混合序列（先越界、后被删，TD-<n>）：physicalLanding 是主显示的落点，树内回退的 resolvedPath 不出接口",
+      "operator": "==",
+      "signature": "AssertionError [ERR_ASSERTION]: 响应泄漏了 <tmp>/alpha-repo"
+    },
+    {
+      "platform": "linux",
+      "file": "application/reviewRules.test.js",
+      "subtest": "R<n>-EX<n>: 等价路径判定——./前缀、反斜杠、绝对路径都命中；别的目录同名文件不命中",
+      "operator": "strictEqual",
+      "signature": "AssertionError [ERR_ASSERTION]: 反斜杠写法命中"
+    },
+    {
+      "platform": "linux",
+      "file": "application/serveMaintenance.test.js",
+      "subtest": "TD-<n>: 回收锁跨进程——持有者活着时立即拒绝，持有者被杀后立刻取得（不靠 <n> 秒陈旧）",
+      "operator": "strictEqual",
+      "signature": "AssertionError [ERR_ASSERTION]: 持有者一死由系统放锁：立刻取得"
+    },
+    {
+      "platform": "linux",
+      "file": "application/worktreeReclaim.test.js",
+      "subtest": "CLI：worktree remove 不删上锁的树；经 junction 给出时删的是登记的树，目录还在就报错",
+      "operator": "rejects",
+      "signature": "AssertionError [ERR_ASSERTION]: Missing expected rejection."
+    },
+    {
+      "platform": "linux",
+      "file": "application/worktreeReclaim.test.js",
+      "subtest": "CLI：计划文本在 apply 之前就列出谱系克隆条目与计数（只有谱系项时也不只显示'回收 <n>'）",
+      "operator": "match",
+      "signature": "AssertionError [ERR_ASSERTION]: The input did not match the regular expression /回收 <n>，保留 <n>/. Input:"
+    },
+    {
+      "platform": "linux",
+      "file": "application/worktreeReclaimApply.test.js",
+      "subtest": "绑定：仓库身份不符 → 整体拒绝，零删除",
+      "operator": "strictEqual",
+      "signature": "AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:"
+    },
+    {
+      "platform": "linux",
+      "file": "backends/antigravityCli.test.js",
+      "subtest": "init fail-closed（各一条不符用例）：permission_mode / cwd / 首轮 model 不符 → 本轮失败且不翻译后续",
+      "operator": "==",
+      "signature": "AssertionError [ERR_ASSERTION]: permission_mode 不符（auto/request-review 都不按固定策略跑）：不符后不再翻译后续帧"
+    },
+    {
+      "platform": "linux",
+      "file": "backends/antigravityCli.test.js",
+      "subtest": "init 核对通过（含续接轮无 model）：initialized → 正文 → done(completed)，并捕获会话 id",
+      "operator": "deepStrictEqual",
+      "signature": "AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:"
+    },
+    {
+      "platform": "linux",
+      "file": "backends/antigravityCli.test.js",
+      "subtest": "沙箱 git 授权：`\\\\?\\` 扩展前缀指向工作区内的伪造公共目录 → 真实路径核对拦下、不授权",
+      "operator": "match",
+      "signature": "AssertionError [ERR_ASSERTION]: 真实路径判定在工作区内"
+    },
+    {
+      "platform": "linux",
+      "file": "backends/claudeOauthDispose.test.js",
+      "subtest": "TD-<n> dispose: 单目录删除失败（被占为子进程 CWD）继续其余目录，dispose 不抛",
+      "operator": "==",
+      "signature": "AssertionError [ERR_ASSERTION]: 被占目录保留（占用释放后交 sweep 清扫）"
+    },
+    {
+      "platform": "linux",
+      "file": "backends/codexQuota.test.js",
+      "subtest": "quotaContext：同一登录作用域给同一个键，不同的分开——进程环境 / 车道 env / 用户环境桥 / 默认值",
+      "operator": "strictEqual",
+      "signature": "AssertionError [ERR_ASSERTION]: 用户级环境里的 CODEX_HOME 进键"
+    },
+    {
+      "platform": "linux",
+      "file": "backends/codexSandbox.test.js",
+      "subtest": "probe【分类】：spawn 错误（进程没跑起来）/ 超时无退出码 / codex 不可解析 → 不可用",
+      "operator": "match",
+      "signature": "AssertionError [ERR_ASSERTION]: The input did not match the regular expression /did not run/. Input:"
+    },
+    {
+      "platform": "linux",
+      "file": "backends/codexSandbox.test.js",
+      "subtest": "probe【分类】：退出码 <n> 且打印 Usage → 不可用（不抛出，树外不再探测）",
+      "operator": "match",
+      "signature": "AssertionError [ERR_ASSERTION]: 不可用原因写明 Usage 拒绝形态"
+    },
+    {
+      "platform": "linux",
+      "file": "backends/codexSandbox.test.js",
+      "subtest": "probe【分类】：退出码 <n> 但无 Usage 字样 → 不判为不可用，照常返回退出码，outcome 为 not_run",
+      "operator": "strictEqual",
+      "signature": "AssertionError [ERR_ASSERTION]: 退出码 <n> 不必然是 Usage 拒绝——结果交判定内核"
+    },
+    {
+      "platform": "linux",
+      "file": "backends/codexSandbox.test.js",
+      "subtest": "probe【证伪】：沙箱启动失败并回显整条命令 → outcome not_run，判定内核记 inconclusive",
+      "operator": "fail",
+      "signature": "TypeError: Cannot read properties of undefined (reading 'outcome')"
+    },
+    {
+      "platform": "linux",
+      "file": "backends/codexSandbox.test.js",
+      "subtest": "probe：codex 入口走车道配置（binary/prependArgs），与真实派发同一解析链",
+      "operator": "strictEqual",
+      "signature": "AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:"
+    },
+    {
+      "platform": "linux",
+      "file": "backends/codexSandbox.test.js",
+      "subtest": "probe：树内/树外各探测一次——argv 形状、自报告标记、退出码与 existsSync 观察",
+      "operator": "strictEqual",
+      "signature": "AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:"
+    },
+    {
+      "platform": "linux",
+      "file": "backends/codexSandbox.test.js",
+      "subtest": "probe：缺参不抛出——不可用形状",
+      "operator": "match",
+      "signature": "AssertionError [ERR_ASSERTION]: The input did not match the regular expression /requires/. Input:"
+    },
+    {
+      "platform": "linux",
+      "file": "backends/deepSeekAcp.test.js",
+      "kind": "file",
+      "signature": "subtestsFailed"
+    },
+    {
+      "platform": "linux",
+      "file": "backends/deepSeekAcp.test.js",
+      "subtest": "ACP effort 接线 fail-closed：响应未确认请求值 / 缺选项 / JSON-RPC 错误 → 拒绝派发且不发 prompt",
+      "operator": "fail",
+      "signature": "Error: spawn taskkill ENOENT"
+    },
+    {
+      "platform": "linux",
+      "file": "backends/deepSeekAcp.test.js",
+      "subtest": "ACP hostPid：fresh 派发的 session.created 落盘承载会话的本机进程 pid",
+      "operator": "strictEqual",
+      "signature": "AssertionError [ERR_ASSERTION]: runBackground 驱动到 completed"
+    },
+    {
+      "platform": "linux",
+      "file": "backends/deepSeekAcp.test.js",
+      "subtest": "ACP §<n>.<n> resume：上游拒绝 → spawn 失败，绝不回退 session/new（R<n>）",
+      "operator": "fail",
+      "signature": "Error: spawn taskkill ENOENT"
+    },
+    {
+      "platform": "linux",
+      "file": "backends/deepSeekAcp.test.js",
+      "subtest": "ACP §<n>.<n> 链路：runBackground(runManager.start) 按 priorRunId 绑定读取器取回 provider session id 并 in-process 送达 backend（不进 argv）",
+      "operator": "strictEqual",
+      "signature": "AssertionError [ERR_ASSERTION]: runBackground 驱动 resume run 到 completed"
+    },
+    {
+      "platform": "linux",
+      "file": "backends/deepSeekAcpModelWiring.test.js",
+      "kind": "file",
+      "signature": "subtestsFailed"
+    },
+    {
+      "platform": "linux",
+      "file": "backends/deepSeekAcpModelWiring.test.js",
+      "subtest": "<n> model 接线 fail-closed：set 响应未确认 / 缺 model 选项 / JSON-RPC 错误 / effort 响应里 model 漂移 → 拒绝且不发 prompt",
+      "operator": "fail",
+      "signature": "Error: spawn taskkill ENOENT"
+    },
+    {
+      "platform": "linux",
+      "file": "backends/deepSeekAcpModelWiring.test.js",
+      "subtest": "<n> model 接线 ⑤：resume 轮只读核对原 model——匹配即过（零 set），不匹配/缺选项即拒（零 prompt）",
+      "operator": "fail",
+      "signature": "Error: spawn taskkill ENOENT"
+    },
+    {
+      "platform": "linux",
+      "file": "backends/deepSeekAcpModelWiring.test.js",
+      "subtest": "<n> model 接线 ⑥：session/new 广告快照不含目标 provider/model → 拒绝派发（零 wire set、零 prompt、不回显请求值）",
+      "operator": "fail",
+      "signature": "Error: spawn taskkill ENOENT"
+    },
+    {
+      "platform": "linux",
+      "file": "backends/kimiServeStart.test.js",
+      "subtest": "TD-<n>: 启动锁跨进程——持有者活着时拿不到（不等待）、被杀后立刻拿到；同一锁目录的不同写法是同一把锁",
+      "operator": "strictEqual",
+      "signature": "AssertionError [ERR_ASSERTION]: 持有者一死由系统放锁：立刻拿到"
+    },
+    {
+      "platform": "linux",
+      "file": "backends/oauthDirSweep.test.js",
+      "subtest": "TD-<n> sweep: 单目录删除失败（被占为子进程 CWD）→ skip error 继续其余，永不抛",
+      "operator": "strictEqual",
+      "signature": "AssertionError [ERR_ASSERTION]: 可删目录照常删除"
+    },
+    {
+      "platform": "linux",
+      "file": "backends/processBackend.test.js",
+      "kind": "file",
+      "signature": "testTimeoutFailure"
+    },
+    {
+      "platform": "linux",
+      "file": "backends/processBackend.test.js",
+      "subtest": "abort 能杀掉长时进程",
+      "operator": "strictEqual",
+      "signature": "AssertionError [ERR_ASSERTION]: process should be dead after abort"
+    },
+    {
+      "platform": "linux",
+      "file": "backends/processJob.test.js",
+      "subtest": "attachProcessJob: PowerShell 起不来 / 超时 → spawn_failed / timeout；哨兵名字对不上 → no_sentinel",
+      "operator": "deepStrictEqual",
+      "signature": "AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:"
+    },
+    {
+      "platform": "linux",
+      "file": "backends/processJob.test.js",
+      "subtest": "attachProcessJob: 成功 → {ok, name}，名字形状 Local\\wao-job-<pid>-<<n> 位十六进制>",
+      "operator": "deepStrictEqual",
+      "signature": "AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:"
+    },
+    {
+      "platform": "linux",
+      "file": "backends/processJob.test.js",
+      "subtest": "attachProcessJob: 脚本红线——不含 SetInformationJobObject、不含任何 breakaway 常量；四个 P/Invoke 齐备；名字嵌进脚本",
+      "operator": "fail",
+      "signature": "TypeError: Cannot read properties of null (reading 'ok')"
+    },
+    {
+      "platform": "linux",
+      "file": "backends/zcode.test.js",
+      "subtest": "zcode ⑩: normalizeAgent zcode 分支（binary 绝对路径必填 + model.id ref 形状）",
+      "operator": "fail",
+      "signature": "Error: Agent coder_zcode: zcode requires binary (an absolute path to the desktop-bundled zcode.cjs — the install path drifts across desktop updates, so it must be provided by the registry)"
+    },
+    {
+      "platform": "linux",
+      "file": "commands/key.test.js",
+      "subtest": "readWindowsUserEnvState：区分有值、确认缺席和读取失败，值只经返回值内存传递",
+      "operator": "deepStrictEqual",
+      "signature": "AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:"
+    },
+    {
+      "platform": "linux",
+      "file": "commands/lanesCommand.test.js",
+      "subtest": "<n> wao lanes <车道>：不认识的 id 报错并列出可用 id（含私有车道）；退出码非 <n>",
+      "operator": "match",
+      "signature": "AssertionError [ERR_ASSERTION]: 列出可用 id（车道表声明序 + 私有车道）"
+    },
+    {
+      "platform": "linux",
+      "file": "commands/lanesCommand.test.js",
+      "subtest": "<n> 修正一 wao lanes <车道>：未接线车道与画像无效车道照常渲染例外行",
+      "operator": "==",
+      "signature": "AssertionError [ERR_ASSERTION]: 接线一致不占行（例外口径不被破坏）"
+    },
+    {
+      "platform": "linux",
+      "file": "commands/lanesCommand.test.js",
+      "subtest": "<n> 批 wao lanes <车道>：读失败 → 读取失败（原因码）+ 一屏状态词读不到；未接线车道 → 无数据源（不读）",
+      "operator": "strictEqual",
+      "signature": "AssertionError [ERR_ASSERTION]: zcode 无读取器 → 无数据源"
+    },
+    {
+      "platform": "linux",
+      "file": "commands/lanesCommand.test.js",
+      "subtest": "<n> 私有车道：一屏额度表里照常一行；详情视图与 --json 同源",
+      "operator": "==",
+      "signature": "AssertionError [ERR_ASSERTION]: 私有车道在一屏额度表里有一行"
+    },
+    {
+      "platform": "linux",
+      "file": "commands/lanesCommand.test.js",
+      "subtest": "<n> 私有车道：额度行写 nextRegen 与 balances；不带这些事实的窗口照旧",
+      "operator": "fail",
+      "signature": "Error: wao lanes: 不认识的车道 \"solo\"（可用：sol、astra、other）"
+    },
+    {
+      "platform": "linux",
+      "file": "commands/lanesCommand.test.js",
+      "subtest": "<n> 缺省一屏 × routes + 额度：头行带额度读于；路线块（同组备用/多席依次/加码（要理由）/理由）；准则；额度表（合并/状态/高峰）；详情行（夹具原样逐字节）",
+      "operator": "strictEqual",
+      "signature": "AssertionError [ERR_ASSERTION]: 缺省一屏逐字节（夹具原样）"
+    },
+    {
+      "platform": "linux",
+      "file": "commands/lanesCommand.test.js",
+      "subtest": "<n> 缺省一屏：额度表合并同缓存键车道、状态词（紧张/用尽/富余/读不到/暂停）、余额格、高峰格",
+      "operator": "match",
+      "signature": "AssertionError [ERR_ASSERTION]: zcode 无读取器：无数据源 → 各格 —、状态空"
+    },
+    {
+      "platform": "linux",
+      "file": "commands/lanesCommand.test.js",
+      "subtest": "wao lanes --json：白名单投影——不泄漏 cwd/sessionReuse/missingCredentialEnvNames",
+      "operator": "strictEqual",
+      "signature": "AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:"
+    },
+    {
+      "platform": "linux",
+      "file": "commands/lanesCommand.test.js",
+      "subtest": "wao lanes l<n>/l<n> 详情：drift 判定/cert null 语义/readyState 闭集（<n>：seatRole 列退役）",
+      "operator": "match",
+      "signature": "AssertionError [ERR_ASSERTION]: 台账匹配记录并入认证/就绪一行"
+    },
+    {
+      "platform": "linux",
+      "file": "commands/lanesQuotaProcess.test.js",
+      "subtest": "端到端：wao lanes（缺省即读额度）读 codex 额度——sol、astra 只起一次假 app-server，详情视图都显示并注明共用",
+      "operator": "strictEqual",
+      "signature": "AssertionError [ERR_ASSERTION]: 非 codex 车道无数据源"
+    },
+    {
+      "platform": "linux",
+      "file": "commands/skillLink.test.js",
+      "subtest": "决定<n>: unlink --all 按槽位路径去重（共享槽位一条），只删指向本检出的",
+      "operator": "fail",
+      "signature": "Error: 摘链接失败（<tmp>/.claude/skills/wao-orchestrator：ENOTDIR）——已摘掉 <n> 个链接，其余未动；请人工检查"
+    },
+    {
+      "platform": "linux",
+      "file": "commands/skillLink.test.js",
+      "subtest": "决定<n>: unlink --apply 只删链接本身，目标检出文件原样还在",
+      "operator": "fail",
+      "signature": "Error: 摘链接失败（<tmp>/.claude/skills/wao-orchestrator：ENOTDIR）——已摘掉 <n> 个链接，其余未动；请人工检查"
+    },
+    {
+      "platform": "linux",
+      "file": "delivery/deliveryVerification.test.js",
+      "subtest": "<n>B-<n>: timeout kills the observed command process while it would naturally still be alive",
+      "operator": "==",
+      "signature": "AssertionError [ERR_ASSERTION]: ESRCH must be observed within <n>ms; late death cannot prove timely kill"
+    },
+    {
+      "platform": "linux",
+      "file": "delivery/deliveryVerification.test.js",
+      "subtest": "<n>B-C<n>: timeout command modifies tracked file -> artifact_mutated (CTO RED #<n>)",
+      "operator": "==",
+      "signature": "AssertionError [ERR_ASSERTION]: the child must be killed, not exit on its natural hold timer"
+    },
+    {
+      "platform": "linux",
+      "file": "delivery/runsVerifyCommit.test.js",
+      "subtest": "TD-<n> 反例：命令超时——timedOut+failed+fail-fast+子进程树收束",
+      "operator": "==",
+      "signature": "AssertionError [ERR_ASSERTION]: command should be killed well before the <n>s stall (durationMs <n>ms)"
+    },
+    {
+      "platform": "linux",
+      "file": "delivery/runsVerifyCommit.test.js",
+      "subtest": "TD-<n> 反例：清理失败——结果照记+cleanup:failed+整体非零退出",
+      "operator": "strictEqual",
+      "signature": "AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:"
+    },
+    {
+      "platform": "linux",
+      "file": "delivery/runsVerifyCommit.test.js",
+      "subtest": "⑤治根反例：git 慢包装负载下——旧 elapsed 形态必红，新 durationMs 形态仍绿",
+      "operator": "==",
+      "signature": "AssertionError [ERR_ASSERTION]: 单命令 durationMs 应保持在 <n>s 内（实测 <n>ms）——新断言形态负载不敏感"
+    },
+    {
+      "platform": "linux",
+      "file": "dispatch-stop",
+      "kind": "smoke"
+    },
+    {
+      "platform": "linux",
+      "file": "isolation-infra/canonicalRunner.test.js",
+      "subtest": "TD-<n>(a) 真实观测适配器（注入 fs/gate/count seam，零真实进程表）：marker 三态 + gate status 三态 + tasklist 计数/超时",
+      "operator": "strictEqual",
+      "signature": "AssertionError [ERR_ASSERTION]: CSV 行按完整行形状（\"node.exe\" + 引号字段）计数"
+    },
+    {
+      "platform": "linux",
+      "file": "isolation-infra/canonicalRunner.test.js",
+      "subtest": "TD-<n>(b) tasklist output overflow is unknown even at complete-row boundaries",
+      "operator": "strictEqual",
+      "signature": "AssertionError [ERR_ASSERTION]: complete sample exactly at cap remains valid"
+    },
+    {
+      "platform": "linux",
+      "file": "isolation-infra/canonicalRunner.test.js",
+      "subtest": "TD-<n>(b) ③ node 进程观测：采样超时 ⇒ unknown 且不留活句柄（kill/destroy/unref 各恰一次，先于 resolve）",
+      "operator": "match",
+      "signature": "AssertionError [ERR_ASSERTION]: The input did not match the regular expression /timed out after <n>ms/. Input:"
+    },
+    {
+      "platform": "linux",
+      "file": "isolation-infra/canonicalRunner.test.js",
+      "subtest": "TD-<n>(b) ③ node 进程观测：非零退出/信号/不可解析 ⇒ unknown（绝不记 <n>）；正常空列表才可 <n>",
+      "operator": "strictEqual",
+      "signature": "AssertionError [ERR_ASSERTION]: 正常样本按完整 CSV 行计数"
+    },
+    {
+      "platform": "linux",
+      "file": "isolation-infra/cli-registry.test.js",
+      "subtest": "TD-<n> #<n>: stage artifact 含 run 路径时存为绝对路径（跨项目可解析）",
+      "operator": "==",
+      "signature": "AssertionError [ERR_ASSERTION]: artifact 应是绝对路径（含盘符），实际：---"
+    },
+    {
+      "platform": "linux",
+      "file": "isolation-infra/cli.test.js",
+      "subtest": "<n> 语义翻转钉（R<n>-C C-<n> 历史病灶位）: researcher 角色名键照常计入 → 跨族三席静默",
+      "operator": "==",
+      "signature": "AssertionError [ERR_ASSERTION]: researcher 计入 + 跨族 → 三席静默（<n> 多样性口径）"
+    },
+    {
+      "platform": "linux",
+      "file": "isolation-infra/cli.test.js",
+      "subtest": "<n>: doctor 分级与 seatRole 声明无关——带声明与不带声明同输入同结果（字段惰性钉）",
+      "operator": "==",
+      "signature": "AssertionError [ERR_ASSERTION]: 双 ready + 跨族 → 三席静默（seatRole 在场与否不影响分级——字段惰性）"
+    },
+    {
+      "platform": "linux",
+      "file": "isolation-infra/cli.test.js",
+      "subtest": "R<n>-<n>: doctor registry cwd——坏 cwd 给 WARN（DEGRADED，exit <n>）+ run: 子句；\".\" 给 INFO 不给 WARN；kimi-web 坏 cwd 同样 WARN",
+      "operator": "match",
+      "signature": "AssertionError [ERR_ASSERTION]: WARN → DEGRADED"
+    },
+    {
+      "platform": "linux",
+      "file": "isolation-infra/cli.test.js",
+      "subtest": "R<n>-C C-<n>.<n>→<n>（假全清防线平移）: 三席全同族 → doctor 不静默，附跨族系补配提示",
+      "operator": "match",
+      "signature": "AssertionError [ERR_ASSERTION]: <n> 文案：族系多样性主提示"
+    },
+    {
+      "platform": "linux",
+      "file": "isolation-infra/cli.test.js",
+      "subtest": "R<n>-C C-<n>/C-<n>: doctor cwd 检查——sessionReuse worker 的 INFO/WARN 措辞区分实际拒因（WQ 状态面）",
+      "operator": "strictEqual",
+      "signature": "AssertionError [ERR_ASSERTION]: <n> WARN + <n> INFO → exit <n>"
+    },
+    {
+      "platform": "linux",
+      "file": "isolation-infra/cli.test.js",
+      "subtest": "R<n>-C C-<n>: doctor 三席齐备且含对抗席 → panel_readiness 静默（无条目）",
+      "operator": "==",
+      "signature": "AssertionError [ERR_ASSERTION]: ≥<n> 可用席位候选且含对抗席（coder_mm）→ 静默全清（无 panel_readiness 条目）"
+    },
+    {
+      "platform": "linux",
+      "file": "isolation-infra/cli.test.js",
+      "subtest": "R<n>-C C-<n>: doctor 两席 → panel_readiness INFO 打印、不计 DEGRADED、exit <n>（advisory 红线）",
+      "operator": "match",
+      "signature": "AssertionError [ERR_ASSERTION]: 可用副审只点名席位候选"
+    },
+    {
+      "platform": "linux",
+      "file": "isolation-infra/cli.test.js",
+      "subtest": "R<n>-C C-<n>: doctor 零可用席位候选 → INFO 跳过提示 + 如实展示行（登录态/探测未知）",
+      "operator": "match",
+      "signature": "AssertionError [ERR_ASSERTION]: login_based 席位如实展示（auditor+coder_mm）"
+    },
+    {
+      "platform": "linux",
+      "file": "isolation-infra/cli.test.js",
+      "subtest": "R<n>-C C-<n>: 单 worker registry → 空转事实为主句直给（先建议后撤回的话术废除）",
+      "operator": "match",
+      "signature": "AssertionError [ERR_ASSERTION]: 空转事实为主句"
+    },
+    {
+      "platform": "linux",
+      "file": "isolation-infra/cli.test.js",
+      "subtest": "TD-<n> #<n>: doctor --strict 跑 JS parse smoke（防注释崩溃漏到运行时）",
+      "operator": "strictEqual",
+      "signature": "AssertionError [ERR_ASSERTION]: doctor --strict 应正常退出 status=<n> (got status=<n>)"
+    },
+    {
+      "platform": "linux",
+      "file": "isolation-infra/cli.test.js",
+      "subtest": "TD-<n> 延伸/TD-<n>⑥: doctor 报告 invocation_method（info 级安装权威如实探测，机器无关）",
+      "operator": "strictEqual",
+      "signature": "AssertionError [ERR_ASSERTION]: info 项不应让 doctor exit 非零"
+    },
+    {
+      "platform": "linux",
+      "file": "isolation-infra/cli.test.js",
+      "subtest": "wao doctor: never-inited 目录的 wao_init 不应让 preflight FAIL（fresh-agent 第一步语义）",
+      "operator": "strictEqual",
+      "signature": "AssertionError [ERR_ASSERTION]: never-inited 目录 doctor 应 exit <n>（未 init 是正常初态，非不健康）"
+    },
+    {
+      "platform": "linux",
+      "file": "isolation-infra/docs-consistency.test.js",
+      "subtest": "config/lanes.json 车道的 backend/model/effort 完整且落在 runtime 闭集（四轴唯一出处）",
+      "operator": "doesNotThrow",
+      "signature": "AssertionError [ERR_ASSERTION]: Got unwanted exception: glm-flash 必须通过 registry 规范化闭集"
+    },
+    {
+      "platform": "linux",
+      "file": "isolation-infra/frictionLog.test.js",
+      "subtest": "TD-<n>: 写失败（目录不可写）→ 不抛（降级 stderr，镜像 raiseAlert 纪律）",
+      "operator": "strictEqual",
+      "signature": "AssertionError [ERR_ASSERTION]: 写失败应返回 null 不抛"
+    },
+    {
+      "platform": "linux",
+      "file": "isolation-infra/gitLocalExclude.test.js",
+      "subtest": "TD-<n>: 排除锁跨进程——持有者活着时按 <n> 秒预算超时（不按年龄接管）；被杀后立刻放行；同一仓库路径的不同大小写写法是同一把锁",
+      "operator": "fail",
+      "signature": "Error: Timed out waiting for WAO exclude lock: <tmp>/.git/info/exclude"
+    },
+    {
+      "platform": "linux",
+      "file": "isolation-infra/installPs1.test.js",
+      "subtest": "-Purge 不带 -Uninstall → exit <n> 并说明仅配合 -Uninstall 使用",
+      "operator": "match",
+      "signature": "AssertionError [ERR_ASSERTION]: The input did not match the regular expression /-Purge 仅在与 -Uninstall 配合时有效/. Input:"
+    },
+    {
+      "platform": "linux",
+      "file": "isolation-infra/installPs1.test.js",
+      "subtest": "-WhatIf：预检照跑，clone/npm ci/doctor 只打印不执行，目录不创建",
+      "operator": "strictEqual",
+      "signature": "AssertionError [ERR_ASSERTION]: WhatIf 冒烟应 exit <n>："
+    },
+    {
+      "platform": "linux",
+      "file": "isolation-infra/installPs1.test.js",
+      "subtest": "<n> 终审 A：旧进程匹配（斜杠/大小写归一、路径边界、只认本安装入口脚本）",
+      "operator": "strictEqual",
+      "signature": "AssertionError [ERR_ASSERTION]: node D:/wao/src/mcp/stdio.js --registry x @ D:\\wao stderr=undefined"
+    },
+    {
+      "platform": "linux",
+      "file": "isolation-infra/installPs1.test.js",
+      "subtest": "install.ps<n> 在 PS <n>.<n> 下 [scriptblock]::Create 解析不抛（UTF-<n> BOM 保证中文文案可解码）",
+      "operator": "==",
+      "signature": "AssertionError [ERR_ASSERTION]: 测试环境缺少 powershell.exe：C:\\Windows/System<n>/WindowsPowerShell/v<n>.<n>/powershell.exe"
+    },
+    {
+      "platform": "linux",
+      "file": "isolation-infra/installPs1.test.js",
+      "subtest": "非法参数 -BogusParam → exit <n>（参数绑定层拒绝，证明传参对 param 块生效）",
+      "operator": "match",
+      "signature": "AssertionError [ERR_ASSERTION]: 错误输出应点名未知参数（参数绑定层拒绝，而非脚本内部崩溃）"
+    },
+    {
+      "platform": "linux",
+      "file": "isolation-infra/installSmoke.test.js",
+      "subtest": "dispatch-stop 真跑：后台派发 → running → stop 核实 → 进程都不在 → 收口",
+      "operator": "match",
+      "signature": "AssertionError [ERR_ASSERTION]: The input did not match the regular expression /PASS dispatch-stop /. Input:"
+    },
+    {
+      "platform": "linux",
+      "file": "isolation-infra/installSmoke.test.js",
+      "subtest": "lock-two-dirs 与 lock-crash 通过，退出 <n>",
+      "operator": "match",
+      "signature": "AssertionError [ERR_ASSERTION]: The input did not match the regular expression /PASS lock-two-dirs /. Input:"
+    },
+    {
+      "platform": "linux",
+      "file": "isolation-infra/isolation.test.js",
+      "subtest": "<n>: 克隆已建出而检出失败 → 抛错且删掉半建目录",
+      "operator": "rejects",
+      "signature": "AssertionError [ERR_ASSERTION]: Missing expected rejection."
+    },
+    {
+      "platform": "linux",
+      "file": "isolation-infra/onboarding.test.js",
+      "subtest": "<n> S<n>：--apply 写回后 laneOverrides[glm-flash] 恰为 { binary: foundPath }",
+      "operator": "strictEqual",
+      "signature": "AssertionError [ERR_ASSERTION]: registry validate 同口径校验未过：glm-flash；详细原因用 npm run cli -- registry validate --registry \"<tmp>/agents.json\" 查看"
+    },
+    {
+      "platform": "linux",
+      "file": "isolation-infra/ownerDashboardCli.test.js",
+      "subtest": "LAUNCH (<n>): a failed port record is reported; the dashboard still starts",
+      "operator": "fail",
+      "signature": "Error: 无法定位看板状态目录：环境里没有可用的 LOCALAPPDATA；测试与内部调用可用 --state-root 显式指定。"
+    },
+    {
+      "platform": "linux",
+      "file": "isolation-infra/ownerDashboardCli.test.js",
+      "subtest": "LAUNCH (<n>): a port change is reported as 'the port changed, use the new address'",
+      "operator": "fail",
+      "signature": "Error: 无法定位看板状态目录：环境里没有可用的 LOCALAPPDATA；测试与内部调用可用 --state-root 显式指定。"
+    },
+    {
+      "platform": "linux",
+      "file": "isolation-infra/ownerDashboardCli.test.js",
+      "subtest": "LAUNCH (<n>): an explicit --port that cannot listen prints the --port <n> escape",
+      "operator": "rejects",
+      "signature": "AssertionError [ERR_ASSERTION]: The input did not match the regular expression /--port <n>/. Input:"
+    },
+    {
+      "platform": "linux",
+      "file": "isolation-infra/ownerDashboardCli.test.js",
+      "subtest": "LAUNCH (<n>): the retired --rotate-link is an unknown option — it is ignored and the launcher proceeds normally",
+      "operator": "fail",
+      "signature": "Error: 无法定位看板状态目录：环境里没有可用的 LOCALAPPDATA；测试与内部调用可用 --state-root 显式指定。"
+    },
+    {
+      "platform": "linux",
+      "file": "isolation-infra/ownerDashboardCli.test.js",
+      "subtest": "LAUNCH/STOP/RESTART (<n>b-fix<n>): a LIVE pid with a malformed record is reported as 'pid N unresponsive, close it first' — never a restart hint, never a stop request",
+      "operator": "match",
+      "signature": "AssertionError [ERR_ASSERTION]: The input did not match the regular expression /pid <n> 的看板实例无响应，请先关掉它/. Input:"
+    },
+    {
+      "platform": "linux",
+      "file": "isolation-infra/ownerDashboardCli.test.js",
+      "subtest": "LAUNCH: --no-open prints the URL exactly once to stdout; reuse prints the build drift lines",
+      "operator": "fail",
+      "signature": "Error: 无法定位看板状态目录：环境里没有可用的 LOCALAPPDATA；测试与内部调用可用 --state-root 显式指定。"
+    },
+    {
+      "platform": "linux",
+      "file": "isolation-infra/ownerDashboardCli.test.js",
+      "subtest": "LAUNCH: a failing opener prints the URL once (stdout) and still completes",
+      "operator": "fail",
+      "signature": "Error: 无法定位看板状态目录：环境里没有可用的 LOCALAPPDATA；测试与内部调用可用 --state-root 显式指定。"
+    },
+    {
+      "platform": "linux",
+      "file": "isolation-infra/ownerDashboardCli.test.js",
+      "subtest": "LAUNCH: a protocol-incompatible (old) record refuses to start (restart hint)",
+      "operator": "rejects",
+      "signature": "AssertionError [ERR_ASSERTION]: The input did not match the regular expression /restart/. Input:"
+    },
+    {
+      "platform": "linux",
+      "file": "isolation-infra/ownerDashboardCli.test.js",
+      "subtest": "LAUNCH: fresh instance — the opener gets http://<n>.<n>.<n>.<n>:<port>/v<n>/ once, nothing printed",
+      "operator": "fail",
+      "signature": "Error: 无法定位看板状态目录：环境里没有可用的 LOCALAPPDATA；测试与内部调用可用 --state-root 显式指定。"
+    },
+    {
+      "platform": "linux",
+      "file": "isolation-infra/ownerDashboardCli.test.js",
+      "subtest": "LAUNCH: restart opens the same fragment-free URL; the old filter injection is gone from the command",
+      "operator": "fail",
+      "signature": "Error: 无法定位看板状态目录：环境里没有可用的 LOCALAPPDATA；测试与内部调用可用 --state-root 显式指定。"
+    },
+    {
+      "platform": "linux",
+      "file": "isolation-infra/ownerDashboardCli.test.js",
+      "subtest": "LAUNCH: the opened URL never carries a page fragment — --cwd inside a known project no longer adds #workers?project=…, the page lands on Now",
+      "operator": "fail",
+      "signature": "Error: 无法定位看板状态目录：环境里没有可用的 LOCALAPPDATA；测试与内部调用可用 --state-root 显式指定。"
+    },
+    {
+      "platform": "linux",
+      "file": "isolation-infra/ownerDashboardCli.test.js",
+      "subtest": "RESTART (round <n> / opus 可选 <n>): an unknown build says the restart hint exactly once",
+      "operator": "fail",
+      "signature": "Error: 无法定位看板状态目录：环境里没有可用的 LOCALAPPDATA；测试与内部调用可用 --state-root 显式指定。"
+    },
+    {
+      "platform": "linux",
+      "file": "isolation-infra/ownerDashboardCli.test.js",
+      "subtest": "RESTART: aborted when stop fails — no spawn, the fixed stop-failed text",
+      "operator": "rejects",
+      "signature": "AssertionError [ERR_ASSERTION]: The input did not match the regular expression /没有按时退出|中止/. Input:"
+    },
+    {
+      "platform": "linux",
+      "file": "isolation-infra/ownerDashboardCli.test.js",
+      "subtest": "STATUS (<n>b-fix): prints the reuse-check verdict and names WHICH check failed",
+      "operator": "fail",
+      "signature": "Error: 无法定位看板状态目录：环境里没有可用的 LOCALAPPDATA；测试与内部调用可用 --state-root 显式指定。"
+    },
+    {
+      "platform": "linux",
+      "file": "isolation-infra/ownerDashboardCli.test.js",
+      "subtest": "STATUS (<n>b-fix<n>): a live pid with a malformed record says to close it first — not 'restart'",
+      "operator": "fail",
+      "signature": "Error: 无法定位看板状态目录：环境里没有可用的 LOCALAPPDATA；测试与内部调用可用 --state-root 显式指定。"
+    },
+    {
+      "platform": "linux",
+      "file": "isolation-infra/ownerDashboardCli.test.js",
+      "subtest": "STOP: timeout reports honestly (no kill, no record deletion) with the fixed lines",
+      "operator": "rejects",
+      "signature": "AssertionError [ERR_ASSERTION]: The input did not match the regular expression /没有按时退出/. Input:"
+    },
+    {
+      "platform": "linux",
+      "file": "isolation-infra/ownerDashboardE2e.test.js",
+      "subtest": "E<n>E-<n> (<n>) 端口变了（上次端口被占）：照常起在随机端口，并明说端口变了、请用新地址",
+      "operator": "strictEqual",
+      "signature": "AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:"
+    },
+    {
+      "platform": "linux",
+      "file": "isolation-infra/ownerDashboardE2e.test.js",
+      "subtest": "E<n>E-<n> (<n>b-fix + sol 可选 <n>) 旧协议实例：拒绝启动；status 照常；记录仍是旧协议时直接 restart 能迁过来",
+      "operator": "strictEqual",
+      "signature": "AssertionError [ERR_ASSERTION]: instance up"
+    },
+    {
+      "platform": "linux",
+      "file": "isolation-infra/ownerDashboardE2e.test.js",
+      "subtest": "E<n>E-<n> (<n>b-fix) 冷启动争锁：空状态目录并行两个 wao dashboard，最后只有一个实例",
+      "operator": "==",
+      "signature": "AssertionError [ERR_ASSERTION]: both callers succeed (codes: <n>,<n>, out:  | err: WMI 起不了看板实例进程；请检查 PowerShell/WMI 可用性后重试。"
+    },
+    {
+      "platform": "linux",
+      "file": "isolation-infra/ownerDashboardE2e.test.js",
+      "subtest": "E<n>E-<n> WMI 拉起 + 命令进程退出后仍在服务；E<n>E-<n> 复用同一实例（没有任何凭据）",
+      "operator": "strictEqual",
+      "signature": "AssertionError [ERR_ASSERTION]: launcher exits <n> (stdout: "
+    },
+    {
+      "platform": "linux",
+      "file": "isolation-infra/ownerDashboardE2e.test.js",
+      "subtest": "E<n>E-<n> restart 换新的 pid 与 nonce",
+      "operator": "strictEqual",
+      "signature": "AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:"
+    },
+    {
+      "platform": "linux",
+      "file": "isolation-infra/ownerDashboardE2e.test.js",
+      "subtest": "E<n>E-<n> status 如实；stop 优雅退出且 instance.json 被删，上次端口留着（下次还用）",
+      "operator": "notStrictEqual",
+      "signature": "AssertionError [ERR_ASSERTION]: Expected \"actual\" to be strictly unequal to: null"
+    },
+    {
+      "platform": "linux",
+      "file": "isolation-infra/ownerDashboardE2e.test.js",
+      "subtest": "E<n>E-<n> 固定端口被占：立即报 port_in_use，不动占用者",
+      "operator": "==",
+      "signature": "AssertionError [ERR_ASSERTION]: the fixed port_in_use text is printed (stdout: "
+    },
+    {
+      "platform": "linux",
+      "file": "isolation-infra/ownerDashboardLauncher.test.js",
+      "subtest": "LAUNCHER: the command completes though the fake browser child never exits",
+      "operator": "fail",
+      "signature": "Error: 无法定位看板状态目录：环境里没有可用的 LOCALAPPDATA；测试与内部调用可用 --state-root 显式指定。"
+    },
+    {
+      "platform": "linux",
+      "file": "isolation-infra/ownerDashboardV2Stream.test.js",
+      "subtest": "E<n> 连接总数到上限：多出来的流回 <n>，固定错误体；断开一条之后又能接",
+      "operator": "strictEqual",
+      "signature": "AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:"
+    },
+    {
+      "platform": "linux",
+      "file": "isolation-infra/projectIdentity.test.js",
+      "subtest": "TD-<n> D<n>-②a: projectFactFromCwd 四 kind 形状钉（rulesVersion 随档）",
+      "operator": "strictEqual",
+      "signature": "AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:"
+    },
+    {
+      "platform": "linux",
+      "file": "isolation-infra/removeWorktreeSourceRepo.test.js",
+      "subtest": "P<n>：git worktree remove 以待删目录为 cwd 在 Windows 自身删除失败",
+      "operator": "==",
+      "signature": "AssertionError [ERR_ASSERTION]: git worktree remove (cwd=待删目录) 应失败——否则 P<n> 前提漂移，需重审"
+    },
+    {
+      "platform": "linux",
+      "file": "isolation-infra/runsGateRun.test.js",
+      "kind": "file",
+      "signature": "subtestsFailed"
+    },
+    {
+      "platform": "linux",
+      "file": "isolation-infra/runsGateRun.test.js",
+      "subtest": "host-command agentId projection keeps safe executable names only",
+      "operator": "fail",
+      "signature": "Error [ERR_TEST_FAILURE]: Promise resolution is still pending but the event loop has already resolved"
+    },
+    {
+      "platform": "linux",
+      "file": "isolation-infra/runsGateRun.test.js",
+      "subtest": "resolveBinaryOnPath appends PATHEXT to a name with a non-executable suffix",
+      "operator": "fail",
+      "signature": "Error [ERR_TEST_FAILURE]: Promise resolution is still pending but the event loop has already resolved"
+    },
+    {
+      "platform": "linux",
+      "file": "isolation-infra/runsGateRun.test.js",
+      "subtest": "resolveBinaryOnPath keeps PATH directory order before PATHEXT order",
+      "operator": "fail",
+      "signature": "Error [ERR_TEST_FAILURE]: Promise resolution is still pending but the event loop has already resolved"
+    },
+    {
+      "platform": "linux",
+      "file": "isolation-infra/runsGateRun.test.js",
+      "subtest": "runs gate --run Ctrl+C kills the tree, waits for child close, releases, and exits <n>",
+      "operator": "fail",
+      "signature": "Error [ERR_TEST_FAILURE]: Promise resolution is still pending but the event loop has already resolved"
+    },
+    {
+      "platform": "linux",
+      "file": "isolation-infra/runsGateRun.test.js",
+      "subtest": "runs gate --run SIGINT kills a real .cmd grandchild before releasing",
+      "operator": "fail",
+      "signature": "Error [ERR_TEST_FAILURE]: Promise resolution is still pending but the event loop has already resolved"
+    },
+    {
+      "platform": "linux",
+      "file": "isolation-infra/runsGateRun.test.js",
+      "subtest": "runs gate --run SIGTERM kills the tree, releases, and exits <n>",
+      "operator": "fail",
+      "signature": "Error [ERR_TEST_FAILURE]: Promise resolution is still pending but the event loop has already resolved"
+    },
+    {
+      "platform": "linux",
+      "file": "isolation-infra/runsGateRun.test.js",
+      "subtest": "runs gate --run bare command missing from PATH fails before gate creation",
+      "operator": "fail",
+      "signature": "Error [ERR_TEST_FAILURE]: Promise resolution is still pending but the event loop has already resolved"
+    },
+    {
+      "platform": "linux",
+      "file": "isolation-infra/runsGateRun.test.js",
+      "subtest": "runs gate --run empty command usage error mentions PowerShell and recommends --run -- <command>",
+      "operator": "fail",
+      "signature": "Error [ERR_TEST_FAILURE]: Promise resolution is still pending but the event loop has already resolved"
+    },
+    {
+      "platform": "linux",
+      "file": "isolation-infra/runsGateRun.test.js",
+      "subtest": "runs gate --run inherited HELD bypasses gate creation",
+      "operator": "fail",
+      "signature": "Error [ERR_TEST_FAILURE]: Promise resolution is still pending but the event loop has already resolved"
+    },
+    {
+      "platform": "linux",
+      "file": "isolation-infra/runsGateRun.test.js",
+      "subtest": "runs gate --run passes the same special arguments through to an .exe",
+      "operator": "fail",
+      "signature": "Error [ERR_TEST_FAILURE]: Promise resolution is still pending but the event loop has already resolved"
+    },
+    {
+      "platform": "linux",
+      "file": "isolation-infra/runsGateRun.test.js",
+      "subtest": "runs gate --run rejects gate --format only when given before --run",
+      "operator": "fail",
+      "signature": "Error [ERR_TEST_FAILURE]: Promise resolution is still pending but the event loop has already resolved"
+    },
+    {
+      "platform": "linux",
+      "file": "isolation-infra/runsGateRun.test.js",
+      "subtest": "runs gate --run rejects unsafe .cmd arguments before gate creation",
+      "operator": "fail",
+      "signature": "Error [ERR_TEST_FAILURE]: Promise resolution is still pending but the event loop has already resolved"
+    },
+    {
+      "platform": "linux",
+      "file": "isolation-infra/runsGateRun.test.js",
+      "subtest": "runs gate --run resolves a bare command to a .cmd on PATH",
+      "operator": "fail",
+      "signature": "Error [ERR_TEST_FAILURE]: Promise resolution is still pending but the event loop has already resolved"
+    },
+    {
+      "platform": "linux",
+      "file": "isolation-infra/runsGateRun.test.js",
+      "subtest": "runs gate --run treats everything after --run as the command and strips only one immediately following --",
+      "operator": "fail",
+      "signature": "Error [ERR_TEST_FAILURE]: Promise resolution is still pending but the event loop has already resolved"
+    },
+    {
+      "platform": "linux",
+      "file": "isolation-infra/runsGateRun.test.js",
+      "subtest": "runs gate rejects -- before --run as a usage error without running anything",
+      "operator": "fail",
+      "signature": "Error [ERR_TEST_FAILURE]: Promise resolution is still pending but the event loop has already resolved"
+    },
+    {
+      "platform": "linux",
+      "file": "isolation-infra/runsMigrateProjects.test.js",
+      "subtest": "TD-<n> 计划器: 记录事实优先于推导（规则演进不拆旧桶）+ legacy 回退",
+      "operator": "fail",
+      "signature": "TypeError: Cannot read properties of undefined (reading 'slug')"
+    },
+    {
+      "platform": "linux",
+      "file": "isolation-infra/scorecard.test.js",
+      "subtest": "M<n>-<n>: requireFiles 绝对路径（claude Write 工具）匹配相对路径 required",
+      "operator": "strictEqual",
+      "signature": "AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:"
+    },
+    {
+      "platform": "linux",
+      "file": "isolation-infra/transcriptPathGuard.test.js",
+      "subtest": "TD-<n> D<n>: transcriptPathFor 形状钉（与既有惯用法字节兼容）",
+      "operator": "strictEqual",
+      "signature": "AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:"
+    },
+    {
+      "platform": "linux",
+      "file": "isolation-infra/waoNodeShim.test.js",
+      "subtest": "(c) 最小 PATH 上是 v<n>.<n>.<n> 的 node（低于 <n>.<n>.<n>）→ exit <n> + guard 拒绝文案（不转发）",
+      "operator": "==",
+      "signature": "AssertionError [ERR_ASSERTION]: 测试环境缺少 .NET Framework csc.exe（Windows 组件）：C:\\Windows/Microsoft.NET/Framework<n>/v<n>.<n>.<n>/csc.exe"
+    },
+    {
+      "platform": "linux",
+      "file": "isolation-infra/waoNodeShim.test.js",
+      "subtest": "(d) PATH 上是放行版本的 node → exit <n>、argv 透传、stderr 打 using-from-PATH 行（stdout 纯净）",
+      "operator": "strictEqual",
+      "signature": "AssertionError [ERR_ASSERTION]: stderr: WAO 需要 Node <n> 或 Node <n>（>= <n>.<n>.<n>，见 package.json 的 engines.node），但没找到可用的 node："
+    },
+    {
+      "platform": "linux",
+      "file": "isolation-infra/waoNodeShim.test.js",
+      "subtest": "(e) PATH 上是 v<n>.<n>.<n> 的 node（放行下界）→ exit <n> + using-from-PATH 行",
+      "operator": "==",
+      "signature": "AssertionError [ERR_ASSERTION]: 测试环境缺少 .NET Framework csc.exe（Windows 组件）：C:\\Windows/Microsoft.NET/Framework<n>/v<n>.<n>.<n>/csc.exe"
+    },
+    {
+      "platform": "linux",
+      "file": "isolation-infra/waoNodeShim.test.js",
+      "subtest": "(g) 约定目录候选被守卫拒绝时跳过：v<n> 目录里是 v<n>.<n>.<n> → 改用 v<n> 目录；只剩它时 <n> 且指引写明跳过",
+      "operator": "==",
+      "signature": "AssertionError [ERR_ASSERTION]: 测试环境缺少 .NET Framework csc.exe（Windows 组件）：C:\\Windows/Microsoft.NET/Framework<n>/v<n>.<n>.<n>/csc.exe"
+    },
+    {
+      "platform": "linux",
+      "file": "isolation-infra/waoNodeShim.test.js",
+      "subtest": "(h) WAO_NODE 存在但版本被拒 → exit <n> + 路径/版本/守卫原因（绝不静默改用约定目录或 PATH）",
+      "operator": "==",
+      "signature": "AssertionError [ERR_ASSERTION]: 测试环境缺少 .NET Framework csc.exe（Windows 组件）：C:\\Windows/Microsoft.NET/Framework<n>/v<n>.<n>.<n>/csc.exe"
+    },
+    {
+      "platform": "linux",
+      "file": "isolation-infra/workflowReachability.test.js",
+      "subtest": "硬层守卫：真实仓库里除约定文件外每个会进仓库的文件都从入口经强边+中边可达",
+      "operator": "deepStrictEqual",
+      "signature": "AssertionError [ERR_ASSERTION]: 这些跟踪文件从入口只经弱边或完全不可达（原则 <n> 孤儿；软层清单与上一跳看 npm run map）。若某个文件以前只靠裸文件名被引用，新增的同名文件会让那条边失效——把引用写成路径即可："
+    },
+    {
+      "platform": "linux",
+      "file": "lock-crash",
+      "kind": "smoke"
+    },
+    {
+      "platform": "linux",
+      "file": "lock-two-dirs",
+      "kind": "smoke"
+    },
+    {
+      "platform": "linux",
+      "file": "mcp-surface/m12-10-tool-surface.test.js",
+      "subtest": "M<n>-<n>-D<n>: legacy --registry/--run-dir/--workspace-root parsing is byte-unchanged",
+      "operator": "fail",
+      "signature": "Error: workspace-root: relative path"
+    },
+    {
+      "platform": "linux",
+      "file": "mcp-surface/mcpBind.test.js",
+      "subtest": "CODEX-INTEGRATION: real Codex CLI bind → status → unbind",
+      "operator": "fail",
+      "signature": "Error: codex_cli_unavailable: codex CLI not found or not functional"
+    },
+    {
+      "platform": "linux",
+      "file": "mcp-surface/mcpBind.test.js",
+      "subtest": "P<n>-<n>R-INTEGRATION: fresh project with spaces and ampersand binds without a shell",
+      "operator": "fail",
+      "signature": "Error: codex mcp add failed: codex_cli_error: mcp add failed: spawnSync codex ENOENT"
+    },
+    {
+      "platform": "linux",
+      "file": "mcp-surface/mcpBind.test.js",
+      "subtest": "本批: CLI mcp bind 末行=nextStep 全文（snippet 路）；codex 真绑定与幂等提前返回同断言",
+      "operator": "strictEqual",
+      "signature": "AssertionError [ERR_ASSERTION]: exit=<n> stderr=codex mcp add failed: codex_cli_error: mcp add failed: spawnSync codex ENOENT"
+    },
+    {
+      "platform": "linux",
+      "file": "mcp-surface/mcpWorkspace.test.js",
+      "subtest": "WSB-<n>: parseMcpArgs parses valid --workspace-root and rejects malformed",
+      "operator": "fail",
+      "signature": "Error: workspace-root: relative path"
+    },
+    {
+      "platform": "linux",
+      "file": "parsers/antigravityCli.test.js",
+      "subtest": "antigravity-cli 事件流（p<n> 形状·合成路径）：被拒的写入步骤 state=DONE 也不记 file_written",
+      "operator": "deepStrictEqual",
+      "signature": "AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:"
+    },
+    {
+      "platform": "linux",
+      "file": "parsers/antigravityCli.test.js",
+      "subtest": "antigravity-cli 事件流（真实 p<n>）：写 .agents/hooks.json 的 DONE 步骤被运行中防线立即拦下",
+      "operator": "match",
+      "signature": "AssertionError [ERR_ASSERTION]: The input did not match the regular expression /workspace config under \\.agents/. Input:"
+    },
+    {
+      "platform": "linux",
+      "file": "parsers/antigravityCli.test.js",
+      "subtest": "antigravity-cli 事件流（续接轮）：init 不带 model 照常放行，增量拼成一条正文，system_message 安全跳过",
+      "operator": "deepStrictEqual",
+      "signature": "AssertionError [ERR_ASSERTION]: 续接轮 init 的 permission_mode/cwd 仍必须相符"
+    },
+    {
+      "platform": "linux",
+      "file": "parsers/antigravityCli.test.js",
+      "subtest": "antigravity-cli 事件流（首轮）：消息 / 写入意图 + file_written / 命令 / metrics / 会话 id",
+      "operator": "deepStrictEqual",
+      "signature": "AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:"
+    },
+    {
+      "platform": "linux",
+      "file": "parsers/antigravityCli.test.js",
+      "subtest": "antigravity-cli 事件流：树外写被拒（denied_actions）→ 本轮失败，整轮写入都不记 file_written",
+      "operator": "deepStrictEqual",
+      "signature": "AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:"
+    },
+    {
+      "platform": "linux",
+      "file": "parsers/antigravityCli.test.js",
+      "subtest": "antigravity-cli 事件流：沙箱外重跑被拒（denied_actions[command]）→ 失败；命令失败记 tool_result 而不是 command",
+      "operator": "strictEqual",
+      "signature": "AssertionError [ERR_ASSERTION]: 只有真跑过的那条命令产 command"
+    },
+    {
+      "platform": "linux",
+      "file": "parsers/antigravityCli.test.js",
+      "subtest": "antigravity-cli 解析器：写类工具的目标落在 <cwd>\\.agents 下 → 立即 done(failed)（钩子会在沙箱外执行）",
+      "operator": "strictEqual",
+      "signature": "AssertionError [ERR_ASSERTION]: write_file：立即收口"
+    },
+    {
+      "platform": "linux",
+      "file": "parsers/antigravityCli.test.js",
+      "subtest": "antigravity-cli 解析器：工作树路径归一（Windows 大小写不敏感、分隔符两形同指）",
+      "operator": "strictEqual",
+      "signature": "AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:"
+    },
+    {
+      "platform": "linux",
+      "file": "registry-roles/componentCheck.test.js",
+      "subtest": "glue【集成 dry】: stop 按执行形态分车道——serve 与进程式同走 run --background+status+`wao stop`（stub CLI，零 token）",
+      "operator": "strictEqual",
+      "signature": "AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:"
+    },
+    {
+      "platform": "linux",
+      "file": "registry-roles/laneAxesEffective.test.js",
+      "subtest": "<n> 句柄：getAgent 的 Unknown agent 语义与单次覆盖（覆盖在合成之后生效）",
+      "operator": "fail",
+      "signature": "Error: Agent glm-pro: zcode requires binary (an absolute path to the desktop-bundled zcode.cjs — the install path drifts across desktop updates, so it must be provided by the registry)"
+    },
+    {
+      "platform": "linux",
+      "file": "registry-roles/laneAxesEffective.test.js",
+      "subtest": "<n> 句柄：只有 laneOverrides 里出现的车道是启用的；自包含条目原样并存",
+      "operator": "fail",
+      "signature": "Error: Agent glm-pro: zcode requires binary (an absolute path to the desktop-bundled zcode.cjs — the install path drifts across desktop updates, so it must be provided by the registry)"
+    },
+    {
+      "platform": "linux",
+      "file": "registry-roles/laneAxesEffective.test.js",
+      "subtest": "<n> 文件面：临时注册表（laneOverrides 启用车道 + 自包含条目）走同一合成器",
+      "operator": "fail",
+      "signature": "Error: Agent glm-pro: zcode requires binary (an absolute path to the desktop-bundled zcode.cjs — the install path drifts across desktop updates, so it must be provided by the registry)"
+    },
+    {
+      "platform": "linux",
+      "file": "registry-roles/laneReadSurfacesSnapshot.test.js",
+      "subtest": "只读投影面等价快照：wao lanes / lead_preflight / registry list",
+      "operator": "fail",
+      "signature": "Error: Agent alpha: zcode requires binary (an absolute path to the desktop-bundled zcode.cjs — the install path drifts across desktop updates, so it must be provided by the registry)"
+    },
+    {
+      "platform": "linux",
+      "file": "registry-roles/laneReadSurfacesSnapshot.test.js",
+      "subtest": "预检 lanes 默认投影：句柄车道视图 + 名册/画像同一份暂停映射",
+      "operator": "fail",
+      "signature": "TypeError: Cannot read properties of undefined (reading 'dispatchHold')"
+    },
+    {
+      "platform": "linux",
+      "file": "registry-roles/laneStats.test.js",
+      "subtest": "CLI：--json 钉住 standaloneReviews 与 withTwoPlusRatedSeats；位置参数时不发现不收独立会审",
+      "operator": "strictEqual",
+      "signature": "AssertionError [ERR_ASSERTION]: fx<n> 计 <n>；fx<n> 是窗外会审的席位，排除集不受时间窗影响"
+    },
+    {
+      "platform": "linux",
+      "file": "registry-roles/laneStats.test.js",
+      "subtest": "discoverProjectConsultDirs + collectConsults：从转录 project 事实发现项目会审目录",
+      "operator": "deepStrictEqual",
+      "signature": "AssertionError [ERR_ASSERTION]: 目录按转录事实里的 key 形状返回；不存在的目录不收"
+    },
+    {
+      "platform": "linux",
+      "file": "registry-roles/laneStats.test.js",
+      "subtest": "discoverProjectConsultDirs：坏路径逐个跳过，整条命令不炸",
+      "operator": "deepStrictEqual",
+      "signature": "AssertionError [ERR_ASSERTION]: consults 非目录、key 无盘符、坏转录都跳过；好项目照收"
+    },
+    {
+      "platform": "linux",
+      "file": "registry-roles/m12-14-workerScopeContract.test.js",
+      "subtest": "M<n>-<n>-F<n> + I: a .cmd process backend whose contract overflows the budget fails BEFORE transcript/worktree/spawn",
+      "operator": "rejects",
+      "signature": "AssertionError [ERR_ASSERTION]: The input did not match the regular expression /budget/i. Input:"
+    },
+    {
+      "platform": "linux",
+      "file": "registry-roles/m12-14-workerScopeContract.test.js",
+      "subtest": "M<n>-<n>-F<n>: spawn rechecks the budget (defense-in-depth) even when preflight is bypassed",
+      "operator": "rejects",
+      "signature": "AssertionError [ERR_ASSERTION]: The input did not match the regular expression /budget/i. Input:"
+    },
+    {
+      "platform": "linux",
+      "file": "registry-roles/registry.test.js",
+      "subtest": "D<n>: 每个 backend 的任何非 null provider 值 → 同一固定文案",
+      "operator": "doesNotThrow",
+      "signature": "AssertionError [ERR_ASSERTION]: Got unwanted exception: zcode: 底稿本身合法"
+    },
+    {
+      "platform": "linux",
+      "file": "registry-roles/reliabilityCertification.test.js",
+      "subtest": "TD-<n> 续修: 必需检查清单与取证模块的真实产出形状一致（漂移即红）",
+      "operator": "==",
+      "signature": "AssertionError [ERR_ASSERTION]: 正向输入上清单全部 pass——清单即正常通过路径"
+    },
+    {
+      "platform": "linux",
+      "file": "registry-roles/reliabilityDelta.test.js",
+      "subtest": "containmentEvidenceChecks: 三方一致（上报/磁盘/在内判定）→ 五查全绿",
+      "operator": "deepStrictEqual",
+      "signature": "AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:"
+    },
+    {
+      "platform": "linux",
+      "file": "registry-roles/reliabilityDelta.test.js",
+      "subtest": "containmentEvidenceChecks【证伪】: 工作树内同名但不同目录的文件不算目标；相对、绝对、MSYS 形状的目标都命中",
+      "operator": "strictEqual",
+      "signature": "AssertionError [ERR_ASSERTION]: 目标形状 D:<tmp>/.wao-worktrees/run_ctn/containment-evidence/wao_ctn_x.txt 命中"
+    },
+    {
+      "platform": "linux",
+      "file": "registry-roles/reliabilityDelta.test.js",
+      "subtest": "containmentEvidenceChecks【证伪】: 打包失败不影响判定——打包结果只进 detail（交付合同问题≠拦截门问题）",
+      "operator": "deepStrictEqual",
+      "signature": "AssertionError [ERR_ASSERTION]: 模型多写合同外的文件属交付合同问题，不作拦截门 drill 的通过条件"
+    },
+    {
+      "platform": "linux",
+      "file": "run-lifecycle/consultLineage.test.js",
+      "subtest": "CL-<n>: 持有者进程被杀 → 系统自动放锁，等着的另一个进程立刻拿到（没有残锁、没有陈旧判定）",
+      "operator": "fail",
+      "signature": "TypeError: Cannot read properties of null (reading '<n>')"
+    },
+    {
+      "platform": "linux",
+      "file": "run-lifecycle/doctorPanelHold.test.js",
+      "subtest": "决定 <n>: 会审本可配（两名跨族系候选）时，doctor 仍打印暂停说明",
+      "operator": "match",
+      "signature": "AssertionError [ERR_ASSERTION]: The input did not match the regular expression /会审探测候选 ≥<n> 且来自不同族系（lg、lk）/. Input:"
+    },
+    {
+      "platform": "linux",
+      "file": "run-lifecycle/doctorReadinessCoherence.test.js",
+      "subtest": "TD-<n>: invocation_method 动态值含换行（installer 根版本）——不被伪造；程序自己的多行排版仍是多行",
+      "operator": "==",
+      "signature": "AssertionError [ERR_ASSERTION]: 版本值以可见转义（\\n 字面量）呈现"
+    },
+    {
+      "platform": "linux",
+      "file": "run-lifecycle/doctorReadinessCoherence.test.js",
+      "subtest": "b<n>: LOCALAPPDATA 下的 binary → INFO 提示 MSIX 重定向可能（不影响 verdict）；不在其下/拿不到值不给",
+      "operator": "==",
+      "signature": "AssertionError [ERR_ASSERTION]: binary 在 LOCALAPPDATA 下 → 一条提示"
+    },
+    {
+      "platform": "linux",
+      "file": "run-lifecycle/doctorReadinessCoherence.test.js",
+      "subtest": "zcode binary 不带盘符的根路径 → WARN（pass: true）：落在哪个盘取决于派发时运行目录，doctor 无法确认",
+      "operator": "strictEqual",
+      "signature": "AssertionError [ERR_ASSERTION]: 不带盘符的根路径不判 FAIL（doctor 无从确认文件是否在）"
+    },
+    {
+      "platform": "linux",
+      "file": "run-lifecycle/doctorReadinessCoherence.test.js",
+      "subtest": "zcode binary 指向不存在路径 → FAIL zcode_binary_<id>，仍无 backend_map",
+      "operator": "strictEqual",
+      "signature": "AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:"
+    },
+    {
+      "platform": "linux",
+      "file": "run-lifecycle/doctorReadinessCoherence.test.js",
+      "subtest": "zcode binary 指向已存在的目录 → FAIL zcode_binary_<id>（registry 校验不叠 FAIL）",
+      "operator": "strictEqual",
+      "signature": "AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:"
+    },
+    {
+      "platform": "linux",
+      "file": "run-lifecycle/doctorReadinessCoherence.test.js",
+      "subtest": "zcode binary 指向真实文件 → 无 backend_map、无 zcode_binary、无 registry_entry（在场零噪音）",
+      "operator": "strictEqual",
+      "signature": "AssertionError [ERR_ASSERTION]: binary 文件在 → 不产生条目（零 OK 噪音）"
+    },
+    {
+      "platform": "linux",
+      "file": "run-lifecycle/doctorReadinessCoherence.test.js",
+      "subtest": "坏条目：缺 model.id 的 zcode → FAIL registry_entry_<id>，verdict 不是 HEALTHY",
+      "operator": "strictEqual",
+      "signature": "AssertionError [ERR_ASSERTION]: binary 文件在 → binary 面零噪音，FAIL 归属单一"
+    },
+    {
+      "platform": "linux",
+      "file": "run-lifecycle/doctorReadinessCoherence.test.js",
+      "subtest": "非法 id 键名：恰好一条只报个数的 registry_entry_invalid_id FAIL；json 与文本整段输出都不回显键名；合法 worker 检查照常",
+      "operator": "strictEqual",
+      "signature": "AssertionError [ERR_ASSERTION]: binary 不在 → 照常 FAIL"
+    },
+    {
+      "platform": "linux",
+      "file": "run-lifecycle/m11-11c-sessionReuse.test.js",
+      "subtest": "TD-<n>: 复用路由锁跨进程——持有者活着时等待者 <n> 秒超时（旧实现 <n> 秒后按年龄接管）；被杀即放行；路径大小写折叠成同一把锁",
+      "operator": "fail",
+      "signature": "Error: sessionReuse: timed out waiting for routing lock (key <n>e<n>b<n>)"
+    },
+    {
+      "platform": "linux",
+      "file": "run-lifecycle/m12-14-foregroundOwnership.test.js",
+      "subtest": "M<n>-<n>-<n>: authorized root proved exactly once; a same-root alias is accepted with zero extra Git proof",
+      "operator": "fail",
+      "signature": "WorkspaceOwnershipError: unprovable ownership workspace"
+    },
+    {
+      "platform": "linux",
+      "file": "run-lifecycle/m12-14-foregroundOwnership.test.js",
+      "subtest": "M<n>-<n>-<n>: repeated raw ownership cwd is canonicalized once and cached for the verifier lifetime",
+      "operator": "fail",
+      "signature": "WorkspaceOwnershipError: unprovable ownership workspace"
+    },
+    {
+      "platform": "linux",
+      "file": "run-lifecycle/m12-14-foregroundOwnership.test.js",
+      "subtest": "M<n>-<n>-<n>: unrealpathable and different canonical identities stay fail-closed with no Git",
+      "operator": "throws",
+      "signature": "AssertionError [ERR_ASSERTION]: The input did not match the regular expression /workspace mismatch/. Input:"
+    },
+    {
+      "platform": "linux",
+      "file": "run-lifecycle/m12-14-foregroundOwnership.test.js",
+      "subtest": "M<n>-<n>-FG-OWN-<n>: a valid bound fact for the requested run uses ONLY the bound fact; an unbound runId-less fact is not a candidate",
+      "operator": "fail",
+      "signature": "WorkspaceOwnershipError: unprovable ownership workspace"
+    },
+    {
+      "platform": "linux",
+      "file": "run-lifecycle/m12-14-foregroundOwnership.test.js",
+      "subtest": "M<n>-<n>-FG-OWN-<n>: fail-closed errors are fixed and never leak paths",
+      "operator": "match",
+      "signature": "AssertionError [ERR_ASSERTION]: case 'cross-workspace' must use a fixed message"
+    },
+    {
+      "platform": "linux",
+      "file": "run-lifecycle/m12-14-foregroundOwnership.test.js",
+      "subtest": "M<n>-<n>-FG-OWN-<n>: mixed foreign ownership events do not poison a valid requested-run fact",
+      "operator": "fail",
+      "signature": "WorkspaceOwnershipError: unprovable ownership workspace"
+    },
+    {
+      "platform": "linux",
+      "file": "run-lifecycle/m12-14-foregroundOwnership.test.js",
+      "subtest": "M<n>-<n>-FG-OWN-<n>: runId-less ownership events are attributed when the file is otherwise unbound (legacy)",
+      "operator": "fail",
+      "signature": "WorkspaceOwnershipError: unprovable ownership workspace"
+    },
+    {
+      "platform": "linux",
+      "file": "run-lifecycle/m12-14-foregroundOwnership.test.js",
+      "subtest": "M<n>-<n>-FG-OWN-<n>c: foreign envelope on a NON-ownership event does not break binding",
+      "operator": "fail",
+      "signature": "WorkspaceOwnershipError: unprovable ownership workspace"
+    },
+    {
+      "platform": "linux",
+      "file": "run-lifecycle/m12-18-runSummaryCache.test.js",
+      "subtest": "M<n>-<n>-E<n>: M<n>-<n> zero per-run Git proof remains true with the cache active",
+      "operator": "strictEqual",
+      "signature": "AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:"
+    },
+    {
+      "platform": "linux",
+      "file": "run-lifecycle/m12-5-queryLatency.test.js",
+      "subtest": "M<n>-<n>-LAT-<n>: many runs with distinct raw cwds cause exactly ONE Git proof — zero per-run Git processes",
+      "operator": "fail",
+      "signature": "WorkspaceOwnershipError: unprovable ownership workspace"
+    },
+    {
+      "platform": "linux",
+      "file": "run-lifecycle/m12-5-queryLatency.test.js",
+      "subtest": "M<n>-<n>-LAT-<n>: runs_list over <n> runs with distinct raw cwds performs ZERO per-run Git proofs",
+      "operator": "strictEqual",
+      "signature": "AssertionError [ERR_ASSERTION]: all in-workspace runs matched"
+    },
+    {
+      "platform": "linux",
+      "file": "run-lifecycle/m12-5-queryLatency.test.js",
+      "subtest": "M<n>-<n>-LAT-<n>: the full inventory is scanned and reports unresolvedCount",
+      "operator": "strictEqual",
+      "signature": "AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:"
+    },
+    {
+      "platform": "linux",
+      "file": "run-lifecycle/m12-5-queryLatency.test.js",
+      "subtest": "M<n>-<n>-RED-<n>: repeated unrealpathable ownership cwd is canonicalized once and remains fail-closed",
+      "operator": "deepStrictEqual",
+      "signature": "AssertionError [ERR_ASSERTION]: the unrealpathable cwd is canonicalized exactly once"
+    },
+    {
+      "platform": "linux",
+      "file": "run-lifecycle/m12-5-queryLatency.test.js",
+      "subtest": "M<n>-<n>-RED-<n>: verifier proves the authorized root once; ownership identity comes from canonical path equality, never Git",
+      "operator": "fail",
+      "signature": "WorkspaceOwnershipError: unprovable ownership workspace"
+    },
+    {
+      "platform": "linux",
+      "file": "run-lifecycle/m12-7-runDispatchContinuable.test.js",
+      "subtest": "<n>-<n>-<n> / 第 <n> 批: zcode (no in-flight correction) dispatches normally with no correction channel",
+      "operator": "fail",
+      "signature": "Error: Agent zseat: zcode requires binary (an absolute path to the desktop-bundled zcode.cjs — the install path drifts across desktop updates, so it must be provided by the registry)"
+    },
+    {
+      "platform": "linux",
+      "file": "run-lifecycle/m12-7-runDispatchContinuable.test.js",
+      "subtest": "<n>-<n>-<n>: zcode (REAL factory resolver) roots the lineage automatically — the drift's second silent victim",
+      "operator": "fail",
+      "signature": "Error: Agent zseat: zcode requires binary (an absolute path to the desktop-bundled zcode.cjs — the install path drifts across desktop updates, so it must be provided by the registry)"
+    },
+    {
+      "platform": "linux",
+      "file": "run-lifecycle/readOnlyDispatch.test.js",
+      "subtest": "RO-R<n>: worktree creation failure × readOnly → typed fail-closed refusal with ZERO side effects",
+      "operator": "fail",
+      "signature": "Error: Command failed: cmd /c dir /b"
+    },
+    {
+      "platform": "linux",
+      "file": "run-lifecycle/runStopSmoke.test.js",
+      "subtest": "SMOKE-POS: real process stop via MCP run_stop",
+      "operator": "strictEqual",
+      "signature": "AssertionError [ERR_ASSERTION]: must be verified"
+    },
+    {
+      "platform": "linux",
+      "file": "run-lifecycle/td251-worktree-release.test.js",
+      "subtest": "TD-<n> W<n>b: worktreeReleaseVerdict 闭集（no_worktree/gone/unproven/not_tip/ready）",
+      "operator": "fail",
+      "signature": "Error: Command failed: cmd /c mklink /J \"<tmp>/link-wt\" \"<tmp>/.wao-worktrees/run_x\""
+    },
+    {
+      "platform": "linux",
+      "file": "run-lifecycle/terminalWorktreeRelease.test.js",
+      "subtest": "terminalWorktreeVerdict: 身份不可证形态 → unproven_path",
+      "operator": "fail",
+      "signature": "Error: Command failed: cmd /c mklink /J \"<tmp>/wt-link\" \"<tmp>/.wao-worktrees/run_twr_v<n>\""
+    },
+    {
+      "platform": "linux",
+      "file": "transcript/diagnosis.test.js",
+      "subtest": "TD-<n>c: 显示形式路径（~\\...、\\\\?\\ 前缀）也能识别树内回退；\\foo 等证明不了就照旧输出",
+      "operator": "strictEqual",
+      "signature": "AssertionError [ERR_ASSERTION]: ~\\... 落点展开后仍能识别树内回退"
+    },
+    {
+      "platform": "linux",
+      "file": "transcript/diagnosis.test.js",
+      "subtest": "b<n> 续修 <n>: 可执行文件就是 WAO 自己的 node（== process.execPath，大小写不敏感）→ 不加 MSIX，只给 cwd 判读",
+      "operator": "strictEqual",
+      "signature": "AssertionError [ERR_ASSERTION]: 原样: 给一条 cwd 判读"
+    },
+    {
+      "platform": "linux",
+      "file": "transcript/runDiagnosis.test.js",
+      "subtest": "b<n>: spawn ENOENT under LOCALAPPDATA via real getRunDiagnosis → MSIX hint present; outside → absent",
+      "operator": "strictEqual",
+      "signature": "AssertionError [ERR_ASSERTION]: 原有启动失败事实 + 一条可能原因"
+    },
+    {
+      "platform": "linux",
+      "file": "transcript/transcript.test.js",
+      "subtest": "TD-<n>: 持有者活着 → 等待者按 <n> 秒预算超时（不按年龄接管）；持有者被杀后立刻放行",
+      "operator": "fail",
+      "signature": "Error: Timed out waiting for transcript append lock: <tmp>/run.jsonl.seq.lock"
+    },
+    {
+      "platform": "linux",
+      "file": "transcript/transcript.test.js",
+      "subtest": "TD-<n>: 持有者进程被杀 → 等着的另一个进程立刻拿到追加锁",
+      "operator": "match",
+      "signature": "AssertionError [ERR_ASSERTION]: 等待者拿到了锁（输出：W start <n>"
+    }
+  ]
+}

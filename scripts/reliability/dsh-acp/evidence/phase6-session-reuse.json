@@ -6,7 +6,7 @@
   "runtimeIdentity": {
     "distribution": "dsh",
     "version": "0.2.2-rc.5",
-    "binaryPath": "C:\\Users\\17865\\AppData\\Roaming\\npm\\dsh.cmd",
+    "binaryPath": "%USERPROFILE%\\AppData\\Roaming\\npm\\dsh.cmd",
     "fingerprint": "v1-f94900eaf300fc0f",
     "verified": true,
     "reason": null

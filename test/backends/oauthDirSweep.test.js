@@ -107,7 +107,7 @@ test("TD-223 sweep: owner 标记 pid 已死 → dry-run 计入将删不真删；
 
 test("TD-223 sweep: 遗留目录（无标记）>24h 可删；≤24h 与恰 24h 边界 skip legacy-young", () => {
   const root = mkdtempSync(join(tmpdir(), "wao-sweep-legacy-"));
-  const now = Date.now(); // fixture 与 sweep 共用同一 now，边界判定确定性成立
+  const now = Math.floor(Date.now() / 1000) * 1000; // fixture 与 sweep 共用同一 now；取整秒，各系统的文件时间都能原样存下
   try {
     const old = makeOauthDir(root, `${OAUTH_DIR_PREFIX}old`, { marker: null, ageMs: SWEEP_LEGACY_AGE_MS + HOUR, nowRef: now });
     const young = makeOauthDir(root, `${OAUTH_DIR_PREFIX}young`, { marker: null, ageMs: HOUR, nowRef: now });

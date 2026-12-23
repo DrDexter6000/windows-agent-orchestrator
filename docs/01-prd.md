@@ -71,12 +71,12 @@ Niuma 验证了"图编排 + 结构化 handoff + scorecard"的正确性，但它�
 | **次要** | 想要可脚本化/CI 驱动的 agent 编排、且排斥重 GUI 的 power user；任意 MCP-capable Agent Runtime 可作为 Lead host 接入 WAO |
 | **非目标** | 企业团队、云用户、GUI-first 用户、需要细粒度多人协作的场景 |
 
-> 企业/团队部署是**带明确前置条件的潜在第二阶段**（前置条件：credential broker / 强隔离），当前不是目标用户；Windows-native 定位与不排期 POSIX lane 见本文 §4。
+> 企业/团队部署是**带明确前置条件的潜在第二阶段**（前置条件：credential broker / 强隔离），当前不是目标用户。
 
 ## 3. 目标（成功长什么样）
 
 1. **替代 RunMaestro 的角色**：可靠协调多个 agent runtime 完成真实开发工作，且不重蹈 RunMaestro 崩溃的覆辙。
-2. **Windows 原生、无重依赖**：Node ESM，PowerShell 友好，核心路径不依赖 Docker/WSL。
+2. **各系统原生、无重依赖**：Node ESM，核心路径不依赖 Docker/WSL。Windows 是主力；Linux 适配中，macOS 随后并先标实验性（因为没有真机）。一份代码、一个版本号，不为某个系统单独发版。支持哪些系统、哪一级，由 Owner 定。
 3. **每个 run 可观测、可回放、可恢复**：transcript 是事实来源，进程崩溃/机器重启后能接续。
 4. **架构不自我坍塌**：薄确定性原语 + 可插拔策略，编排逻辑不侵入 agent 的 system prompt。
 5. **开放可控**：用户完全掌握编排逻辑，可版本化，可改进一次惠及所有未来任务。
@@ -84,7 +84,6 @@ Niuma 验证了"图编排 + 结构化 handoff + scorecard"的正确性，但它�
 ## 4. 非目标（明确不做）
 
 - ❌ GUI 控制台 / kanban（headless 优先；Owner 本地只读看板只观察，不派发、不裁决）
-- ❌ POSIX lane：Windows-native 是差异化定位，不是待偿还的移植债。重看的条件是出现明确的外部 POSIX 需求或第二位需要 POSIX 的贡献者，且 Windows 侧的差异化体验已经固化；改判由 Owner 定。
 - ❌ 云服务 / 远程调度
 - ❌ agent reasoning framework（不实现推理循环、不自己做 LLM 调用、不自动做语义任务分解）
 - ❌ 接管 host runtime 的全局 MCP 配置、provider 配置或认证系统
@@ -181,7 +180,7 @@ Niuma 验证了"图编排 + 结构化 handoff + scorecard"的正确性，但它�
 
 ## 7. 约束
 
-- **平台**：Windows 原生，Node ESM（`"type": "module"`），Node 22 或 24（区间见 `docs/usage/install.md`「Node 版本」）
+- **平台**：见 §3 第 2 条；Node ESM（`"type": "module"`），Node 22 或 24（区间见 `docs/usage/install.md`「Node 版本」）
 - **隔离**：worktree + 进程组 + 端口表；Docker 不进核心路径
 - **依赖**：不引入依赖，除非显著降低真实复杂度（沿用 AGENTS.md）
 - **风格**：两空格缩进，async/await，命名导出，backend 行为隔离在 `src/backends/`

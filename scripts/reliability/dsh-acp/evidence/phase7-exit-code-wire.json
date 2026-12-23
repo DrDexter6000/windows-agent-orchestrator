@@ -2,9 +2,9 @@
   "check": "ADR-0032 §8 batch E-check (2026-09-21): does the installed dsh ACP bridge put command exit codes into tool_call_update.rawOutput (or any other structurally parseable field)?",
   "method": "static, zero-token, zero-model: read-only source inspection of the locally installed dsh packages; no dispatch, no credentials",
   "environment": {
-    "dshLauncher": "C:\\Users\\17865\\AppData\\Roaming\\npm\\dsh.cmd (npm global @deepseek-ai/dsh)",
+    "dshLauncher": "%USERPROFILE%\\AppData\\Roaming\\npm\\dsh.cmd (npm global @deepseek-ai/dsh)",
     "dshVersion": "0.1.5-rc.2 (package.json name=@deepseek-ai/dsh)",
-    "acpBridgePackage": "@deepseek-ai/dsh-acp 0.1.5-rc.2 at C:\\Users\\17865\\AppData\\Roaming\\npm\\node_modules\\@deepseek-ai\\dsh\\node_modules\\@deepseek-ai\\dsh-acp",
+    "acpBridgePackage": "@deepseek-ai/dsh-acp 0.1.5-rc.2 at %USERPROFILE%\\AppData\\Roaming\\npm\\node_modules\\@deepseek-ai\\dsh\\node_modules\\@deepseek-ai\\dsh-acp",
     "acpSdkPackage": "@agentclientprotocol/sdk (nested under the dsh package)"
   },
   "searched": [

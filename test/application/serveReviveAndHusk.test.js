@@ -92,14 +92,15 @@ test("TD-261b: resolveKimiExe——显式指定执行器缺席即拒不降级；
 
 test("TD-261a: pickInstanceByPort——pid 存活者胜出；无存活取最新心跳；空集 null", () => {
   const live = process.pid;
+  const [deadA, deadB] = [2 ** 31 - 2, 2 ** 31 - 3]; // 各系统都分配不到的 pid
   assert.equal(pickInstanceByPort([
-    { pid: 111, port: 58628, startedAt: 100, heartbeatAt: 900 },
+    { pid: deadA, port: 58628, startedAt: 100, heartbeatAt: 900 },
     { pid: live, port: 58628, startedAt: 50, heartbeatAt: 500 },
   ], 58628).pid, live, "复活后新旧 json 并存——存活者胜出");
   assert.equal(pickInstanceByPort([
-    { pid: 111, port: 58628, heartbeatAt: 900 },
-    { pid: 222, port: 58628, heartbeatAt: 500 },
-  ], 58628).pid, 111, "无存活者取最新心跳");
+    { pid: deadA, port: 58628, heartbeatAt: 900 },
+    { pid: deadB, port: 58628, heartbeatAt: 500 },
+  ], 58628).pid, deadA, "无存活者取最新心跳");
   assert.equal(pickInstanceByPort([], 58628), null);
 });
 
