@@ -256,7 +256,7 @@ test("一轮在途：先给手上的结果，logo 不等额度；后来的请求
   assert.deepEqual([after.refreshing, after.subscriptions.length, calls.length], [false, 1, 1]);
 });
 
-test("快照 store：常规一轮吃文件（10 分钟内别的进程写过就不真读）；手动刷新 force 真读；readAt 不虚报新鲜", async (t) => {
+test("快照 store：常规一轮吃文件（9 分钟新鲜线内别的进程写过就不真读）；手动刷新 force 真读；readAt 不虚报新鲜", async (t) => {
   // 快照路径注入仓库 scratch 槽下的独占目录（gitignore），用例结束即删；绝不碰真实快照文件。
   const base = join(ROOT, ".wao", "runs");
   mkdirSync(base, { recursive: true });
@@ -365,7 +365,7 @@ const twoLanes = [
   ["b1", { backend: "codex", cwd: "D:/quota-b" }],
 ];
 
-test("起点按最旧读数：两份读数晚于轮开始几秒，5 秒轮询 40 分钟——任何时刻 readAt 落后不超 10 分钟加几秒，订阅始终 ok，每份恰每 10 分钟一次真读（状态断言在等待期误伤修复前红：起轮比到期早几秒时全部卡片 read_failed）", async (t) => {
+test("起点按最旧读数：两份读数晚于轮开始几秒，5 秒轮询 40 分钟——任何时刻 readAt 落后不超 10 分钟加几秒，订阅始终 ok，每份恰每 10 分钟一次真读", async (t) => {
   for (const [lagA, lagB] of [[1_000, 4_000], [1_000, 7_000]]) { // 第二组：b 的到期时刻落在两次 5 秒轮询之间
     const dir = tempSnapshotDir(t, "quota-board-oldest-");
     const clock = makeClock();
@@ -457,7 +457,7 @@ test("成功 → 失败 → 恢复成功：恢复后按正常节奏读，不残�
   board.read();
   await board.idle();
   assert.equal(roundsOf(), 3, "恢复后 5 秒轮询不起轮（不残留等待，也不提前起轮）");
-  clock.advance(9 * 60_000 + 25_000); // T0+18 分 20 秒：新读数满 10 分钟
+  clock.advance(9 * 60_000 + 25_000); // T0+21 分 40 秒：新读数满 10 分钟
   board.read();
   await board.idle();
   assert.deepEqual([reads["scope:a"], reads["scope:b"], roundsOf()], [4, 4, 4], "满 10 分钟各自重读一次");
@@ -565,6 +565,79 @@ test("失败的那份由几条车道共用：等待照样记住——别的份�
     await board.idle();
     assert.deepEqual(reads, { "scope:fail": 2, "scope:ok": 1 }, "满 10 分钟再试失败份");
   }
+});
+
+test("手动刷新：共用一份额度的车道有的准备得慢，仍只真读一次", async (t) => {
+  const clock = makeClock();
+  let reads = 0;
+  const board = createQuotaBoard({
+    registryPath: "x",
+    readRegistryFn: async () => handleOf([["f1", { backend: "codex", cwd: "D:/fast" }], ["f2", { backend: "codex", cwd: "D:/slow" }]]),
+    brandFor: () => "claude",
+    collect: (input, overrides) => collectLaneQuota(input, {
+      ...overrides,
+      readerFor: (agent) => ({
+        source: "fake-source",
+        contextOf: async () => {
+          if (agent.cwd === "D:/slow") await new Promise((resolve) => { setTimeout(resolve, 30); }); // 同伴早已读完
+          return { ok: true, scopeKey: "one" };
+        },
+        read: async () => { reads += 1; return quotaReadingFailed("http_error", iso(clock.now()), "fake-source"); },
+      }),
+    }),
+    now: clock.now,
+    snapshotPath: join(tempSnapshotDir(t, "quota-board-slow-"), "snapshot.json"),
+  });
+  board.read({ refresh: true });
+  await board.idle();
+  assert.equal(reads, 1);
+});
+
+test("借来的读数窗口提前重置：原等待一到就重读，不多等", async (t) => {
+  const snapshotPath = join(tempSnapshotDir(t, "quota-board-borrow-reset-"), "snapshot.json");
+  const clock = makeClock();
+  const byCwd = { "D:/quota-fail": { source: "fake-source", scopeKey: "scope:fail", read: () => quotaReadingFailed("http_error", iso(clock.now()), "fake-source") },
+    "D:/quota-ok": { source: "fake-source", scopeKey: "scope:ok", read: () => okReading({ observedAt: iso(clock.now()) }) } };
+  const okCell = okReading({ observedAt: iso(T0 - 4 * 60_000) });
+  writeFileSync(snapshotPath, JSON.stringify({ version: 1, cells: { '["fake-source","scope:ok"]': okCell } }));
+  const { board, reads } = makeRealBoard({
+    clock, snapshotPath, byCwd, entries: [["f1", { backend: "codex", cwd: "D:/quota-fail" }], ["a1", { backend: "codex", cwd: "D:/quota-ok" }]],
+  });
+  board.read();
+  await board.idle();
+  clock.advance(3 * 60_000);
+  writeFileSync(snapshotPath, JSON.stringify({ version: 1, cells: {
+    '["fake-source","scope:ok"]': okCell,
+    '["fake-source","scope:fail"]': okReading({ windows: [w(300, 26, T0 + 8 * 60_000)], observedAt: iso(clock.now()) }),
+  } }));
+  clock.advance(3 * 60_000); // T0+6 分钟：正常份到期起轮，借用新读数
+  board.read();
+  await board.idle();
+  assert.equal(reads["scope:fail"], 1, "借用，不真读");
+  clock.advance(4 * 60_000); // T0+10 分钟：等待到期，借来的格 T0+8 分钟已重置
+  board.read();
+  await board.idle();
+  assert.equal(reads["scope:fail"], 2, "按时重读");
+});
+
+test("读取抛错且没有旧格：等待期内的轮次不把它的时刻改新", async (t) => {
+  const snapshotPath = join(tempSnapshotDir(t, "quota-board-throw-"), "snapshot.json");
+  writeFileSync(snapshotPath, JSON.stringify({ version: 1, cells: { '["fake-source","scope:ok"]': okReading({ observedAt: iso(T0 - 4 * 60_000) }) } }));
+  const clock = makeClock();
+  const { board } = makeRealBoard({
+    clock, snapshotPath, entries: twoLanes,
+    byCwd: {
+      "D:/quota-a": { source: "fake-source", scopeKey: "scope:fail", read: () => { throw new Error("boom"); } },
+      "D:/quota-b": { source: "fake-source", scopeKey: "scope:ok", read: () => okReading({ observedAt: iso(clock.now()) }) },
+    },
+  });
+  board.read();
+  await board.idle();
+  clock.advance(6 * 60_000); // 正常份到期起轮
+  board.read();
+  await board.idle();
+  const failedSub = board.read().subscriptions.find((s) => s.lanes.includes("a1"));
+  assert.deepEqual([failedSub.status, failedSub.observedAt], ["read_failed", iso(T0)]);
 });
 
 test("失败冷却期里别的进程写进了新读数：下一个起轮用上它，不顺带真读；借来的格到期才再真读", async (t) => {

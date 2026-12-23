@@ -41,8 +41,8 @@ export const QUOTA_CACHE_TTL_MS = QUOTA_SNAPSHOT_TTL_MS;
 /**
  * Lead 侧的新鲜线（30 分钟，Owner 定）：看板开着时它是主要读者，Lead 这边
  * （wao lanes --quota 的缺省快照 store）30 分钟内的读数直接用，不重复真读。
- * 看板的 store 不变——快照文件的缺省新鲜度仍是 10 分钟
- * （quotaSnapshot.QUOTA_SNAPSHOT_TTL_MS，看板 store 与常规一轮间隔共用）。
+ * 快照文件的缺省新鲜度是 10 分钟（quotaSnapshot.QUOTA_SNAPSHOT_TTL_MS），看板自己的
+ * store 用略短的 9 分钟（quotaBoard.QUOTA_BOARD_SNAPSHOT_TTL_MS）。
  */
 export const QUOTA_LEAD_FRESHNESS_MS = 30 * 60_000;
 

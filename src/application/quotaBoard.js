@@ -27,6 +27,7 @@ import { resolve } from "node:path";
 import { normalizeAgent, readRegistry } from "../registry.js";
 import { stoppedBalanceFlags } from "./quotaState.js";
 import { quotaBrandFor } from "../backends/factory.js";
+import { quotaReadingFailed } from "../backends/quotaRead.js";
 import { collectLaneQuota } from "./laneQuota.js";
 import { computeQuotaState } from "./quotaState.js";
 import { createQuotaSnapshotStore, QUOTA_SNAPSHOT_TTL_MS } from "./quotaSnapshot.js";
@@ -56,7 +57,7 @@ export const EMPTY_QUOTA_BOARD = Object.freeze({
   hiddenLanes: Object.freeze([]),
 });
 
-/** 手上最旧读数满这 10 分钟就起下一轮常规读取（不按上一轮开始算）；没有可读键时按它
+/** 手上最旧读数满这 10 分钟就起下一轮常规读取（不按上一轮开始算）；一份读数都没有时按它
  *  一轮；真读失败的那份从尝试起隔它才再真读。手动刷新的门是 30 秒（按上一轮开始算）。 */
 export const QUOTA_BOARD_MIN_INTERVAL_MS = QUOTA_SNAPSHOT_TTL_MS;
 export const QUOTA_BOARD_REFRESH_MIN_INTERVAL_MS = 30_000;
@@ -246,61 +247,43 @@ export function createQuotaBoard({
   snapshotPath, routeStatePath, lockClock = Date.now,
 }) {
   // 全机共用的快照 store：常规一轮不 force（新鲜线内别的进程读过就用文件），手动
-  // 刷新那轮 force；同轮里同键的读取由 store 在途合并。新鲜线用看板自己的 9 分钟
-  // （QUOTA_BOARD_SNAPSHOT_TTL_MS），不是缺省的 10 分钟——常规一轮只重读到期的几份。
+  // 刷新那轮 force。新鲜线用看板自己的 9 分钟（QUOTA_BOARD_SNAPSHOT_TTL_MS），不是缺省
+  // 的 10 分钟——常规一轮只重读到期的几份。
   const store = createQuotaSnapshotStore({ path: snapshotPath, now, ttlMs: QUOTA_BOARD_SNAPSHOT_TTL_MS });
-  // 真读失败的等待期（只有失败过的键才有条目；成功的键一律直接走 store.read，由它判
-  // 新鲜与重置时刻）：缓存键 → { until, reading?, error? }。until 前绝不真读这份——
-  // 旧格很旧的 observedAt 不得让 5 秒轮询连着起轮，别的份到期的轮也不得顺带提前真读它。
-  // 等待期内快照里有新鲜格就借（别的进程写进的新读数照用，借到时 until 取它与该读数
-  // observedAt + 10 分钟的较晚者）；没有就沿用失败那轮的应答（或重抛上次的错，由
-  // collect 收口成失败读数）。条目在下一次真读前清掉（手动刷新 force 也算）。
+  // 真读失败的等待期：缓存键 → { until, reading }，只有上次真读失败的键才有条目。until 前
+  // 不再真读这份——它很旧的 observedAt 不得让 5 秒轮询连着起轮，别的份到期的轮也不得顺带
+  // 提前读它；期间快照里有新鲜格（别的进程写的）就用，没有就沿用失败那次的应答。手动
+  // 刷新不等。没有条目的键一律交给 store.read，由它判新鲜与重置时刻。
   const failures = new Map();
-  /** 这份读数几时到期：observedAt（不可解析按 fallback）+ 10 分钟。 */
-  const interestOf = (reading, fallbackAtMs) => {
-    const at = Date.parse(reading?.observedAt ?? "");
-    return (Number.isFinite(at) ? at : fallbackAtMs) + QUOTA_BOARD_MIN_INTERVAL_MS;
-  };
-  const cache = {
-    async read(key, load, opts = {}) {
-      const waiting = failures.get(key);
-      if (opts.force !== true && waiting !== undefined && now() < waiting.until) {
-        // 等待期：绝不真读。快照里有新鲜格就借——别的进程写进的新读数照用；
-        // 没有就沿用失败那轮的应答，连应答都没有就重抛上次的错。
-        const fresh = store.peek(key);
-        if (fresh !== null) {
-          failures.set(key, { until: Math.max(waiting.until, interestOf(fresh, now())), reading: fresh });
-          return fresh;
-        }
-        if (waiting.reading !== undefined) return waiting.reading;
-        throw waiting.error;
-      }
-      // 真读之前先清条目，失败才重新记：共用这份额度的几条车道并进同一次在途读取，
-      // 读完再删会把同伴刚记下的失败删掉。
-      failures.delete(key);
-      let failedNow = false;
-      const produced = await store.read(key, async () => {
-        const attemptAtMs = now();
-        try {
-          const reading = await load();
-          if (reading?.status !== "ok") {
-            failedNow = true; // 真读失败（非 ok）：从这次尝试算 10 分钟后才再真读这份
-            failures.set(key, { until: attemptAtMs + QUOTA_BOARD_MIN_INTERVAL_MS, reading });
-          }
-          return reading;
-        } catch (error) {
-          failedNow = true;
-          failures.set(key, { until: attemptAtMs + QUOTA_BOARD_MIN_INTERVAL_MS, error });
-          throw error;
-        }
-      }, opts);
-      if (failedNow) {
-        // store 给的是旧格兜底或原样的非 ok 读数：留作等待期的应答
-        failures.set(key, { ...failures.get(key), reading: produced });
-      }
+
+  async function readOnce(key, load, force) {
+    const waiting = failures.get(key);
+    if (!force && waiting !== undefined && now() < waiting.until) {
+      waiting.reading = store.peek(key) ?? waiting.reading;
+      return waiting.reading;
+    }
+    let until = null; // 非 null = 这次真读失败
+    const reading = await store.read(key, async () => {
+      const attemptAtMs = now();
+      const produced = await load().catch(() => quotaReadingFailed("unexpected_shape", new Date(attemptAtMs).toISOString()));
+      if (produced?.status !== "ok") until = attemptAtMs + QUOTA_BOARD_MIN_INTERVAL_MS;
       return produced;
-    },
-  };
+    }, { force });
+    if (until === null) failures.delete(key);
+    else failures.set(key, { until, reading }); // reading 是旧格兜底，或原样的失败读数
+    return reading;
+  }
+
+  /** 一轮用的 cache：共用一份额度的几条车道，不论谁先准备好，一轮里只读一次、只记一次账。 */
+  function roundCache() {
+    const reads = new Map();
+    return {
+      read(key, load, { force = false } = {}) {
+        if (!reads.has(key)) reads.set(key, readOnce(key, load, force === true));
+        return reads.get(key);
+      },
+    };
+  }
   // 路线状态文件（滚动恢复类的紧张标记）：路径可注入（测试缝，绝不碰真实路径）；
   // 缺省 = 模块检出根下的生产路径（惰性解析）。
   const fixedRouteStatePath = typeof routeStatePath === "string" && routeStatePath.length > 0
@@ -324,7 +307,7 @@ export function createQuotaBoard({
       const handle = await readRegistryFn(registryPath);
       const { lanes, agents, laneBrands, hiddenLanes } = lanesOf(handle, brandFor);
       board = { ...board, laneBrands, hiddenLanes }; // logo 不等额度读完
-      const { readings, cacheKeys } = await collect({ lanes, agents }, { cache, now, force });
+      const { readings, cacheKeys } = await collect({ lanes, agents }, { cache: roundCache(), now, force });
       const rules = quotaRulesOf(handle);
       const quotaStates = await statesFor({
         lanes, readings, cacheKeys,
@@ -338,10 +321,9 @@ export function createQuotaBoard({
         readAt: readAtOf(readings, startedAtMs),
         subscriptions: projectSubscriptions({ lanes, readings, cacheKeys, laneBrands, quotaStates, rules }),
       };
-      // 下一轮常规门：对本轮每份读数算到期时刻取最早——有等待条目的键按条目的 until
-      //（等待期里借到新读数时已取较晚者），其余按读数 observedAt + 10 分钟（没有缓存
-      // 键的失败读数同样按它，不空转）；一份都算不出（没有读数、或 observedAt 都不可
-      // 解析）才按本轮开始 + 10 分钟。
+      // 下一轮常规门：对本轮每份读数算到期时刻取最早——有等待条目的键按条目的
+      // until，其余按读数 observedAt + 10 分钟（没有缓存键的失败读数同样按它，不空转）；
+      // 一份都算不出（没有读数、或 observedAt 都不可解析）才按本轮开始 + 10 分钟。
       let dueAtMs = null;
       for (const [laneId, reading] of readings) {
         const key = cacheKeys.get(laneId);
