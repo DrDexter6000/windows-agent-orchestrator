@@ -29,7 +29,7 @@ jobs:
   linux:
     name: linux
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    timeout-minutes: 35
     outputs:
       platform: ${{ steps.scope.outputs.platform }}
     steps:

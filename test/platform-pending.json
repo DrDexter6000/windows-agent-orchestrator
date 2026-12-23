@@ -1727,13 +1727,6 @@
     },
     {
       "platform": "linux",
-      "file": "application/serveReviveAndHusk.test.js",
-      "subtest": "TD-<n>a: pickInstanceByPort——pid 存活者胜出；无存活取最新心跳；空集 null",
-      "operator": "strictEqual",
-      "signature": "AssertionError [ERR_ASSERTION]: 复活后新旧 json 并存——存活者胜出"
-    },
-    {
-      "platform": "linux",
       "file": "application/worktreeReclaim.test.js",
       "subtest": "CLI：worktree remove 不删上锁的树；经 junction 给出时删的是登记的树，目录还在就报错",
       "operator": "rejects",
@@ -1911,13 +1904,6 @@
       "subtest": "TD-<n> sweep: 单目录删除失败（被占为子进程 CWD）→ skip error 继续其余，永不抛",
       "operator": "strictEqual",
       "signature": "AssertionError [ERR_ASSERTION]: 可删目录照常删除"
-    },
-    {
-      "platform": "linux",
-      "file": "backends/oauthDirSweep.test.js",
-      "subtest": "TD-<n> sweep: 遗留目录（无标记）><n>h 可删；≤<n>h 与恰 <n>h 边界 skip legacy-young",
-      "operator": "strictEqual",
-      "signature": "AssertionError [ERR_ASSERTION]: 只有超 <n>h 的遗留目录被删"
     },
     {
       "platform": "linux",
