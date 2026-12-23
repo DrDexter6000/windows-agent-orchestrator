@@ -54,17 +54,22 @@ export const WORKER_ROUTE_PURPOSES = Object.freeze(["worker", "frontend-design",
 export const CONSULT_ROUTE_PURPOSES = Object.freeze(["plan-review", "delivery-review"]);
 /** 具名拒派码（CLI/MCP 的固定文案都带它）。 */
 export const LANE_OFF_ROUTE_CODE = "lane_off_route";
+/** 缺省用途（调用方没写 purpose）拒派的补充说明：CLI 与 MCP 各用自己的词。 */
+export const DEFAULTED_PURPOSE_NOTE_CLI = "（没写 --purpose，按 worker 算；会审请用 wao consult run，其他用途写 --purpose）";
+export const DEFAULTED_PURPOSE_NOTE_MCP = "（没写 purpose，按 worker 算；会审请用 run_consult，其他用途写 purpose）";
 
 /**
  * typed 拒派：所选车道不符合路线且 firm 且没带理由。零副作用（任何转录写入
  * 与 fork 之前抛出）。字段只含路线表派生的安全事实（用途、该派谁、路线理由、
  * 是否 escalate）——MCP 文案据此构造（dispatchSelectorErrorText 同款：注册表
- * 派生值可回显）。CLI 直接把 message 打给操作者。
+ * 派生值可回显）。CLI 直接把 message 打给操作者（含 CLI 版缺省用途说明；
+ * MCP 用 purposeDefaulted 字段在 dispatchRouteOffText 里拼自己的版本）。
  */
 export class LaneOffRouteError extends Error {
-  constructor({ purpose, lane, expected, reason, inEscalate = false, seats = null, pruned = false }) {
+  constructor({ purpose, lane, expected, reason, inEscalate = false, seats = null, pruned = false, purposeDefaulted = false }) {
     const expectedText = expected.length > 0 ? expected.join("、") : "路线此刻没有可用 pick";
     const prunedText = pruned === true ? `。${ROUTE_PRUNED_LINE}` : "";
+    const isDefaultedWorker = seats === null && purposeDefaulted === true;
     if (seats !== null) {
       super(
         `拒派（${LANE_OFF_ROUTE_CODE}）：${purpose} 会审席位不合格——${seats.join("；")}。`
@@ -74,7 +79,7 @@ export class LaneOffRouteError extends Error {
       const why = inEscalate ? `（${lane} 在路线的 escalate 里，同样要理由）` : "";
       super(
         `拒派（${LANE_OFF_ROUTE_CODE}）：按 ${purpose} 路线此刻该派 ${expectedText}——${reason}。`
-        + `坚持派 ${lane} 请加 --why "<理由>"${why}${prunedText}`,
+        + `坚持派 ${lane} 请加 --why "<理由>"${why}${prunedText}${isDefaultedWorker ? DEFAULTED_PURPOSE_NOTE_CLI : ""}`,
       );
     }
     this.name = "LaneOffRouteError";
@@ -86,20 +91,22 @@ export class LaneOffRouteError extends Error {
     this.inEscalate = inEscalate;
     this.seats = seats;
     this.pruned = pruned === true;
+    this.purposeDefaulted = isDefaultedWorker;
   }
 }
 
 /**
  * 用途的缺省推导（第 346 批口径）：显式 --purpose 优先（闭集校验在这里做——
  * CLI/MCP 边界各自还有自己的拒绝面）；不写时带交付与普通派发都按 worker 算，
- * 只读派发（--read-only）不核对（null）。
- * @returns {string|null} 用途，或 null=不核对
+ * 只读派发（--read-only）不核对（null）。defaulted 标出用途是不是缺省推出来的
+ * （调用方没写），供拒派文案说明。
+ * @returns {{purpose: string, defaulted: boolean}|null} 推导结果，或 null=不核对
  */
 export function resolveDispatchPurpose({ purposeFlag, readOnly = false } = {}) {
   if (typeof purposeFlag === "string" && purposeFlag.length > 0) {
-    return WORKER_ROUTE_PURPOSES.includes(purposeFlag) ? purposeFlag : null;
+    return WORKER_ROUTE_PURPOSES.includes(purposeFlag) ? { purpose: purposeFlag, defaulted: false } : null;
   }
-  return readOnly ? null : "worker";
+  return readOnly ? null : { purpose: "worker", defaulted: true };
 }
 
 /**
@@ -299,6 +306,7 @@ function withPrunedLine(line, pruned) {
  *
  * @param {object} input
  * @param {string} input.purpose 用途（worker/frontend-design/image；其余 → skipped）
+ * @param {boolean} [input.purposeDefaulted] 用途是否由缺省推导得出（调用方没写 purpose）
  * @param {string} input.lane 所选车道（解析后的车道键）
  * @param {string} [input.why] --why 原文（有则不拒，脱敏后进事实）
  * @param {Function} [input.redactString] 脱敏链（缺省原样透传——嵌入调用方自管）
@@ -317,7 +325,7 @@ function withPrunedLine(line, pruned) {
  *   rotationEligible=真核对过（受理后该记轮换）。
  */
 export async function checkWorkerDispatchRoute({
-  purpose, lane, why, redactString, laneHandle, lanesDoc,
+  purpose, lane, why, redactString, laneHandle, lanesDoc, purposeDefaulted = false,
   nowMs, routeStatePath, packageRoot, peekFn, snapshotPath, userEnvReader,
 } = {}) {
   if (!WORKER_ROUTE_PURPOSES.includes(purpose)) {
@@ -401,6 +409,7 @@ export async function checkWorkerDispatchRoute({
       : "路线给的理由缺席",
     inEscalate,
     pruned,
+    purposeDefaulted,
   });
 }
 

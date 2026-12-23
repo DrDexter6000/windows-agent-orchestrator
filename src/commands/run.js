@@ -355,14 +355,15 @@ async function spawnBackgroundRunner(agentId, options, config, delivery, resolve
       label,
     ),
   }, null, 2));
-  // 第 346 批：新派受理（真的起了运行）后记一次轮换（quiet——失败吞掉、不回执）。
-  await recordDispatchRotationQuietly(routeInfo, result.runId, config);
+  // 第 346 批：新派受理（真的起了运行）后记一次轮换（quiet——失败吞掉、不回执）；
+  // --route-no-rotation（认证派发内部旗标）不记轮换。
+  await recordDispatchRotationQuietly(routeInfo, result.runId, config, options.routeNoRotation === true);
 }
 
 /** 第 346 批：受理后的轮换记录（rotationEligible=路线表在场才记；路径注入缝
  *  config.routeStatePath，缺省生产路径；recordRouteRotation 内部吞错）。 */
-async function recordDispatchRotationQuietly(routeInfo, runId, config) {
-  if (!routeInfo?.rotationEligible || typeof runId !== "string" || runId.length === 0) return;
+async function recordDispatchRotationQuietly(routeInfo, runId, config, routeNoRotation = false) {
+  if (routeNoRotation || !routeInfo?.rotationEligible || typeof runId !== "string" || runId.length === 0) return;
   await recordRouteRotation({
     purpose: routeInfo.purpose,
     lane: routeInfo.lane,
@@ -490,6 +491,9 @@ export async function runCommand(args, config) {
   }
   if (options.why !== undefined && (typeof options.why !== "string" || options.why.trim().length === 0)) {
     throw new Error("--why expects a non-empty reason text, e.g. --why \"用户指定\"");
+  }
+  if (options.routeNoRotation !== undefined && options.routeNoRotation !== true) {
+    throw new Error("--route-no-rotation takes no value");
   }
   // 0045 §1.4：lane/role 显式派发解析（任何 --registry 都与本安装车道表合成）。
   // explicit × --background 具名拒绝（后台穿线）；--explain 只打印解析结果零
@@ -641,11 +645,13 @@ export async function runCommand(args, config) {
   // 带交付与普通派发都按 worker 算；只读派发不核对。核对行为本身不抛非拒派
   // 错（preflightLanePlan 整段降级）；注入缝 checkDispatchRouteFn / 路线状态
   // 路径 routeStatePath（测试绝不碰真实文件）。
-  const routePurpose = resolveDispatchPurpose({ purposeFlag: options.purpose, readOnly });
+  const routePurposeInfo = resolveDispatchPurpose({ purposeFlag: options.purpose, readOnly });
+  const routePurpose = routePurposeInfo?.purpose ?? null;
   let routeInfo = null;
   if (routePurpose !== null) {
     routeInfo = await (config?.checkDispatchRouteFn ?? checkWorkerDispatchRoute)({
       purpose: routePurpose,
+      ...(routePurposeInfo.defaulted ? { purposeDefaulted: true } : {}),
       lane: routeLaneId,
       ...(typeof options.why === "string" && options.why.trim().length > 0 ? { why: options.why.trim() } : {}),
       redactString: createSecretRedactor(process.env).redactString,
@@ -760,8 +766,8 @@ export async function runCommand(args, config) {
     console.log(`effective ${parts.join(", ")}`);
   }
   // 第 346 批：前台派发受理（start 成立）即记轮换——与后台/MCP/会审同一口径
-  // （等待终态之前；quiet——失败吞掉）。
-  await recordDispatchRotationQuietly(routeInfo, run.transcript.context.runId, config);
+  // （等待终态之前；quiet——失败吞掉）；--route-no-rotation 时不记。
+  await recordDispatchRotationQuietly(routeInfo, run.transcript.context.runId, config, options.routeNoRotation === true);
   // 第 156 批（TD-384）：文本格式带一行 label（start 后 runId 已知，取不到标题
   // 退回 runId）；JSON 面不重复（label 归 --background 的 JSON 与 MCP 回执）。
   // 修正一：构造抛错/越界值只让这一行缺省；脱敏链与 Owner 看板同源。

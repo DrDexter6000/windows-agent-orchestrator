@@ -330,11 +330,12 @@ test("drills.mjs 调用 child_process API 时必须显式导入（TD-69 教训�
   }
 });
 
-// ════ 7. 派发带路线理由 ════
+// ════ 7. 派发带路线理由且不推进轮换 ════
 // 私有注册表写了派工路线时，不在首选格的车道会被拒派（lane_off_route）；认证
-// 逐条车道派发，runCli 给每次 `run` 补一句 --why。用一个回显 argv 的假 cli.js 钉住。
+// 逐条车道派发，runCli 给每次 `run` 补一句 --why 与 --route-no-rotation（不推进
+// 派工轮换）。用一个回显 argv 的假 cli.js 钉住。
 
-test("runCli 给 run 派发补 --why，调用方写了的不重复，其他命令不动", () => {
+test("runCli 给 run 派发补 --why 与 --route-no-rotation，调用方写了的不重复，其他命令不动", () => {
   const root = mkdtempSync(join(tmpdir(), "wao-drills-why-"));
   try {
     mkdirSync(join(root, "src"), { recursive: true });
@@ -346,13 +347,20 @@ test("runCli 给 run 派发补 --why，调用方写了的不重复，其他命�
     const argvOf = (args) => JSON.parse(drills.runCli(args).stdout);
 
     const run = argvOf(["run", "sol", "--prompt", "p"]);
-    assert.deepEqual(run.slice(-2), ["--why", RELIABILITY_ROUTE_WHY]);
+    assert.deepEqual(run.slice(-3), ["--why", RELIABILITY_ROUTE_WHY, "--route-no-rotation"]);
 
     const own = argvOf(["run", "sol", "--why", "mine"]);
     assert.equal(own.filter((a) => a === "--why").length, 1);
     assert.ok(own.includes("mine"));
+    assert.equal(own.filter((a) => a === "--route-no-rotation").length, 1);
 
-    assert.ok(!argvOf(["runs", "list"]).includes("--why"));
+    const ownBoth = argvOf(["run", "sol", "--route-no-rotation", "--why", "mine"]);
+    assert.equal(ownBoth.filter((a) => a === "--why").length, 1);
+    assert.equal(ownBoth.filter((a) => a === "--route-no-rotation").length, 1);
+
+    const runs = argvOf(["runs", "list"]);
+    assert.ok(!runs.includes("--why"));
+    assert.ok(!runs.includes("--route-no-rotation"));
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

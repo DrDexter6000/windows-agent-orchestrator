@@ -44,6 +44,7 @@ import {
   recordRouteRotation,
   WORKER_ROUTE_PURPOSES,
   LANE_OFF_ROUTE_CODE,
+  DEFAULTED_PURPOSE_NOTE_MCP,
   ROUTE_PRUNED_LINE,
 } from "../../application/routeCheck.js";
 // why 的边界脱敏链（与 CLI run / Owner 看板同一条精确脱敏）。
@@ -158,9 +159,10 @@ export function dispatchRouteOffText(error) {
   // 与 CLI 同口径：escalate 车道不论 firm 都要理由。
   const escalateNote = error.inEscalate === true ? "（在路线的 escalate 里，同样要理由）" : "";
   const prunedNote = error.pruned === true ? `。${ROUTE_PRUNED_LINE}` : "";
+  const defaultedNote = error.purposeDefaulted === true ? DEFAULTED_PURPOSE_NOTE_MCP : "";
   return `run_dispatch refused: ${LANE_OFF_ROUTE_CODE}. The ${error.purpose} route expects `
     + `${expectedText} right now (${error.reason ?? "route reason unavailable"}). `
-    + `To insist on ${error.lane}, pass why: "<your reason>".${escalateNote}${prunedNote}`;
+    + `To insist on ${error.lane}, pass why: "<your reason>".${escalateNote}${prunedNote}${defaultedNote}`;
 }
 
 // M12-6 (FR-03): fixed, actionable error when a supplied workspace/head
@@ -760,12 +762,14 @@ export function registerRunDispatch(ctx) {
       // 显式 purpose 优先。拒派（偏离 firm 路线且无 why）= 具名文案 + 闭集码
       // lane_off_route（该派谁/理由来自 Owner 路线表，可回显；why 入参原文不回显）。
       // 核对失败自降级（unchecked 照派带回执行）；注入缝 checkDispatchRouteFn。
-      const routePurpose = resolveDispatchPurpose({ purposeFlag: purpose, readOnly: readOnly === true });
+      const routePurposeInfo = resolveDispatchPurpose({ purposeFlag: purpose, readOnly: readOnly === true });
+      const routePurpose = routePurposeInfo?.purpose ?? null;
       let routeInfo = null;
       if (routePurpose !== null) {
         try {
           routeInfo = await (checkDispatchRouteFn ?? checkWorkerDispatchRoute)({
             purpose: routePurpose,
+            ...(routePurposeInfo.defaulted ? { purposeDefaulted: true } : {}),
             lane: routeLaneId,
             ...(typeof why === "string" && why.trim().length > 0 ? { why: why.trim() } : {}),
             // why 在边界先过脱敏链（与 CLI 同一条 createSecretRedactor），再截断进事实。
