@@ -7,7 +7,7 @@
   "runtimeIdentity": {
     "distribution": "codex",
     "version": "codex-cli 0.177.4",
-    "binaryPath": "C:\\Users\\17865\\AppData\\Roaming\\npm\\codex.cmd",
+    "binaryPath": "%USERPROFILE%\\AppData\\Roaming\\npm\\codex.cmd",
     "fingerprint": "v1-13ef0bcf8a965940",
     "verified": true,
     "reason": null
