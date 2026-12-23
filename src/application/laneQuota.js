@@ -21,7 +21,8 @@
 //     看板是独立进程，同键在 Lead 侧的新鲜线（QUOTA_LEAD_FRESHNESS_MS，30 分钟——
 //     看板开着时它是主要读者，Lead 这边 30 分钟内的数直接用）内只有第一个进程真读，
 //     其余进程读文件；到读数里最早的重置或恢复时刻提前失效，真读失败给文件里的
-//     旧值。时刻已过的读数不缓存。看板自己的 store 仍是 10 分钟（看板不等 Lead）。
+//     旧值。时刻已过的读数不缓存。看板自己的 store 用略短的 9 分钟
+//     （quotaBoard.QUOTA_BOARD_SNAPSHOT_TTL_MS——看板不等 Lead）。
 //   - 失败与无数据源不写快照。
 //   - 模块级单例 defaultQuotaStore 供命令层缺省使用；测试可注入独立的缓存或
 //     带临时路径的快照 store（overrides.cache）。
@@ -40,8 +41,8 @@ export const QUOTA_CACHE_TTL_MS = QUOTA_SNAPSHOT_TTL_MS;
 /**
  * Lead 侧的新鲜线（30 分钟，Owner 定）：看板开着时它是主要读者，Lead 这边
  * （wao lanes --quota 的缺省快照 store）30 分钟内的读数直接用，不重复真读。
- * 看板的 store 不变——快照文件的缺省新鲜度仍是 10 分钟
- * （quotaSnapshot.QUOTA_SNAPSHOT_TTL_MS，看板 store 与常规一轮间隔共用）。
+ * 快照文件的缺省新鲜度是 10 分钟（quotaSnapshot.QUOTA_SNAPSHOT_TTL_MS），看板自己的
+ * store 用略短的 9 分钟（quotaBoard.QUOTA_BOARD_SNAPSHOT_TTL_MS）。
  */
 export const QUOTA_LEAD_FRESHNESS_MS = 30 * 60_000;
 
