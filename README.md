@@ -110,9 +110,9 @@ Each kind of work (coding, frontend and design, images, plan review, delivery re
 write: a standing rotation pool plus an escalation pool for hard cases. WAO takes each subscription's latest
 quota reading (the one `wao lanes` and the dashboard take) and orders lanes by tide:
 
-- **Surplus** (at the average pace it would still have at least a day's worth left at reset): goes
-  first, and surplus lanes in the escalation pool join the rotation, so subscription quota does not
-  expire unused.
+- **Surplus** (the share of quota left is more than 1.2 times the share of time left): goes first,
+  and surplus lanes in the escalation pool join the rotation, so subscription quota does not expire
+  unused.
 - **Normal**: taken the way the route says: always the first usable lane, or in turn.
 - **Tight**: moves back so other providers take the work.
 - **Peak hours, held, exhausted**: skipped; if the whole route is unusable, your fallback route takes over.
@@ -168,8 +168,8 @@ the work stands on the right. Switch hosts and the dashboard stays the same.
 
 The home page is your lanes: how much quota each subscription has left, and which lanes are at
 work. The tick on a quota bar is the time left until it resets; a bar that ends short of its tick
-is being used up too fast; one that would still have more than a day's worth left at reset at the
-average pace is marked "Surplus" in quiet green. The Projects page has one row per project. Open a row to see how far
+is being used up too fast; one with clearly more quota than time left is marked "Surplus" in quiet
+green. The Projects page has one row per project. Open a row to see how far
 along each task is; orange means it is waiting for your Lead. The History page adds up the past day,
 week or month, token usage included.
 
