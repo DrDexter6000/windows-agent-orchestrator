@@ -249,62 +249,54 @@ export function createQuotaBoard({
   // 刷新那轮 force；同轮里同键的读取由 store 在途合并。新鲜线用看板自己的 9 分钟
   // （QUOTA_BOARD_SNAPSHOT_TTL_MS），不是缺省的 10 分钟——常规一轮只重读到期的几份。
   const store = createQuotaSnapshotStore({ path: snapshotPath, now, ttlMs: QUOTA_BOARD_SNAPSHOT_TTL_MS });
-  // 每个缓存键下次可真读的时刻（常规一轮的门按各键取最早；手动刷新不看它）：
-  //   - 真读失败（返回非 ok、旧格兜底或抛错）：失败尝试开始 + 10 分钟——旧格很旧的
-  //     observedAt 不得让 5 秒轮询连着起轮，别的份到期的轮也不得顺带提前真读它；
-  //   - 真读成功或吃到快照里的新鲜格（含冷却期别的进程写进的）：读数 observedAt + 10 分钟。
-  // 冷却期不起真读：快照里有新鲜格就借，没有就沿用失败那轮的应答（或重抛上次的错，
-  // 由 collect 收口成失败读数）。
-  const nextRealReadAt = new Map(); // 缓存键 → ms
-  const failedResultOf = new Map(); // 缓存键 → 失败那轮的应答读数（旧格兜底或非 ok）
-  const failedErrorOf = new Map(); // 缓存键 → 失败那轮抛的错（没有可沿用的应答时重抛）
+  // 真读失败的等待期（只有失败过的键才有条目；成功的键一律直接走 store.read，由它判
+  // 新鲜与重置时刻）：缓存键 → { until, reading?, error? }。until 前绝不真读这份——
+  // 旧格很旧的 observedAt 不得让 5 秒轮询连着起轮，别的份到期的轮也不得顺带提前真读它。
+  // 等待期内快照里有新鲜格就借（别的进程写进的新读数照用，借到时 until 取它与该读数
+  // observedAt + 10 分钟的较晚者）；没有就沿用失败那轮的应答（或重抛上次的错，由
+  // collect 收口成失败读数）。真读成功即删条目（手动刷新 force 的成功也算）。
+  const failures = new Map();
   /** 这份读数几时到期：observedAt（不可解析按 fallback）+ 10 分钟。 */
   const interestOf = (reading, fallbackAtMs) => {
     const at = Date.parse(reading?.observedAt ?? "");
     return (Number.isFinite(at) ? at : fallbackAtMs) + QUOTA_BOARD_MIN_INTERVAL_MS;
   };
-  /** 这批缓存键里最早的下次可真读时刻（常规门的依据）；没记过的键按 fallback（保守，不空转）。 */
-  const nextInterestOf = (keys, fallbackAtMs) => {
-    let min = fallbackAtMs;
-    for (const key of keys) {
-      const at = nextRealReadAt.get(key);
-      if (at !== undefined && at < min) min = at;
-    }
-    return min;
-  };
   const cache = {
     async read(key, load, opts = {}) {
-      const gateAt = nextRealReadAt.get(key) ?? 0;
-      if (opts.force !== true && now() < gateAt) {
-        // 冷却期：绝不真读。快照里有新鲜格就借——等待期内别的进程写进的新读数照用；
+      const waiting = failures.get(key);
+      if (opts.force !== true && waiting !== undefined && now() < waiting.until) {
+        // 等待期：绝不真读。快照里有新鲜格就借——别的进程写进的新读数照用；
         // 没有就沿用失败那轮的应答，连应答都没有就重抛上次的错。
         const fresh = store.peek(key);
         if (fresh !== null) {
-          nextRealReadAt.set(key, Math.max(gateAt, interestOf(fresh, now())));
+          failures.set(key, { until: Math.max(waiting.until, interestOf(fresh, now())), reading: fresh });
           return fresh;
         }
-        if (failedResultOf.has(key)) return failedResultOf.get(key);
-        throw failedErrorOf.get(key);
+        if (waiting.reading !== undefined) return waiting.reading;
+        throw waiting.error;
       }
-      let failed = false;
+      let failedNow = false;
       const produced = await store.read(key, async () => {
         const attemptAtMs = now();
         try {
           const reading = await load();
           if (reading?.status !== "ok") {
-            failed = true; // 真读失败（非 ok）：从这次尝试算 10 分钟后才再真读这份
-            nextRealReadAt.set(key, attemptAtMs + QUOTA_BOARD_MIN_INTERVAL_MS);
+            failedNow = true; // 真读失败（非 ok）：从这次尝试算 10 分钟后才再真读这份
+            failures.set(key, { until: attemptAtMs + QUOTA_BOARD_MIN_INTERVAL_MS, reading });
           }
           return reading;
         } catch (error) {
-          failed = true;
-          nextRealReadAt.set(key, attemptAtMs + QUOTA_BOARD_MIN_INTERVAL_MS);
-          failedErrorOf.set(key, error);
+          failedNow = true;
+          failures.set(key, { until: attemptAtMs + QUOTA_BOARD_MIN_INTERVAL_MS, error });
           throw error;
         }
       }, opts);
-      if (failed) failedResultOf.set(key, produced); // 旧格兜底或非 ok 读数：留作冷却期的应答
-      else nextRealReadAt.set(key, interestOf(produced, now()));
+      if (failedNow) {
+        // store 给的是旧格兜底或原样的非 ok 读数：留作等待期的应答
+        failures.set(key, { ...failures.get(key), reading: produced });
+      } else {
+        failures.delete(key); // 真读成功：不残留等待
+      }
       return produced;
     },
   };
@@ -345,12 +337,22 @@ export function createQuotaBoard({
         readAt: readAtOf(readings, startedAtMs),
         subscriptions: projectSubscriptions({ lanes, readings, cacheKeys, laneBrands, quotaStates, rules }),
       };
-      // 下一轮常规门：手上读数里最旧那份满 10 分钟（各键下次可真读时刻取最早）；
-      // 没有可读键（全 no_source / 没有可读车道）按本轮开始 + 10 分钟，不空转。
-      const keys = [...cacheKeys.values()];
-      nextRegularAt = keys.length > 0
-        ? nextInterestOf(keys, startedAtMs + QUOTA_BOARD_MIN_INTERVAL_MS)
-        : startedAtMs + QUOTA_BOARD_MIN_INTERVAL_MS;
+      // 下一轮常规门：对本轮每份读数算到期时刻取最早——有等待条目的键按条目的 until
+      //（等待期里借到新读数时已取较晚者），其余按读数 observedAt + 10 分钟（没有缓存
+      // 键的失败读数同样按它，不空转）；一份都算不出（没有读数、或 observedAt 都不可
+      // 解析）才按本轮开始 + 10 分钟。
+      let dueAtMs = null;
+      for (const [laneId, reading] of readings) {
+        const key = cacheKeys.get(laneId);
+        const waiting = key !== undefined ? failures.get(key) : undefined;
+        let candidate = waiting !== undefined ? waiting.until : null;
+        if (candidate === null) {
+          const at = Date.parse(reading?.observedAt ?? "");
+          if (Number.isFinite(at)) candidate = at + QUOTA_BOARD_MIN_INTERVAL_MS;
+        }
+        if (candidate !== null && (dueAtMs === null || candidate < dueAtMs)) dueAtMs = candidate;
+      }
+      nextRegularAt = dueAtMs ?? startedAtMs + QUOTA_BOARD_MIN_INTERVAL_MS;
       retryNotBefore = 0;
     } catch {
       // 这一轮没读成（多半是注册表正在被改写）：留着上次的结果和时间；从这一轮开始算

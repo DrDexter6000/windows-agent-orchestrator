@@ -365,26 +365,102 @@ const twoLanes = [
   ["b1", { backend: "codex", cwd: "D:/quota-b" }],
 ];
 
-test("起点按最旧读数：两份读数晚于轮开始 1 秒/4 秒，5 秒轮询 40 分钟——任何时刻 readAt 落后不超 10 分钟加几秒，每份恰每 10 分钟一次真读（改动前红：readAt 拖到约 20 分钟）", async (t) => {
-  const dir = tempSnapshotDir(t, "quota-board-oldest-");
-  const clock = makeClock();
-  const byCwd = {
-    "D:/quota-a": { source: "fake-source", scopeKey: "scope:a", read: () => okReading({ observedAt: iso(clock.now() + 1_000) }) },
-    "D:/quota-b": { source: "fake-source", scopeKey: "scope:b", read: () => okReading({ observedAt: iso(clock.now() + 4_000) }) },
-  };
-  const { board, reads } = makeRealBoard({ clock, snapshotPath: join(dir, "snapshot.json"), entries: twoLanes, byCwd });
-  board.read();
-  await board.idle();
-  assert.deepEqual(reads, { "scope:a": 1, "scope:b": 1 }, "首轮各真读一次");
-  for (let elapsed = 5_000; elapsed <= 40 * 60_000; elapsed += 5_000) {
-    clock.advance(5_000);
+test("起点按最旧读数：两份读数晚于轮开始几秒，5 秒轮询 40 分钟——任何时刻 readAt 落后不超 10 分钟加几秒，订阅始终 ok，每份恰每 10 分钟一次真读（状态断言在等待期误伤修复前红：起轮比到期早几秒时全部卡片 read_failed）", async (t) => {
+  for (const [lagA, lagB] of [[1_000, 4_000], [1_000, 7_000]]) { // 第二组：b 的到期时刻落在两次 5 秒轮询之间
+    const dir = tempSnapshotDir(t, "quota-board-oldest-");
+    const clock = makeClock();
+    const byCwd = {
+      "D:/quota-a": { source: "fake-source", scopeKey: "scope:a", read: () => okReading({ observedAt: iso(clock.now() + lagA) }) },
+      "D:/quota-b": { source: "fake-source", scopeKey: "scope:b", read: () => okReading({ observedAt: iso(clock.now() + lagB) }) },
+    };
+    const { board, reads } = makeRealBoard({ clock, snapshotPath: join(dir, "snapshot.json"), entries: twoLanes, byCwd });
     board.read();
     await board.idle();
-    const age = clock.now() - Date.parse(board.read().readAt);
-    assert.ok(age <= QUOTA_BOARD_MIN_INTERVAL_MS + 10_000,
-      `第 ${elapsed / 1000} 秒：readAt 落后 ${Math.round(age / 1000)} 秒——手上最旧读数满 10 分钟就该重读了`);
+    assert.deepEqual(reads, { "scope:a": 1, "scope:b": 1 }, `延迟 ${lagA / 1000}s/${lagB / 1000}s：首轮各真读一次`);
+    for (let elapsed = 5_000; elapsed <= 40 * 60_000; elapsed += 5_000) {
+      clock.advance(5_000);
+      board.read();
+      await board.idle();
+      const answer = board.read();
+      assert.deepEqual(answer.subscriptions.map((s) => s.status), ["ok", "ok"],
+        `第 ${elapsed / 1000} 秒（延迟 ${lagA / 1000}s/${lagB / 1000}s）：读成功的份不得变成 read_failed`);
+      const age = clock.now() - Date.parse(answer.readAt);
+      assert.ok(age <= QUOTA_BOARD_MIN_INTERVAL_MS + 10_000,
+        `第 ${elapsed / 1000} 秒：readAt 落后 ${Math.round(age / 1000)} 秒——手上最旧读数满 10 分钟就该重读了`);
+    }
+    assert.deepEqual(reads, { "scope:a": 4, "scope:b": 4 }, `延迟 ${lagA / 1000}s/${lagB / 1000}s：40 分钟恰 4 次真读（首轮 + 10/20/30 分钟各一轮），不多读`);
   }
-  assert.deepEqual(reads, { "scope:a": 4, "scope:b": 4 }, "40 分钟恰 4 次真读（首轮 + 10/20/30 分钟各一轮），不多读");
+});
+
+test("重置提前到期的成功份：别的份到期的轮里被重读，始终不出现失败状态（等待期误伤修复前红：它被当成失败份抛 undefined）", async (t) => {
+  const dir = tempSnapshotDir(t, "quota-board-reset-");
+  const snapshotPath = join(dir, "snapshot.json");
+  // 预置：a 的窗口 T0+6 分钟重置（store 在重置时刻提前判旧，早于它满 10 分钟）；
+  // b 的读数 observedAt = T0 − 1 分钟（T0+9 分钟到期，早于 a 的 10 分钟门）。
+  writeFileSync(snapshotPath, JSON.stringify({
+    version: 1,
+    cells: {
+      '["fake-source","scope:a"]': okReading({ windows: [w(300, 26, T0 + 6 * 60_000)], observedAt: iso(T0) }),
+      '["fake-source","scope:b"]': okReading({ observedAt: iso(T0 - 60_000) }),
+    },
+  }));
+  const clock = makeClock(T0 + 2 * 60_000);
+  const byCwd = {
+    "D:/quota-a": { source: "fake-source", scopeKey: "scope:a", read: () => okReading({ windows: [w(300, 26, clock.now() + 6 * 60_000)], observedAt: iso(clock.now()) }) },
+    "D:/quota-b": { source: "fake-source", scopeKey: "scope:b", read: () => okReading({ observedAt: iso(clock.now()) }) },
+  };
+  const { board, reads } = makeRealBoard({ clock, snapshotPath, entries: twoLanes, byCwd });
+  board.read();
+  await board.idle();
+  assert.deepEqual(reads, {}, "两份都新鲜：起轮但零真读");
+  clock.advance(7 * 60_000); // T0+9 分钟：b 满 10 分钟起轮（a 的 10 分钟门还没到，但它的格在 T0+6 分钟已过重置时刻）
+  board.read();
+  await board.idle();
+  const answer = board.read();
+  assert.deepEqual(reads, { "scope:a": 1, "scope:b": 1 }, "b 到期起轮：a 的格已过重置时刻，一并重读");
+  assert.deepEqual(answer.subscriptions.map((s) => s.status), ["ok", "ok"], "重读成功：全程不出现 read_failed");
+  assert.equal(answer.readAt, iso(T0 + 9 * 60_000), "readAt 是新读数的观察时刻");
+});
+
+test("成功 → 失败 → 恢复成功：恢复后按正常节奏读，不残留等待", async (t) => {
+  const dir = tempSnapshotDir(t, "quota-board-recover-");
+  const snapshotPath = join(dir, "snapshot.json");
+  const clock = makeClock();
+  let failNext = false; // 置真后 a 的下一次真读失败一次
+  const byCwd = {
+    "D:/quota-a": {
+      source: "fake-source", scopeKey: "scope:a",
+      read: () => {
+        if (failNext) {
+          failNext = false;
+          return quotaReadingFailed("http_error", iso(clock.now()), "fake-source");
+        }
+        return okReading({ observedAt: iso(clock.now()) });
+      },
+    },
+    "D:/quota-b": { source: "fake-source", scopeKey: "scope:b", read: () => okReading({ observedAt: iso(clock.now()) }) },
+  };
+  const { board, reads, roundsOf } = makeRealBoard({ clock, snapshotPath, entries: twoLanes, byCwd });
+  board.read();
+  await board.idle();
+  assert.deepEqual(reads, { "scope:a": 1, "scope:b": 1 }, "首轮成功");
+  clock.advance(10 * 60_000); // T0+10 分钟：a 这次真读失败，从这次尝试记 10 分钟等待
+  failNext = true;
+  board.read();
+  await board.idle();
+  assert.deepEqual([reads["scope:a"], reads["scope:b"], roundsOf()], [2, 2, 2], "a 失败一次（等待期记到 T0+20 分钟），b 照常真读");
+  clock.advance(100_000); // T0+11 分 40 秒：等待期内手动刷新 force 重试 a → 成功
+  board.read({ refresh: true });
+  await board.idle();
+  assert.equal(reads["scope:a"], 3, "手动刷新立刻重试成功（force 不看等待期）");
+  clock.advance(35_000);
+  board.read();
+  await board.idle();
+  assert.equal(roundsOf(), 3, "恢复后 5 秒轮询不起轮（不残留等待，也不提前起轮）");
+  clock.advance(9 * 60_000 + 25_000); // T0+18 分 20 秒：新读数满 10 分钟
+  board.read();
+  await board.idle();
+  assert.deepEqual([reads["scope:a"], reads["scope:b"], roundsOf()], [4, 4, 4], "满 10 分钟各自重读一次");
 });
 
 test("只重读到期的几份：快照里两份相差 5 分钟——各自到期各自真读，没到期的不读", async (t) => {
