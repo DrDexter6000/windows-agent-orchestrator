@@ -68,7 +68,9 @@ function run(label, file, args, { cwd, env, deadline, shell = false }) {
     const child = spawn(file, args, { cwd, env, shell, windowsHide: true, stdio: ["ignore", "pipe", "pipe"] });
     let stdout = "";
     let stderr = "";
+    let timedOut = false;
     const timer = setTimeout(async () => {
+      timedOut = true;
       await defaultKillTree(child.pid); // 只结束本脚本自己起的进程树
       child.stdout.destroy();
       child.stderr.destroy();
@@ -78,7 +80,7 @@ function run(label, file, args, { cwd, env, deadline, shell = false }) {
     child.stdout.setEncoding("utf8").on("data", (chunk) => { stdout += chunk; });
     child.stderr.setEncoding("utf8").on("data", (chunk) => { stderr += chunk; });
     child.on("error", (error) => { clearTimeout(timer); fail(error); });
-    child.on("close", (status) => { clearTimeout(timer); done({ label, status, stdout, stderr }); });
+    child.on("close", (status) => { if (timedOut) return; clearTimeout(timer); done({ label, status, stdout, stderr }); });
   });
 }
 
