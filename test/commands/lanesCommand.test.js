@@ -927,7 +927,7 @@ test("344 续修二：部分暂停——合并行里暂停的那条标「（停�
   } finally { cleanupDir(env.dir); }
 });
 
-test("344 续修：重置时间跟判定窗口（最长带重置的窗口，通常是每周）；分钟/小时/天三档，永不出现 0", async () => {
+test("344 续修：重置时间缺省跟最长带重置的窗口（通常是每周），紧张时跟判出紧张的那档；分钟/小时/天三档，永不出现 0", async () => {
   const env = makeRoutesEnv(undefined, true);
   const rowWithWindows = async (windows) => {
     const run = await runLanes(env.dir, env.traitsResult, [], {
@@ -952,7 +952,13 @@ test("344 续修：重置时间跟判定窗口（最长带重置的窗口，通�
       { windowMins: 10080, usedPercent: 20, resetsAt: TBL_NOW / 1000 + 86_400, nextRegen: null },
       { windowMins: 300, usedPercent: 81, resetsAt: TBL_NOW / 1000 + 2 * 3600, nextRegen: null },
     ]);
-    assert.match(shortTight, /81% \/ 20% · 5 小时 2 小时后重置.*紧张$/);
+    assert.match(shortTight, /81% \/ 20% · 5 小时档 2 小时后重置.*紧张$/);
+    // 周、月两档都有，紧张是周档判出来的：写周档的重置，不写月档的。
+    const weekTight = await rowWithWindows([
+      { windowMins: 10080, usedPercent: 70, resetsAt: TBL_NOW / 1000 + 5 * 86_400, nextRegen: null },
+      { windowMins: 44640, usedPercent: 20, resetsAt: TBL_NOW / 1000 + 20 * 86_400, nextRegen: null },
+    ]);
+    assert.match(weekTight, /70% \/ 每月 20% · 每周档 5 天后重置.*紧张$/);
     // 列头只说 5 小时与每周：月窗口在格里自己标"每月"，不会被读成周额度。
     const monthly = await rowWithWindows([
       { windowMins: 300, usedPercent: 0, resetsAt: TBL_NOW / 1000 + 2 * 3600, nextRegen: null },

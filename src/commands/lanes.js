@@ -320,7 +320,7 @@ function resetDurationText(msLeft) {
 
 /** "已用"列的一格：每个窗口的已用百分比（短的在前；列头只说 5 小时与每周，月窗口自己标"每月"）+ 最长重置窗口的重置时间，或
  *  余额，或"滚动恢复"；读不到/没有数据写 —。重置时间取最长的那条带重置时刻的
- *  窗口（通常是每周）；紧张是 5 小时这类短窗口判出来的，写那条的并标明是哪档。时刻
+ *  窗口（通常是每周）；紧张由别的窗口判出时，写那条的并标明是哪档。时刻
  *  已过的读数不注（马上会被重读替换）。 */
 function usedCellOf(reading, quotaState, nowMs) {
   if (reading.status !== "ok") return "—";
@@ -332,10 +332,10 @@ function usedCellOf(reading, quotaState, nowMs) {
       .reduce((best, w) => (best === null || (w.windowMins ?? -1) > (best.windowMins ?? -1) ? w : best), null);
     // windowIndex 是没排序的原列表的下标
     const judged = quotaState?.state === "tight" ? mainLimitOf(reading)?.windows?.[quotaState.windowIndex] : null;
-    const shortTight = judged != null && judged !== longest && judged.windowMins < 1440 && Number.isFinite(judged.resetsAt);
-    const resetWin = shortTight ? judged : longest;
+    const otherTight = judged != null && judged !== longest && Number.isFinite(judged.resetsAt);
+    const resetWin = otherTight ? judged : longest;
     if (resetWin !== null && resetWin.resetsAt * 1000 > nowMs) {
-      text += ` · ${shortTight ? `${windowLengthText(judged.windowMins)} ` : ""}${resetDurationText(resetWin.resetsAt * 1000 - nowMs)}`;
+      text += ` · ${otherTight ? `${windowLengthText(judged.windowMins)}档 ` : ""}${resetDurationText(resetWin.resetsAt * 1000 - nowMs)}`;
     } else if (quotaState?.rolling === true) {
       text += "（滚动恢复）";
     }
