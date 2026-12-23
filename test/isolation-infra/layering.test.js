@@ -50,7 +50,7 @@ const REPO_ROOT = resolve(import.meta.dirname, "../..");
 // | application(1)   | src/application/** 中不在 SHARED_MEMBERS/CORE_MEMBERS 例外清单内者 |
 // | core(2)          | src/** 其余（CORE_TOP 顶层 + CORE_DIRS 子目录 + CORE_MEMBERS 例外） |
 // | backends(3)      | src/backends/**                                     |
-// | shared(4)        | SHARED_MEMBERS 精确集合 + src/hostAdapters/**        |
+// | shared(4)        | SHARED_MEMBERS 精确集合 + src/hostAdapters/** + src/platform/** |
 //
 // src 顶层文件没有目录前缀可依，因此三张顶层清单（adapters/shared/core）都是
 // 显式冻结集合：新顶层文件不出现在任何清单 → classifyPath 返回 null →
@@ -385,7 +385,7 @@ function classifyPath(rel) {
   // （codexMcpConfig 零相对依赖、头注释自陈不 import 任何层、唯一消费者
   // mcpWorkspaceActivation）。其名 "adapter" 指出站集成 Codex CLI，与 L4
   // "adapters"（入站外部面/入口）桶是两个概念。
-  if (rel.startsWith("src/hostAdapters/")) return "shared";
+  if (rel.startsWith("src/hostAdapters/") || rel.startsWith("src/platform/")) return "shared";
   if (rel.startsWith("src/backends/")) return "backends";
   if (ADAPTER_DIRS.some((p) => rel.startsWith(p))) return "adapters";
   if (ADAPTER_TOP.has(rel)) return "adapters";
