@@ -2976,7 +2976,7 @@ test("V15 past 24h the ahead figure switches to days with one decimal", async ()
   renderMain(root, workers.nowPage(mainOf(netOf(bodies, ["now"]), "now"), null, { body, refreshing: false }), "en", UI0({ folds: { "sec:quota": true } }), noopActions());
   assert.equal(byClass(root, "lag")[0].textContent, "6.3d ahead");
   assert.equal(byClass(root, "lag")[0].getAttribute("title"), "Used faster than an even pace: about 6.3d over");
-  // Both sides of the 24h line on a weekly window at full time: 1% of 168h = 1.68h.
+  // Both sides of the 24h line on a weekly window at full time.
   const zhLag = (left) => {
     const side = region();
     const windows = [{ ...body.subscriptions[0].windows[0], leftPercent: left }];
@@ -3129,6 +3129,11 @@ test("V15 surplus: the served surplus mark rides the judged window; the small qu
   // 98% left with 2.5 of 7 days to go: 62.3% of the week to spare.
   assert.deepEqual(byClass(zh, "surplus").map((n) => n.getAttribute("title")), ["用得比匀速慢：还多出约 4.4 天的量", "额度快满了，建议尽快使用"]);
   assert.deepEqual(byClass(en, "surplus").map((n) => n.getAttribute("title")), ["Used slower than an even pace: about 4.4d to spare", "Quota is nearly full: best use it soon"]);
+  // Past its reset and not re-read yet: the word stays, the figure would be the whole window, so none.
+  const staleBody = { ...body, subscriptions: [{ ...body.subscriptions[0], windows: [{ ...body.subscriptions[0].windows[1], resetsAt: new Date(GEN_MS - MIN).toISOString() }] }] };
+  const stale = region();
+  renderMain(stale, workers.nowPage(mainOf(netOf(bodies, ["now"]), "now"), null, { body: staleBody, refreshing: false }), "zh", UI0({ folds: { "sec:quota": true } }), noopActions());
+  assert.deepEqual(byClass(stale, "surplus").map((n) => [n.textContent, n.getAttribute("title") ?? null]), [["富余", null]]);
   // The colour is a theme variable in both palettes, and the label reads it — never a literal per rule.
   const css = readV2("styles.css");
   const root = /:root\s*\{([^}]*)\}/.exec(css)?.[1] ?? "";

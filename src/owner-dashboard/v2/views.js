@@ -981,7 +981,7 @@ function qLagNode(win, timeLeft, lang) {
 function qSurplusNode(win, timeLeft, lang) {
   let title = null;
   if (win.regen) title = t(lang, "q.surplus.regen");
-  else if (timeLeft !== null && win.left > timeLeft) {
+  else if (timeLeft > 0 && win.left > timeLeft) { // null or past its reset (the reading is stale): no figure
     const { unit, n } = qSpanOf(win, timeLeft);
     title = t(lang, "q.surplus.title", { n: t(lang, `q.span.${unit}`, { n }) });
   }
