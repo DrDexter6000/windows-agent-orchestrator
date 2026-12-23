@@ -28,7 +28,7 @@
 
 ## 三个系统
 
-一份代码、一个版本号，Windows、Linux、macOS 跑同一条 `npm test`。能在本机跑的不上 GitHub；`.github/workflows/platforms.yml` 只跑 Linux 全量和本机跑不了的 macOS。
+一份代码、一个版本号，Windows、Linux、macOS 跑同一条 `npm test`。能在本机跑的不上 GitHub；`.github/workflows/platforms.yml` 只跑 Linux 与本机跑不了的 macOS，发版时再加几项从零安装。
 
 | 时机 | 跑什么 |
 |---|---|

@@ -68,8 +68,8 @@ function run(label, file, args, { cwd, env, deadline, shell = false }) {
     const child = spawn(file, args, { cwd, env, shell, windowsHide: true, stdio: ["ignore", "pipe", "pipe"] });
     let stdout = "";
     let stderr = "";
-    const timer = setTimeout(() => {
-      void defaultKillTree(child.pid); // 只结束本脚本自己起的进程树
+    const timer = setTimeout(async () => {
+      await defaultKillTree(child.pid); // 只结束本脚本自己起的进程树
       child.stdout.destroy();
       child.stderr.destroy();
       child.unref();
