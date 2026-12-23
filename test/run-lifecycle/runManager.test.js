@@ -276,6 +276,9 @@ test("TD-55: external stop aborted terminal is not overwritten by wait failed pa
       },
       listAgents() { return []; },
     });
+    // The backend fails only once the stop is on disk: a fixed delay loses that race on a busy machine.
+    let stopWritten;
+    const stopOnDisk = new Promise((resolve) => { stopWritten = resolve; });
     const backendFor = () => ({
       async spawn() {
         return {
@@ -283,7 +286,7 @@ test("TD-55: external stop aborted terminal is not overwritten by wait failed pa
           backendSessionId: "ses_external_stop",
           abort: async () => {},
           events: async function* () {
-            await new Promise((r) => setTimeout(r, 50));
+            await stopOnDisk;
             yield { kind: "done", reason: "failed", error: "late backend failure after stop" };
           },
         };
@@ -302,6 +305,7 @@ test("TD-55: external stop aborted terminal is not overwritten by wait failed pa
     await external.append("run.stop_requested", { backendSessionId: "ses_external_stop", reason: "user" });
     await external.append("run.aborted", { backendSessionId: "ses_external_stop", reason: "user" });
     await external.append("run.state_change", { from: "submitted", to: "aborted", reason: "stop_requested" });
+    stopWritten();
 
     const waitResult = await waitPromise;
     assert.equal(waitResult.completed, false);
