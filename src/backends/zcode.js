@@ -174,6 +174,7 @@ import {
   snapshotRunProcesses,
 } from "./processActivity.js";
 import { attachProcessJob } from "./processJob.js";
+import { startKillProcessTree } from "../platform/processTree.js";
 
 const BACKEND_NAME = "zcode";
 
@@ -1187,17 +1188,15 @@ function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-// 默认进程树击杀：Windows 最佳实践 taskkill /pid /T /F（ProcessBackend/
-// deepSeekAcp 同款）。**诚实边界（第三轮 auditor #4②）：这里只是"启动"树杀——
+// 默认进程树击杀：Windows 上是 taskkill /pid /T /F（ProcessBackend/
+// deepSeekAcp 同款），其它系统见 platform/processTree.js。**诚实边界（第三轮
+// auditor #4②）：这里只是"启动"树杀——
 // 不等待 taskkill 退出、不检查其退出码，启动 ≠ 树杀成功**（taskkill 自身失败、
 // 竞态窗口内进程逃逸均不核实；跟随 processBackend 惯例——同步抛错才回落
 // child.kill，异步失败无人观察，残余由 OS 级兜底层（Job Object kill-on-close）
 // 承担，非本函数承诺）。killFn 注入缝让测试确定性观察"树杀被启动"。
 function defaultTreeKill(child) {
-  spawn("taskkill", ["/pid", String(child.pid), "/T", "/F"], {
-    windowsHide: true,
-    stdio: "ignore",
-  });
+  startKillProcessTree(child.pid);
 }
 
 export class ZcodeBackend {

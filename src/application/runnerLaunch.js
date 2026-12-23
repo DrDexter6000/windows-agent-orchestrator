@@ -44,10 +44,11 @@
 //   - No argv parsing, no console.log, no process.exit.
 //   - Does not import src/commands/*, src/mcp/*, MCP SDK, or zod.
 //   - 依赖：node 内置 + runnerPrompt.js（shared）+ runnerFrame.js（同层叶子，
-//     管道帧协议）+ ownerLiveness.js（shared，pid 判活）+ delivery.js（core 下向，
-//     runId 闭字母表——嵌入 PowerShell -like 模式前的防线）。
+//     管道帧协议）+ ownerLiveness.js（shared，pid 判活）+ platform/processTree.js
+//     （shared，结束进程树）+ delivery.js（core 下向，runId 闭字母表——嵌入
+//     PowerShell -like 模式前的防线）。
 
-import { spawn as nodeSpawn, spawnSync, execFile } from "node:child_process";
+import { spawn as nodeSpawn, execFile } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { closeSync, openSync } from "node:fs";
 import { createServer } from "node:net";
@@ -58,6 +59,7 @@ import { PROMPT_HANDOFF_TIMEOUT_MS, PROMPT_HANDOFF_TIMEOUT_TEXT, writeRunnerProm
 import { isValidRunId } from "../delivery.js";
 import { FrameDecoder, FrameTooLargeError, encodeFrame, validateBrokerReply } from "./runnerFrame.js";
 import { isPidAlive } from "./ownerLiveness.js";
+import { killProcessTree } from "../platform/processTree.js";
 
 /** 桥入口（与 backgroundRunner.js 同层的 adapters 入口脚本）。 */
 export const DEFAULT_BROKER_PATH = join(
@@ -314,15 +316,9 @@ export function defaultWmiSpawnBroker({ commandLine, cwd, timeoutMs, psSpawnFn =
 
 // ── WMI 路径失败兜底：结束可能已起的 runner ──────────────────────────────────
 
-/** taskkill /T /F（runStop.js 同款形状）：结束进程树，永不抛。 */
+/** 结束进程树（runStop.js 同款形状，限时 5s），永不抛。 */
 function defaultTaskkill(pid) {
-  if (!Number.isInteger(pid) || pid <= 0) return { called: false, exitCode: null };
-  try {
-    const r = spawnSync("taskkill", ["/pid", String(pid), "/T", "/F"], { windowsHide: true, stdio: "pipe", timeout: 5000 });
-    return { called: true, exitCode: r.status };
-  } catch {
-    return { called: true, exitCode: null };
-  }
+  return killProcessTree(pid, { spawnOptions: { windowsHide: true, stdio: "pipe", timeout: 5000 } });
 }
 
 /** 尽力结束单个 pid（killDeps.taskkillFn 可注入；不影响任何结果码）。 */

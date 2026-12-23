@@ -422,6 +422,7 @@
       "process/harnessInventory.test.js",
       "process/kimiWebIdentityProbe.test.js",
       "isolation-infra/parseSmoke.test.js",
+      "isolation-infra/platformProcess.test.js",
       "transcript/runCollectStdioSmoke.test.js",
       "run-lifecycle/runStopSmoke.test.js",
       "run-lifecycle/runnerBroker.test.js",

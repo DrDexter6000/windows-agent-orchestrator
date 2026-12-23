@@ -1,4 +1,4 @@
-import { spawn, execFileSync } from "node:child_process";
+import { spawn } from "node:child_process";
 // TD-230：worker 血统标记名复用 0047 SSOT 常量（单一真相，不手抄字符串）。
 import { NESTED_DISPATCH_ENV_MARKER as NESTED_WORKER_MARKER_ENV } from "./nestedDispatchGuard.js";
 import { mkdtemp, rm } from "node:fs/promises";
@@ -12,6 +12,7 @@ import { INSTALL_ROOT_ENV } from "./installRoot.js";
 // （createCallerGate）。
 import { VERIFICATION_GATE_HELD_ENV, createVerificationGate, gateEngaged } from "./verificationGate.js";
 import { holdAwake } from "./keepAwake.js";
+import { killProcessTree } from "./platform/processTree.js";
 
 /**
  * Delivery Verification Kernel (Phase 3B).
@@ -192,21 +193,11 @@ function _tailString(tail, totalBytes) {
   return dropped > 0 ? `…[truncated ${dropped} bytes]\n${body}` : body;
 }
 
-// ===== Process tree kill (Windows) =====
+// ===== Process tree kill =====
 
+// Best-effort (never throws) — the process may have already exited.
 function _killProcessTree(pid) {
-  try {
-    if (process.platform === "win32") {
-      execFileSync("taskkill", ["/PID", String(pid), "/T", "/F"], {
-        stdio: "ignore",
-        windowsHide: true,
-      });
-    } else {
-      process.kill(pid, "SIGKILL");
-    }
-  } catch {
-    // Best-effort — process may have already exited
-  }
+  killProcessTree(pid, { pidFlag: "/PID", spawnOptions: { stdio: "ignore", windowsHide: true } });
 }
 
 // ===== Timeout validation =====

@@ -190,7 +190,7 @@
 // arrays, no shell), no runtime regex classification, no second gate (single
 // verdict), no timeout inflation, no skipped failures, no new deps.
 
-import { execFile, spawn } from "node:child_process";
+import { spawn } from "node:child_process";
 import { readdirSync, readFileSync, writeFileSync, statSync, unlinkSync, mkdtempSync, rmSync, openSync, readSync, closeSync, existsSync, realpathSync } from "node:fs";
 import { join, resolve, dirname, relative, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -217,6 +217,7 @@ import { PROJECTS_DIRNAME } from "../src/projectBuckets.js";
 import { HOST_DESCRIPTORS } from "../src/hostAdapters/hostDescriptors.js";
 import { INSTALL_ROOT_ENV } from "../src/installRoot.js";
 import { KEEP_AWAKE_ENV, holdAwake } from "../src/keepAwake.js";
+import { processTreeTargets, readProcessGroupTable } from "../src/platform/processTree.js";
 
 // R23-F/B Round B (TD-130): the machine-level verification lease gate. main()
 // wraps ONE canonical invocation (the same granularity as a verifyDelivery
@@ -1797,45 +1798,18 @@ export function createChildSupervisor({
   return { arm, dispose, fired: () => fired, watchdogOutcome };
 }
 
-// The pids to SIGKILL for rootPid's tree, leaves first, from
-// `ps -axo pid=,ppid=` output. selfPid, its ancestors and pid 1 are never
-// listed, nor reached through.
-export function processTreeTargets(psOutput, rootPid, selfPid) {
-  const parents = new Map();
-  const children = new Map();
-  for (const line of String(psOutput).split("\n")) {
-    const [pid, ppid, ...rest] = line.trim().split(" ").filter(Boolean).map(Number);
-    if (!Number.isInteger(pid) || !Number.isInteger(ppid) || rest.length > 0) continue;
-    parents.set(pid, ppid);
-    children.set(ppid, [...(children.get(ppid) ?? []), pid]);
-  }
-  const spared = new Set([0, 1]);
-  for (let pid = selfPid; pid !== undefined && !spared.has(pid); pid = parents.get(pid)) spared.add(pid);
-  if (spared.has(rootPid)) return [];
-  const tree = new Set([rootPid]);
-  for (const pid of tree) { // a Set iterates what is added meanwhile: breadth first
-    for (const child of children.get(pid) ?? []) if (!spared.has(child)) tree.add(child);
-  }
-  return [...tree].reverse();
-}
-
-function listPosixProcesses() {
-  return new Promise((resolve) => {
-    execFile("ps", ["-axo", "pid=,ppid="], { timeout: 5000 }, (err, stdout) => resolve(err ? null : stdout));
-  });
-}
-
 // Default R2 kill — EXACTLY this child's process tree (a hung test may have
 // spawned grandchildren that outlive it; verified 2026-09-19: without /T they
 // are orphaned). win32: taskkill /PID <pid> /T /F. NEVER a global node.exe
 // hunt — `taskkill /IM node.exe` would kill the runner itself, sibling waves,
 // and every unrelated Node process on the machine. Elsewhere: SIGKILL the
-// descendants `ps` reports, leaves first; if ps fails, only the direct child.
-// The pid is guarded against our own. The probe loop decides "confirmed" either
-// way, so no fallback can fake success.
+// descendants in the process table (src/platform/processTree.js), leaves first;
+// if the table cannot be read, only the direct child. The pid is guarded against
+// our own. The probe loop decides "confirmed" either way, so no fallback can
+// fake success.
 export function defaultKillTree(pid, {
   platform = process.platform,
-  listProcesses = listPosixProcesses,
+  listProcesses = () => readProcessGroupTable({ platform }),
   kill = (target, signal) => process.kill(target, signal),
   selfPid = process.pid,
 } = {}) {

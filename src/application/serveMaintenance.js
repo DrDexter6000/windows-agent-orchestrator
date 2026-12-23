@@ -25,7 +25,7 @@
 
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, rmdirSync, statSync, writeFileSync, appendFileSync, lstatSync } from "node:fs";
 import { join, dirname, basename } from "node:path";
-import { execFile as nodeExecFile, execFileSync } from "node:child_process";
+import { execFileSync } from "node:child_process";
 import { listTranscriptsDeep } from "../projectBuckets.js";
 import { readTranscript, listTranscriptFiles, findState, TERMINAL_STATES } from "../transcript.js";
 import { listRuns } from "./runList.js";
@@ -44,6 +44,8 @@ import {
   releaseServeStartLock,
 } from "../backends/kimiServeStart.js";
 import { startServeIdleWatch } from "../backends/kimiServeIdleWatch.js";
+import { readProcessName } from "../platform/processInfo.js";
+import { killProcessTreeAndWait } from "../platform/processTree.js";
 
 // 决定 0075：exe 解析随启动原语迁到 backends/kimiServeStart.js（kimi-web backend 的
 // 按需拉起共用同一份）；这里原名再导出，既有消费方不动。空闲看护（决定 0079）同款：实现在 backends/kimiServeIdleWatch.js，命令层从这里拿。
@@ -717,23 +719,10 @@ export function worktreeRootVerdict(root, { statFn = statSync } = {}) {
         if (!portDown) {
           // TD-261a（0063，opus 条款）：taskkill 前核验镜像名——pid 复用会打到无关
           // 进程树；非 kimi 镜像即放弃强杀（如实上报，端口仍活=后续门自会拒）。
-          killFallback = await new Promise((resolve) => {
-            const exec = execFileFn ?? nodeExecFile;
-            exec(
-              "tasklist", ["/FI", `PID eq ${instance.pid}`, "/FO", "CSV", "/NH"],
-              { timeout: 10_000, windowsHide: true },
-              (err, stdout) => {
-                if (err) return resolve({ ok: false, reason: "image_check_failed" });
-                const image = String(stdout ?? "").split(",")[0]?.replace(/"/g, "").toLowerCase() ?? "";
-                if (!image.includes("kimi")) return resolve({ ok: false, reason: "pid_image_mismatch", image });
-                exec(
-                  "taskkill", ["/PID", String(instance.pid), "/T", "/F"],
-                  { timeout: 15_000, windowsHide: true },
-                  (error) => resolve(error ? { ok: false } : { ok: true }),
-                );
-              },
-            );
-          });
+          const image = await readProcessName(instance.pid, { execFileFn });
+          if (image === null) killFallback = { ok: false, reason: "image_check_failed" };
+          else if (!image.includes("kimi")) killFallback = { ok: false, reason: "pid_image_mismatch", image };
+          else killFallback = await killProcessTreeAndWait(instance.pid, { execFileFn });
           await sleepFn(3000);
         }
       }

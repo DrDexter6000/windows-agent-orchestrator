@@ -24,7 +24,6 @@
 //   human/ops and can stop any run in the specified runDir.
 
 import { join, resolve, dirname } from "node:path";
-import { spawnSync } from "node:child_process";
 
 import { JsonlTranscript, readTranscript, findState, findLatestBound, STATE_CHANGE_REASON, findLastEventSeq, claimedTerminalState, eventsBoundToRun } from "../transcript.js";
 import { resolveTranscriptPath } from "../projectBuckets.js";
@@ -49,22 +48,10 @@ import { assertRunWorkspaceOwnership } from "./runWorkspaceOwnership.js";
 // The pid-identity judgment (is the pid still the process the session record
 // refers to?) lives there too — the kill lane consumes it below.
 import { isPidAlive, identifyProcessIdentity } from "./ownerLiveness.js";
+import { killProcessTree } from "../platform/processTree.js";
 
 // ── Process primitives (owned here, not in commands/) ────────────────────────
-
-/**
- * Kill a process tree on Windows using taskkill /T /F.
- * Returns { called, exitCode } — never throws.
- */
-function killProcessTree(pid) {
-  if (!Number.isInteger(pid) || pid <= 0) return { called: false, exitCode: null };
-  try {
-    const result = spawnSync("taskkill", ["/pid", String(pid), "/T", "/F"], { windowsHide: true, stdio: "pipe" });
-    return { called: true, exitCode: result.status };
-  } catch {
-    return { called: true, exitCode: null };
-  }
-}
+// killProcessTree is the platform one (imported above), re-exported at the end.
 
 /**
  * Bounded poll: wait for PID to exit.
