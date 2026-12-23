@@ -961,15 +961,31 @@ function qResetWords(win, lang, refMs) {
   return t(lang, "q.reset.date", { d: formatMonthDay(lang, win.resetMs), t: formatClock(win.resetMs) });
 }
 
-/** "Running ahead of the refill": the hours the quota can sit untouched before TIME catches up with it —
- *  (time-left% − quota-left%) / 100 × window hours, rounded, at least 1h; past 99h written in days. */
+/** How far the use is from an even pace, as time: the gap between quota left and time left × the window's
+ *  length. Whole hours (at least 1), past 24h days with one decimal. */
+function qSpanOf(win, timeLeft) {
+  const hours = (Math.abs(timeLeft - win.left) / 100) * (win.mins / 60);
+  return hours > 24
+    ? { unit: "days", n: Math.round(hours / 2.4) / 10 }
+    : { unit: "hours", n: Math.max(1, Math.round(hours)) };
+}
+
+/** Used faster than an even pace: the "ahead" figure; hovering says it in words. */
 function qLagNode(win, timeLeft, lang) {
   if (win.mins === null) return null; // 判定窗口长度服务端必有；防御：算不出就不写数字
-  const hours = ((timeLeft - win.left) / 100) * (win.mins / 60);
-  const text = hours > 99
-    ? t(lang, "q.lag.days", { n: Math.max(1, Math.round(hours / 24)) })
-    : t(lang, "q.lag.hours", { n: Math.max(1, Math.round(hours)) });
-  return h("span", { class: "lag", text, title: t(lang, "q.lag.title") });
+  const { unit, n } = qSpanOf(win, timeLeft);
+  return h("span", { class: "lag", text: t(lang, `q.lag.${unit}`, { n }), title: t(lang, "q.lag.title", { n: t(lang, `q.span.${unit}`, { n }) }) });
+}
+
+/** The "surplus" word; hovering says how much is to spare, or that a refilling quota is nearly full. */
+function qSurplusNode(win, timeLeft, lang) {
+  let title = null;
+  if (win.regen) title = t(lang, "q.surplus.regen");
+  else if (timeLeft !== null && win.left > timeLeft) {
+    const { unit, n } = qSpanOf(win, timeLeft);
+    title = t(lang, "q.surplus.title", { n: t(lang, `q.span.${unit}`, { n }) });
+  }
+  return h("span", { class: "surplus", text: t(lang, "q.surplus"), ...(title === null ? {} : { title }) });
 }
 
 /** One window row: the icon (300 min the clock, a week or a month the calendar, any other length its duration
@@ -1010,7 +1026,7 @@ function qWindowNode(win, lang, refMs, quotaState = null) {
   const barRow = behind
     ? h("div", { class: "barrow" }, bar, qLagNode(win, timeLeft, lang))
     : isSurplus
-      ? h("div", { class: "barrow" }, bar, h("span", { class: "surplus", text: t(lang, "q.surplus") }))
+      ? h("div", { class: "barrow" }, bar, qSurplusNode(win, timeLeft, lang))
       : bar;
   return h(
     "div",
