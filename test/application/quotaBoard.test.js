@@ -532,6 +532,41 @@ test("失败冷却：持续失败的那份从尝试算隔 10 分钟才再真读�
   assert.equal(roundsOf(), 7, "刷新又失败重新记上冷却：普通轮询不再起轮（下一轮等满 10 分钟）");
 });
 
+test("失败的那份由几条车道共用：等待照样记住——别的份按时重读，失败那份不被提前再读", async (t) => {
+  const failLane = { backend: "codex", cwd: "D:/quota-fail" };
+  const shared = [["f1", failLane], ["f2", failLane], ["f3", failLane]];
+  const okLane = ["a1", { backend: "codex", cwd: "D:/quota-ok" }];
+  const nonOk = () => quotaReadingFailed("http_error", iso(T0), "fake-source");
+  const raises = () => { throw new Error("boom"); };
+  for (const [failure, entries] of [[nonOk, [okLane, ...shared]], [nonOk, [...shared, okLane]], [raises, [okLane, ...shared]], [raises, [...shared, okLane]]]) {
+    const snapshotPath = join(tempSnapshotDir(t, "quota-board-shared-"), "snapshot.json");
+    writeFileSync(snapshotPath, JSON.stringify({
+      version: 1,
+      cells: { '["fake-source","scope:ok"]': okReading({ observedAt: iso(T0 - 4 * 60_000) }) }, // T0+6 分钟到期
+    }));
+    const clock = makeClock();
+    const { board, reads } = makeRealBoard({
+      clock, snapshotPath, entries,
+      byCwd: {
+        "D:/quota-fail": { source: "fake-source", scopeKey: "scope:fail", read: failure },
+        "D:/quota-ok": { source: "fake-source", scopeKey: "scope:ok", read: () => okReading({ observedAt: iso(clock.now()) }) },
+      },
+    });
+    board.read();
+    await board.idle();
+    for (let elapsed = 5_000; elapsed < 10 * 60_000; elapsed += 5_000) {
+      clock.advance(5_000);
+      board.read();
+      await board.idle();
+    }
+    assert.deepEqual(reads, { "scope:fail": 1, "scope:ok": 1 }, "10 分钟内：正常份到期就读了，失败份只试过一次");
+    clock.advance(5_000);
+    board.read();
+    await board.idle();
+    assert.deepEqual(reads, { "scope:fail": 2, "scope:ok": 1 }, "满 10 分钟再试失败份");
+  }
+});
+
 test("失败冷却期里别的进程写进了新读数：下一个起轮用上它，不顺带真读；借来的格到期才再真读", async (t) => {
   const dir = tempSnapshotDir(t, "quota-board-takeover-");
   const snapshotPath = join(dir, "snapshot.json");

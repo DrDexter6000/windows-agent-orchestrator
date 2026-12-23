@@ -254,7 +254,7 @@ export function createQuotaBoard({
   // 旧格很旧的 observedAt 不得让 5 秒轮询连着起轮，别的份到期的轮也不得顺带提前真读它。
   // 等待期内快照里有新鲜格就借（别的进程写进的新读数照用，借到时 until 取它与该读数
   // observedAt + 10 分钟的较晚者）；没有就沿用失败那轮的应答（或重抛上次的错，由
-  // collect 收口成失败读数）。真读成功即删条目（手动刷新 force 的成功也算）。
+  // collect 收口成失败读数）。条目在下一次真读前清掉（手动刷新 force 也算）。
   const failures = new Map();
   /** 这份读数几时到期：observedAt（不可解析按 fallback）+ 10 分钟。 */
   const interestOf = (reading, fallbackAtMs) => {
@@ -275,6 +275,9 @@ export function createQuotaBoard({
         if (waiting.reading !== undefined) return waiting.reading;
         throw waiting.error;
       }
+      // 真读之前先清条目，失败才重新记：共用这份额度的几条车道并进同一次在途读取，
+      // 读完再删会把同伴刚记下的失败删掉。
+      failures.delete(key);
       let failedNow = false;
       const produced = await store.read(key, async () => {
         const attemptAtMs = now();
@@ -294,8 +297,6 @@ export function createQuotaBoard({
       if (failedNow) {
         // store 给的是旧格兜底或原样的非 ok 读数：留作等待期的应答
         failures.set(key, { ...failures.get(key), reading: produced });
-      } else {
-        failures.delete(key); // 真读成功：不残留等待
       }
       return produced;
     },
