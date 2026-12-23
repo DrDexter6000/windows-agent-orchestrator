@@ -291,12 +291,15 @@ function routePlanBlock(lanePlan, routesResult, width = 120, holdOf = null) {
   return lines;
 }
 
-/** 主额度项（没有名字的那项；都有名字取第一项）的窗口，短的在前、长度未知的
- *  在最后——与看板 windowsOf 同一选择与排序。 */
-function mainWindowsOf(reading) {
+/** 主额度项：没有名字的那项；都有名字取第一项。 */
+function mainLimitOf(reading) {
   const limits = Array.isArray(reading?.limits) ? reading.limits : [];
-  const main = limits.find((limit) => limit?.limitName === null) ?? limits[0] ?? null;
-  return [...(main?.windows ?? [])]
+  return limits.find((limit) => limit?.limitName === null) ?? limits[0] ?? null;
+}
+
+/** 主额度项的窗口，短的在前、长度未知的在最后——与看板 windowsOf 同一选择与排序。 */
+function mainWindowsOf(reading) {
+  return [...(mainLimitOf(reading)?.windows ?? [])]
     .sort((a, b) => (a.windowMins ?? Number.MAX_SAFE_INTEGER) - (b.windowMins ?? Number.MAX_SAFE_INTEGER));
 }
 
@@ -315,20 +318,24 @@ function resetDurationText(msLeft) {
   return `${Math.round((msLeft / 86_400_000) * 10) / 10} 天后重置`;
 }
 
-/** "已用"列的一格：每个窗口的已用百分比（短的在前；列头只说 5 小时与每周，月窗口自己标"每月"）+ 判定窗口的重置时间，或
- *  余额，或"滚动恢复"；读不到/没有数据写 —。重置时间跟判定窗口走——最长的那条
- *  带重置时刻的窗口（通常是每周；与 quotaState 的订阅判定同一选择），不是最短
- *  的那条；时刻已过的读数不注（马上会被重读替换）。 */
+/** "已用"列的一格：每个窗口的已用百分比（短的在前；列头只说 5 小时与每周，月窗口自己标"每月"）+ 最长重置窗口的重置时间，或
+ *  余额，或"滚动恢复"；读不到/没有数据写 —。重置时间取最长的那条带重置时刻的
+ *  窗口（通常是每周）；紧张由别的窗口判出时，写那条的并标明是哪档。时刻
+ *  已过的读数不注（马上会被重读替换）。 */
 function usedCellOf(reading, quotaState, nowMs) {
   if (reading.status !== "ok") return "—";
   const windows = mainWindowsOf(reading);
   if (windows.length > 0) {
     let text = windows.map((w) => `${isMonthWindow(w.windowMins) ? "每月 " : ""}${w.usedPercent}%`).join(" / ");
-    const resetWin = windows
+    const longest = windows
       .filter((w) => Number.isFinite(w.resetsAt))
       .reduce((best, w) => (best === null || (w.windowMins ?? -1) > (best.windowMins ?? -1) ? w : best), null);
+    // windowIndex 是没排序的原列表的下标
+    const judged = quotaState?.state === "tight" ? mainLimitOf(reading)?.windows?.[quotaState.windowIndex] : null;
+    const otherTight = judged != null && judged !== longest && Number.isFinite(judged.resetsAt);
+    const resetWin = otherTight ? judged : longest;
     if (resetWin !== null && resetWin.resetsAt * 1000 > nowMs) {
-      text += ` · ${resetDurationText(resetWin.resetsAt * 1000 - nowMs)}`;
+      text += ` · ${otherTight ? `${windowLengthText(judged.windowMins)}档 ` : ""}${resetDurationText(resetWin.resetsAt * 1000 - nowMs)}`;
     } else if (quotaState?.rolling === true) {
       text += "（滚动恢复）";
     }

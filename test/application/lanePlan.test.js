@@ -34,7 +34,7 @@ const NOW = Date.UTC(2026, 11, 22, 8, 0);
 const okReading = (over = {}) => ({
   status: "ok", reasonCode: null,
   limits: [{ limitId: "codex", limitName: "Codex", windows: [
-    { windowMins: 10080, usedPercent: 45, resetsAt: NOW / 1000 + 86_400 * 3, nextRegen: null },
+    { windowMins: 10080, usedPercent: 50, resetsAt: NOW / 1000 + 86_400 * 3, nextRegen: null },
   ] }],
   resetCredits: null, ordinaryUsageAllowed: null, balances: [],
   observedAt: "2026-12-22T08:00:00.000Z", source: "codex-app-server", ...over,

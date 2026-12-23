@@ -295,7 +295,7 @@ test("routeLaneRows：车道表行带族系/暂停/高峰（peakNowAt），私�
   assert.deepEqual([extra.peak, extra.held, extra.quota.state], [null, false, "surplus"]);
   assert.ok(typeof extra.family === "string" && extra.family.length > 0, "私有车道族系按模型推断");
   const l2 = rowsMap.get("l2");
-  assert.deepEqual([l2.peak, l2.quota.state], [null, "untracked"], "没声明高峰=不在高峰；没注入额度=untracked");
+  assert.deepEqual([l2.peak, l2.quota.state, l2.quota.low], [null, "untracked", false], "没声明高峰=不在高峰；没注入额度=untracked 且 low=false");
 });
 
 test("routeLaneRows：dispatchHold 非空 → held=true（暂停的车道 routePlan 视为不可用）", () => {

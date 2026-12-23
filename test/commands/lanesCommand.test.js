@@ -752,10 +752,9 @@ test("344 缺省一屏 × routes + 额度：头行带额度读于；路线块（
   const env = makeRoutesEnv({
     "plan-review": { order: ["sol", "astra"], mode: "rotate", escalate: ["other"] },
     worker: { order: [["sol", "astra"], "other"], mode: "first" },
-    quota: { watchBelowPct: 42.9 },
     notes: ["先省额度"],
   });
-  // 周窗口剩 90%（订阅类，比值 <1 但 ≥42.9 线）→ normal：first 的"按首选"与
+  // 周窗口剩 90%（离重置时间占比按 100% 封顶，比值 0.9）→ normal：first 的"按首选"与
   // rotate 的轮换理由才走得到；5 小时窗口剩 63%（未紧张）。
   const readers = fakeQuotaReaders(() => qOkReading({
     limits: [{
@@ -928,7 +927,7 @@ test("344 续修二：部分暂停——合并行里暂停的那条标「（停�
   } finally { cleanupDir(env.dir); }
 });
 
-test("344 续修：重置时间跟判定窗口（最长带重置的窗口，通常是每周）；分钟/小时/天三档，永不出现 0", async () => {
+test("344 续修：重置时间缺省跟最长带重置的窗口（通常是每周），紧张时跟判出紧张的那档；分钟/小时/天三档，永不出现 0", async () => {
   const env = makeRoutesEnv(undefined, true);
   const rowWithWindows = async (windows) => {
     const run = await runLanes(env.dir, env.traitsResult, [], {
@@ -948,6 +947,18 @@ test("344 续修：重置时间跟判定窗口（最长带重置的窗口，通�
     ]);
     assert.match(weekly, /21% \/ 45% · 3\.7 天后重置/, "重置跟最长的带重置窗口（每周），不是 5 小时那条");
     assert.ok(!weekly.includes("0.1 天"), "不再写 5 小时窗口的 0.1 天");
+    // 紧张是 5 小时档判出来的（剩 19%）：写它的重置并标明，不让人以为要紧张到周重置。
+    const shortTight = await rowWithWindows([
+      { windowMins: 10080, usedPercent: 20, resetsAt: TBL_NOW / 1000 + 86_400, nextRegen: null },
+      { windowMins: 300, usedPercent: 81, resetsAt: TBL_NOW / 1000 + 2 * 3600, nextRegen: null },
+    ]);
+    assert.match(shortTight, /81% \/ 20% · 5 小时档 2 小时后重置.*紧张$/);
+    // 周、月两档都有，紧张是周档判出来的：写周档的重置，不写月档的。
+    const weekTight = await rowWithWindows([
+      { windowMins: 10080, usedPercent: 70, resetsAt: TBL_NOW / 1000 + 5 * 86_400, nextRegen: null },
+      { windowMins: 44640, usedPercent: 20, resetsAt: TBL_NOW / 1000 + 20 * 86_400, nextRegen: null },
+    ]);
+    assert.match(weekTight, /70% \/ 每月 20% · 每周档 5 天后重置.*紧张$/);
     // 列头只说 5 小时与每周：月窗口在格里自己标"每月"，不会被读成周额度。
     const monthly = await rowWithWindows([
       { windowMins: 300, usedPercent: 0, resetsAt: TBL_NOW / 1000 + 2 * 3600, nextRegen: null },
@@ -1083,7 +1094,7 @@ test("344 wao lanes <车道>：四轴/画像/认证就绪/额度读数/额度状
     assert.match(text, /^lane sol — codex · gpt-test-sol · effort high · 推断族系 GPT$/m, "四轴行");
     assert.match(text, /认证: 无匹配记录；就绪: \S+/, "认证/就绪行在场");
     assert.match(quotaValueOf(text), /读于 .+；5 小时 已用 10%.+每周 已用 10%.+与 astra 共用/, "额度行（读数时间 + 各窗口 + 共用注记）");
-    assert.match(text, /额度状态: 剩余 90%，比值 /, "额度状态（quotaState 的 reason）");
+    assert.match(text, /额度状态: 额度剩 90%、时间剩 100%，比值 0\.9，正常/, "额度状态（quotaState 的 reason）");
     assert.match(text, /路线: 方案会审 plan-review（首选）、写代码 worker（首选）/, "路线位置行（首选）");
     const astra = await runLanes(env.dir, env.traitsResult, ["astra"], {
       laneQuota: readers.laneQuota,
@@ -1141,7 +1152,7 @@ test("344 wao lanes <车道> --json：这一条车道的对象（行 + quota + q
     assert.equal(payload.backend, "codex");
     assert.deepEqual(Object.keys(payload.quota), QUOTA_KEYS, "quota 字段闭集形状");
     assert.deepEqual(payload.quotaState, { state: "normal", reason: payload.quotaState.reason }, "quotaState 形状 {state, reason}");
-    assert.match(payload.quotaState.reason, /剩余 90%/, "reason 与判定同源");
+    assert.match(payload.quotaState.reason, /额度剩 90%/, "reason 与判定同源");
     assert.ok(!("lanes" in payload), "不是整个视图");
   } finally { cleanupDir(env.dir); }
 });
@@ -1339,10 +1350,9 @@ test("本批 wao lanes 缺省 + routes：派工路线块在最前面；rotate �
   const env = makeRoutesEnv({
     "plan-review": { order: ["sol", "astra"], mode: "rotate", escalate: ["other"] },
     worker: { order: [["sol", "astra"], "other"], mode: "first" },
-    quota: { watchBelowPct: 42.9 },
     notes: ["先省额度"],
   });
-  // 周窗口剩 90%（订阅类，比值 <1 但 ≥42.9 线）→ normal：first 模式的"按首选"与
+  // 周窗口剩 90%（比值 0.9，正常侧）→ normal：first 模式的"按首选"与
   // rotate 的"从上一单的下一格轮到"才走得到（紧张的格会转去别的候选）。
   const readers = fakeQuotaReaders(() => qOkReading({
     limits: [{
@@ -1787,7 +1797,7 @@ test("routes 解析：合法路线表挂在句柄上（私有车道算合法车�
   const { registry, dir } = await registryWithRoutes({
     "worker": { order: ["lane-b", ["lane-a", "priv1"]], mode: "first", escalate: ["lane-a"] },
     "plan-review": { order: ["lane-a"], mode: "rotate", fallback: "worker" },
-    quota: { watchBelowPct: 30, regen: { tightAtPct: 15 }, balanceStopBelow: { CNY: 20 }, usdToCny: 7 },
+    quota: { regen: { tightAtPct: 15 }, balanceStopBelow: { CNY: 20 }, usdToCny: 7 },
     notes: ["先省额度", "会审优先"],
   });
   try {
@@ -1798,7 +1808,7 @@ test("routes 解析：合法路线表挂在句柄上（私有车道算合法车�
     assert.deepEqual(routes.purposes.worker.escalate, ["lane-a"]);
     assert.deepEqual(routes.purposes["plan-review"].fallback, "worker");
     assert.deepEqual(routes.quota, {
-      watchBelowPct: 30, regen: { tightAtPct: 15 }, balanceStopBelow: { CNY: 20 }, usdToCny: 7,
+      regen: { tightAtPct: 15 }, balanceStopBelow: { CNY: 20 }, usdToCny: 7,
     }, "quota 只收合法字段");
     assert.deepEqual(routes.notes, ["先省额度", "会审优先"]);
   } finally { cleanupDir(dir); }
@@ -1980,7 +1990,7 @@ test("本批 wao lanes 缺省 + routes：块尾列准则（notes）与路线表�
     "plan-review": { order: ["sol", "ghost", "astra"], mode: "rotate" },
     worker: { order: ["sol"], mode: "first", quota: {} },
     notes: ["先省额度", "会审优先"],
-    quota: { watchBelowPct: 42.9, bogus: 1 },
+    quota: { bogus: 1 },
   });
   const readers = fakeQuotaReaders(() => qOkReading({
     limits: [{
@@ -2071,13 +2081,14 @@ test("routes 解析：坏的 quota 字段进 issues 并落缺省；坏 notes 进
     assert.notEqual(routes, null, "坏字段逐个降级，不整表降级");
     assert.deepEqual(routes.notes, [], "坏 notes 按未给（[]）");
     assert.deepEqual(routes.quota, { regen: { tightAtPct: 15, clearAtPct: 40, surplusAbovePct: 80 }, balanceStopBelow: { USD: 2 }, usdToCny: 7 },
-      "watchBelowPct=500 坏→缺省；CNY=-3 坏→该条去掉；USD=2 保留");
-    assert.ok(issues.some((i) => i.includes("watchBelowPct 不合法")), "坏 watchBelowPct 进 issues");
+      "watchBelowPct 不再解析（不进 routes.quota）；CNY=-3 坏→该条去掉；USD=2 保留");
+    assert.ok(!issues.some((i) => i.includes("watchBelowPct")), "watchBelowPct 不进 issues");
     assert.ok(issues.some((i) => i.includes("CNY") && i.includes("按缺省处理")), "坏停用线如实说'按缺省处理'（CNY 缺省是 10，不是不判）");
     assert.ok(issues.some((i) => i.includes("notes 不合法")), "坏 notes 进 issues");
     // 未知子键的 infos 走 registry validate 通道（handle.routes() 的形状只有 routes+issues）。
     const doc = JSON.parse(readFileSync(join(dir, "agents.json"), "utf8"));
     const { infos } = validateRegistryBlocks(doc, ROUTES_LANES_DOC);
+    assert.ok(infos.some((i) => i.includes("quota.watchBelowPct") && i.includes("未知键")), "旧 watchBelowPct 按现有未知键提示进 infos、不生效");
     assert.ok(infos.some((i) => i.includes('.priority') && i.includes("未知键")), "路线对象的未知子键进 infos");
     assert.ok(infos.some((i) => i.includes("quota.mystery") && i.includes("未知键")), "quota 的未知子键进 infos");
     assert.ok(infos.some((i) => i.includes("regen.bogusAt") && i.includes("未知键")), "regen 的未知子键进 infos");

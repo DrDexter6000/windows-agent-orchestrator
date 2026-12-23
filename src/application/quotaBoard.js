@@ -70,12 +70,12 @@ export const QUOTA_BOARD_SNAPSHOT_TTL_MS = QUOTA_SNAPSHOT_TTL_MS - 60_000;
  *  服务端把信号都标好，页面只认标记：
  *  - `used: true`：这个窗口已用 ≥100%（按原始数判，不按取整后的剩余）；
  *  - tight 且该窗口是判定窗口（quotaState.windowIndex，主额度项原列表下标——投影
- *    排序后按下标对回去）：订阅类的重置窗口带 `behind: true`（页面画缺口与"超前"
- *    数字），"其余"类的窗口带 `low: true`（页面只把百分比变橙）；滚动恢复类的
- *    判定窗口两个都不带（页面按 regen+tight 整条画橙）；
+ *    排序后按下标对回去）：底线紧张（stateLow）与"其余"类窗口带 `low: true`（页面
+ *    只把百分比变橙）；比值紧张的重置窗口带 `behind: true`（页面画缺口与"超前"
+ *    数字）；滚动恢复类的判定窗口两个都不带（页面按 regen+tight 整条画橙）；
  *  - surplus 且该窗口是判定窗口：带 `surplus: true`（页面在额度条右侧写"富余"）。
  *  其余窗口不带标记字段。 */
-function windowsOf({ limits }, stateWindowIndex = null, quotaState = null) {
+function windowsOf({ limits }, stateWindowIndex = null, quotaState = null, stateLow = false) {
   const main = limits.find((limit) => limit.limitName === null) ?? limits[0];
   return [...(main?.windows ?? []).map((w, i) => ({ w, i }))]
     .sort((a, b) => (a.w.windowMins ?? Number.MAX_SAFE_INTEGER) - (b.w.windowMins ?? Number.MAX_SAFE_INTEGER))
@@ -84,7 +84,8 @@ function windowsOf({ limits }, stateWindowIndex = null, quotaState = null) {
       if (w.usedPercent >= 100) mark.used = true;
       if (i === stateWindowIndex) {
         if (quotaState === "tight") {
-          if (w.resetsAt !== null) mark.behind = true;
+          if (stateLow) mark.low = true;
+          else if (w.resetsAt !== null) mark.behind = true;
           else if (w.nextRegen === null) mark.low = true;
         } else if (quotaState === "surplus") {
           mark.surplus = true;
@@ -111,10 +112,10 @@ function balancesOf(reading, rules) {
 
 /** 一轮读数 → 订阅。没有数据源的车道不进来；没有缓存键的车道各自一格。格内按车道表顺序。
  *  quotaStates（车道 id → computeQuotaState 的结果，statesFor 的产物）给出每格的额度状态；
- *  判定窗口（quotaState.windowIndex）按状态带标记：tight 的订阅类重置窗口带 `behind: true`
- *  （页面在额度条与时间竖线之间画缺口），tight 的其余类窗口带 `low: true`；surplus 的判定
- *  窗口带 `surplus: true`（页面在额度条右侧写"富余"）。没给=null（旧调用面/防御——页面把
- *  null 当不标黄、不标 behind/surplus）。 */
+ *  判定窗口（quotaState.windowIndex）按状态带标记：比值紧张的订阅窗口带 `behind: true`
+ *  （页面在额度条与时间竖线之间画缺口），底线紧张的判定窗口（state.low）与其余类 tight
+ *  窗口带 `low: true`；surplus 的判定窗口带 `surplus: true`（页面在额度条右侧写"富余"）。
+ *  没给=null（旧调用面/防御——页面把 null 当不标黄、不标 behind/low/surplus）。 */
 export function projectSubscriptions({ lanes, readings, cacheKeys, laneBrands, quotaStates = null, rules = null }) {
   const groups = new Map();
   for (const { id } of lanes) {
@@ -136,7 +137,7 @@ export function projectSubscriptions({ lanes, readings, cacheKeys, laneBrands, q
         status: reading.status,
         quotaState, // 同格车道同一份读数 → 同一状态
         observedAt: reading.observedAt, // 本格自己的读数时刻：额度用尽标记的过时判定按它，页面"读于"仍用全局 readAt
-        windows: windowsOf(reading, stateWindowIndex, quotaState),
+        windows: windowsOf(reading, stateWindowIndex, quotaState, state?.low === true),
         balances: balancesOf(reading, rules),
       };
     })

@@ -2961,12 +2961,12 @@ test("V15 behind window (tight, subscription): the orange gap sits between fill 
   const zh = region();
   renderMain(zh, workers.nowPage(mainOf(netOf(bodies, ["now"]), "now"), null, { body, refreshing: false }), "zh", UI0({ folds: { "sec:quota": true } }), noopActions());
   assert.equal(byClass(zh, "lag")[0].textContent, "超前 1h");
-  assert.equal(byClass(zh, "lag")[0].getAttribute("title"), "用得比时间快：照现在的剩余，这么久不用，时间才追上额度。");
+  assert.equal(byClass(zh, "lag")[0].getAttribute("title"), "用得比匀速快：已多用约 1 小时的量");
 });
 
-test("V15 past 99h the ahead figure switches to days", async () => {
+test("V15 past 24h the ahead figure switches to days with one decimal", async () => {
   const bodies = await getShop();
-  // reset in 100 days of a 7-day window → timeLeft clamps to 100%; (100−10)/100 × 168h = 151.2h → 6d.
+  // reset in 100 days of a 7-day window → timeLeft clamps to 100%; (100−10)/100 × 168h = 151.2h → 6.3d.
   const body = { refreshing: false, readAt: GEN, subscriptions: [
     { brand: "claude", lanes: ["sol"], status: "ok", quotaState: "tight", windows: [
       { windowMins: 10080, leftPercent: 10, resetsAt: new Date(GEN_MS + 100 * 24 * 60 * MIN).toISOString(), regen: false, behind: true },
@@ -2974,11 +2974,17 @@ test("V15 past 99h the ahead figure switches to days", async () => {
   ], laneBrands: {} };
   const root = region();
   renderMain(root, workers.nowPage(mainOf(netOf(bodies, ["now"]), "now"), null, { body, refreshing: false }), "en", UI0({ folds: { "sec:quota": true } }), noopActions());
-  assert.equal(byClass(root, "lag")[0].textContent, "6d ahead");
-  // 不到 99h 仍是小时：reset in 90 days would clamp too — use a small case instead:
-  // reset in 144h of 168h → timeLeft 85.7%; left 5% → (80.7/100)×168 ≈ 135.6h → also days.
-  // A hours-scale case: reset in 20h of a 300min window is impossible (max 5h), so the hours
-  // figure is covered by V15's 1h assertion.
+  assert.equal(byClass(root, "lag")[0].textContent, "6.3d ahead");
+  assert.equal(byClass(root, "lag")[0].getAttribute("title"), "Used faster than an even pace: about 6.3d over");
+  // Both sides of the 24h line on a weekly window at full time.
+  const zhLag = (left) => {
+    const side = region();
+    const windows = [{ ...body.subscriptions[0].windows[0], leftPercent: left }];
+    renderMain(side, workers.nowPage(mainOf(netOf(bodies, ["now"]), "now"), null, { body: { ...body, subscriptions: [{ ...body.subscriptions[0], windows }] }, refreshing: false }), "zh", UI0({ folds: { "sec:quota": true } }), noopActions());
+    return byClass(side, "lag")[0].textContent;
+  };
+  assert.equal(zhLag(86), "超前 24h", "14% = 23.5h");
+  assert.equal(zhLag(82), "超前 1.3d", "18% = 30.2h");
 });
 
 test("V15 rolling-refill tight: the whole fill goes orange (no gap, no figure); a window at 100% turns its percent orange; no q-low anywhere", async () => {
@@ -3067,6 +3073,7 @@ test("V15 defense: behind marks that the page cannot draw honestly produce no ga
   assert.deepEqual(byClass(root, "gap").map((n) => n.style.left), [], "四个防御场景都不画缺口");
   assert.equal(byClass(root, "lag").length, 0, "也不写超前数字");
   const rows = byClass(root, "q-w");
+  assert.ok(rows.every((row) => row.className.split(" ").includes("low")), "缺口画不出来：百分比变橙，紧张仍看得见");
   assert.equal(rows.length, 4, "行照常画（只有缺口与数字受防御）");
 });
 
@@ -3119,6 +3126,14 @@ test("V15 surplus: the served surplus mark rides the judged window; the small qu
   const zh = region();
   renderMain(zh, workers.nowPage(mainOf(netOf(bodies, ["now"]), "now"), null, { body, refreshing: false }), "zh", UI0({ folds: { "sec:quota": true } }), noopActions());
   assert.deepEqual(byClass(zh, "surplus").map((n) => n.textContent), ["富余", "富余"]);
+  // 98% left with 2.5 of 7 days to go: 62.3% of the week to spare.
+  assert.deepEqual(byClass(zh, "surplus").map((n) => n.getAttribute("title")), ["用得比匀速慢：还多出约 4.4 天的量", "额度快满了，建议尽快使用"]);
+  assert.deepEqual(byClass(en, "surplus").map((n) => n.getAttribute("title")), ["Used slower than an even pace: about 4.4d to spare", "Quota is nearly full: best use it soon"]);
+  // Past its reset and not re-read yet: the word stays, the figure would be the whole window, so none.
+  const staleBody = { ...body, subscriptions: [{ ...body.subscriptions[0], windows: [{ ...body.subscriptions[0].windows[1], resetsAt: new Date(GEN_MS - MIN).toISOString() }] }] };
+  const stale = region();
+  renderMain(stale, workers.nowPage(mainOf(netOf(bodies, ["now"]), "now"), null, { body: staleBody, refreshing: false }), "zh", UI0({ folds: { "sec:quota": true } }), noopActions());
+  assert.deepEqual(byClass(stale, "surplus").map((n) => [n.textContent, n.getAttribute("title") ?? null]), [["富余", null]]);
   // The colour is a theme variable in both palettes, and the label reads it — never a literal per rule.
   const css = readV2("styles.css");
   const root = /:root\s*\{([^}]*)\}/.exec(css)?.[1] ?? "";

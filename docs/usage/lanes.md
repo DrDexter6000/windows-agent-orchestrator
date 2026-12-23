@@ -83,7 +83,7 @@ worker 不带你的个人技能、插件与连接器，你自己的 harness 配�
 }
 ```
 
-都可不写（没启用的车道也能写）。`routes` 就是潮汐派工的路线，驱动 `wao lanes`、预检 `lanePlan` 与派发核对（见[派发](dispatch.md)）；`escalate` 里的车道额度富余（带重置时刻的订阅：照平均速度用到重置还多出至少一天的量）时自动进候选、排最前；进了当前首选格的富余加码车道派发免理由；`lanePolicy` 不进派发解析/运行记录，`dispatchHold`/`use` 在 `wao lanes`、`lead_preflight` 里提示，CLI 派发时 `dispatchHold` 另打一行；会审写了该用途路线时，暂停的席位要 `--why` 才放行。旧键 `ownerRules` 与 `lanePolicy` 的 `costTier`、`ratings`、`ratedAgainst` 已退役：读到不报错、不生效，`wao registry validate` 每类提示一行可删。认证跳过 `dispatchHold` 车道；看板读额度两者都跳过：`hideOnDashboard` 车道照常可派，车道页无卡；历史页「按订阅」的 WAO token 小计不含它（同一订阅全藏时整行不列），「按车道」「按项目」照常算它。写错只作废那一处，`wao registry validate` 指出位置；写进 `laneOverrides` 整表报错。
+都可不写（没启用的车道也能写）。`routes` 就是潮汐派工的路线，驱动 `wao lanes`、预检 `lanePlan` 与派发核对（见[派发](dispatch.md)）；`escalate` 里的车道额度富余（带重置时刻的订阅：最长那档（周或月）的 剩余额度% ÷ 剩余时间% > 1.2；任一周、月档 < 0.8 或剩不到 5%，或 5 小时额度剩不到 20%，算紧张）时自动进候选、排最前；进了当前首选格的富余加码车道派发免理由；`lanePolicy` 不进派发解析/运行记录，`dispatchHold`/`use` 在 `wao lanes`、`lead_preflight` 里提示，CLI 派发时 `dispatchHold` 另打一行；会审写了该用途路线时，暂停的席位要 `--why` 才放行。旧键 `ownerRules` 与 `lanePolicy` 的 `costTier`、`ratings`、`ratedAgainst` 已退役：读到不报错、不生效，`wao registry validate` 每类提示一行可删。认证跳过 `dispatchHold` 车道；看板读额度两者都跳过：`hideOnDashboard` 车道照常可派，车道页无卡；历史页「按订阅」的 WAO token 小计不含它（同一订阅全藏时整行不列），「按车道」「按项目」照常算它。写错只作废那一处，`wao registry validate` 指出位置；写进 `laneOverrides` 整表报错。
 
 ### 车道画像的维护
 
