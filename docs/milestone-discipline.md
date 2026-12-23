@@ -141,4 +141,4 @@ gate 类型按 task 性质选：
 
 **版本号**（唯一来源：仓库根 `package.json` 的 `version`）。1.0.0 之前：升级要用户动手（删改命令、参数、MCP 工具或字段，已有输出含义变了，旧配置失效，宿主或 Lead 须改做法）升 MINOR 并附升级须知；其余向后兼容的改动（新增、修复、文档）升 PATCH；两类都有按 MINOR；把错值改对算修复。1.0.0 起按 semver：契约面破坏升 MAJOR、新增能力升 MINOR、修复升 PATCH。已发布的 tag 不改号。
 
-**1.0.0 门槛**：全量套件白天首过稳定。**发版门槛**：打 tag 前在本机运行 `npm run gen:readme-lanes`（README 车道一览的版本列）、全量 `npm test` 绿、`npm run reliability` 通过；tag 只指向验证过的提交。README 双语的版本面（徽章、What's new 标题、快照链接）由守卫钉到 `package.json`。changelog 快照发版后只追加不回改，勘误以追加节补。发版操作由维护者执行。
+**1.0.0 门槛**：全量套件白天首过稳定。**发版门槛**：打 tag 前在本机运行 `npm run gen:readme-lanes`（README 车道一览的版本列）、全量 `npm test` 绿、`npm run reliability` 通过；tag 只指向验证过的提交。**三个系统**：tag 指向的提交在 Windows（本机全量，加 GitHub 上一次从零安装）、Linux、macOS 上都绿，对外宣布支持的系统待修清单为空（跑法见 `docs/testing.md`「三个系统」）；每个正式支持的系统用真 worker 走通一次派发、交付与停止，只承诺真跑过的车道；没有真机的系统标“实验性”，自动检查一条不少。缺项只能由 Owner 逐次具名豁免，并写进更新说明。README 双语的版本面（徽章、What's new 标题、快照链接）由守卫钉到 `package.json`。changelog 快照发版后只追加不回改，勘误以追加节补。发版操作由维护者执行。
