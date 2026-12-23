@@ -3,8 +3,11 @@ import { writeFile } from "node:fs/promises";
 import { join, relative } from "node:path";
 
 export default class TestReporter extends Transform {
-  constructor() {
+  constructor({ platform = process.platform } = {}) {
     super({ writableObjectMode: true, readableObjectMode: true });
+    // Off win32 only (for test/platform-pending.json): every failing test of a
+    // file, including a same-named one that suite.tests folds away.
+    this._allFailures = platform === "win32" ? null : new Map();
     this._suites = new Map();
     this._failErrors = new Map();
     this._processed = new Set();
@@ -92,6 +95,13 @@ export default class TestReporter extends Transform {
         return callback(null);
       }
 
+      if (this._allFailures && !details?.passed && !details?.skip) {
+        const error = this._extractError(event);
+        const list = this._allFailures.get(file) ?? [];
+        list.push({ name, operator: error?.operator ?? null, stack: error?.stack ?? "", failureType: details?.error?.failureType ?? null });
+        this._allFailures.set(file, list);
+      }
+
       const dedupKey = `${file}:${name}`;
       if (this._processed.has(dedupKey)) return callback(null);
       this._processed.add(dedupKey);
@@ -136,6 +146,7 @@ export default class TestReporter extends Transform {
     for (const [file, suite] of this._suites) {
       suite.fileSummary = this._fileSummaries.get(file) ?? null;
       suite.fileDiagnostics = this._fileDiagnostics.get(file) ?? 0;
+      if (this._allFailures) suite.allFailures = this._allFailures.get(file) ?? [];
     }
     const data = {
       timestamp: new Date().toISOString(),

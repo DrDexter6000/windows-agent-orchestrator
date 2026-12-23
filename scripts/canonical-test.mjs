@@ -48,10 +48,18 @@
 //     nonzero wave exit OR a missing/malformed wave report OR a spawn error ⇒
 //     non-green, and that can NEVER be washed green EXCEPT via the TD-248/0054
 //     interference-registry closed eligibility set (committed registry + every
-//     failing sub-test matched + non-worker context + unexpired). Each non-pass
-//     file gets at most ONE isolation recheck (a single process per failed file
-//     — diagnostic, bounded) that only APPENDS a classification
+//     failing sub-test matched + non-worker context + unexpired), or, off win32
+//     only, via the platform-pending list below. Each non-pass file that is not
+//     pending gets at most ONE isolation recheck (a single process per failed
+//     file — diagnostic, bounded) that only APPENDS a classification
 //     (stable_fail / isolation_pass / environment_invalid) — never a pass.
+//   - Platform-pending (test/platform-pending.json, logic in
+//     scripts/platformPending.mjs): on linux / darwin a failed or unreported file
+//     whose EVERY failure is registered (test name, operator, normalized
+//     signature; kind:"file" for a file that did not run to the end) is pending:
+//     no recheck, not an effective failure. One unregistered item keeps the whole
+//     file on the path above; wave errors, the runs/ guard and report write
+//     failures are never covered. win32 has no entries and adds no output.
 //   - R8-3 runs/ hygiene, TWO layers (R8-C two-layer split, Owner-approved
 //     2026-08-17). The invariant "tests must NEVER use the repo's real runs/
 //     as their run-dir/cwd — every test owns a tmpdir run-dir" is a STATIC
@@ -182,11 +190,21 @@
 // arrays, no shell), no runtime regex classification, no second gate (single
 // verdict), no timeout inflation, no skipped failures, no new deps.
 
-import { spawn } from "node:child_process";
-import { readdirSync, readFileSync, writeFileSync, statSync, unlinkSync, mkdtempSync, rmSync, openSync, readSync, closeSync, existsSync } from "node:fs";
+import { execFile, spawn } from "node:child_process";
+import { readdirSync, readFileSync, writeFileSync, statSync, unlinkSync, mkdtempSync, rmSync, openSync, readSync, closeSync, existsSync, realpathSync } from "node:fs";
 import { join, resolve, dirname, relative, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { availableParallelism, cpus, tmpdir } from "node:os";
+import { availableParallelism, cpus, homedir, tmpdir } from "node:os";
+
+import {
+  PLATFORM_PENDING_NAME,
+  activeEntries,
+  collectFailureSignatures,
+  evaluatePlatformPending,
+  normalizePaths,
+  signatureRoots,
+  validatePlatformPending,
+} from "./platformPending.mjs";
 
 // R23-F/A (TD-130): machine-global gate paths SSOT (scripts→src downward import,
 // same direction as scripts/reliability/certification.mjs). The inflight marker's
@@ -334,6 +352,13 @@ export function validateWavePlan(wavePlan, categories) {
 //   - Re-derive again from fresh measurement whenever the wave composition or
 //     the machine changes; never tighten below the measured in-wave peak.
 export const TEST_TIMEOUT_MS = 1200000;
+
+// linux / darwin get a shorter cap: a hang there is collected sooner. runSuite
+// picks it once and hands it to both the waves and the isolation rechecks.
+export const NON_WIN32_TEST_TIMEOUT_MS = 300000;
+export function testTimeoutFor(platform = process.platform) {
+  return platform === "win32" ? TEST_TIMEOUT_MS : NON_WIN32_TEST_TIMEOUT_MS;
+}
 
 // R2 wave watchdog (wall-clock backstop per spawned child): strictly greater than
 // the per-test cap plus intra-wave queueing margin, so the backstop fires only
@@ -1100,6 +1125,18 @@ export function firstRoundFailureDetail(report, rel, childInfo = {}) {
   }
 }
 
+// Platform-pending (off win32 only): the COMPLETE failure list of one non-pass
+// file, taken from the raw wave report, untouched by failureDetail's caps.
+function waveFailureSignatures(report, rel, failureDetail, roots) {
+  const suites = report.suites.filter((s) => typeof s?.name === "string" && suiteRelToManifest(s.name) === rel);
+  const fold = (text) => normalizeSignatureText(normalizePaths(text, roots));
+  return collectFailureSignatures(suites.find((s) => s.status === "fail") ?? suites[0], {
+    fileEcho: failureDetail?.fileFailureEcho === true,
+    nameOf: fold,
+    signatureOf: (stack) => fold(signatureSourceLine(stack)),
+  });
+}
+
 // ── TD-181 (a): per-wave SECONDARY observations (advisory annotations) ───────
 // One bounded annotation per wave: start time, the wave's configured
 // concurrency, the machine verification-gate state, the advisory inflight
@@ -1350,7 +1387,7 @@ function discoverTestFiles(testDir) {
 // A wave pools files from one OR MORE resource categories; each file carries its
 // resourceCategory so failures stay attributable to category AND wave. `files` =
 // [{ path, resourceCategory }].
-export async function runWave({ name, files, concurrency, reporterArg, runChild, readReport, deleteReport, testTimeoutMs = TEST_TIMEOUT_MS }) {
+export async function runWave({ name, files, concurrency, reporterArg, runChild, readReport, deleteReport, testTimeoutMs = TEST_TIMEOUT_MS, collectSignatures = null }) {
   const start = Date.now();
   if (files.length === 0) return { name, results: [], durationMs: 0, exitCode: 0, groupError: null };
 
@@ -1455,6 +1492,7 @@ export async function runWave({ name, files, concurrency, reporterArg, runChild,
       r.failureDetail = reportValid
         ? firstRoundFailureDetail(report, f.path, { childExitCode: child.exitCode ?? null, childSignal: child.signal ?? null })
         : unknownFailureDetail(reportError);
+      if (collectSignatures && reportValid) r.failureSignatures = collectSignatures(report, f.path, r.failureDetail);
     }
     return r;
   });
@@ -1478,14 +1516,18 @@ export async function runWave({ name, files, concurrency, reporterArg, runChild,
 
 // ── Orchestration: waves serially, then ≤1 isolation rerun per failed file. ──
 // Adapters are injectable for deterministic causal tests. The verdict is derived
-// ONLY from first-round results (isolation alone never washes green — TD-248/0054
-// registry adjudication is the sole, closed-eligibility exception); any groupError
-// also forces non-green. Each wave spec carries its pooled categories so the
-// bounded report can attribute every file to category + wave.
+// ONLY from first-round results (isolation alone never washes green; the closed
+// exceptions are TD-248/0054 registry adjudication and, off win32, the
+// platform-pending list); any groupError also forces non-green. Each wave spec
+// carries its pooled categories so the bounded report can attribute every file
+// to category + wave.
 // TD-165 R2.4: the ONE no-early-abort exception — when a wave dies to the
 // watchdog and cleanup is UNCONFIRMED (possible residue), later waves are NOT
 // started and isolation reruns are skipped; the verdict is fail either way.
-export async function runCanonical({ waveSpecs, reporterArg, runChild, readReport, deleteReport, isolator, onWaveStart, onWaveEnd, testTimeoutMs = TEST_TIMEOUT_MS, observers = null, registryEntries = [], workerContext = null, today = null }) {
+export async function runCanonical({ waveSpecs, reporterArg, runChild, readReport, deleteReport, isolator, onWaveStart, onWaveEnd, testTimeoutMs = TEST_TIMEOUT_MS, observers = null, registryEntries = [], workerContext = null, today = null, platform = process.platform, pendingEntries = [], pendingRoots = [] }) {
+  const collectSignatures = platform === "win32"
+    ? null
+    : (report, rel, failureDetail) => waveFailureSignatures(report, rel, failureDetail, pendingRoots);
   const wavesReport = [];
   const firstRound = [];
   let suiteError = false;
@@ -1501,7 +1543,7 @@ export async function runCanonical({ waveSpecs, reporterArg, runChild, readRepor
     // realWaveObservers in runSuite).
     const observation = await collectWaveObservation(spec, observers);
     if (onWaveStart) onWaveStart(spec);
-    const w = await runWave({ name: spec.name, files: spec.files, concurrency: spec.concurrency, reporterArg, runChild, readReport, deleteReport, testTimeoutMs });
+    const w = await runWave({ name: spec.name, files: spec.files, concurrency: spec.concurrency, reporterArg, runChild, readReport, deleteReport, testTimeoutMs, collectSignatures });
     if (w.groupError) suiteError = true;
     firstRound.push(...w.results);
     const wave = {
@@ -1539,9 +1581,12 @@ export async function runCanonical({ waveSpecs, reporterArg, runChild, readRepor
   }
 
   const failures = firstRound.filter((r) => r.status !== "pass");
+  const pending = evaluatePlatformPending(activeEntries(pendingEntries, platform), firstRound);
+  const pendingPaths = new Set(pending.matchedFiles);
   const isolation = [];
   if (isolator && !suiteAborted) {
     for (const f of failures) {
+      if (pendingPaths.has(f.path)) continue;
       const iso = await isolator({ file: f.path });
       isolation.push({
         path: f.path,
@@ -1623,7 +1668,7 @@ export async function runCanonical({ waveSpecs, reporterArg, runChild, readRepor
   // finalVerdict 派生：被裁定文件不计入有效失败（首红原始记录仍在
   // firstRound.failures——永不删除）；其余一切不变（groupError/suiteError 同旧）。
   const adjudicatedPaths = new Set(autoAdjudicated.map((a) => a.path));
-  const effectiveFailures = failures.filter((r) => !adjudicatedPaths.has(r.path));
+  const effectiveFailures = failures.filter((r) => !adjudicatedPaths.has(r.path) && !pendingPaths.has(r.path));
   const finalVerdict = (effectiveFailures.length === 0 && !suiteError) ? "pass" : "fail";
 
   return {
@@ -1636,10 +1681,11 @@ export async function runCanonical({ waveSpecs, reporterArg, runChild, readRepor
       // — with explicit truncation markers), or an honest unknown when it could
       // not be collected. Isolation reruns append a classification; they can
       // never replace this first-round content nor wash the verdict green.
-      failures: failures.map((r) => ({ path: r.path, status: r.status, crashReason: r.crashReason ?? null, failureDetail: r.failureDetail ?? unknownFailureDetail("no first-round detail collected") })),
+      failures: failures.map((r) => ({ path: r.path, status: r.status, crashReason: r.crashReason ?? null, failureDetail: r.failureDetail ?? unknownFailureDetail("no first-round detail collected"), ...(r.failureSignatures ? { failureSignatures: r.failureSignatures } : {}) })),
     },
     isolation,
-    finalVerdict, // 首轮事实之外唯一翻绿路径=登记册资格闭集自动裁定（TD-248/0054）；firstRound.verdict 恒为首轮事实
+    finalVerdict, // 首轮事实之外的翻绿路径只有两条：登记册自动裁定（TD-248/0054）与非 win32 的待修清单；firstRound.verdict 恒为首轮事实
+    ...(platform === "win32" ? {} : { platformPending: { platform, ...pending } }),
     autoAdjudicated, // TD-248：[{path, matches:[{id, subtest}]}]——verdict=pass 的例外来源，逐条可溯源
     adjudicationAdvisories, // TD-248：matched-but-suppressed（worker 上下文）等观察事实，不改变 verdict
     suiteError,
@@ -1751,20 +1797,60 @@ export function createChildSupervisor({
   return { arm, dispose, fired: () => fired, watchdogOutcome };
 }
 
-// Default R2 kill: taskkill /PID <pid> /T /F — kills EXACTLY this child's
-// process tree (a hung test may have spawned grandchildren that outlive it;
-// verified 2026-09-19: without /T they are orphaned). NEVER a global node.exe
-// hunt — `taskkill /IM node.exe` would kill the runner itself, sibling waves,
-// and every unrelated Node process on the machine. The pid is additionally
-// guarded against our own process.pid. Non-win32 degrades to SIGKILL on the
-// direct child only (the production surface is win32; the probe loop decides
-// "confirmed" either way, so the fallback cannot fake success).
-export function defaultKillTree(pid) {
+// The pids to SIGKILL for rootPid's tree, leaves first, from
+// `ps -axo pid=,ppid=` output. selfPid, its ancestors and pid 1 are never
+// listed, nor reached through.
+export function processTreeTargets(psOutput, rootPid, selfPid) {
+  const parents = new Map();
+  const children = new Map();
+  for (const line of String(psOutput).split("\n")) {
+    const [pid, ppid, ...rest] = line.trim().split(" ").filter(Boolean).map(Number);
+    if (!Number.isInteger(pid) || !Number.isInteger(ppid) || rest.length > 0) continue;
+    parents.set(pid, ppid);
+    children.set(ppid, [...(children.get(ppid) ?? []), pid]);
+  }
+  const spared = new Set([0, 1]);
+  for (let pid = selfPid; pid !== undefined && !spared.has(pid); pid = parents.get(pid)) spared.add(pid);
+  if (spared.has(rootPid)) return [];
+  const tree = new Set([rootPid]);
+  for (const pid of tree) { // a Set iterates what is added meanwhile: breadth first
+    for (const child of children.get(pid) ?? []) if (!spared.has(child)) tree.add(child);
+  }
+  return [...tree].reverse();
+}
+
+function listPosixProcesses() {
   return new Promise((resolve) => {
-    if (!Number.isInteger(pid) || pid <= 0 || pid === process.pid) { resolve(false); return; }
-    if (process.platform !== "win32") {
-      try { process.kill(pid, "SIGKILL"); } catch { /* probe decides */ }
-      resolve(true);
+    execFile("ps", ["-axo", "pid=,ppid="], { timeout: 5000 }, (err, stdout) => resolve(err ? null : stdout));
+  });
+}
+
+// Default R2 kill — EXACTLY this child's process tree (a hung test may have
+// spawned grandchildren that outlive it; verified 2026-09-19: without /T they
+// are orphaned). win32: taskkill /PID <pid> /T /F. NEVER a global node.exe
+// hunt — `taskkill /IM node.exe` would kill the runner itself, sibling waves,
+// and every unrelated Node process on the machine. Elsewhere: SIGKILL the
+// descendants `ps` reports, leaves first; if ps fails, only the direct child.
+// The pid is guarded against our own. The probe loop decides "confirmed" either
+// way, so no fallback can fake success.
+export function defaultKillTree(pid, {
+  platform = process.platform,
+  listProcesses = listPosixProcesses,
+  kill = (target, signal) => process.kill(target, signal),
+  selfPid = process.pid,
+} = {}) {
+  return new Promise((resolve) => {
+    if (!Number.isInteger(pid) || pid <= 0 || pid === selfPid) { resolve(false); return; }
+    if (platform !== "win32") {
+      Promise.resolve()
+        .then(listProcesses)
+        .catch(() => null)
+        .then((table) => {
+          for (const target of typeof table === "string" ? processTreeTargets(table, pid, selfPid) : [pid]) {
+            try { kill(target, "SIGKILL"); } catch { /* probe decides */ }
+          }
+          resolve(true);
+        });
       return;
     }
     const tk = spawn("taskkill", ["/PID", String(pid), "/T", "/F"], { stdio: "ignore", windowsHide: true });
@@ -2326,7 +2412,8 @@ export async function runSuite({ repoRoot, testDir, manifestPath, reportPath, no
       for (const p of (manifest.groups[cat] || [])) files.push({ path: p, resourceCategory: cat });
     }
     files.sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
-    return { name: wave.name, concurrency: wave.concurrency, categories: wave.categories, files };
+    // Never more test files at once than the machine has cores.
+    return { name: wave.name, concurrency: Math.min(wave.concurrency, HW), categories: wave.categories, files };
   }).filter((spec) => spec.files.length > 0);
 
   const t0 = Date.now();
@@ -2382,13 +2469,29 @@ export async function runSuite({ repoRoot, testDir, manifestPath, reportPath, no
     registryEntries = registryParsed.entries;
   }
 
+  // The platform-pending list: validated on every platform, applied only off
+  // win32. Missing = empty (the stricter direction); broken = no tests run.
+  let pendingEntries = [];
+  try {
+    const list = JSON.parse(readFileSync(join(testDir, PLATFORM_PENDING_NAME), "utf8"));
+    const checked = validatePlatformPending(list, new Set(validation.assignment.keys()));
+    if (!checked.ok) return failInvalidEnvironment(reportPath, `${PLATFORM_PENDING_NAME} is invalid: ${checked.errors.join("; ")}`);
+    pendingEntries = list.entries;
+  } catch (err) {
+    if (err?.code !== "ENOENT") return failInvalidEnvironment(reportPath, `cannot read ${PLATFORM_PENDING_NAME}: ${err instanceof Error ? err.message : err}`);
+  }
+
+  const testTimeoutMs = testTimeoutFor();
   const outcome = await runCanonicalImpl({
     waveSpecs,
     reporterArg,
     runChild: realRunChild(nodeExe, repoRoot, childEnv),
     readReport: realReadReport(reportPath),
     deleteReport: realDeleteReport(reportPath),
-    isolator: realIsolator(nodeExe, repoRoot, childEnv),
+    isolator: realIsolator(nodeExe, repoRoot, childEnv, { testTimeoutMs }),
+    testTimeoutMs,
+    pendingEntries,
+    pendingRoots: signatureRoots({ repoRoot, tmpDir: tmpdir(), homeDir: homedir(), realpath: realpathSync }),
     // TD-248：登记册经 runSuite 单点加载后注入（套件对登记册的全部读取=此处一次）。
     registryEntries,
     // TD-181 (a): advisory per-wave secondary observations (read-only, bounded,
@@ -2463,6 +2566,8 @@ export async function runSuite({ repoRoot, testDir, manifestPath, reportPath, no
     firstRound: outcome.firstRound,
     isolation: outcome.isolation,
     finalVerdict: outcome.finalVerdict,
+    // Off win32 only: what the platform-pending list covered in this run.
+    ...(outcome.platformPending ? { platformPending: outcome.platformPending } : {}),
     autoAdjudicated: outcome.autoAdjudicated ?? [],
     adjudicationAdvisories: outcome.adjudicationAdvisories ?? [],
     suiteError: outcome.suiteError,
@@ -2502,6 +2607,11 @@ export async function runSuite({ repoRoot, testDir, manifestPath, reportPath, no
   // R8-C C-5: the exit decision is the pinned pure function — precedence
   // report_write_failed > guard_error > runs_additions > verdict.
   const final = finalRunnerOutcome({ verdict: outcome.finalVerdict, runsAdditions, runsGuardError, reportWritten });
+  if (outcome.platformPending) {
+    const { platform, matchedFiles, matchedTests, nowGreen } = outcome.platformPending;
+    for (const green of nowGreen) console.error(`[canonical] PENDING-NOW-GREEN ${green.file} :: ${green.subtest ?? "kind=file"}`);
+    console.error(`[canonical] platform-pending platform=${platform} matched_files=${matchedFiles.length} matched_tests=${matchedTests} now_green=${nowGreen.length}`);
+  }
   console.error(`[canonical] verdict=${outcome.finalVerdict} discovered=${discovered.length} executed=${report.executedCount} passed=${passed} failed=${failed} missing=${missing} crashed=${crashed} isolation=${outcome.isolation.length} auto_adjudicated=${(outcome.autoAdjudicated ?? []).length} waves=${outcome.waves.length} runsGuard=${runsAdditions.length === 0 && !runsGuardError ? "clean" : `RED(+${runsAdditions.length})`} total=${totalMs}ms ⇒ ${reportPath}`);
 
   // R8-3 red lights: tests writing the REAL runs/ is a suite-hygiene violation
