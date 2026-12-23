@@ -1,7 +1,8 @@
 // src/application/quotaSnapshot.js
 //
 // 全机（同一检出的所有进程）共用的额度快照：同一份额度（同一缓存键：来源 + 登录
-// 作用域）任何进程 10 分钟内只真读一次，其余进程读这里的文件。CLI、每个宿主的
+// 作用域）在一个新鲜线内（缺省 10 分钟，QUOTA_SNAPSHOT_TTL_MS）只真读一次，其余进程
+// 读这里的文件。CLI、每个宿主的
 // MCP 服务、看板服务是独立进程，进程内缓存挡不住跨进程的重复真读——读额度有成本
 // （Claude 一读约 900 token，Kimi 要拉起 serve）。
 //
@@ -23,7 +24,7 @@
 // 只存 status:"ok" 的读数（quotaRead.js 闭集形状）；不存凭据，不存任何错误原文。
 //
 // store 与 laneQuota 的 createQuotaCache 接口兼容（read(key, load, { force })）：
-//   - 格新鲜（observedAt 距今 < 10 分钟、没过 earliestQuotaResetMs、也没回拨可疑）
+//   - 格新鲜（observedAt 距今 < 新鲜线、没过 earliestQuotaResetMs、也没回拨可疑）
 //     且非 force：直接返回文件里的，不调 load；
 //   - 否则调 load（不持锁——一次真读最长 15 秒）。拿到 ok 读数后：抢锁 → 锁内重读
 //     文件 → 文件里这格更新就保留文件里的，否则写回 → 解锁；
@@ -57,7 +58,9 @@ import { earliestQuotaResetMs, isQuotaReading } from "../backends/quotaRead.js";
 import { removeFileWhen } from "./dashboardFiles.js";
 
 export const QUOTA_SNAPSHOT_VERSION = 1;
-/** 全机只定义这一处的 10 分钟：快照文件的新鲜度缺省、看板的常规一轮间隔共用它；
+/** 全机只定义这一处的 10 分钟：快照文件的新鲜度缺省、看板常规一轮的门（手上最旧读数满
+ *  10 分钟就起下一轮）与真读失败的冷却共用它；看板自己的 store 用略短的 9 分钟
+ *  （quotaBoard.QUOTA_BOARD_SNAPSHOT_TTL_MS，由本常量推出，让前后差几秒的读数同轮到期）；
  *  Lead 侧（wao lanes/派工路线）的新鲜线是 30 分钟（laneQuota.QUOTA_LEAD_FRESHNESS_MS，
  *  它的缺省 store 建的时候显式传入）。 */
 export const QUOTA_SNAPSHOT_TTL_MS = 10 * 60_000;
