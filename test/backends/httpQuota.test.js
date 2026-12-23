@@ -109,6 +109,8 @@ test("kimi：给哪个窗口出哪个——只有月、只有周都照出，mont
   assert.deepEqual(await windowsOf({ limit5h: five, monthTotal: month, monthCode: month }), [
     win(300, 0, sec(five.resetAt)), win(44640, 16.7, sec(month.resetAt)),
   ]);
+  // 不给的窗口写成 null，与没有这个键一样。
+  assert.deepEqual(await windowsOf({ limit5h: five, limit7d: null, monthTotal: null }), [win(300, 0, sec(five.resetAt))]);
   // 只有周（别的套餐仍可能只有周）。
   assert.deepEqual(await windowsOf({ limit7d: week }), [win(10080, 54.6, sec(week.resetAt))]);
   // 月长跟着重置时刻走：3 月 15 日倒推 2 月 15 日是 28 天；3 月 31 日收进 2 月 28 日（2027 非闰年），不溢进 3 月。

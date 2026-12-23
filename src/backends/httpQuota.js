@@ -15,8 +15,8 @@ const HOUR = 60;
 const WEEK = 7 * 24 * HOUR;
 const oneLimit = (windows) => ({ limits: [{ limitId: null, limitName: null, windows }] });
 
-/** 月窗口的长度：按自然月，从重置时刻倒推一个月（UTC）；重置撞上大月月末时收进
- *  上一个月的最后一天（3 月 31 日倒推是 2 月 28/29 日，不溢进 3 月）。 */
+/** 月窗口的长度：按自然月，从重置时刻倒推一个月（UTC）；上一个月没有这一天时
+ *  收进它的最后一天（3 月 31 日倒推是 2 月 28/29 日，不溢进 3 月）。 */
 const calendarMonthMins = (resetAt) => {
   const reset = new Date(Date.parse(resetAt));
   const back = new Date(Date.UTC(reset.getUTCFullYear(), reset.getUTCMonth() - 1, 1,
@@ -25,8 +25,8 @@ const calendarMonthMins = (resetAt) => {
   return Math.round((reset.getTime() - back.getTime()) / 60_000);
 };
 
-/** 上游没给这一项就不出这个窗口（缺席≠数坏：给了但数坏了照进投影，由收口拦下）。 */
-const given = (mins, used) => (used === undefined ? null : [mins, used]);
+/** 上游没给这一项（没有这个键，或值是 null）就不出这个窗口（缺席≠数坏：给了但数坏了照进投影，由收口拦下）。 */
+const given = (mins, used) => (used == null ? null : [mins, used]);
 
 const minimaxSource = (host) => ({
   // 品牌（额度看板的订阅归属）：两个站点同一个 MiniMax 品牌。

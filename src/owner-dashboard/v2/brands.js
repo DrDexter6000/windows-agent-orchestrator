@@ -1,6 +1,6 @@
 // src/owner-dashboard/v2/brands.js
 //
-// The small marks of the page: each subscription's logo and the two quota windows' icons, as plain path data
+// The small marks of the page: each subscription's logo and the quota windows' icons, as plain path data
 // (the page builds SVG nodes; it never parses markup). One color: everything is drawn in currentColor.
 // `stroke` = a line of that width instead of a fill; `transform` is the SVG attribute.
 //
