@@ -282,10 +282,11 @@ test("--route-no-rotation：照常核对并记 run.started.route，受理后不�
     assert.equal(h.capture.spawned, 1);
 
     const plainOut = await withCapturedConsole(async () => {
-      await runCommand(["glm-a", "--prompt", "t", "--format", "json"], h.cfg);
+      await runCommand(["exp-z", "--prompt", "t", "--format", "json", "--why", "cert"], h.cfg);
     });
     const plain = JSON.parse(plainOut.stdout.join("\n"));
     const afterDoc = JSON.parse(readFileSync(h.routeStatePath, "utf8"));
+    assert.equal(afterDoc.rotation.worker.lane, "exp-z", "偏离路线、不带旗标的派发照旧记轮换");
     assert.equal(afterDoc.rotation.worker.runId, plain.runId, "不带旗标时照旧记轮换");
 
     let bgCalled = 0;
