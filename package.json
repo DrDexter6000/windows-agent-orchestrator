@@ -24,7 +24,8 @@
     "component-check": "node scripts/wao-node.cjs scripts/run-component-check.mjs",
     "harness-inventory": "node scripts/wao-node.cjs scripts/reliability/harness-inventory.mjs",
     "lane-stats": "node scripts/wao-node.cjs scripts/lane-stats-cli.mjs",
-    "map": "node scripts/wao-node.cjs scripts/map.mjs"
+    "map": "node scripts/wao-node.cjs scripts/map.mjs",
+    "install-smoke": "node scripts/wao-node.cjs scripts/install-smoke.mjs"
   },
   "bin": {
     "wao": "bin/wao.js"
