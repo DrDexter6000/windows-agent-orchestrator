@@ -40,10 +40,10 @@ jobs:
       - name: 看改动范围
         id: scope
         run: |
-          files=$(git diff --name-only origin/main...HEAD)
+          files=$(git diff --no-renames --name-only origin/main...HEAD)
           echo "$files"
           code=true; platform=false
-          if [ "$GITHUB_EVENT_NAME" = push ] && ! grep -vE '\.md$|^config/lane-traits\.json$' <<<"$files" | grep -q . \
+          if [ "$GITHUB_EVENT_NAME" = push ] && [ -n "$files" ] && ! grep -vE '\.md$|^config/lane-traits\.json$' <<<"$files" | grep -q . \
             && ! grep -q '^config/roles/' <<<"$files"; then code=false; fi
           if grep -qE '^src/platform/|^\.github/workflows/' <<<"$files"; then platform=true; fi
           echo "code=$code" >> "$GITHUB_OUTPUT"
@@ -55,7 +55,8 @@ jobs:
         if: steps.scope.outputs.code == 'true'
         run: |
           # main 上还没有清单时才算首次建表；读取出错一律判红。
-          if [ -n "$(git ls-tree --name-only origin/main test/platform-pending.json)" ]; then
+          listed=$(git ls-tree --name-only origin/main test/platform-pending.json)
+          if [ -n "$listed" ]; then
             git show origin/main:test/platform-pending.json > "$RUNNER_TEMP/base.json"
           fi
           npm run -s platform-pending -- check --base "$RUNNER_TEMP/base.json"

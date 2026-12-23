@@ -1,6 +1,6 @@
 # WAO Repository Contract
 
-WAO is a Windows-native control plane for supervised worker dispatch through local agent runtimes.
+WAO is a native control plane (Windows today; Linux and macOS in progress) for supervised worker dispatch through local agent runtimes.
 
 **Lean by default** (Owner: 简练就是美，灵活就是美；除非工程和技术必要，官僚就是丑). Prefer the smaller design, the shorter text and fewer rules, from architecture to wording; add a process step, rule, guard or abstraction only when engineering or technical necessity requires it.
 

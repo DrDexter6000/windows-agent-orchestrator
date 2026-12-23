@@ -3,14 +3,14 @@
 // 平台差异守卫：WAO 准备从只支持 Windows 走向 Linux / macOS，新的系统差异只放进
 // src/platform/。本普查逐文件数 src/、scripts/、bin/（跳过 src/platform/）的两样东西，
 // 并要求与下面的登记表相等：
-//   1. `process.platform` 的读取；
+//   1. `process.platform` 与 `os.platform()` 的读取；
 //   2. 系统命令字面量：引号里整个就是命令名（可带 .exe），或以命令名起头的命令行
 //      ——紧跟参数（/x、-x、${…}），或直接交给 exec / execSync。
-// 只数代码：整行 `//` 与行首起的块注释不数。裸的短词 ps / where / cmd 紧跟在逗号后面
+// 只数代码：整行与行尾的 `//`、行首起的块注释不数。裸的短词 ps / where / cmd 紧跟在逗号后面
 // 时是名单里的一项（如按工具名分类的集合），不算调用。
 //
 // 威胁模型：防的是顺手新增。不防同一文件里等量替换（删一处加一处），也不防刻意绕过
-// （拼接命令名、解构 process、os.platform()、名单之外的命令）。
+// （拼接命令名、解构 process、名单之外的命令）。
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -21,8 +21,8 @@ const REPO_ROOT = resolve(import.meta.dirname, "../..");
 const SCAN_ROOTS = ["src", "scripts", "bin"];
 const PLATFORM_DIR = "src/platform/";
 
-const PLATFORM_READ = /\bprocess\.platform\b/g;
-const COMMANDS = "taskkill|tasklist|icacls|where|powershell|pwsh|cmd|wmic|schtasks|ps|pkill|lsof|osascript|launchctl|systemctl|notify-send";
+const PLATFORM_READ = /\bprocess\.platform\b|(?<![.\w])(?:os\.)?platform\(\)/g;
+const COMMANDS = "taskkill|tasklist|icacls|where|powershell|pwsh|cmd|wmic|schtasks|ps|pkill|lsof|osascript|launchctl|systemctl|notify-send|which|reg|killall|pgrep";
 const COMMAND_LITERAL = new RegExp(
   `\\bexec(?:Sync)?\\(\\s*["'\`](?:${COMMANDS})(?:\\.exe)?\\s`
   + `|(?!(?<=,\\s*)["'\`](?:ps|where|cmd)["'\`])(["'\`])(?:${COMMANDS})(?:\\.exe)?(?:\\1|\\s+(?=[-/$]))`,
@@ -45,7 +45,7 @@ function codeOnly(source) {
       inBlock = end < 0;
       text = inBlock ? "" : text.slice(end + 2).trim();
     }
-    if (text && !text.startsWith("//")) kept.push(text);
+    if (text && !text.startsWith("//")) kept.push(text.replace(/\s\/\/\s.*$/, ""));
   }
   return kept.join("\n");
 }
@@ -136,10 +136,10 @@ const REGISTERED = {
   "src/backends/processBackend.js": [3, 2],
   "src/backends/processJob.js": [1, 1],
   "src/backends/zcode.js": [1, 1],
-  "src/commands/doctor.js": [3, 2],
+  "src/commands/doctor.js": [3, 4],
   "src/commands/key.js": [1, 1],
   "src/commands/observe.js": [1, 0],
-  "src/commands/onboarding.js": [1, 1],
+  "src/commands/onboarding.js": [1, 2],
   "src/commands/runsQuery.js": [4, 0],
   "src/deliveryVerification.js": [1, 1],
   "src/diagnosis.js": [2, 0],
@@ -200,8 +200,10 @@ test("负证：注释里出现不算，注释之后的代码照数", () => {
     ' * "cmd.exe"',
     " */",
     '/* "lsof" */',
+    'const x = 1; // process.platform spawn("ps")',
   ].join("\n");
   assert.deepEqual(census({ "src/a.js": comments }), {});
+  assert.deepEqual(census({ "src/a.js": 'if (platform() === "linux" || os.platform() === "darwin") open("http://x");' }), { "src/a.js": [2, 0] });
   assert.deepEqual(census({ "src/a.js": '/*\n x\n*/ spawn("ps");\n/* y */ process.platform;' }), { "src/a.js": [1, 1] });
   // 以 /* 开头的行内文字（如 glob）不会把后面的代码吞掉。
   assert.deepEqual(census({ "src/a.js": 'const g = "src/**";\nspawn("pkill");' }), { "src/a.js": [0, 1] });
@@ -211,7 +213,7 @@ test("命令字面量判法：命令行与带 .exe 的要数，名单里的裸�
   const count = (source) => census({ "src/a.js": source })["src/a.js"]?.[1] ?? 0;
   for (const call of [
     'spawn("ps", ["-ef"])',
-    'const c = win ? "where" : "which"',
+    'const c = win ? "where" : other',
     'join(root, "System32", "cmd.exe")',
     'execSync(`where ${name}`)',
     'execSync("taskkill /pid 1")',

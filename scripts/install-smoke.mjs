@@ -17,8 +17,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 import { isPidAlive, readOwnerLease } from "../src/application/ownerLiveness.js";
-import { killProcessTree } from "../src/application/runStop.js";
-import { gitProbeEnv } from "../src/delivery.js";
+import { defaultKillTree } from "./canonical-test.mjs";
 import { PLATFORM_PENDING_NAME, activeEntries } from "./platformPending.mjs";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
@@ -55,13 +54,13 @@ try {
 }
 `;
 
-const tail = (text) => String(text).trim().slice(-300);
+// 子进程看到的是一台刚装好的机器：只带起进程要用的变量，加上防向下派发的两个标记。
+// 其余（宿主标记、配置目录、GIT_*、密钥）一概不带。
+const KEEP_ENV = new Set(["PATH", "PATHEXT", "SYSTEMROOT", "SYSTEMDRIVE", "WINDIR", "COMSPEC", "PROGRAMFILES", "PROGRAMDATA",
+  "NUMBER_OF_PROCESSORS", "PROCESSOR_ARCHITECTURE", "OS", "USERNAME", "USER", "LOGNAME", "SHELL", "LANG", "LC_ALL",
+  "WAO_IN_WORKER", "WAO_ALLOW_NESTED_DISPATCH"]);
 
-// 只结束本脚本自己起的进程（按起它时拿到的 pid）。
-function killOwn(pid) {
-  killProcessTree(pid);
-  try { process.kill(pid, "SIGKILL"); } catch { /* 已退出 */ }
-}
+const tail = (text) => String(text).trim().slice(-300);
 
 /** 起子进程收输出；到 deadline 还没结束就杀掉并按失败报。 */
 function run(label, file, args, { cwd, env, deadline, shell = false }) {
@@ -70,7 +69,7 @@ function run(label, file, args, { cwd, env, deadline, shell = false }) {
     let stdout = "";
     let stderr = "";
     const timer = setTimeout(() => {
-      killOwn(child.pid);
+      void defaultKillTree(child.pid); // 只结束本脚本自己起的进程树
       child.stdout.destroy();
       child.stderr.destroy();
       child.unref();
@@ -189,12 +188,12 @@ async function dispatchStop({ dir, env, deadline }) {
     if (candidates.some((c) => c.runId === runId)) throw new Error("停止后的运行仍列在 runs settle 候选里");
     return "后台派发到 running，stop 已核实中止，假 worker 与孙进程都不在了，runs settle 正常";
   } finally {
-    // 删掉标记，假进程自己退出，runner 随后收尾；过时还在的 runner 按它登记的 pid 结束。
+    // 删掉标记，假进程自己退出，runner 随后收尾；过时还在的按登记的 pid 结束。
     for (const pid of runnerPids(runs)) runners.add(pid);
     rmSync(marker, { force: true });
     const fakes = existsSync(pidFile) ? JSON.parse(readFileSync(pidFile, "utf8")) : [];
     await until(Date.now() + 10_000, "收尾", () => ![...fakes, ...runners].some((pid) => isPidAlive(pid)))
-      .catch(() => { for (const pid of runners) if (isPidAlive(pid)) killOwn(pid); });
+      .catch(() => Promise.all([...runners, ...fakes].filter((pid) => isPidAlive(pid)).map((pid) => defaultKillTree(pid))));
   }
 }
 
@@ -292,17 +291,19 @@ async function main({ only, out }) {
     const childTmp = join(tmp, "tmp");
     mkdirSync(home);
     mkdirSync(childTmp);
-    // 子进程看到的是一台刚装好的机器：空主目录、自己的临时目录，读不到本机的登录与宿主配置。
-    const env = gitProbeEnv({
-      ...process.env,
+    const env = {
+      ...Object.fromEntries(Object.entries(process.env).filter(([name]) => KEEP_ENV.has(name.toUpperCase()))),
+      WAO_NODE: process.execPath,
       HOME: home,
       USERPROFILE: home,
+      LOCALAPPDATA: join(home, "AppData", "Local"),
+      APPDATA: join(home, "AppData", "Roaming"),
       TMPDIR: childTmp,
       TEMP: childTmp,
       TMP: childTmp,
       // 占位值：假 worker 不登录；给了它，派发就不会去读本机的长期令牌。
       CLAUDE_CODE_OAUTH_TOKEN: "placeholder",
-    });
+    };
     for (const [id, limitMs, check] of CHECKS) {
       if (only && !only.includes(id)) continue;
       const dir = join(tmp, id);
