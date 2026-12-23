@@ -19,7 +19,7 @@
 // 监听的两种：有连接进来立即 destroy，不往里写任何东西；unref 让它不拖住进程退出（打开的文件
 // 描述符本来就不拖）。句柄不被子进程继承：libuv 打开文件固定加 O_CLOEXEC（src/unix/fs.c 的
 // uv__fs_open），socket 同样是 close-on-exec；Windows 管道句柄默认不可继承。
-// test/application/exclusiveLock.test.js 的跨进程用例在所跑的系统上钉这一点。
+// test/application/exclusiveLock.test.js 的跨进程用例在所跑的系统上钉这一点（macOS 尚未真跑过）。
 
 import net from "node:net";
 import * as nodeFs from "node:fs";

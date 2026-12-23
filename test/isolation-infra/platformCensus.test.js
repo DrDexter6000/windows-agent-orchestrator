@@ -137,7 +137,7 @@ const REGISTERED = {
   "src/commands/key.js": [1, 1],
   "src/commands/observe.js": [1, 0],
   "src/commands/onboarding.js": [1, 2],
-  "src/commands/runsQuery.js": [3, 0],
+  "src/commands/runsQuery.js": [4, 0],
   "src/diagnosis.js": [2, 0],
   "src/entryPoint.js": [1, 0],
   "src/exclusiveLock.js": [1, 0],

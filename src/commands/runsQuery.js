@@ -8,7 +8,7 @@
 import { spawn } from "node:child_process";
 import { mkdir, readdir, rename, rm, stat, unlink } from "node:fs/promises";
 import { existsSync } from "node:fs";
-import { basename, dirname, extname, join, resolve } from "node:path";
+import { basename, delimiter, dirname, extname, join, resolve } from "node:path";
 import { readTranscript, findState, findFirstBound, findLatest, listTranscriptFiles } from "../transcript.js";
 import { resolveTranscriptPath, listTranscriptsDeep } from "../projectBuckets.js";
 import {
@@ -62,6 +62,10 @@ async function prepareHostCommand(command, deps) {
   if (process.platform === "win32" && !/[\\/]/.test(binary) && !hasExecutableExtension(binary)) {
     binary = await resolveBinaryOnPath(binary);
     if (binary === command[0]) throw new Error(`host command not found: ${command[0]}`);
+  }
+  if (process.platform !== "win32" && !binary.includes("/")
+    && !(process.env.PATH ?? "").split(delimiter).some((dir) => existsSync(join(dir, binary)))) {
+    throw new Error(`host command not found: ${binary}`);
   }
   if (process.platform === "win32" && [".cmd", ".bat"].includes(extname(binary).toLowerCase())) {
     const unsafe = command.slice(1).some((arg) => /["%^&|<>!\r\n]/.test(arg) || arg.endsWith("\\"));
