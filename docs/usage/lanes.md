@@ -225,7 +225,7 @@ serve 为每个会话在创建时拉起 6-8 个助手进程（datasource/analyze
 - `serve status|sweep|recycle` 以它为缺省主目录。
 - 换主目录要换端口（清扫按 `serveUrl` 分家）；旧主目录的会话不会跟过来。
 
-私有主目录要先单独登录一次（`kimi login`，勿复制 credentials），并用上面的脚本拉起一次（生成 `server.token`）。此后按上文「拉起 worker serve」的条件由派发自动拉起，或手动拉起。
+私有主目录要先单独登录一次（`kimi login`，勿复制 credentials），并用上面的脚本拉起一次（生成 `server.token`）；Linux 上改跑 `KIMI_CODE_HOME=<主目录> kimi web --no-open --port 58628`，起来后按 Ctrl+C 关掉。此后按上文「拉起 worker serve」的条件由派发自动拉起，或手动拉起。
 
 ## 认证清单门禁（MCP 边界，默认关）
 

@@ -67,9 +67,9 @@ test("夹具车道表 → 期望块（英文；版本缺失写 —）", () => {
     "",
     "| Lane | Model | Harness | Tested on |",
     "|---|---|---|---|",
-    "| glm-flash | GLM-5.3-Flash | ZCode 4.2.0 | Windows |",
+    "| glm-flash | GLM-5.3-Flash | ZCode 4.2.0 | Windows, Linux |",
     "| astra | gpt-6.3-astra | Codex CLI — | Windows, Linux |",
-    "| opus | claude-opus-5-5 | Claude Code — | Windows |",
+    "| opus | claude-opus-5-5 | Claude Code — | Windows, Linux |",
     "",
     "</details>",
   ].join("\n"));
@@ -79,13 +79,13 @@ test("中文块：summary、说明句、表头按语言", () => {
   const block = renderLanesBlock(LANES.slice(0, 1), new Map([["glm-flash", "4.2.0"]]), "zh");
   assert.match(block, /<summary>预置车道（模型 \+ harness）<\/summary>/);
   assert.match(block, /\n版本是维护者本机最近一次验证时用的。\n/);
-  assert.match(block, /\n\| 车道 \| 模型 \| harness \| 已测试平台 \|\n\|---\|---\|---\|---\|\n\| glm-flash \| GLM-5\.3-Flash \| ZCode 4\.2\.0 \| Windows \|\n/);
+  assert.match(block, /\n\| 车道 \| 模型 \| harness \| 已测试平台 \|\n\|---\|---\|---\|---\|\n\| glm-flash \| GLM-5\.3-Flash \| ZCode 4\.2\.0 \| Windows, Linux \|\n/);
   assert.throws(() => renderLanesBlock(LANES, new Map(), "fr"), /unknown language/);
 });
 
 test("已测试平台按 harness 记：一家跑通，用它的车道都标上", () => {
   assert.equal(testedOn("codex"), "Windows, Linux");
-  assert.equal(testedOn("zcode"), "Windows");
+  assert.equal(testedOn("antigravity-cli"), "Windows");
 });
 
 test("版本取行：先按席位，再按唯一 backend 行；多行同 backend 且无席位命中 → null", () => {

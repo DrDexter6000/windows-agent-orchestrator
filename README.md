@@ -99,18 +99,18 @@ Versions are the ones last verified on the maintainer's machine.
 
 | Lane | Model | Harness | Tested on |
 |---|---|---|---|
-| glm-flash | GLM-5.3-Flash | ZCode 4.2.1 | Windows |
-| glm-pro | GLM-5.4 | ZCode 4.2.1 | Windows |
-| kimi | k3.1-pro | Kimi Code 2.10.2 | Windows |
-| kimi-flash | k3.2-flash | Kimi Code 2.10.2 | Windows |
+| glm-flash | GLM-5.3-Flash | ZCode 4.2.1 | Windows, Linux |
+| glm-pro | GLM-5.4 | ZCode 4.2.1 | Windows, Linux |
+| kimi | k3.1-pro | Kimi Code 2.10.2 | Windows, Linux |
+| kimi-flash | k3.2-flash | Kimi Code 2.10.2 | Windows, Linux |
 | astra | gpt-6.3-astra | Codex CLI 0.179.0 | Windows, Linux |
 | sol | gpt-6.2-sol | Codex CLI 0.179.0 | Windows, Linux |
-| deepseek-pro | deepseek-v4-pro | dsh 0.2.2-rc.5 | Windows |
-| deepseek-flash | deepseek-flash | dsh 0.2.2-rc.5 | Windows |
-| opus | claude-opus-5-6 | Claude Code 2.1.356 | Windows |
-| fable | claude-fable-5-2 | Claude Code 2.1.356 | Windows |
-| sonnet | claude-sonnet-5-6 | Claude Code 2.1.356 | Windows |
-| minimax | MiniMax-M4 | MiniMax Code 0.8.7 | Windows |
+| deepseek-pro | deepseek-v4-pro | dsh 0.2.2-rc.5 | Windows, Linux |
+| deepseek-flash | deepseek-flash | dsh 0.2.2-rc.5 | Windows, Linux |
+| opus | claude-opus-5-6 | Claude Code 2.1.356 | Windows, Linux |
+| fable | claude-fable-5-2 | Claude Code 2.1.356 | Windows, Linux |
+| sonnet | claude-sonnet-5-6 | Claude Code 2.1.356 | Windows, Linux |
+| minimax | MiniMax-M4 | MiniMax Code 0.8.7 | Windows, Linux |
 | carbon | gemini-4-carbon | Antigravity CLI 1.6.2 | Windows |
 | neon | gemini-4-neon | Antigravity CLI 1.6.2 | Windows |
 | helium | gemini-helium | Antigravity CLI 1.6.2 | Windows |
@@ -209,8 +209,8 @@ host, §4f run a first read-only canary.
 > works, every worker that uses it does.
 >
 > - **Windows**: all seven harnesses work.
-> - **Linux**: Agent Union itself passes its full test suite. Codex CLI works; the other six have not been
->   tried yet.
+> - **Linux**: Agent Union itself passes its full test suite. Six harnesses work: Codex CLI, Claude Code,
+>   Kimi Code, ZCode, MiniMax Code and dsh. Antigravity CLI does not yet.
 > - **macOS** (experimental): some tests still fail, and no harness has been tried yet.
 
 ## Questions from the floor

@@ -88,18 +88,18 @@ Google Antigravity CLI。共支持 7 个 backend 适配器。
 
 | 车道 | 模型 | harness | 已测试平台 |
 |---|---|---|---|
-| glm-flash | GLM-5.3-Flash | ZCode 4.2.1 | Windows |
-| glm-pro | GLM-5.4 | ZCode 4.2.1 | Windows |
-| kimi | k3.1-pro | Kimi Code 2.10.2 | Windows |
-| kimi-flash | k3.2-flash | Kimi Code 2.10.2 | Windows |
+| glm-flash | GLM-5.3-Flash | ZCode 4.2.1 | Windows, Linux |
+| glm-pro | GLM-5.4 | ZCode 4.2.1 | Windows, Linux |
+| kimi | k3.1-pro | Kimi Code 2.10.2 | Windows, Linux |
+| kimi-flash | k3.2-flash | Kimi Code 2.10.2 | Windows, Linux |
 | astra | gpt-6.3-astra | Codex CLI 0.179.0 | Windows, Linux |
 | sol | gpt-6.2-sol | Codex CLI 0.179.0 | Windows, Linux |
-| deepseek-pro | deepseek-v4-pro | dsh 0.2.2-rc.5 | Windows |
-| deepseek-flash | deepseek-flash | dsh 0.2.2-rc.5 | Windows |
-| opus | claude-opus-5-6 | Claude Code 2.1.356 | Windows |
-| fable | claude-fable-5-2 | Claude Code 2.1.356 | Windows |
-| sonnet | claude-sonnet-5-6 | Claude Code 2.1.356 | Windows |
-| minimax | MiniMax-M4 | MiniMax Code 0.8.7 | Windows |
+| deepseek-pro | deepseek-v4-pro | dsh 0.2.2-rc.5 | Windows, Linux |
+| deepseek-flash | deepseek-flash | dsh 0.2.2-rc.5 | Windows, Linux |
+| opus | claude-opus-5-6 | Claude Code 2.1.356 | Windows, Linux |
+| fable | claude-fable-5-2 | Claude Code 2.1.356 | Windows, Linux |
+| sonnet | claude-sonnet-5-6 | Claude Code 2.1.356 | Windows, Linux |
+| minimax | MiniMax-M4 | MiniMax Code 0.8.7 | Windows, Linux |
 | carbon | gemini-4-carbon | Antigravity CLI 1.6.2 | Windows |
 | neon | gemini-4-neon | Antigravity CLI 1.6.2 | Windows |
 | helium | gemini-helium | Antigravity CLI 1.6.2 | Windows |
@@ -181,7 +181,7 @@ Agent Union，哪里别扭就写投诉单，再派活改掉，改完接着用。
 > **worker 能不能派，看它的 harness 在你的系统上跑通没有。** 一家 harness 跑通，用它的 worker 就都能派。
 >
 > - **Windows**：七家 harness 全部跑通。
-> - **Linux**：Agent Union 自身的全量测试全部通过；harness 跑通了 Codex CLI，其余六家还没试。
+> - **Linux**：Agent Union 自身的全量测试全部通过；六家 harness 跑通：Codex CLI、Claude Code、Kimi Code、ZCode、MiniMax Code、dsh；Antigravity CLI 还没跑通。
 > - **macOS**（实验性）：还有一部分测试没通过，harness 还没试。
 
 ## 会员提问

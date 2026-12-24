@@ -35,7 +35,9 @@ export const HARNESS_NAMES = Object.freeze({
 });
 
 /** 真实派过 worker 的系统，按 harness 记：一家跑通，用它的车道都算。七家都在 Windows 上跑过；别的系统跑通一家加一家。 */
-const ALSO_TESTED_ON = Object.freeze({ codex: "Linux" });
+const ALSO_TESTED_ON = Object.freeze({
+  codex: "Linux", "claude-code": "Linux", "kimi-web": "Linux", "deepseek-acp": "Linux", "minimax-code": "Linux", zcode: "Linux",
+});
 
 const TEXT = Object.freeze({
   en: {
