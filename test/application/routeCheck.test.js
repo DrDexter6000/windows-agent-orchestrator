@@ -951,8 +951,8 @@ test("没有真核对（skipped / unchecked）不提醒", async () => {
 
 test("会审额度提醒：多席合成一行（顿号隔开），紧张写剩余、用尽写用尽；不紧张没有", async () => {
   const h = await makeHandle();
-  const check = (peekFn) => checkConsultSeats({
-    ...checkBase(h.dir), peekFn, purpose: "plan-review", seats: ["rev-1", "rev-2"],
+  const check = (peekFn, seats = ["rev-1", "rev-2"]) => checkConsultSeats({
+    ...checkBase(h.dir), peekFn, purpose: "plan-review", seats,
     laneHandle: h.handle, lanesDoc: h.lanesDoc, agentsById: AGENTS_BY_ID,
   });
   try {
@@ -960,6 +960,8 @@ test("会审额度提醒：多席合成一行（顿号隔开），紧张写剩�
     assert.deepEqual(both.lines.filter((line) => line.startsWith("额度提醒")), ["额度提醒：rev-1 紧张，剩 10%、rev-2 用尽"]);
     assert.equal(both.fact.verdict, "ok", "只告知：verdict 不变");
     assert.deepEqual(Object.keys(both.fact).sort(), ["expected", "purpose", "verdict"]);
+    const sameLane = await check(quotaPeek({ "rev-1": 90 }), ["rev-1", "rev-1"]);
+    assert.ok(sameLane.lines.includes("额度提醒：rev-1 紧张，剩 10%"), "同一车道只提一次");
     const calm = await check(quotaPeek({ "rev-1": 10, "rev-2": 10 }));
     assert.equal(calm.lines.some((line) => line.startsWith("额度提醒")), false);
   } finally { h.cleanup(); }

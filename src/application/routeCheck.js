@@ -304,7 +304,7 @@ function withPrunedLine(line, pruned) {
 /** 额度提醒（只告知）：所选车道此刻紧张或用尽时恰一行，多席用顿号并起来；
  *  都不是=null。 */
 function quotaReminderOf(lanes, quotaStates) {
-  const notes = lanes.flatMap((lane) => {
+  const notes = [...new Set(lanes)].flatMap((lane) => {
     const quota = quotaStates?.[lane];
     if (quota?.state === "exhausted") return [`${lane} 用尽`];
     return quota?.state === "tight" ? [`${lane} ${tightWordOf(quota)}`] : [];
