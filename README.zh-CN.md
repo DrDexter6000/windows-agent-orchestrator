@@ -179,7 +179,7 @@ Agent Union，哪里别扭就写投诉单，再派活改掉，改完接着用。
 > **不是每家 worker 在每个系统上都能派。** 这里说的是派出去干活的 worker，不是你拿哪个 agent 当主控。
 >
 > - **Windows**：预置车道全部跑过。
-> - **Linux**：Agent Union 自身的全量测试全部通过；真正派过活的 worker 目前只有 `sol`（Codex），是在 WSL 里的 Ubuntu 上跑的。其他车道用的是同一套代码，但还没在 Linux 上试过。
+> - **Linux**：Agent Union 自身的全量测试全部通过；在 WSL 里的 Ubuntu 上，用 Codex 当主控、`sol`（也是 Codex）当 worker，从派活到裁决完整走通过。其他车道用的是同一套代码，但还没在 Linux 上试过。
 > - **macOS**（实验性）：还有一部分测试没通过，也还没派过真实的 worker。
 >
 > 每条车道在哪些系统上测过，见[原汤化原食](#原汤化原食)一节里的车道表。

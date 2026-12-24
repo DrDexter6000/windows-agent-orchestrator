@@ -207,8 +207,9 @@ host, §4f run a first read-only canary.
 > about which agent you use as your Lead.
 >
 > - **Windows**: every preconfigured lane has been run.
-> - **Linux**: Agent Union itself passes its full test suite. The only worker run end to end so far is
->   `sol` (Codex), on Ubuntu under WSL. The other lanes use the same code but have not been tried there.
+> - **Linux**: Agent Union itself passes its full test suite. On Ubuntu under WSL, Codex has run the whole
+>   path as the Lead, with `sol` (also Codex) as the worker. The other lanes use the same code but have
+>   not been tried there.
 > - **macOS** (experimental): some tests still fail, and no worker has been dispatched there yet.
 >
 > The lane table under [Every trade keeps its own tools](#every-trade-keeps-its-own-tools) lists the
