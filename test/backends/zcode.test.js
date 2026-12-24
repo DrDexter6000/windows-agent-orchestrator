@@ -27,6 +27,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { EventEmitter } from "node:events";
 import { PassThrough } from "node:stream";
 import readline from "node:readline";
@@ -4734,9 +4735,10 @@ test("zcode ⑨g: resume 返回不同但非空的 sessionId → fail-closed 拒�
 
 test("zcode ⑩: normalizeAgent zcode 分支（binary 绝对路径必填 + model.id ref 形状）", () => {
   const base = { backend: "zcode", cwd: "D:/proj" };
+  const binary = resolve("/tools/zcode.cjs"); // 本机形状的绝对路径（Windows 上带盘符）
   const valid = normalizeAgent("coder_zcode", {
     ...base,
-    binary: "D:/tools/zcode.cjs",
+    binary,
     model: { id: "bigmodel-api/GLM-5.3-Flash" },
   });
   assert.equal(valid.backend, "zcode");
@@ -4744,14 +4746,14 @@ test("zcode ⑩: normalizeAgent zcode 分支（binary 绝对路径必填 + model
     /zcode requires binary/);
   assert.throws(() => normalizeAgent("coder_zcode", { ...base, binary: "zcode.cjs", model: { id: "bigmodel-api/GLM-5.3" } }),
     /absolute path/, "相对路径拒绝（桌面更新会漂移——必须显式绝对路径）");
-  assert.throws(() => normalizeAgent("coder_zcode", { ...base, binary: "D:/tools/zcode.cjs" }),
+  assert.throws(() => normalizeAgent("coder_zcode", { ...base, binary }),
     /missing model\.id/);
   // ref 形状与 backend 的 splitZcodeModelRef 互钉（core 不 import backends，两处
   // 独立实现——形状漂移在此变红）。
   for (const id of ["GLM-5.3", "a/b/c", "/b", "a/", "bigmodel-api/GLM-5.3/extra"]) {
     assert.equal(splitZcodeModelRef(id), null, `backend 拆分拒绝：${id}`);
     assert.throws(
-      () => normalizeAgent("coder_zcode", { ...base, binary: "D:/tools/zcode.cjs", model: { id } }),
+      () => normalizeAgent("coder_zcode", { ...base, binary, model: { id } }),
       /native ref shape/,
       `registry 同形状拒绝：${id}`,
     );

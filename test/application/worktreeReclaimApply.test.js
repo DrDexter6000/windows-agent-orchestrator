@@ -67,7 +67,7 @@ test("绑定：仓库身份不符 → 整体拒绝，零删除", async () => {
   const { planSha256 } = await planWorktreeReclaim({ repoCwd: s.repo, runDir: s.runDir, outPath, now: fixedNow });
   // 篡改仓库身份并按新字节重算 sha（sha 门通过、身份门必须单独拦下）。
   const plan = JSON.parse(readFileSync(outPath, "utf8"));
-  plan.repo.gitCommonDir = plan.repo.gitCommonDir.replace(/\\.git$/, "\\.git-tampered");
+  plan.repo.gitCommonDir = plan.repo.gitCommonDir.replace(/([\\/])\.git$/, "$1.git-tampered");
   const tampered = Buffer.from(JSON.stringify(plan, null, 2) + "\n", "utf8");
   writeFileSync(outPath, tampered);
   const tamperedSha = createHash("sha256").update(tampered).digest("hex");

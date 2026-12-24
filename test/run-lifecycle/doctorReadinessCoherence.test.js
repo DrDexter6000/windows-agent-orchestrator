@@ -45,7 +45,7 @@ import { BACKEND_OWN_READINESS } from "../../src/application/backendCliMap.js";
 
 // 捕获 console.log 原始行（doctorRun 的解析面 + 本文件第 4 组"整段输出不回显"
 // 断言的原文面——敏感串可能藏在任何 string 字段里，必须对着未解析的全文断言）。
-async function doctorRunLines(root, args = ["--format", "json"], { userEnvReader, skillSlotInventory, hostRegistrationProbe, homeDir, stateDir } = {}) {
+async function doctorRunLines(root, args = ["--format", "json"], { userEnvReader, skillSlotInventory, hostRegistrationProbe, homeDir, stateDir, platform } = {}) {
   const lines = [];
   const original = console.log;
   console.log = (...args2) => { lines.push(args2.map(String).join(" ")); };
@@ -63,6 +63,7 @@ async function doctorRunLines(root, args = ["--format", "json"], { userEnvReader
       hostRegistrationProbe: hostRegistrationProbe ?? (async () => "not_registered"),
       ...(skillSlotInventory ? { skillSlotInventory } : {}),
       ...(homeDir ? { homeDir } : {}),
+      ...(platform ? { platform } : {}),
     });
   } finally {
     console.log = original;
@@ -224,7 +225,9 @@ test("zcode binary 指向已存在的目录 → FAIL zcode_binary_<id>（registr
   }
 });
 
-test("zcode binary 不带盘符的根路径 → WARN（pass: true）：落在哪个盘取决于派发时运行目录，doctor 无法确认", async () => {
+test("zcode binary 不带盘符的根路径 → WARN（pass: true）：落在哪个盘取决于派发时运行目录，doctor 无法确认", {
+  skip: process.platform !== "win32" && "“有根但不带盘符”的路径只在 Windows 上存在（别的系统没有盘符，反斜杠也不是分隔符）",
+}, async () => {
   let root;
   try {
     root = mkdtempSync(join(tmpdir(), "wao-doctor-readiness-zc-rootless-"));
@@ -247,7 +250,9 @@ test("zcode binary 不带盘符的根路径 → WARN（pass: true）：落在哪
 // 第 254 批：注册表 binary 落在 %LOCALAPPDATA% 下时给一条 INFO（MSIX 打包宿主会
 // 把写进那里的程序重定向进应用包，后台 runner 看不见）——只是提示，不判失败、
 // 不影响 verdict；不在其下或拿不到该环境值时不给。
-test("b254: LOCALAPPDATA 下的 binary → INFO 提示 MSIX 重定向可能（不影响 verdict）；不在其下/拿不到值不给", async () => {
+test("b254: LOCALAPPDATA 下的 binary → INFO 提示 MSIX 重定向可能（不影响 verdict）；不在其下/拿不到值不给", {
+  skip: process.platform !== "win32" && "%LOCALAPPDATA% 与 MSIX 重定向是 Windows 独有的（路径比较只认盘符/UNC 路径）",
+}, async () => {
   const savedLocalAppData = process.env.LOCALAPPDATA;
   let root;
   try {
@@ -452,12 +457,13 @@ test("退役说法反证：user_env INFO 的 detail 无'身份探针'；缺 key 
   }
 });
 
+// “不带盘符”只是 Windows 的说法——下面两条注入 platform，三个系统上各测两边。
 test("zcode binary 正斜杠根路径 → WARN（pass: true）：与反斜杠同判'不带盘符'", async () => {
   let root;
   try {
     root = mkdtempSync(join(tmpdir(), "wao-doctor-readiness-zc-fwd-root-"));
     writeZcodeRegistry(root, { binary: "/zcode-bin/zcode.cjs" });
-    const report = await doctorRun(root);
+    const report = await doctorRun(root, { platform: "win32" });
     const check = report.checks.find((c) => c.name === "zcode_binary_zc");
     assert.ok(check, "zcode_binary_zc 条目在场");
     assert.equal(check.pass, true, "正斜杠根路径同样无从确认文件是否在，不判 FAIL");
@@ -465,6 +471,21 @@ test("zcode binary 正斜杠根路径 → WARN（pass: true）：与反斜杠同
     assert.equal(check.status, "warn");
     assert.equal(checkNamed(report, "registry_entry_"), undefined, "isAbsolute 对该形状为真，normalizeAgent 不拒");
     assert.equal(checkNamed(report, "backend_map_"), undefined, "仍不 WARN'无法映射'");
+  } finally {
+    if (root) rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("非 Windows：'/' 开头就是完整路径——照查文件，不在即 FAIL，不说'不带盘符'", async () => {
+  let root;
+  try {
+    root = mkdtempSync(join(tmpdir(), "wao-doctor-readiness-zc-posix-root-"));
+    writeZcodeRegistry(root, { binary: "/zcode-bin/zcode.cjs" });
+    const report = await doctorRun(root, { platform: "linux" });
+    const check = report.checks.find((c) => c.name === "zcode_binary_zc");
+    assert.ok(check, "zcode_binary_zc 条目在场");
+    assert.equal(check.pass, false);
+    assert.doesNotMatch(check.detail, /不带盘符/);
   } finally {
     if (root) rmSync(root, { recursive: true, force: true });
   }
@@ -583,21 +604,18 @@ test("TD-318: 检查名含换行（registry env 块键名）——文本输出�
 
 test("TD-318: invocation_method 动态值含换行（installer 根版本）——不被伪造；程序自己的多行排版仍是多行", async () => {
   let root;
-  let savedUserProfile;
   try {
     root = mkdtempSync(join(tmpdir(), "wao-doctor-readiness-invm-"));
-    // 注入缝：os.homedir() 在 Windows 读 USERPROFILE——重定向到临时"主目录"，
-    // 放一个版本号含换行的 wao/package.json，doctor 的 installer 根探测就会读到
-    // 它（PATH/skills 探测照常真跑，断言只针对载荷与排版，不钉机器状态）。
+    // 注入缝：config.homeDir 指到临时"主目录"，放一个版本号含换行的
+    // wao/package.json，doctor 的 installer 根探测就会读到它（PATH/skills 探测
+    // 照常真跑，断言只针对载荷与排版，不钉机器状态）。
     const fakeHome = join(root, "home");
     mkdirSync(join(fakeHome, "wao"), { recursive: true });
     writeFileSync(join(fakeHome, "wao", "package.json"), JSON.stringify({ version: "evil\n[FAIL] forged" }), "utf8");
-    savedUserProfile = process.env.USERPROFILE;
-    process.env.USERPROFILE = fakeHome;
     writeFileSync(join(root, "zcode.cjs"), "/* dummy */", "utf8");
     writeZcodeRegistry(root, { binary: join(root, "zcode.cjs") });
 
-    const textLines = await doctorRunLines(root, []);
+    const textLines = await doctorRunLines(root, [], { homeDir: fakeHome });
     const textRaw = textLines.join("\n");
     // 载荷以真实换行回流 = 伪造行（修复前实测：installer 行与版本漂移行各伪造一行）。
     const physical = textRaw.split("\n");
@@ -613,8 +631,6 @@ test("TD-318: invocation_method 动态值含换行（installer 根版本）—�
     assert.ok(layoutLines.length >= 1, "安装形态内容行在场");
     assert.ok(!layoutLines.some((l) => l.includes("invocation_method:")), "排版换行保留：内容行与前缀行是不同物理行");
   } finally {
-    if (savedUserProfile === undefined) delete process.env.USERPROFILE;
-    else process.env.USERPROFILE = savedUserProfile;
     if (root) rmSync(root, { recursive: true, force: true });
   }
 });

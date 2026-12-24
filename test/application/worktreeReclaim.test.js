@@ -1514,16 +1514,19 @@ test("CLI：worktree remove 不删上锁的树；经 junction 给出时删的是
   assert.ok(git(["worktree", "list", "--porcelain"], s.repo).includes("locked keep"), "登记与锁原样");
 
   // 有进程以树为当前目录：git 与强删兜底都删不掉它，经 junction 给出时兜底只会删掉 junction。
-  const busy = s.wt("run_remove_busy");
-  const busyLink = join(s.base, "busy-link");
-  symlinkSync(busy, busyLink, "junction");
-  const holder = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { cwd: busy, stdio: "ignore", windowsHide: true });
-  try {
-    await new Promise((r) => holder.once("spawn", r));
-    await assert.rejects(() => worktreeCommand(["remove", busyLink], {}), /目录仍在/);
-    assert.ok(existsSync(busy), "目标树目录仍在");
-  } finally {
-    holder.kill();
+  // 只有 Windows 这样锁目录，别的系统上照样删得掉。
+  if (process.platform === "win32") {
+    const busy = s.wt("run_remove_busy");
+    const busyLink = join(s.base, "busy-link");
+    symlinkSync(busy, busyLink, "junction");
+    const holder = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { cwd: busy, stdio: "ignore", windowsHide: true });
+    try {
+      await new Promise((r) => holder.once("spawn", r));
+      await assert.rejects(() => worktreeCommand(["remove", busyLink], {}), /目录仍在/);
+      assert.ok(existsSync(busy), "目标树目录仍在");
+    } finally {
+      holder.kill();
+    }
   }
 
   const healthy = s.wt("run_remove_via_link");
@@ -1539,7 +1542,7 @@ test("CLI：worktree remove 不删上锁的树；经 junction 给出时删的是
   }
   assert.ok(!existsSync(healthy), "junction 指向的链接工作树照删");
   const { removed } = JSON.parse(logs[0]);
-  assert.ok(removed.toLowerCase().endsWith("\\.wao-worktrees\\run_remove_via_link"), `报的是登记的树：${removed}`);
+  assert.ok(removed.toLowerCase().endsWith(join("/", ".wao-worktrees", "run_remove_via_link")), `报的是登记的树：${removed}`);
 });
 
 // ── 第 150 批修正二：CLI worktree remove 的登记残留与悬空根链接 ──
@@ -3013,7 +3016,8 @@ test("第 163 批：源根是链接工作树时，从主检出出的回收计划
 test("CLI：计划文本在 apply 之前就列出谱系克隆条目与计数（只有谱系项时也不只显示'回收 0'）", async () => {
   const s = await scenario();
   const clone = await seedLineageClone(s, { runId: "run_lineage_owner" });
-  s.seed("run_lineage_owner", lineageSeatEvents(fixedNow() - CONSULT_LINEAGE_REUSE_MAX_AGE_MS - 1000));
+  // CLI 用真实时钟：fixedNow() 领先 60 秒，前面的用例跑得不够慢时这里还算"刚用过"。
+  s.seed("run_lineage_owner", lineageSeatEvents(Date.now() - CONSULT_LINEAGE_REUSE_MAX_AGE_MS - 1000));
   writeFileSync(join(clone.clonePath, "scratch.txt"), "x\n"); // 脏克隆：要提示删前先备份
   const outPath = join(s.base, "plan-lineage-cli.json");
   const logs = [];

@@ -42,6 +42,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
+import { join } from "node:path";
 
 import {
   AntigravityCliParser,
@@ -59,11 +60,18 @@ import {
 import { createSecretRedactor } from "../../src/secretRedaction.js";
 
 const FIXTURE_DIR = "test/fixtures/antigravity-cli";
-const readFixture = (name) => readFileSync(new URL(`../../${FIXTURE_DIR}/${name}`, import.meta.url), "utf8");
+// fixture 录的是 Windows 盘符路径；别的系统上那是相对路径、过不了 init 的 cwd 核对，
+// 读进来时换成本机形状的同一棵树（Windows 上原样）。
+const readFixture = (name) => {
+  const text = readFileSync(new URL(`../../${FIXTURE_DIR}/${name}`, import.meta.url), "utf8");
+  return process.platform === "win32" ? text : text
+    .replace(/D:(?:\\\\[^"\\]+)+/g, (path) => path.slice(2).replaceAll("\\\\", "/"))
+    .replaceAll("D:/", "/");
+};
 
 const CONVERSATION_ID = "3f1c2b8e-9d47-4c1a-8a2e-1b6d5f0c7e21";
 const RESUME_CONVERSATION_ID = "334f052f-4ab4-4446-a0c8-2e1d0871759c";
-const WORKSPACE = "D:/woa-fixture/worktree";
+const WORKSPACE = process.platform === "win32" ? "D:/woa-fixture/worktree" : "/woa-fixture/worktree";
 
 function feedWhole(text, opts) {
   const parser = new AntigravityCliParser(opts);
@@ -92,13 +100,13 @@ test("antigravity-cli 事件流（首轮）：消息 / 写入意图 + file_writt
   // 写入：write_file 与 edit_file 各一组「意图 + 完成事实」，同一 toolCallId（step_index 派生）。
   const intents = events.filter((ev) => ev.kind === "write_intent");
   assert.deepEqual(intents.map((ev) => [ev.toolCallId, ev.path, ev.correlationStatus]), [
-    ["antigravity-step-2", "D:\\woa-fixture\\worktree\\hello.txt", "tracked"],
-    ["antigravity-step-4", "D:\\woa-fixture\\worktree\\README.md", "tracked"],
+    ["antigravity-step-2", join(WORKSPACE, "hello.txt"), "tracked"],
+    ["antigravity-step-4", join(WORKSPACE, "README.md"), "tracked"],
   ], "写入意图路径原样下发（不拼工作树），关联状态 tracked");
   const written = events.filter((ev) => ev.kind === "file_written");
   assert.deepEqual(written.map((ev) => [ev.toolCallId, ev.path]), [
-    ["antigravity-step-2", "D:\\woa-fixture\\worktree\\hello.txt"],
-    ["antigravity-step-4", "D:\\woa-fixture\\worktree\\README.md"],
+    ["antigravity-step-2", join(WORKSPACE, "hello.txt")],
+    ["antigravity-step-4", join(WORKSPACE, "README.md")],
   ]);
   assert.equal(events.filter((ev) => ev.kind === "tool_result").length, 0, "成功写入不需要失败收口");
 
@@ -182,7 +190,7 @@ test("antigravity-cli 事件流（p16 形状·合成路径）：被拒的写入�
   // 写入步骤的 ACTIVE 与 DONE 都在，但 result 的 denied_actions 说明这一轮被拒了。
   const intents = events.filter((ev) => ev.kind === "write_intent");
   assert.deepEqual(intents.map((ev) => [ev.toolCallId, ev.path]), [
-    ["antigravity-step-2", "D:\\woa-fixture\\worktree\\notes\\report.md"],
+    ["antigravity-step-2", join(WORKSPACE, "notes", "report.md")],
   ]);
   assert.deepEqual(events.filter((ev) => ev.kind === "file_written"), [],
     "DONE 的写入步骤不等于写成——被拒轮不记 file_written");
@@ -370,11 +378,14 @@ test("antigravity-cli 解析器：init 三项 fail-closed（permission_mode / cw
 
 test("antigravity-cli 解析器：工作树路径归一（Windows 大小写不敏感、分隔符两形同指）", () => {
   const init = { model: "m", cwd: "D:/WOA-fixture/Worktree/", permission_mode: ANTIGRAVITY_PERMISSION_MODE };
-  const opts = { workspace: "D:\\woa-fixture\\worktree", modelId: "m" };
-  assert.equal(normalizeWorkspacePath("D:/woa-fixture/worktree/"), normalizeWorkspacePath("D:\\woa-fixture\\worktree"));
-  assert.equal(checkAntigravityInit(init, opts), null, "大小写与分隔符差异不算不符");
+  const opts = { workspace: join(WORKSPACE), modelId: "m" };
+  // 两形分隔符与大小写不敏感只有 Windows 路径如此。
+  if (process.platform === "win32") {
+    assert.equal(normalizeWorkspacePath("D:/woa-fixture/worktree/"), normalizeWorkspacePath("D:\\woa-fixture\\worktree"));
+    assert.equal(checkAntigravityInit(init, opts), null, "大小写与分隔符差异不算不符");
+  }
   assert.match(
-    checkAntigravityInit({ ...init, cwd: "D:\\woa-fixture\\worktree2" }, opts),
+    checkAntigravityInit({ ...init, cwd: `${join(WORKSPACE)}2` }, opts),
     /refusing to run outside the worktree/,
     "目录名的前缀相同但不是同一棵树 → 不符",
   );

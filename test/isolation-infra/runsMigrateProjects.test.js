@@ -40,7 +40,8 @@ test("TD-190 计划器: 记录事实优先于推导（规则演进不拆旧桶�
       harness: "codex", worktreeName: "w1", repoHint: "repo",
     });
 
-    const plan = planProjectsMigration({ runDir, io: { realpath: (p) => p, tmpdir: "C:/PROBE-TMP" } });
+    // 夹具 cwd 是 Windows 盘符路径：按 win32 语义认它，三个系统上结果一致。
+    const plan = planProjectsMigration({ runDir, io: { platform: "win32", realpath: (p) => p, tmpdir: "C:/PROBE-TMP" } });
     assert.equal(plan.rulesVersion, "td190-r3");
     // 两个项目桶：主仓（legacy 推导）+ other-project（事实钦定 slug 原样采用）
     const slugs = plan.buckets.map((b) => b.slug).sort();

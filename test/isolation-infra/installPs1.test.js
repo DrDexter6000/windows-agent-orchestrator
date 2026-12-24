@@ -38,6 +38,9 @@ const PS51 = join(
 
 const psQuote = (s) => "'" + String(s).replace(/'/g, "''") + "'";
 
+// 真正执行 install.ps1 的用例；只读源码的用例在三个系统上都跑。
+const WINDOWS_PS = { skip: process.platform !== "win32" && "install.ps1 由 Windows 自带的 PowerShell 5.1 执行（Windows 独有）" };
+
 // UTF-8 输出的脚本调用：& '<install.ps1>' <args>。退出码语义与 -File 一致
 //（绑定错误/throw → 1，正常结束 → 0，已实测）。
 function runInstallPs1(scriptArgs, timeout = 120_000) {
@@ -49,7 +52,7 @@ function runInstallPs1(scriptArgs, timeout = 120_000) {
 }
 
 // ===== 1. PS 5.1 解析级检查（对应验收命令 3）=====
-test("install.ps1 在 PS 5.1 下 [scriptblock]::Create 解析不抛（UTF-8 BOM 保证中文文案可解码）", () => {
+test("install.ps1 在 PS 5.1 下 [scriptblock]::Create 解析不抛（UTF-8 BOM 保证中文文案可解码）", WINDOWS_PS, () => {
   assert.ok(existsSync(PS51), `测试环境缺少 powershell.exe：${PS51}`);
   const r = spawnSync(PS51, [
     "-NoProfile",
@@ -61,7 +64,7 @@ test("install.ps1 在 PS 5.1 下 [scriptblock]::Create 解析不抛（UTF-8 BOM 
 });
 
 // ===== 2. -WhatIf 参数解析冒烟（不真装、无网络）=====
-test("-WhatIf：预检照跑，clone/npm ci/doctor 只打印不执行，目录不创建", () => {
+test("-WhatIf：预检照跑，clone/npm ci/doctor 只打印不执行，目录不创建", WINDOWS_PS, () => {
   const tmp = mkdtempSync(join(tmpdir(), "wao-ps1-whatif-"));
   try {
     const dest = join(tmp, "never-created");
@@ -77,7 +80,7 @@ test("-WhatIf：预检照跑，clone/npm ci/doctor 只打印不执行，目录�
 });
 
 // ===== 3. 非法参数被拒绝（param 绑定生效）=====
-test("非法参数 -BogusParam → exit 1（参数绑定层拒绝，证明传参对 param 块生效）", () => {
+test("非法参数 -BogusParam → exit 1（参数绑定层拒绝，证明传参对 param 块生效）", WINDOWS_PS, () => {
   const r = runInstallPs1("-BogusParam");
   assert.notEqual(r.status, 0, "非法参数必须非零退出");
   assert.match(
@@ -88,7 +91,7 @@ test("非法参数 -BogusParam → exit 1（参数绑定层拒绝，证明传参
 });
 
 // ===== 4. -Purge 防误删护栏 =====
-test("-Purge 不带 -Uninstall → exit 1 并说明仅配合 -Uninstall 使用", () => {
+test("-Purge 不带 -Uninstall → exit 1 并说明仅配合 -Uninstall 使用", WINDOWS_PS, () => {
   const r = runInstallPs1("-Purge");
   assert.notEqual(r.status, 0, "-Purge 单独使用必须非零退出");
   assert.match((r.stdout || "") + (r.stderr || ""), /-Purge 仅在与 -Uninstall 配合时有效/);
@@ -151,7 +154,7 @@ test("160 会审：进程枚举失败不得跳过检测（不拉取、不迁移�
   assert.ok(/不拉取、不迁移|不会在无法确认的情况下继续/.test(catchBlock), "明确不继续拉取/迁移");
 });
 
-test("160 终审 A：旧进程匹配（斜杠/大小写归一、路径边界、只认本安装入口脚本）", () => {
+test("160 终审 A：旧进程匹配（斜杠/大小写归一、路径边界、只认本安装入口脚本）", WINDOWS_PS, () => {
   const cases = [
     // [commandLine, installPath, expectedKind]
     ["node D:/wao/src/mcp/stdio.js --registry x", "D:\\wao", "MCP 服务"],

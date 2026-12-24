@@ -478,21 +478,25 @@ test("quotaScopeKey：生效的 CODEX_HOME → 规范化路径；没设用默认
 test("quotaContext：同一登录作用域给同一个键，不同的分开——进程环境 / 车道 env / 用户环境桥 / 默认值", async () => {
   const backend = new CodexBackend();
   const base = { id: "sol", backend: "codex", cwd: "D:/wao-quota-scope" };
+  // 本机形状的绝对路径：Windows 带盘符、键转小写；其他系统 / 开头、保留大小写。
+  const onWindows = process.platform === "win32";
+  const home = (name) => (onWindows ? `C:\\Homes\\${name}` : `/homes/${name}`);
+  const key = (name) => (onWindows ? `c:\\homes\\${name.toLowerCase()}` : `/homes/${name}`);
   await withProcessEnv({ CODEX_HOME: undefined }, async () => {
     const byDefault = await scopeKeyOf(backend, base, { resolver: noBridge() });
     assert.equal(byDefault, quotaScopeKey({}, { homedir }), "未设 → 默认作用域");
     assert.equal(await scopeKeyOf(backend, { ...base, id: "astra" }, { resolver: noBridge() }), byDefault, "两条未设的车道同键");
 
-    const bridged = await scopeKeyOf(backend, base, { resolver: bridgeWith({ CODEX_HOME: "C:\\Homes\\Bridged" }) });
-    assert.equal(bridged, "c:\\homes\\bridged", "用户级环境里的 CODEX_HOME 进键");
+    const bridged = await scopeKeyOf(backend, base, { resolver: bridgeWith({ CODEX_HOME: home("Bridged") }) });
+    assert.equal(bridged, key("Bridged"), "用户级环境里的 CODEX_HOME 进键");
 
-    await withProcessEnv({ CODEX_HOME: "C:\\Homes\\Process" }, async () => {
+    await withProcessEnv({ CODEX_HOME: home("Process") }, async () => {
       const fromProcess = await scopeKeyOf(backend, base, { resolver: noBridge() });
-      assert.equal(fromProcess, "c:\\homes\\process", "进程环境进键");
+      assert.equal(fromProcess, key("Process"), "进程环境进键");
       const fromAgent = await scopeKeyOf(backend,
-        { ...base, env: { CODEX_HOME: "C:\\Homes\\Agent" } }, { resolver: noBridge() },
+        { ...base, env: { CODEX_HOME: home("Agent") } }, { resolver: noBridge() },
       );
-      assert.equal(fromAgent, "c:\\homes\\agent", "车道 env 压过进程环境——与派发同一优先级");
+      assert.equal(fromAgent, key("Agent"), "车道 env 压过进程环境——与派发同一优先级");
       assert.equal(new Set([byDefault, bridged, fromProcess, fromAgent]).size, 4, "四个作用域四个键");
     });
   });

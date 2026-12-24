@@ -589,7 +589,8 @@ test("TD-95 #7: stage artifact 含 run 路径时存为绝对路径（跨项目�
     const body = readFileSync(join(dir, ".wao", "pipeline", stageFiles[0]), "utf8");
     // artifact 应是绝对路径（含盘符 + run_test123.jsonl），不是裸 runs/run_test123.jsonl
     assert.ok(body.includes("run_test123.jsonl"), "artifact 应含 run_test123.jsonl");
-    assert.ok(/[A-Za-z]:[\\/].*run_test123/.test(body),
+    const absolute = process.platform === "win32" ? /[A-Za-z]:[\\/].*run_test123/ : /(?<=\s)\/.*run_test123/;
+    assert.ok(absolute.test(body),
       "artifact 应是绝对路径（含盘符），实际：" + body.slice(0, 200));
   } finally {
     rmrfRetry(dir);

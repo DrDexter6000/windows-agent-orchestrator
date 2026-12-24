@@ -606,7 +606,7 @@ test("terminalWorktreeVerdict: 身份不可证形态 → unproven_path", async (
     assert.equal(V({ worktreePath: wt, runId: "run_other", repoCwd: dir }), "unproven_path");
     // 符号链接/junction 路径
     const link = join(dir, "wt-link");
-    execSync(`cmd /c mklink /J "${link}" "${wt}"`, { stdio: "ignore" });
+    symlinkSync(wt, link, "junction");
     assert.equal(V({ worktreePath: link, runId: "run_twr_v1", repoCwd: dir }), "unproven_path");
     // 不在 .wao-worktrees 父段下
     const foreign = join(dir, "plain", "run_twr_v1");

@@ -583,16 +583,17 @@ export async function waoDoctorCommand(args, config) {
   //     路径/文件不在，派发时 node 加载不到 binary，app-server 起不来。与 kimi token
   //     文件同口径：文件在时不产生条目（零 OK 噪音）。绝对路径形状与 registry 校验
   //     同判（isAbsolute）；文件探测 existsSync + statSync().isFile()，读不到按缺失
-  //     处理；值是路径非凭据，可回显。会审修复批：不带盘符的根路径
+  //     处理；值是路径非凭据，可回显。会审修复批：Windows 上不带盘符的根路径
   //     （\foo\x.cjs / /foo/x.cjs）isAbsolute 为真但落在哪个盘取决于派发时的
   //     运行目录，doctor 无从确认文件是否在——改出 WARN（pass: true，不计 FAIL 面），
-  //     不查文件（查了就是按 doctor 自己的盘误报）。
+  //     不查文件（查了就是按 doctor 自己的盘误报）。别的系统没有盘符，"/" 开头
+  //     就是完整路径，照查。
   if (registryOk) {
     for (const [id, agent] of effectiveRegistryEntries) {
       if (agent?.backend !== "zcode") continue;
       const binary = agent?.binary;
       const binaryRoot = typeof binary === "string" ? parse(binary).root : null;
-      if (binaryRoot === "\\" || binaryRoot === "/") {
+      if (windows && (binaryRoot === "\\" || binaryRoot === "/")) {
         pushCheck(checks, {
           name: `zcode_binary_${id}`,
           pass: true,

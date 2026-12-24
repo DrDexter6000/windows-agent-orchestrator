@@ -84,7 +84,7 @@ function registeredAdminIds(repo) {
   return readdirSync(dir).filter((n) => !n.startsWith("."));
 }
 
-test("P1：git worktree remove 以待删目录为 cwd 在 Windows 自身删除失败", async () => {
+test("P1：git worktree remove 以待删目录为 cwd 在 Windows 自身删除失败", { skip: process.platform !== "win32" && "钉的是 Windows 独有行为：删不掉某进程的当前目录" }, async () => {
   const repo = await makeRepo();
   const wt = worktree(repo, "run_p1");
   let failed = false;

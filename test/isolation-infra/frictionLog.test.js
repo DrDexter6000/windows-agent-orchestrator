@@ -8,7 +8,7 @@
 // 本测试只验证 writeFrictionLog 的写入行为（开关/路径/不抛），不重测分类准确性。
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtemp, rm, readdir, readFile } from "node:fs/promises";
+import { mkdtemp, rm, readdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { writeFrictionLog, isDebugMode, frictionLogDirFromRunDir } from "../../src/frictionLog.js";
@@ -80,13 +80,21 @@ test("TD-92: debug 关（默认）→ 不写文件", async () => {
 });
 
 test("TD-92: 写失败（目录不可写）→ 不抛（降级 stderr，镜像 raiseAlert 纪律）", async () => {
-  // 用一个不可能的路径触发写失败（不抛——friction 捕获绝不阻塞 run 终态）
-  const path = await writeFrictionLog("run_test12345678", "researcher", FAILED_EVENTS, {
-    frictionLogDir: "Z:\\impossible\\nonexistent\\drive\\friction-log-td92",
-    debugMode: true,
-  });
-  // 不抛即通过；返回 null（写失败降级）
-  assert.equal(path, null, "写失败应返回 null 不抛");
+  const dir = await mkdtemp(join(tmpdir(), "wao-friction-"));
+  try {
+    // 用一个不可能的路径触发写失败（不抛——friction 捕获绝不阻塞 run 终态）：
+    // 父级是普通文件，三个系统上都建不出这个目录。
+    const blocker = join(dir, "not-a-dir");
+    await writeFile(blocker, "x");
+    const path = await writeFrictionLog("run_test12345678", "researcher", FAILED_EVENTS, {
+      frictionLogDir: join(blocker, "friction-log-td92"),
+      debugMode: true,
+    });
+    // 不抛即通过；返回 null（写失败降级）
+    assert.equal(path, null, "写失败应返回 null 不抛");
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
 });
 
 test("TD-92: isDebugMode 优先级——opts.debugMode > WAO_DEBUG env > false", () => {

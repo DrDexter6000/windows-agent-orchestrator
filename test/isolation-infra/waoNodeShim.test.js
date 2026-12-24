@@ -32,7 +32,7 @@ import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { mkdtempSync, mkdirSync, writeFileSync, linkSync, copyFileSync, existsSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, dirname } from "node:path";
+import { join, dirname, delimiter } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { checkNodeVersion } from "../../src/nodeVersionGuard.js";
@@ -82,9 +82,18 @@ function runShim(env, args) {
   });
 }
 
+// 腿 4 在 PATH 上找的文件名（约定目录里固定叫 node.exe）。
+const PATH_NODE = process.platform === "win32" ? "node.exe" : "node";
+
 // 编译一个"假 node.exe"：无论参数如何，stdout 打印指定版本串后退出 0。
 // 用于腿 4 的版本判定分支（真机不提供每个边界的真 node 二进制，也不该依赖机器状态）。
-function compileFakeNode(dir, versionString) {
+// 非 Windows 用 shell 脚本充当。
+function compileFakeNode(dir, versionString, name = "node.exe") {
+  if (process.platform !== "win32") {
+    const script = join(dir, name);
+    writeFileSync(script, `#!/bin/sh\necho ${versionString}\n`, { mode: 0o755 });
+    return script;
+  }
   const candidates = [
     join(SYSTEM_ROOT, "Microsoft.NET", "Framework64", "v4.0.30319", "csc.exe"),
     join(SYSTEM_ROOT, "Microsoft.NET", "Framework", "v4.0.30319", "csc.exe"),
@@ -99,8 +108,8 @@ function compileFakeNode(dir, versionString) {
       "\");return 0;}}\n",
     "utf8"
   );
-  const out = join(dir, "node.exe");
-  const r = spawnSync(csc, ["/nologo", `/out:${out}`, srcPath], {
+  const out = join(dir, name);
+  const r = spawnSync(csc,["/nologo", `/out:${out}`, srcPath], {
     encoding: "utf8",
     timeout: 90_000,
     windowsHide: true,
@@ -200,12 +209,12 @@ test("(c) 最小 PATH 上是 v24.1.0 的 node（低于 24.23.0）→ exit 127 + 
   try {
     const fakeDir = join(tmp, "fake-node-dir");
     mkdirSync(fakeDir);
-    const fake = compileFakeNode(fakeDir, "v24.1.0");
+    const fake = compileFakeNode(fakeDir, "v24.1.0", PATH_NODE);
     const laRoot = join(tmp, "localappdata");
     mkdirSync(laRoot);
 
     const r = runShim(
-      minimalEnv({ LOCALAPPDATA: laRoot, PATH: [fakeDir, SYSTEM32].join(";") }),
+      minimalEnv({ LOCALAPPDATA: laRoot, PATH: [fakeDir, SYSTEM32].join(delimiter) }),
       ["-e", "console.log('should-not-run')"]
     );
     assert.equal(r.status, 127, `v24.1.0 应 exit 127，实际 ${r.status}；stderr: ${r.stderr}`);
@@ -234,11 +243,11 @@ test("(d) PATH 上是放行版本的 node → exit 0、argv 透传、stderr 打 
   try {
     const legDir = join(tmp, "leg-path");
     mkdirSync(legDir);
-    const exe = placeNodeExe(legDir);
+    const exe = placeNodeExe(legDir, PATH_NODE);
     const laRoot = join(tmp, "localappdata");
     mkdirSync(laRoot);
 
-    const env = minimalEnv({ LOCALAPPDATA: laRoot, PATH: [legDir, SYSTEM32].join(";") });
+    const env = minimalEnv({ LOCALAPPDATA: laRoot, PATH: [legDir, SYSTEM32].join(delimiter) });
     // 转发 + argv 透传：子进程应看到腿 4 的 node，且额外参数原样到达。
     const r = runShim(env, [
       "-e",
@@ -268,12 +277,12 @@ test("(e) PATH 上是 v24.23.0 的 node（放行下界）→ exit 0 + using-from
   try {
     const fakeDir = join(tmp, "fake-node-dir");
     mkdirSync(fakeDir);
-    const fake = compileFakeNode(fakeDir, "v24.23.0");
+    const fake = compileFakeNode(fakeDir, "v24.23.0", PATH_NODE);
     const laRoot = join(tmp, "localappdata");
     mkdirSync(laRoot);
 
     const r = runShim(
-      minimalEnv({ LOCALAPPDATA: laRoot, PATH: [fakeDir, SYSTEM32].join(";") }),
+      minimalEnv({ LOCALAPPDATA: laRoot, PATH: [fakeDir, SYSTEM32].join(delimiter) }),
       ["--any-args"]
     );
     assert.equal(r.status, 0, `v24.23.0 应放行，实际 exit ${r.status}；stderr: ${r.stderr}`);

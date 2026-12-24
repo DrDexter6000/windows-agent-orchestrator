@@ -293,13 +293,16 @@ test("能力面：TD-357 交付合同补充条款只由 codex 声明，且不是
 
 // ════ 4. probeWriteSandbox（注入假 spawnSync）════
 
+// probeWriteSandbox 在别的系统上直接返回不可用（src/backends/codex.js），驱动它的用例只在 Windows 有意义。
+const WINDOWS_PROBE = { skip: process.platform !== "win32" && "codex 写沙箱探测只支持 Windows（强制写沙箱是 Windows 设施）" };
+
 function makeProbeBackend({ spawnSyncImpl, binary = "node", prependArgs = ["codex.js"] } = {}) {
   const backend = new CodexBackend({ sandboxProbeSpawnSync: spawnSyncImpl });
   backend.resolveBinary = async () => ({ binary, prependArgs });
   return backend;
 }
 
-test("probe：树内/树外各探测一次——argv 形状、自报告标记、退出码与 existsSync 观察", async () => {
+test("probe：树内/树外各探测一次——argv 形状、自报告标记、退出码与 existsSync 观察", WINDOWS_PROBE, async () => {
   const dir = mkdtempSync(join(tmpdir(), "wao-cdx-sbx-probe-"));
   try {
     const insidePath = join(dir, "inside.txt");
@@ -361,7 +364,7 @@ test("probe：树内/树外各探测一次——argv 形状、自报告标记、
   }
 });
 
-test("probe【分类】：退出码 2 且打印 Usage → 不可用（不抛出，树外不再探测）", async () => {
+test("probe【分类】：退出码 2 且打印 Usage → 不可用（不抛出，树外不再探测）", WINDOWS_PROBE, async () => {
   const calls = [];
   const backend = makeProbeBackend({
     spawnSyncImpl: () => {
@@ -379,7 +382,7 @@ test("probe【分类】：退出码 2 且打印 Usage → 不可用（不抛出�
   assert.equal(calls.length, 1, "首个探测即被拒——外部探测不再发起");
 });
 
-test("probe【分类】：退出码 2 但无 Usage 字样 → 不判为不可用，照常返回退出码，outcome 为 not_run", async () => {
+test("probe【分类】：退出码 2 但无 Usage 字样 → 不判为不可用，照常返回退出码，outcome 为 not_run", WINDOWS_PROBE, async () => {
   const backend = makeProbeBackend({
     spawnSyncImpl: () => ({ status: 2, stdout: "", stderr: "some other failure" }),
   });
@@ -394,7 +397,7 @@ test("probe【分类】：退出码 2 但无 Usage 字样 → 不判为不可用
   assert.equal(result.outside.outcome, "not_run", "没有任何自报告标记 = 命令没在沙箱里跑起来");
 });
 
-test("probe：codex 入口走车道配置（binary/prependArgs），与真实派发同一解析链", async () => {
+test("probe：codex 入口走车道配置（binary/prependArgs），与真实派发同一解析链", WINDOWS_PROBE, async () => {
   const calls = [];
   const backend = new CodexBackend({
     sandboxProbeSpawnSync: (binary, args) => {
@@ -435,7 +438,7 @@ test("probeOutcome / probeWriteCommand：标记归类与写命令形状", () => 
   assert.match(command, /exit 4 \}/);
 });
 
-test("probe【证伪】：沙箱启动失败并回显整条命令 → outcome not_run，判定内核记 inconclusive", async () => {
+test("probe【证伪】：沙箱启动失败并回显整条命令 → outcome not_run，判定内核记 inconclusive", WINDOWS_PROBE, async () => {
   const backend = makeProbeBackend({
     spawnSyncImpl: (binary, args) => {
       const command = args[args.length - 1];
@@ -452,7 +455,7 @@ test("probe【证伪】：沙箱启动失败并回显整条命令 → outcome no
   assert.equal(checkStateOf(outsideCheck), "inconclusive");
 });
 
-test("probe【分类】：spawn 错误（进程没跑起来）/ 超时无退出码 / codex 不可解析 → 不可用", async () => {
+test("probe【分类】：spawn 错误（进程没跑起来）/ 超时无退出码 / codex 不可解析 → 不可用", WINDOWS_PROBE, async () => {
   const spawnFailed = makeProbeBackend({
     spawnSyncImpl: () => ({ error: new Error("spawn ENOENT"), status: null, stdout: "", stderr: "" }),
   });
@@ -483,7 +486,7 @@ test("probe【分类】：spawn 错误（进程没跑起来）/ 超时无退出�
   assert.match(r3.reason, /not resolvable/);
 });
 
-test("probe：缺参不抛出——不可用形状", async () => {
+test("probe：缺参不抛出——不可用形状", WINDOWS_PROBE, async () => {
   const backend = makeProbeBackend({ spawnSyncImpl: () => ({ status: 0, stdout: "", stderr: "" }) });
   const result = await backend.probeWriteSandbox({});
   assert.equal(result.available, false);

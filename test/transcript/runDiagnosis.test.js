@@ -341,7 +341,8 @@ test("b254: spawn ENOENT under LOCALAPPDATA via real getRunDiagnosis → MSIX hi
   const dir = mkdtempSync(join(tmpdir(), "wao-b254-diag-enoent-"));
   const savedLocalAppData = process.env.LOCALAPPDATA;
   try {
-    const localAppData = join(dir, "AppData", "Local");
+    // 固定的 Windows 形状路径：这条判读只比字符串、不碰文件系统，三个系统上结果一样。
+    const localAppData = "C:\\Users\\tester\\AppData\\Local";
     process.env.LOCALAPPDATA = localAppData;
     const runDir = join(dir, "runs");
     const seed = (runId, execPath) => {
@@ -352,8 +353,8 @@ test("b254: spawn ENOENT under LOCALAPPDATA via real getRunDiagnosis → MSIX hi
         jl({ type: "run.state_change", runId, agentId: "agy_hq", from: "pending", to: "failed", reason: "spawn_error", ts: "2026-12-10T00:00:00.300Z" }),
       ].join(""));
     };
-    seed("run_b254_enoent_under", join(localAppData, "agy", "bin", "agy.exe"));
-    seed("run_b254_enoent_outside", join(dir, "ordinary", "bin", "agy.exe"));
+    seed("run_b254_enoent_under", `${localAppData}\\agy\\bin\\agy.exe`);
+    seed("run_b254_enoent_outside", "C:\\Users\\tester\\.local\\bin\\agy.exe");
 
     const under = await getRunDiagnosis({ runId: "run_b254_enoent_under", runDir });
     assert.equal(under.category, "crash");

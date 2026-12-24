@@ -321,14 +321,15 @@ test("M12-10-D1: parseMcpArgs ignores --tool-profile as an ordinary unknown flag
 
 test("M12-10-D2: legacy --registry/--run-dir/--workspace-root parsing is byte-unchanged", async () => {
   const { parseMcpArgs } = await import("../../src/mcp/stdio.js");
+  const repo = process.platform === "win32" ? "C:\\repo" : "/repo";
   const parsed = parseMcpArgs([
-    "--registry", "C:\\repo\\agents.json",
-    "--run-dir", "C:\\repo\\runs",
-    "--workspace-root", "C:\\repo",
+    "--registry", join(repo, "agents.json"),
+    "--run-dir", join(repo, "runs"),
+    "--workspace-root", repo,
   ]);
-  assert.equal(parsed.registryPath, "C:\\repo\\agents.json");
-  assert.equal(parsed.runDir, "C:\\repo\\runs");
-  assert.equal(parsed.workspaceRoot, "C:\\repo");
+  assert.equal(parsed.registryPath, join(repo, "agents.json"));
+  assert.equal(parsed.runDir, join(repo, "runs"));
+  assert.equal(parsed.workspaceRoot, repo);
   // --workspace-root keeps its strict fail-closed behavior (independent of any
   // removed --tool-profile handling).
   assert.throws(() => parseMcpArgs(["--workspace-root"]), /workspace-root/i);

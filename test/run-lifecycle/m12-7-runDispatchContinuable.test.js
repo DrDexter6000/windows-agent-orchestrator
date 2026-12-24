@@ -18,7 +18,7 @@ import assert from "node:assert/strict";
 import { execSync } from "node:child_process";
 import { mkdtempSync, rmSync, writeFileSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 
 import { dispatchRun as dispatchRunService } from "../../src/application/runDispatch.js";
 import { registryFromDoc } from "../../src/registry.js";
@@ -316,7 +316,7 @@ test("2026-10-04 / 第 165 批: zcode (no in-flight correction) dispatches norma
     const r = await dispatchRun({
       agentId: "zseat",
       prompt: "do the work",
-      registryPath: makeRegistry(dir, { zseat: { backend: "zcode", cwd: repo, binary: "C:/inert/zcode.cjs", model: { id: "bigmodel-api/GLM-5.3" } } }),
+      registryPath: makeRegistry(dir, { zseat: { backend: "zcode", cwd: repo, binary: resolve("/inert/zcode.cjs"), model: { id: "bigmodel-api/GLM-5.3" } } }),
       runDir: dir,
       cwd: repo,
       delivery: DELIVERY,
@@ -341,7 +341,7 @@ test("2026-10-04: zcode (REAL factory resolver) roots the lineage automatically 
     const r = await dispatchRun({
       agentId: "zseat",
       prompt: "do the work",
-      registryPath: makeRegistry(dir, { zseat: { backend: "zcode", cwd: repo, binary: "C:/inert/zcode.cjs", model: { id: "bigmodel-api/GLM-5.3" } } }),
+      registryPath: makeRegistry(dir, { zseat: { backend: "zcode", cwd: repo, binary: resolve("/inert/zcode.cjs"), model: { id: "bigmodel-api/GLM-5.3" } } }),
       runDir: dir,
       cwd: repo,
       delivery: DELIVERY,

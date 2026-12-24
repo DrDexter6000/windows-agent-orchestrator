@@ -784,8 +784,10 @@ test("LWS-256-7: 只改大小写的克隆目录/转录文件名不被漏看—�
     // 克隆目录只用大写拼写建出来：Windows 上按推导出的小写路径仍然访问得到它（同一棵克隆），
     // 而按字面拼写去 readdir 会漏看——漏看的后果是删掉槽、却把克隆留成永远清不掉的垃圾。
     const clone = await makeSlotClone(runDir, repo, { keyHash, upper: true });
-    assert.equal(existsSync(join(runDir, ".lead-workspace", "clones", `lw-${keyHash.slice(0, 16)}-e0`)), true,
-      "小写推导路径在 Windows 上仍命中大写目录（同一棵克隆）");
+    if (process.platform === "win32") {
+      assert.equal(existsSync(join(runDir, ".lead-workspace", "clones", `lw-${keyHash.slice(0, 16)}-e0`)), true,
+        "小写推导路径在 Windows 上仍命中大写目录（同一棵克隆）");
+    }
 
     const planned = await planStandaloneSlotReclaim({ runDir, now: () => now });
     assert.deepEqual(planned.items.map((i) => [i.action, i.reason]), [["keep", "clone_kept"]],

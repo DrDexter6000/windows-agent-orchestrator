@@ -9,7 +9,7 @@
 // 凭据纪律：构造参数 oauthCredentialsSource 注入 fixture 副本源——测试绝不
 // 复制真实 ~/.claude/.credentials.json，绝不触碰真实 HOME。
 
-import { mkdtempSync, writeFileSync, rmSync, existsSync, readFileSync, mkdirSync } from "node:fs";
+import { mkdtempSync, writeFileSync, rmSync, existsSync, readFileSync, mkdirSync, chmodSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { spawn } from "node:child_process";
@@ -171,11 +171,16 @@ test("TD-223 dispose: 多次 spawn 累积多个目录（session 复用形态）�
   }
 });
 
-test("TD-223 dispose: 单目录删除失败（被占为子进程 CWD）继续其余目录，dispose 不抛", { timeout: 30_000 }, async () => {
+test("TD-223 dispose: 单目录删除失败（被占为子进程 CWD）继续其余目录，dispose 不抛", {
+  timeout: 30_000,
+  skip: process.getuid?.() === 0 && "root 不受目录权限限制，造不出删除失败",
+}, async () => {
   const root = mkdtempSync(join(tmpdir(), "wao-td223-resilience-"));
   // Windows 实测（2026-10-07）：open 句柄/只读属性都会被 rmSync force 绕过，
   // 唯"目录作为子进程 CWD"确定性 EPERM——用它钉"单目录失败继续其余"。
+  // 别的系统上 CWD 占用拦不住删除，改用去掉写权限的子目录造同一个失败。
   let child;
+  let locked = null;
   let held = null;
   let free = null;
   try {
@@ -187,17 +192,23 @@ test("TD-223 dispose: 单目录删除失败（被占为子进程 CWD）继续其
     await spawnAndCapture(backend, nativeAgent(), { prompt: "free" });
     free = capturedOauthDir(captures);
 
-    child = spawn(
-      process.execPath,
-      ["--eval", "process.chdir(process.argv[1]); process.stdout.write('READY'); setInterval(()=>{},1000);", held],
-      { stdio: ["ignore", "pipe", "ignore"] },
-    );
-    await new Promise((resolve, reject) => {
-      let buf = "";
-      child.stdout.on("data", (c) => { buf += c; if (buf.includes("READY")) resolve(); });
-      child.once("error", reject);
-      setTimeout(resolve, 10_000);
-    });
+    if (process.platform === "win32") {
+      child = spawn(
+        process.execPath,
+        ["--eval", "process.chdir(process.argv[1]); process.stdout.write('READY'); setInterval(()=>{},1000);", held],
+        { stdio: ["ignore", "pipe", "ignore"] },
+      );
+      await new Promise((resolve, reject) => {
+        let buf = "";
+        child.stdout.on("data", (c) => { buf += c; if (buf.includes("READY")) resolve(); });
+        child.once("error", reject);
+        setTimeout(resolve, 10_000);
+      });
+    } else {
+      locked = join(held, "locked");
+      mkdirSync(join(locked, "inner"), { recursive: true });
+      chmodSync(locked, 0o500);
+    }
 
     await backend.dispose(); // 不得抛
     assert.ok(existsSync(held), "被占目录保留（占用释放后交 sweep 清扫）");
@@ -205,6 +216,7 @@ test("TD-223 dispose: 单目录删除失败（被占为子进程 CWD）继续其
   } finally {
     if (child) { try { child.kill("SIGKILL"); } catch { /* 已退出 */ } }
     await new Promise((r) => setTimeout(r, 200)); // Windows 释放 CWD 占用
+    if (locked) chmodSync(locked, 0o700);
     if (held) safeRm(held); // held 在真实 tmpdir() 下，防御性回收
     if (free) safeRm(free);
     rmSync(root, { recursive: true, force: true });

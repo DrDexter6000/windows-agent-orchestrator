@@ -3526,7 +3526,10 @@ test("b254 续修 1: 可执行文件就是 WAO 自己的 node（== process.execP
   // 大小写不敏感比较必须认出来，不能反过来说成 MSIX 重定向。
   const execPath = process.execPath;
   const env = { LOCALAPPDATA: process.execPath.replace(/[\\/][^\\/]+$/, "") };
-  for (const [label, path] of [["原样", execPath], ["大写", execPath.toUpperCase()]]) {
+  // “大写也是同一个”只是 Windows 的路径规则。
+  const variants = [["原样", execPath]];
+  if (process.platform === "win32") variants.push(["大写", execPath.toUpperCase()]);
+  for (const [label, path] of variants) {
     const d = diagnoseFailure(eventsWithSpawnError(path), runId, { env });
     assert.equal(d.category, "crash", label);
     assert.ok(!d.evidence.some((e) => /MSIX/.test(e.fact)), `${label}: 不加 MSIX 那句`);
@@ -3534,6 +3537,19 @@ test("b254 续修 1: 可执行文件就是 WAO 自己的 node（== process.execP
     assert.match(d.evidence[1].fact, /cwd/, `${label}: 指向工作目录`);
     assert.match(d.evidence[1].fact, /§3\.2/, `${label}: 指向排障手册 §3.2 判读一`);
   }
+});
+
+test("b254: 认自己的 node——'/' 开头的路径也认、区分大小写；Windows 形状的路径不分大小写", () => {
+  const runId = "run_b254_own_node_shapes";
+  const evidenceCount = (execPath, ownExecPath) => diagnoseFailure([
+    { type: "run.started", runId, agentId: "coder_hq", backend: "codex", ts: "2026-12-10T00:00:00.000Z", seq: 1 },
+    { type: "run.error", runId, agentId: "coder_hq", phase: "spawn", error: `spawn ${execPath} ENOENT`, ts: "2026-12-10T00:00:00.200Z", seq: 2 },
+    { type: "run.state_change", runId, agentId: "coder_hq", from: "pending", to: "failed", reason: "spawn_error", ts: "2026-12-10T00:00:00.300Z", seq: 3 },
+  ], runId, { env: {}, ownExecPath }).evidence.length;
+
+  assert.equal(evidenceCount("/opt/node/bin/node", "/opt/node/bin/node"), 2, "同一个 → 给 cwd 判读");
+  assert.equal(evidenceCount("/opt/node/bin/NODE", "/opt/node/bin/node"), 1, "大小写不同是另一个文件");
+  assert.equal(evidenceCount("c:\\nodejs\\NODE.EXE", "C:\\nodejs\\node.exe"), 2, "Windows 形状不分大小写");
 });
 
 test("b254 续修 1: 只认完整的 spawn ENOENT 文本（路径里碰巧含 ENOENT/Unauthorized 的失败不误判）", () => {

@@ -1,13 +1,13 @@
 {
   "laneOverrides": {
-    "alpha": { "binary": "C:/wao-fixtures/zcode.cjs", "cwd": "." },
-    "paused": { "binary": "C:/wao-fixtures/zcode.cjs", "cwd": "." }
+    "alpha": { "binary": "/wao-fixtures/zcode.cjs", "cwd": "." },
+    "paused": { "binary": "/wao-fixtures/zcode.cjs", "cwd": "." }
   },
   "agents": {
     "free-agent": {
       "backend": "zcode",
       "cwd": ".",
-      "binary": "C:/wao-fixtures/zcode.cjs",
+      "binary": "/wao-fixtures/zcode.cjs",
       "model": { "id": "p1/m-free" }
     }
   },

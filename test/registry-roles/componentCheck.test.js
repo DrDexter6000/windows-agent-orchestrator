@@ -19,7 +19,8 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { execFileSync, spawnSync } from "node:child_process";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
+import { once } from "node:events";
 import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync, existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -52,8 +53,10 @@ import {
   qualifiedFixtureCandidates,
   resolveSubjects,
   roleProbeRunCompletion,
+  scanRunnersSync,
   sessionReuseEvidenceFromPhase6File,
 } from "../../scripts/reliability/componentDrills.mjs";
+import { buildRunnerScanScript } from "../../src/application/runSettle.js";
 import {
   mergeComponentCheckRunRecords,
   recordComponentCheck,
@@ -2239,6 +2242,56 @@ test("glue【集成 dry】: stop 按执行形态分车道——serve 与进程�
     if (prevUnverified === undefined) delete process.env.STUB_STOP_UNVERIFIED; else process.env.STUB_STOP_UNVERIFIED = prevUnverified;
     rmSync(tmp, { recursive: true, force: true });
   }
+});
+
+// ── 进程形停止道的退出扫描 ────────────────────────────────────────────────────
+
+test("退出扫描（非 Windows）: 子进程里跑结算扫描本身，不起 powershell；带本 runId 的活进程判 alive", async () => {
+  const runId = `run_exit_scan_${process.pid}_${Date.now()}`;
+  const runner = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)", "--", "--run-id", runId],
+    { stdio: "ignore", windowsHide: true });
+  const exited = once(runner, "exit");
+  try {
+    await once(runner, "spawn");
+    const commands = [];
+    const spawnFn = (command, args, options) => {
+      commands.push(command);
+      return spawnSync(command, args, options);
+    };
+    assert.deepEqual(scanRunnersSync(runId, null, 30000, { platform: "linux", spawnFn }), { alive: true });
+    assert.deepEqual(commands, [process.execPath]);
+  } finally {
+    runner.kill();
+    await exited;
+  }
+});
+
+test("退出扫描（非 Windows）: 起不来/超时/退出非零/读不出 → failed；单轮超时=剩余预算", () => {
+  for (const reply of [
+    { error: new Error("spawn ETIMEDOUT"), status: null },
+    { status: 1, stdout: "" },
+    { status: 0, stdout: "not json" },
+  ]) {
+    const timeouts = [];
+    const spawnFn = (command, args, options) => {
+      timeouts.push(options.timeout);
+      return reply;
+    };
+    assert.deepEqual(scanRunnersSync("run_x", null, 1234, { platform: "linux", spawnFn }), { failed: true });
+    assert.deepEqual(timeouts, [1234]);
+  }
+});
+
+test("退出扫描（Windows）: 仍是结算扫描的 PowerShell 命令与判读", () => {
+  let call;
+  const spawnFn = (command, args, options) => {
+    call = { command, args, options };
+    return { status: 0, stdout: "wao-scan-ok:0:0" };
+  };
+  assert.deepEqual(scanRunnersSync("run_x", 1700000000000, 60000, { platform: "win32", spawnFn }), { alive: false });
+  assert.equal(call.command, "powershell.exe");
+  assert.equal(call.args.at(-1), buildRunnerScanScript("run_x", 1700000000000));
+  assert.equal(call.options.timeout, 30000);
 });
 
 // ── TD-183 glue 集成 dry：role 探针完成事实经真实 runBackendComponentDrills 接线──

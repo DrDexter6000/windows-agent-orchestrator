@@ -91,11 +91,12 @@ function readSources() {
 // 只记现状。数字变小照改；变大先想能不能放进 src/platform/。
 // application/runAttention.js 与 backends/deepSeekAcp.js 的字面量里含按工具名分类的名单。
 // keepAwake.js：三个系统各一条防休眠命令，只有一处使用的外围功能，按约定不搬进 src/platform/。
+// componentDrills.mjs：组件演练的同步退出扫描按系统挑走法（PowerShell 命令，或子进程跑结算扫描）。
 const REGISTERED = {
   "scripts/canonical-test.mjs": [5, 2],
   "scripts/install-smoke.mjs": [1, 0],
   "scripts/migration/registry-lane-overrides.mjs": [1, 0],
-  "scripts/reliability/componentDrills.mjs": [0, 1],
+  "scripts/reliability/componentDrills.mjs": [1, 1],
   "scripts/reliability/containmentEvidence.mjs": [1, 0],
   "scripts/reliability/dsh-acp/acp-config-option.mjs": [1, 0],
   "scripts/reliability/dsh-acp/acp-probe.mjs": [1, 0],

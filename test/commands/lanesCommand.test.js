@@ -19,7 +19,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { existsSync, mkdtempSync, rmSync, writeFileSync, mkdirSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { lanesCommand, quotaReadingFor } from "../../src/commands/lanes.js";
 // 222 批：共用额度固定说明（生产现行字符串逐字取 SSOT——文案一改测试即红）。
 import { QUOTA_POOL_NOTE } from "../../src/application/lanesView.js";
@@ -29,6 +29,9 @@ import { makeLaneFactsHandle, readRegistry, validateRegistryBlocks } from "../..
 import { createQuotaCache } from "../../src/application/laneQuota.js";
 import { LANE_PLAN_ISSUES_MAX } from "../../src/application/routePlan.js";
 import { noQuotaSource, quotaReadingFailed } from "../../src/backends/quotaRead.js";
+
+// zcode 车道的 binary 必须是本机形状的绝对路径（不要求文件存在）。
+const ZCODE_BINARY = resolve("/wao-test-zcode/zcode.cjs");
 
 function cleanupDir(dir) {
   try { rmSync(dir, { recursive: true, force: true }); } catch { /* best effort */ }
@@ -54,7 +57,7 @@ function makeEnv() {
   // 第 160 批：车道条目的四轴与默认接线来自车道表；注册表只写这台机器的差异。
   writeFileSync(join(dir, "agents.json"), JSON.stringify({
     laneOverrides: {
-      l1: { binary: "C:/wao-test-zcode/zcode.cjs", cwd: dir },
+      l1: { binary: ZCODE_BINARY, cwd: dir },
       l2: { cwd: dir },
     },
   }), "utf8");
@@ -235,8 +238,8 @@ function makeTableEnv(quotaPools = {}) {
       t3: { dispatchHold: "夹具：暂停" },
     },
     laneOverrides: {
-      t1: { binary: "C:/wao-test-zcode/zcode.cjs", cwd: dir },
-      t2: { binary: "C:/wao-test-zcode/zcode.cjs", cwd: dir },
+      t1: { binary: ZCODE_BINARY, cwd: dir },
+      t2: { binary: ZCODE_BINARY, cwd: dir },
       t3: { cwd: dir },
       t4: { cwd: dir },
       t5: { cwd: dir },
@@ -456,7 +459,7 @@ test("wao lanes <车道> 详情与 --json：dispatchHold 原话都显示；无�
   writeFileSync(join(dir, "agents.json"), JSON.stringify({
     lanePolicy: { h1: { dispatchHold: "夹具：暂停说明" } },
     laneOverrides: {
-      h1: { binary: "C:/wao-test-zcode/zcode.cjs", cwd: dir },
+      h1: { binary: ZCODE_BINARY, cwd: dir },
       h2: { cwd: dir },
     },
   }), "utf8");
@@ -497,8 +500,8 @@ test("TD-318（三）：wao lanes <车道> 详情——modelId 含换行不伪�
     }), "utf8");
     writeFileSync(join(dir, "agents.json"), JSON.stringify({
       laneOverrides: {
-        evil: { binary: "C:/wao-test-zcode/zcode.cjs", cwd: dir },
-        good: { binary: "C:/wao-test-zcode/zcode.cjs", cwd: dir },
+        evil: { binary: ZCODE_BINARY, cwd: dir },
+        good: { binary: ZCODE_BINARY, cwd: dir },
       },
     }), "utf8");
     const lines = [];
@@ -600,7 +603,7 @@ test("153 修正一 wao lanes <车道>：未接线车道与画像无效车道照
     }), "utf8");
     writeFileSync(join(dir, "agents.json"), JSON.stringify({
       laneOverrides: {
-        v1: { binary: "C:/wao-test-zcode/zcode.cjs", cwd: dir },
+        v1: { binary: ZCODE_BINARY, cwd: dir },
         iv: { cwd: dir },
       },
     }), "utf8");
@@ -670,14 +673,14 @@ function makeQuotaEnv({ wired = false, privateAgent = false } = {}) {
     ],
   }), "utf8");
   const laneOverrides = wired
-    ? { sol: { cwd: dir }, astra: { cwd: dir }, other: { binary: "C:/wao-test-zcode/zcode.cjs", cwd: dir } }
+    ? { sol: { cwd: dir }, astra: { cwd: dir }, other: { binary: ZCODE_BINARY, cwd: dir } }
     : {};
   writeFileSync(join(dir, "agents.json"), JSON.stringify({
     lanePolicy: { sol: {}, astra: {}, other: {} },
     laneOverrides,
     ...(privateAgent ? {
       agents: {
-        solo: { backend: "zcode", cwd: dir, binary: "C:/wao-test-zcode/zcode.cjs", model: { id: "p1/m1" }, reasoning: { effort: "max" } },
+        solo: { backend: "zcode", cwd: dir, binary: ZCODE_BINARY, model: { id: "p1/m1" }, reasoning: { effort: "max" } },
       },
     } : {}),
   }), "utf8");

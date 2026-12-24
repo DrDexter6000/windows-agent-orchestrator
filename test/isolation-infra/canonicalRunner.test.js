@@ -2382,6 +2382,18 @@ test("TD-181(a) 次级观测：采集失败/未接线 ⇒ 各自 unknown；观�
   assert.ok(/sample unsupported/.test(outNoCount.waves[0].observation.nodeProcessCount.reason));
 });
 
+// 采样只在 win32 做、且没有 platform 注入口；这些用例全用假 spawn，所以在调用那一刻
+// 冒充 win32（平台判定是同步做的），三个系统上都测得到解析与超时。
+function sampleAsWin32(options) {
+  const original = Object.getOwnPropertyDescriptor(process, "platform");
+  Object.defineProperty(process, "platform", { ...original, value: "win32" });
+  try {
+    return defaultCountNodeProcesses(options);
+  } finally {
+    Object.defineProperty(process, "platform", original);
+  }
+}
+
 test("TD-181(a) 真实观测适配器（注入 fs/gate/count seam，零真实进程表）：marker 三态 + gate status 三态 + tasklist 计数/超时", async () => {
   // marker：none / present（可解析）/ present（撕裂）。
   let markerText = null;
@@ -2437,7 +2449,7 @@ test("TD-181(a) 真实观测适配器（注入 fs/gate/count seam，零真实进
     queueMicrotask(() => { child.stdout.emit("data", csv); child.emit("close", 0); });
     return child;
   };
-  const counted = await defaultCountNodeProcesses({ timeoutMs: 2000, spawnImpl: fakeSpawnOk });
+  const counted = await sampleAsWin32({ timeoutMs: 2000, spawnImpl: fakeSpawnOk });
   assert.equal(counted.count, 2, 'CSV 行按完整行形状（"node.exe" + 引号字段）计数');
   assert.ok(!Number.isNaN(Date.parse(counted.sampledAt)), "带采样时间");
   const fakeSpawnHang = () => {
@@ -2450,7 +2462,7 @@ test("TD-181(a) 真实观测适配器（注入 fs/gate/count seam，零真实进
   const keepAlive = setInterval(() => {}, 200);
   let timed;
   try {
-    timed = await defaultCountNodeProcesses({ timeoutMs: 60, spawnImpl: fakeSpawnHang });
+    timed = await sampleAsWin32({ timeoutMs: 60, spawnImpl: fakeSpawnHang });
   } finally { clearInterval(keepAlive); }
   assert.equal(timed.count, null, "采样超时 ⇒ count=null");
   assert.ok(/timed out after 60ms/.test(timed.reason));
@@ -2591,7 +2603,7 @@ test("TD-181(b) ③ node 进程观测：非零退出/信号/不可解析 ⇒ unk
     queueMicrotask(() => { child.stdout.emit("data", output); child.emit("close", code, signal); });
     return child;
   };
-  const sample = (output, code, signal) => defaultCountNodeProcesses({ timeoutMs: 2000, spawnImpl: fakeSpawn(output, code, signal) });
+  const sample = (output, code, signal) => sampleAsWin32({ timeoutMs: 2000, spawnImpl: fakeSpawn(output, code, signal) });
 
   // 正常：完整形状的 node.exe CSV 行按行计数；正常空输出（无可非难残留）⇒ 0。
   assert.equal((await sample(csv)).count, 2, "正常样本按完整 CSV 行计数");
@@ -2652,7 +2664,7 @@ test("TD-181(b) ③ node 进程观测：采样超时 ⇒ unknown 且不留活句
   const keepAlive = setInterval(() => {}, 200);
   let timed;
   try {
-    timed = await defaultCountNodeProcesses({ timeoutMs: 60, spawnImpl: fakeSpawnHang });
+    timed = await sampleAsWin32({ timeoutMs: 60, spawnImpl: fakeSpawnHang });
   } finally { clearInterval(keepAlive); }
   assert.equal(timed.count, null, "超时 ⇒ unknown");
   assert.match(timed.reason, /timed out after 60ms/);
@@ -2678,7 +2690,7 @@ test("TD-181(b) tasklist output overflow is unknown even at complete-row boundar
   const row = prefix + "K".repeat(64 - prefix.length - suffix.length) + suffix;
   const atCap = row.repeat(512);
   assert.equal(atCap.length, 32768);
-  const sample = (chunks) => defaultCountNodeProcesses({
+  const sample = (chunks) => sampleAsWin32({
     timeoutMs: 2000,
     spawnImpl: () => {
       const child = new EventEmitter();
