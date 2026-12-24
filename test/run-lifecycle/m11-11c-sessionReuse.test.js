@@ -2283,6 +2283,30 @@ test("256 MARKER-1: 槽条目里的 standalone 字段在场但不是 true（fals
   } finally { cleanupDir(dir); }
 });
 
+test("槽文件被别的进程短暂占住（EPERM/EBUSY）时重试改名与删除；其他错误照旧立即抛出且不留临时文件", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "wao-slot-transient-"));
+  try {
+    const { io } = createReuseStore(dir);
+    const failing = (name, codes) => async (...args) => {
+      const code = codes.shift();
+      if (code) throw Object.assign(new Error(code), { code });
+      return io[name](...args);
+    };
+    const held = createReuseStore(dir, {
+      rename: failing("rename", ["EPERM", "EBUSY"]), unlink: failing("unlink", ["EPERM"]),
+    });
+    const file = join(held.dir, "k.json");
+    await held.writeEntry("k", { runId: "run_a" });
+    assert.deepEqual(JSON.parse(readFileSync(file, "utf8")), { runId: "run_a" });
+    await held.deleteEntry("k");
+    assert.equal(existsSync(file), false);
+
+    const denied = createReuseStore(dir, { rename: failing("rename", ["EACCES"]) });
+    await assert.rejects(denied.writeEntry("k", { runId: "run_b" }), { code: "EACCES" });
+    assert.deepEqual(readdirSync(held.dir), []);
+  } finally { cleanupDir(dir); }
+});
+
 test("0052 STALE-1: 转录缺失且条目过期 ⇒ first + epoch+1（不可知=可能已中毒，同弃档纪律）", async () => {
   const dir = mkdtempSync(join(tmpdir(), "wao-0052-st1-"));
   try {

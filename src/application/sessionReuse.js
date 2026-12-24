@@ -54,6 +54,7 @@ import { TERMINAL_STATES, readTranscript, findState, findLatestBound } from "../
 import { resolveTranscriptPath } from "../projectBuckets.js";
 import { isValidCanonicalAgentId } from "../canonicalAgentId.js";
 import { ExclusiveLockTimeoutError, acquireExclusiveLock, exclusiveLockName } from "../exclusiveLock.js";
+import { withTransientRetryAsync } from "../atomicWriteSync.js";
 
 /**
  * Closed set of AGENT-DECLARED reuse policies. Today: a single policy that
@@ -551,7 +552,7 @@ export function createReuseStore(runDir, ioOverrides) {
     },
     async deleteEntry(keyHash) {
       try {
-        await io.unlink(join(dir, `${keyHash}.json`));
+        await withTransientRetryAsync(() => io.unlink(join(dir, `${keyHash}.json`)));
       } catch (error) {
         if (error?.code !== "ENOENT") throw error;
       }
@@ -624,7 +625,7 @@ async function writeAtomicEntry(target, entry, io = NODE_IO) {
   const tmp = `${target}.tmp-${process.pid}-${Date.now()}`;
   try {
     await io.writeFile(tmp, JSON.stringify(entry), "utf8");
-    await io.rename(tmp, target);
+    await withTransientRetryAsync(() => io.rename(tmp, target)); // 杀毒/索引器会短暂占住文件
   } catch (error) {
     // 决定 0133：写到一半或 rename 失败，只清自己的临时文件（目标条目不动）。
     await io.unlink(tmp).catch(() => {});

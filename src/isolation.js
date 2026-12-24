@@ -91,6 +91,8 @@ export function ensureRealDirectorySegments(base, segments, { mkdir = mkdirSync 
     dir = join(dir, segment);
     if (isRealDirectory(dir)) continue;
     if (pathPresent(dir)) {
+      // 两次查看之间别人刚好建出了真目录：再看一次。
+      if (isRealDirectory(dir)) continue;
       return { ok: false, path: dir, reason: isLinkAt(dir) ? "link" : "not_dir" };
     }
     try {
