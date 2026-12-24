@@ -23,7 +23,7 @@
 | M12 | Lead Token Efficiency + Assisted Orchestration：产品合同重置与 Lead token 效率 | ✅ 完成 |
 | M13 | 会审产品化：`wao consult` / `run_consult` | ✅ 完成 |
 
-进行中：Linux 与 macOS 支持（目标见 `docs/01-prd.md` §3）。其余工作按台账推进。
+进行中：macOS 支持（目标见 `docs/01-prd.md` §3）。其余工作按台账推进。
 
 ## 仍然有效的约束
 

@@ -40,7 +40,7 @@ param(
 # 此行保证本脚本后续任何 .NET 层网络请求都走 TLS12）。
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
 
-$WaoRepoUrl = 'https://github.com/DrDexter6000/windows-agent-orchestrator.git'
+$WaoRepoUrl = 'https://github.com/DrDexter6000/agent-union.git'
 $WaoDocOnboarding = 'AGENT_ONBOARDING.md'
 
 # ── 输出/失败小工具 ───────────────────────────────────────────────────────────

@@ -1,6 +1,6 @@
 # Agent Onboarding — WAO 安装与上手指南
 
-> 你是一个 agent runtime / MCP 宿主（在册宿主与验证态见 §4e；任意宿主均可走 host-neutral 片段），被要求把 WAO（Windows Agent Orchestrator）当作技能安装并使用。
+> 你是一个 agent runtime / MCP 宿主（在册宿主与验证态见 §4e；任意宿主均可走 host-neutral 片段），被要求把 Agent Union（命令名 `wao`，下文称 WAO）当作技能安装并使用。
 > 本文档是你的入职手册。读完它，你就知道：WAO 是什么、怎么装、怎么自检、怎么安全地开始调度 worker。
 >
 > **如果你已经是 WAO 主控（已装好）**：跳到 §4 开始用。本文档是首次安装时读的。
@@ -9,7 +9,7 @@
 
 ## 1. WAO 是什么
 
-WAO 是一个 **Windows 原生、headless 的 agent 编排控制平面**。它不自己推理，而是调度其它 agent runtime（如 claude-code / codex / zcode——支持的 backend 适配器闭集见生成的 `docs/surface/certification.md`）作为 worker 干活，自己负责：dispatch、transcript 记录、worktree 隔离、resume、metrics、scorecard 门控、项目记录（`.wao/`）。
+WAO 是一个 **原生运行（Windows、Linux；macOS 实验性）、headless 的 agent 编排控制平面**。它不自己推理，而是调度其它 agent runtime（如 claude-code / codex / zcode——支持的 backend 适配器闭集见生成的 `docs/surface/certification.md`）作为 worker 干活，自己负责：dispatch、transcript 记录、worktree 隔离、resume、metrics、scorecard 门控、项目记录（`.wao/`）。
 
 **你的角色**：你是主控（lead）。你用 WAO 的命令派发任务给 worker，监控、验收、整合。你不直接干全程——你编排。
 
@@ -63,7 +63,7 @@ WAO 是**"装一次，开发多个项目"**的工具。有两件不同的事，�
 **一条命令（可选，只用于 Windows，等价自动执行下列步骤）**：`install.ps1` 是下面手动步骤的机械执行薄壳（不是第二套流程）——默认装到 `%USERPROFILE%\wao`、克隆最新 stable tag（仓库尚无 `vX.Y.Z` tag 时自动回退 `main` 并明示）、只检测不安装 Node 与 git、不改 PATH、不执行 npm link：
 
 ```powershell
-powershell -ExecutionPolicy Bypass -c "irm https://raw.githubusercontent.com/DrDexter6000/windows-agent-orchestrator/main/install.ps1 | iex"
+powershell -ExecutionPolicy Bypass -c "irm https://raw.githubusercontent.com/DrDexter6000/agent-union/main/install.ps1 | iex"
 # 带参数形态（装到别处 / 钉 ref / 卸载）：
 powershell -NoProfile -ExecutionPolicy Bypass -File install.ps1 -Dest D:\wao -Ref main
 powershell -NoProfile -File install.ps1 -Uninstall   # runs/ .wao/ agents.json 先备份再删仓；-Purge 跳过备份
@@ -74,7 +74,7 @@ powershell -NoProfile -File install.ps1 -Uninstall   # runs/ .wao/ agents.json �
 手动步骤（Linux、macOS 用这一条，命令相同；升级见下面的手工等价）：
 
 ```powershell
-git clone https://github.com/DrDexter6000/windows-agent-orchestrator.git <WAO目录>
+git clone https://github.com/DrDexter6000/agent-union.git <WAO目录>
 cd <WAO目录>
 npm ci             # 按入库的 package-lock 精确安装；`npm install` 只在需要放宽版本时作回退
 npm link           # 可选，每台机器一次：暴露全局 `wao` 命令（如 `wao dashboard`）

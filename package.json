@@ -1,14 +1,14 @@
 {
-  "name": "windows-agent-orchestrator",
+  "name": "agent-union",
   "version": "0.18.0",
   "private": true,
   "type": "module",
-  "description": "Windows-native, headless, runtime-agnostic orchestrator for local agent runtimes.",
+  "description": "Native, headless, runtime-agnostic orchestrator for local agent runtimes.",
   "license": "Apache-2.0",
   "author": "DrDexter6000",
   "repository": {
     "type": "git",
-    "url": "https://github.com/DrDexter6000/windows-agent-orchestrator.git"
+    "url": "https://github.com/DrDexter6000/agent-union.git"
   },
   "scripts": {
     "test": "node scripts/wao-node.cjs scripts/canonical-test.mjs",

@@ -6,7 +6,7 @@ Audience: repository-level agents and humans; the online Lead reads SKILL.md + p
 Verbatim `wao help` output (`HELP_TEXT` in `src/cliHelp.js` — the same SSOT the CLI itself prints; see also docs/surface/mcp-tools.md for the MCP face).
 
 ```text
-Windows Agent Orchestrator PoC
+Agent Union (wao)
 
 Commands:
   version   # print the WAO version (bare semver from package.json; --version also works)
