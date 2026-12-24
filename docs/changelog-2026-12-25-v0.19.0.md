@@ -16,7 +16,7 @@
 - 七家 harness（Claude Code、Codex、ZCode、Kimi Code、Antigravity、DeepSeek Harness、MiniMax Code）在 WSL Ubuntu 上各用真实 worker 走通四项：交付、叫停、续接、不留残余进程。
 - 推送到公开仓库的 `main` 之前，Linux 检查必须先通过。
 - Antigravity 在 Linux 上不做 Windows 专用的授权步骤；没登录时提示该运行的登录命令。
-- macOS 仍是实验性：本版没有在 macOS 上全绿（首份报告 454 个测试文件通过 339 个），七家 harness 也还没试。
+- macOS 仍是实验性：从零安装、派发、叫停和文件锁在 GitHub 的 macOS 机器上用假 worker 走通；七家 harness 还没在 Mac 上用真实 worker 试过。
 
 ### 额度与选车道
 

@@ -426,7 +426,7 @@ test("自报失败原话: 64 KB 之外跨界的凭据也整段脱敏（解析器
       `const a=process.env.${big};const b=process.env.${edge};`,
       'process.stdout.write(JSON.stringify({type:"error",message:a.repeat(8)+b+" tail"})+"\\n");',
       "process.stderr.write('Reading additional input from stdin...\\n');",
-      "process.exit(1);",
+      "process.exitCode=1;", // process.exit would drop what macOS has not flushed to the pipe yet
     ].join("");
     const events = await runMockProcess(script, {
       parserClass: CodexStreamParser,
