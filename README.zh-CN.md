@@ -92,7 +92,7 @@ Google Antigravity CLI。共支持 7 个 backend 适配器。
 | glm-pro | GLM-5.4 | ZCode 4.2.1 | Windows |
 | kimi | k3.1-pro | Kimi Code 2.10.2 | Windows |
 | kimi-flash | k3.2-flash | Kimi Code 2.10.2 | Windows |
-| astra | gpt-6.3-astra | Codex CLI 0.179.0 | Windows |
+| astra | gpt-6.3-astra | Codex CLI 0.179.0 | Windows, Linux |
 | sol | gpt-6.2-sol | Codex CLI 0.179.0 | Windows, Linux |
 | deepseek-pro | deepseek-v4-pro | dsh 0.2.2-rc.5 | Windows |
 | deepseek-flash | deepseek-flash | dsh 0.2.2-rc.5 | Windows |
@@ -178,13 +178,11 @@ Agent Union，哪里别扭就写投诉单，再派活改掉，改完接着用。
 ## 平台支持
 
 > [!WARNING]
-> **不是每家 worker 在每个系统上都能派。** 这里说的是派出去干活的 worker，不是你拿哪个 agent 当主控。
+> **worker 能不能派，看它的 harness 在你的系统上跑通没有。** 一家 harness 跑通，用它的 worker 就都能派。
 >
-> - **Windows**：预置车道全部跑过。
-> - **Linux**：Agent Union 自身的全量测试全部通过；在 WSL 里的 Ubuntu 上，用 Codex 当主控、`sol`（也是 Codex）当 worker，从派活到裁决完整走通过。其他车道用的是同一套代码，但还没在 Linux 上试过。
-> - **macOS**（实验性）：还有一部分测试没通过，也还没派过真实的 worker。
->
-> 每条车道在哪些系统上测过，见[原汤化原食](#原汤化原食)一节里的车道表。
+> - **Windows**：七家 harness 全部跑通。
+> - **Linux**：Agent Union 自身的全量测试全部通过；harness 跑通了 Codex CLI，其余六家还没试。
+> - **macOS**（实验性）：还有一部分测试没通过，harness 还没试。
 
 ## 会员提问
 

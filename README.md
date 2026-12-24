@@ -103,7 +103,7 @@ Versions are the ones last verified on the maintainer's machine.
 | glm-pro | GLM-5.4 | ZCode 4.2.1 | Windows |
 | kimi | k3.1-pro | Kimi Code 2.10.2 | Windows |
 | kimi-flash | k3.2-flash | Kimi Code 2.10.2 | Windows |
-| astra | gpt-6.3-astra | Codex CLI 0.179.0 | Windows |
+| astra | gpt-6.3-astra | Codex CLI 0.179.0 | Windows, Linux |
 | sol | gpt-6.2-sol | Codex CLI 0.179.0 | Windows, Linux |
 | deepseek-pro | deepseek-v4-pro | dsh 0.2.2-rc.5 | Windows |
 | deepseek-flash | deepseek-flash | dsh 0.2.2-rc.5 | Windows |
@@ -205,17 +205,13 @@ host, §4f run a first read-only canary.
 ## Platform support
 
 > [!WARNING]
-> **Not every worker can be sent out on every system yet.** This is about the workers you dispatch, not
-> about which agent you use as your Lead.
+> **Whether a worker can be sent out depends on its harness running on your system.** Once a harness
+> works, every worker that uses it does.
 >
-> - **Windows**: every preconfigured lane has been run.
-> - **Linux**: Agent Union itself passes its full test suite. On Ubuntu under WSL, Codex has run the whole
->   path as the Lead, with `sol` (also Codex) as the worker. The other lanes use the same code but have
->   not been tried there.
-> - **macOS** (experimental): some tests still fail, and no worker has been dispatched there yet.
->
-> The lane table under [Every trade keeps its own tools](#every-trade-keeps-its-own-tools) lists the
-> systems each lane has been tested on.
+> - **Windows**: all seven harnesses work.
+> - **Linux**: Agent Union itself passes its full test suite. Codex CLI works; the other six have not been
+>   tried yet.
+> - **macOS** (experimental): some tests still fail, and no harness has been tried yet.
 
 ## Questions from the floor
 

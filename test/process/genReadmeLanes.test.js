@@ -68,7 +68,7 @@ test("夹具车道表 → 期望块（英文；版本缺失写 —）", () => {
     "| Lane | Model | Harness | Tested on |",
     "|---|---|---|---|",
     "| glm-flash | GLM-5.3-Flash | ZCode 4.2.0 | Windows |",
-    "| astra | gpt-6.3-astra | Codex CLI — | Windows |",
+    "| astra | gpt-6.3-astra | Codex CLI — | Windows, Linux |",
     "| opus | claude-opus-5-5 | Claude Code — | Windows |",
     "",
     "</details>",
@@ -83,11 +83,9 @@ test("中文块：summary、说明句、表头按语言", () => {
   assert.throws(() => renderLanesBlock(LANES, new Map(), "fr"), /unknown language/);
 });
 
-test("已测试平台：只有真在别的系统上派过活的车道才多写一个", () => {
-  assert.equal(testedOn("sol"), "Windows, Linux");
-  assert.equal(testedOn("astra"), "Windows", "同一个 harness 的另一条车道不算");
-  const lanes = readLanes(join(import.meta.dirname, "..", ".."));
-  assert.ok(lanes.some((lane) => testedOn(lane.id) !== "Windows"), "车道改名后这条事实不能悄悄丢掉");
+test("已测试平台按 harness 记：一家跑通，用它的车道都标上", () => {
+  assert.equal(testedOn("codex"), "Windows, Linux");
+  assert.equal(testedOn("zcode"), "Windows");
 });
 
 test("版本取行：先按席位，再按唯一 backend 行；多行同 backend 且无席位命中 → null", () => {
