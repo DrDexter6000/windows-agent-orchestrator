@@ -100,11 +100,11 @@ Google Antigravity CLI。共支持 7 个 backend 适配器。
 | fable | claude-fable-5-2 | Claude Code 2.1.356 | Windows, Linux |
 | sonnet | claude-sonnet-5-6 | Claude Code 2.1.356 | Windows, Linux |
 | minimax | MiniMax-M4 | MiniMax Code 0.8.7 | Windows, Linux |
-| carbon | gemini-4-carbon | Antigravity CLI 1.6.2 | Windows |
-| neon | gemini-4-neon | Antigravity CLI 1.6.2 | Windows |
-| helium | gemini-helium | Antigravity CLI 1.6.2 | Windows |
-| sonnet-agy | claude-sonnet-5-5 | Antigravity CLI 1.6.2 | Windows |
-| opus-agy | claude-opus-5-5 | Antigravity CLI 1.6.2 | Windows |
+| carbon | gemini-4-carbon | Antigravity CLI 1.6.2 | Windows, Linux |
+| neon | gemini-4-neon | Antigravity CLI 1.6.2 | Windows, Linux |
+| helium | gemini-helium | Antigravity CLI 1.6.2 | Windows, Linux |
+| sonnet-agy | claude-sonnet-5-5 | Antigravity CLI 1.6.2 | Windows, Linux |
+| opus-agy | claude-opus-5-5 | Antigravity CLI 1.6.2 | Windows, Linux |
 
 </details>
 <!-- lanes:end -->
@@ -181,7 +181,7 @@ Agent Union，哪里别扭就写投诉单，再派活改掉，改完接着用。
 > **worker 能不能派，看它的 harness 在你的系统上跑通没有。** 一家 harness 跑通，用它的 worker 就都能派。
 >
 > - **Windows**：七家 harness 全部跑通。
-> - **Linux**：Agent Union 自身的全量测试全部通过；六家 harness 跑通：Codex CLI、Claude Code、Kimi Code、ZCode、MiniMax Code、dsh；Antigravity CLI 还没跑通。
+> - **Linux**：七家 harness 全部跑通。
 > - **macOS**（实验性）：还有一部分测试没通过，harness 还没试。
 
 ## 会员提问

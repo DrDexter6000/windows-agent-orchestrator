@@ -111,11 +111,11 @@ Versions are the ones last verified on the maintainer's machine.
 | fable | claude-fable-5-2 | Claude Code 2.1.356 | Windows, Linux |
 | sonnet | claude-sonnet-5-6 | Claude Code 2.1.356 | Windows, Linux |
 | minimax | MiniMax-M4 | MiniMax Code 0.8.7 | Windows, Linux |
-| carbon | gemini-4-carbon | Antigravity CLI 1.6.2 | Windows |
-| neon | gemini-4-neon | Antigravity CLI 1.6.2 | Windows |
-| helium | gemini-helium | Antigravity CLI 1.6.2 | Windows |
-| sonnet-agy | claude-sonnet-5-5 | Antigravity CLI 1.6.2 | Windows |
-| opus-agy | claude-opus-5-5 | Antigravity CLI 1.6.2 | Windows |
+| carbon | gemini-4-carbon | Antigravity CLI 1.6.2 | Windows, Linux |
+| neon | gemini-4-neon | Antigravity CLI 1.6.2 | Windows, Linux |
+| helium | gemini-helium | Antigravity CLI 1.6.2 | Windows, Linux |
+| sonnet-agy | claude-sonnet-5-5 | Antigravity CLI 1.6.2 | Windows, Linux |
+| opus-agy | claude-opus-5-5 | Antigravity CLI 1.6.2 | Windows, Linux |
 
 </details>
 <!-- lanes:end -->
@@ -209,8 +209,7 @@ host, §4f run a first read-only canary.
 > works, every worker that uses it does.
 >
 > - **Windows**: all seven harnesses work.
-> - **Linux**: Agent Union itself passes its full test suite. Six harnesses work: Codex CLI, Claude Code,
->   Kimi Code, ZCode, MiniMax Code and dsh. Antigravity CLI does not yet.
+> - **Linux**: all seven harnesses work.
 > - **macOS** (experimental): some tests still fail, and no harness has been tried yet.
 
 ## Questions from the floor

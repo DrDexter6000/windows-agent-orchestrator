@@ -85,7 +85,8 @@ test("中文块：summary、说明句、表头按语言", () => {
 
 test("已测试平台按 harness 记：一家跑通，用它的车道都标上", () => {
   assert.equal(testedOn("codex"), "Windows, Linux");
-  assert.equal(testedOn("antigravity-cli"), "Windows");
+  assert.equal(testedOn("antigravity-cli"), "Windows, Linux");
+  assert.equal(testedOn("not-tried-elsewhere"), "Windows");
 });
 
 test("版本取行：先按席位，再按唯一 backend 行；多行同 backend 且无席位命中 → null", () => {
