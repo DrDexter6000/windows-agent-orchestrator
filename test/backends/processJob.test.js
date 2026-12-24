@@ -67,6 +67,7 @@ test("attachProcessJob: 成功 → {ok, name}，名字形状 Local\\wao-job-<pid
       echo = script.match(/Local\\wao-job-4242-[0-9a-f]{32}/)[0];
       return `wao-job:ok:${echo}`;
     },
+    platform: "win32",
   });
   assert.deepEqual(res, { ok: true, name: echo });
 });
@@ -80,6 +81,7 @@ test("attachProcessJob: 脚本红线——不含 SetInformationJobObject、不�
       assert.ok(match, "生成的名字嵌入脚本");
       return `wao-job:ok:${match[0]}`;
     },
+    platform: "win32",
   });
   assert.equal(res.ok, true);
   assert.match(res.name, /^Local\\wao-job-777-[0-9a-f]{32}$/);
@@ -95,21 +97,22 @@ test("attachProcessJob: 脚本红线——不含 SetInformationJobObject、不�
 });
 
 test("attachProcessJob: PowerShell 起不来 / 超时 → spawn_failed / timeout；哨兵名字对不上 → no_sentinel", async () => {
+  const attach = (run) => attachProcessJob(100, { run, platform: "win32" });
   assert.deepEqual(
-    await attachProcessJob(100, { run: async () => { throw new Error("spawn ENOENT"); } }),
+    await attach(async () => { throw new Error("spawn ENOENT"); }),
     { ok: false, code: "spawn_failed", win32: null },
   );
   assert.deepEqual(
-    await attachProcessJob(100, { run: async () => { throw Object.assign(new Error("killed"), { timedOut: true }); } }),
+    await attach(async () => { throw Object.assign(new Error("killed"), { timedOut: true }); }),
     { ok: false, code: "timeout", win32: null },
   );
   assert.deepEqual(
-    await attachProcessJob(100, { run: async () => "wao-job:ok:Local\\wao-job-9999-0123456789abcdef0123456789abcdef" }),
+    await attach(async () => "wao-job:ok:Local\\wao-job-9999-0123456789abcdef0123456789abcdef"),
     { ok: false, code: "no_sentinel", win32: null },
     "回显的名字不是本次请求的名字（请求名含 pid 100）——不可信",
   );
   assert.deepEqual(
-    await attachProcessJob(100, { run: async () => "" }),
+    await attach(async () => ""),
     { ok: false, code: "no_sentinel", win32: null },
   );
 });

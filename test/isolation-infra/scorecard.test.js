@@ -369,7 +369,7 @@ test("M6-5: requireFiles 绝对路径（claude Write 工具）匹配相对路径
   const dir = await mkdtemp(join(tmpdir(), "wao-sc-"));
   try {
     await writeFile(join(dir, "out.js"), "1");
-    const absPath = join(dir, "out.js").replace(/\//g, "\\"); // 模拟 Windows 反斜杠
+    const absPath = join(dir, "out.js"); // 本机形状的绝对路径（Windows 上是反斜杠）
     const events = [
       { type: "run.completed" },
       ev("file_written", { path: absPath }),

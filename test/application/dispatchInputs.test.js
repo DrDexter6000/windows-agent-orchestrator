@@ -77,7 +77,8 @@ const resolveWith = (sourceRoot, inputs, extra = {}) => resolveDispatchInputs({ 
 
 test("规范化：仓库相对路径（含被 gitignore 的）与仓库内绝对路径都认，去重，结果是相对源仓库根的正斜杠路径", () => {
   const repo = makeSourceRepo();
-  const { files, totalBytes } = resolveWith(repo, ["ref/style.png", join(repo, "ref", "sub", "face.png"), "ref\\style.png", "assets/logo.png"]);
+  // join 出本机分隔符的相对写法（Windows 上是反斜杠；别处反斜杠是合法文件名字符，不是分隔符）。
+  const { files, totalBytes } = resolveWith(repo, ["ref/style.png", join(repo, "ref", "sub", "face.png"), join("ref", "style.png"), "assets/logo.png"]);
   assert.deepEqual(files.map((f) => f.rel), ["ref/style.png", "ref/sub/face.png", "assets/logo.png"]);
   assert.equal(totalBytes, files.reduce((sum, f) => sum + f.size, 0));
   assert.deepEqual(resolveWith(repo, []), { files: [], totalBytes: 0 });
@@ -331,7 +332,7 @@ test("派发服务：参考文件有问题就在 fork 之前拒绝（零转录�
   assert.equal(calls.length, 0, "零 fork");
   noSideEffects(repo, runDir);
 
-  const accepted = await dispatchRun({ ...base, inputs: ["ref\\style.png", join(repo, "ref", "sub", "face.png"), "ref/style.png"] });
+  const accepted = await dispatchRun({ ...base, inputs: [join("ref", "style.png"), join(repo, "ref", "sub", "face.png"), "ref/style.png"] });
   assert.equal(accepted.accepted, true);
   assert.equal(calls.length, 1);
   const argv = calls[0].args;

@@ -1,6 +1,6 @@
 import { mkdtemp, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readRegistry, normalizeAgent, unknownBackendGuidance, KNOWN_BACKENDS } from "../../src/registry.js";
@@ -212,7 +212,7 @@ test("D0106: 每个 backend 的任何非 null provider 值 → 同一固定文�
     codex: {},
     "deepseek-acp": { credentialEnv: "DEEPSEEK_API_KEY" },
     "kimi-web": { model: { id: "k" }, serveUrl: "http://127.0.0.1:1", tokenEnv: "KIMI_WEB_TOKEN" },
-    zcode: { model: { id: "a/b" }, binary: "D:/zcode/zcode.cjs" },
+    zcode: { model: { id: "a/b" }, binary: resolve("/zcode/zcode.cjs") },
     "minimax-code": { credentialEnv: "MINIMAX_API_KEY" },
     "antigravity-cli": {},
   };

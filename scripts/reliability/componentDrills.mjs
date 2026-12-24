@@ -2029,6 +2029,36 @@ const REQUIRED_COMPONENT_DRILL_DEPS = Object.freeze([
   "registry", // 临时装配 registry（入口生成，只含夹具装配）
 ]);
 
+// 进程形停止道的 runner 退出证据之一：本机是否还有该 runId 的 runner 进程——
+// 复用结算扫描的同一实现（runSettle），不自写匹配：三种命中形状（--run-id /
+// --resume-run-id / 前台 resume <id>）都算活，读不到命令行的 node 盲进程算
+// 扫描失败。notBeforeMs 取派发前记下的时刻（与 settle 门 3 同一收窄语义）。
+// 扫描失败/读不出 → { failed:true }（绝不读成"没有"）。单轮超时 = 剩余预算
+//（waitForRunnerExit 传入；上限 30000，无下限——预算本身就是纪律）。
+// Windows 直接跑它的 PowerShell 命令。Linux / macOS 的进程清单只有异步读法，而
+// 演练整条调用链是同步的：起一个子进程跑 defaultRunnerScan 本身，同步拿结果。
+const RUN_SETTLE_URL = new URL("../../src/application/runSettle.js", import.meta.url).href;
+const SCAN_VIA_SETTLE = [
+  "const [url, runId, notBeforeMs] = process.argv.slice(1);",
+  "const { defaultRunnerScan } = await import(url);",
+  "process.stdout.write(JSON.stringify(await defaultRunnerScan(runId, undefined, JSON.parse(notBeforeMs))));",
+].join("\n");
+
+export function scanRunnersSync(runId, notBeforeMs, timeoutMs, { platform = process.platform, spawnFn = spawnSync } = {}) {
+  const windows = platform === "win32";
+  const [command, args] = windows
+    ? ["powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", buildRunnerScanScript(runId, notBeforeMs)]]
+    : [process.execPath, ["--input-type=module", "-e", SCAN_VIA_SETTLE, RUN_SETTLE_URL, runId, JSON.stringify(notBeforeMs ?? null)]];
+  try {
+    const r = spawnFn(command, args,
+      { encoding: "utf8", timeout: Math.min(timeoutMs, 30000), windowsHide: true, maxBuffer: 1024 * 1024 });
+    if (r.error || r.status !== 0) return { failed: true };
+    return windows ? parseRunnerScanOutput(r.stdout ?? "") : JSON.parse(r.stdout);
+  } catch {
+    return { failed: true };
+  }
+}
+
 /**
  * 构造绑定到给定环境的组件 drill glue。环境注入面与 createDrills 完全一致
  * （ADR-0032 §6 防双源：本模块不复制入口常量；共享 glue 经 createDrills 复用，
@@ -2051,8 +2081,8 @@ export function createComponentDrills(deps) {
   const runnerExitTimeoutMs = typeof deps.runnerExitTimeoutMs === "number" && Number.isFinite(deps.runnerExitTimeoutMs)
     ? deps.runnerExitTimeoutMs
     : 30000;
-  // runner 退出扫描注入缝（可选；缺省 = buildRunnerScanScript + parseRunnerScanOutput
-  // 的真实实现。测试桩证伪预算纪律用，缺省行为不变）。
+  // runner 退出扫描注入缝（可选；缺省 = scanRunnersSync 的真实实现。测试桩证伪
+  // 预算纪律用，缺省行为不变）。
   const runnerExitScanFn = typeof deps.runnerExitScanFn === "function" ? deps.runnerExitScanFn : null;
   const shared = createDrills(deps);
   const { runCli, readRunEvents, ensureTmpGitRepo } = shared;
@@ -2090,28 +2120,9 @@ export function createComponentDrills(deps) {
   // 装配读取（stop 执行形态判定证据 = 装配实际配置的 serveUrl，backendStopFormOf）。
   const readAssemblyEntry = (agentId) => JSON.parse(readFileSync(registry, "utf8"))?.agents?.[agentId] ?? null;
 
-  // 进程形停止道的 runner 退出证据之一：本机是否还有该 runId 的 runner 进程——
-  // 复用结算扫描的同一实现（runSettle 的 buildRunnerScanScript 构造命令 +
-  // parseRunnerScanOutput 判读），不自写匹配：三种命中形状（--run-id /
-  // --resume-run-id / 前台 resume <id>）都算活，读不到命令行的 node 盲进程算
-  // 扫描失败。notBeforeMs 取派发前记下的时刻（与 settle 门 3 同一收窄语义）。
-  // 扫描失败/读不出 → { failed:true }（绝不读成"没有"）。单轮超时 = 剩余预算
-  //（waitForRunnerExit 传入；上限 30000，无下限——预算本身就是纪律）。
-  const defaultScanForRunners = (runId, notBeforeMs, timeoutMs) => {
-    let r;
-    try {
-      r = spawnSync("powershell.exe", [
-        "-NoProfile", "-NonInteractive", "-Command", buildRunnerScanScript(runId, notBeforeMs),
-      ], { encoding: "utf8", timeout: Math.min(timeoutMs, 30000), windowsHide: true, maxBuffer: 1024 * 1024 });
-    } catch {
-      return { failed: true };
-    }
-    if (r.error || r.status !== 0) return { failed: true };
-    return parseRunnerScanOutput(r.stdout ?? "");
-  };
   // 扫描注入缝（createComponentDrills deps.runnerExitScanFn；缺省真实实现）——
   // 测试用来证伪"超预算才返回的扫描结果不被接受"。
-  const scanForRunnersOnce = runnerExitScanFn ?? defaultScanForRunners;
+  const scanForRunnersOnce = runnerExitScanFn ?? scanRunnersSync;
 
   // 进程形停止道的 runner 退出证据：总预算（runnerExitTimeoutMs，createComponentDrills
   // 注入缝，缺省 30000）内等到 `.owner-<runId>` 租约删除（runner 的 finally

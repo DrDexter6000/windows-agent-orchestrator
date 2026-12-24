@@ -17,22 +17,23 @@ import { listRuns } from "../../src/application/runList.js";
 
 // Distinct RAW spellings of the same proven directory. Production realpathSync
 // resolves each of these to ONE canonical identity; the injectable double
-// mirrors realpathSync for the fixture spellings.
-const ALIAS_CWDS = [
-  "C:\\Target\\Repo",
-  "C:\\TARGET\\REPO",
-  "C:\\target\\repo",
-  "C:/Target/Repo",
-  "C:/TARGET/REPO/",
-  "C:\\Target\\Repo\\",
-];
+// mirrors realpathSync for the fixture spellings. The spellings must be absolute
+// on the running OS (the verifier rejects relative cwds before canonicalizing).
+const WINDOWS = process.platform === "win32";
+const ALIAS_CWDS = WINDOWS
+  ? ["C:\\Target\\Repo", "C:\\TARGET\\REPO", "C:\\target\\repo", "C:/Target/Repo", "C:/TARGET/REPO/", "C:\\Target\\Repo\\"]
+  : ["/Target/Repo", "/TARGET/REPO", "/target/repo", "/Target/Repo/", "/TARGET/REPO/", "/Target/Repo//"];
+const [REPO, REPO_UPPER] = ALIAS_CWDS;
+const OTHER = WINDOWS ? "D:\\Other\\Repo" : "/Other/Repo";
+const MISSING = WINDOWS ? "C:\\Missing\\Repo" : "/Missing/Repo";
+const canonicalOf = (path) => path.replace(/[\\/]+$/, "").replace(/\\/g, "/");
 
 // Git-proof spy: the ONLY legal call is the authorized root at construction.
 function authorizedOnlyProve(proofCalls, authorizedRoot) {
   return (path) => {
     proofCalls.push(path);
     if (path === authorizedRoot) {
-      return { root: "C:/Target/Repo", gitHead: "a".repeat(40), dirty: false };
+      return { root: canonicalOf(REPO), gitHead: "a".repeat(40), dirty: false };
     }
     throw new Error("probe sentinel: per-run Git proof must not happen");
   };
@@ -44,9 +45,9 @@ function authorizedOnlyProve(proofCalls, authorizedRoot) {
 function fixtureCanonicalizer(canonicalCalls) {
   return (path) => {
     canonicalCalls.push(path);
-    const norm = path.replace(/[\\/]+$/, "").replace(/\\/g, "/").toLowerCase();
-    if (norm === "c:/target/repo") return "C:/Target/Repo";
-    if (norm === "d:/other/repo") return "D:/Other/Repo";
+    const norm = canonicalOf(path).toLowerCase();
+    if (norm === canonicalOf(REPO).toLowerCase()) return canonicalOf(REPO);
+    if (norm === canonicalOf(OTHER).toLowerCase()) return canonicalOf(OTHER);
     throw new Error("unrealpathable probe sentinel");
   };
 }
@@ -81,7 +82,7 @@ test("M12-5-RED-01: one list query creates one workspace verifier and reuses it 
       writeFileSync(join(runDir, file), "", "utf8");
       eventsByFile.set(
         file,
-        runEvents(runId, "C:\\Target\\Repo", `2026-07-29T17:00:0${index}.000Z`),
+        runEvents(runId, REPO, `2026-07-29T17:00:0${index}.000Z`),
       );
     });
 
@@ -89,12 +90,12 @@ test("M12-5-RED-01: one list query creates one workspace verifier and reuses it 
     let verifierCalls = 0;
     const result = await listRuns({
       runDir,
-      authorizedWorkspaceRoot: "C:\\Target\\Repo",
+      authorizedWorkspaceRoot: REPO,
       knownAgentIds: ["coder_low"],
       readTranscriptFn: async (filePath) => eventsByFile.get(basename(filePath)),
       createWorkspaceVerifierFn: (authorizedRoot) => {
         factoryCalls += 1;
-        assert.equal(authorizedRoot, "C:\\Target\\Repo");
+        assert.equal(authorizedRoot, REPO);
         return (events) => {
           verifierCalls += 1;
           assert.equal(events[1].cwd, authorizedRoot);
@@ -118,29 +119,29 @@ test("M12-5-RED-02: verifier proves the authorized root once; ownership identity
 
   const proofCalls = [];
   const canonicalCalls = [];
-  const verify = ownership.createRunWorkspaceVerifier("C:\\Target\\Repo", {
-    proveWorkspaceFn: authorizedOnlyProve(proofCalls, "C:\\Target\\Repo"),
+  const verify = ownership.createRunWorkspaceVerifier(REPO, {
+    proveWorkspaceFn: authorizedOnlyProve(proofCalls, REPO),
     canonicalizeWorkspacePathFn: fixtureCanonicalizer(canonicalCalls),
   });
   // Same-directory ALIAS (different casing): accepted via canonical identity —
   // the identical proven workspace, no second Git proof.
-  const first = runEvents("run_20260729170000004delta", "C:\\TARGET\\REPO", "2026-07-29T17:00:04.000Z");
-  const second = runEvents("run_20260729170000005echo", "C:\\TARGET\\REPO", "2026-07-29T17:00:05.000Z");
+  const first = runEvents("run_20260729170000004delta", REPO_UPPER, "2026-07-29T17:00:04.000Z");
+  const second = runEvents("run_20260729170000005echo", REPO_UPPER, "2026-07-29T17:00:05.000Z");
 
   assert.equal(verify(first).authorized, true);
   assert.equal(verify(second).authorized, true);
-  assert.deepEqual(proofCalls, ["C:\\Target\\Repo"], "the ONLY Git proof is the authorized root at construction");
-  assert.deepEqual(canonicalCalls, ["C:\\TARGET\\REPO"], "the alias is canonicalized once, not per run");
+  assert.deepEqual(proofCalls, [REPO], "the ONLY Git proof is the authorized root at construction");
+  assert.deepEqual(canonicalCalls, [REPO_UPPER], "the alias is canonicalized once, not per run");
 
   // A DIFFERENT canonical identity still fails closed — and still spawns no Git.
   const crossWorkspace = runEvents(
     "run_20260729170000006foxtrot",
-    "D:\\Other\\Repo",
+    OTHER,
     "2026-07-29T17:00:06.000Z",
   );
   assert.throws(() => verify(crossWorkspace), /workspace mismatch/);
-  assert.deepEqual(proofCalls, ["C:\\Target\\Repo"], "fail-closed mismatch never spawns Git");
-  assert.deepEqual(canonicalCalls, ["C:\\TARGET\\REPO", "D:\\Other\\Repo"]);
+  assert.deepEqual(proofCalls, [REPO], "fail-closed mismatch never spawns Git");
+  assert.deepEqual(canonicalCalls, [REPO_UPPER, OTHER]);
 });
 
 test("M12-5-RED-03: cached verifier keeps missing, malformed, and ambiguous ownership fail-closed", async () => {
@@ -148,8 +149,8 @@ test("M12-5-RED-03: cached verifier keeps missing, malformed, and ambiguous owne
   assert.equal(typeof ownership.createRunWorkspaceVerifier, "function");
 
   const proofCalls = [];
-  const verify = ownership.createRunWorkspaceVerifier("C:\\Target\\Repo", {
-    proveWorkspaceFn: authorizedOnlyProve(proofCalls, "C:\\Target\\Repo"),
+  const verify = ownership.createRunWorkspaceVerifier(REPO, {
+    proveWorkspaceFn: authorizedOnlyProve(proofCalls, REPO),
     canonicalizeWorkspacePathFn: fixtureCanonicalizer([]),
   });
 
@@ -160,41 +161,41 @@ test("M12-5-RED-03: cached verifier keeps missing, malformed, and ambiguous owne
   );
   assert.throws(
     () => verify([
-      { type: "run.background_submitted", cwd: "C:\\Target\\Repo" },
-      { type: "run.background_submitted", cwd: "C:\\Target\\Repo" },
+      { type: "run.background_submitted", cwd: REPO },
+      { type: "run.background_submitted", cwd: REPO },
     ]),
     /ambiguous ownership/,
   );
-  assert.deepEqual(proofCalls, ["C:\\Target\\Repo"], "fail-closed facts never reach Git");
+  assert.deepEqual(proofCalls, [REPO], "fail-closed facts never reach Git");
 });
 
 test("M12-5-RED-04: repeated unrealpathable ownership cwd is canonicalized once and remains fail-closed", async () => {
   const ownership = await import("../../src/application/runWorkspaceOwnership.js");
   const proofCalls = [];
   const canonicalCalls = [];
-  const verify = ownership.createRunWorkspaceVerifier("C:\\Target\\Repo", {
-    proveWorkspaceFn: authorizedOnlyProve(proofCalls, "C:\\Target\\Repo"),
+  const verify = ownership.createRunWorkspaceVerifier(REPO, {
+    proveWorkspaceFn: authorizedOnlyProve(proofCalls, REPO),
     canonicalizeWorkspacePathFn: (path) => {
       canonicalCalls.push(path);
-      if (path === "C:\\Missing\\Repo") throw new Error("unrealpathable probe sentinel");
-      return "C:/Target/Repo";
+      if (path === MISSING) throw new Error("unrealpathable probe sentinel");
+      return canonicalOf(REPO);
     },
   });
   const events = runEvents(
     "run_20260729170000007golf",
-    "C:\\Missing\\Repo",
+    MISSING,
     "2026-07-29T17:00:07.000Z",
   );
 
   assert.throws(() => verify(events), /unprovable ownership workspace/);
   assert.throws(() => verify(events), /unprovable ownership workspace/);
-  assert.deepEqual(proofCalls, ["C:\\Target\\Repo"], "an unrealpathable cwd never reaches Git");
-  assert.deepEqual(canonicalCalls, ["C:\\Missing\\Repo"], "the unrealpathable cwd is canonicalized exactly once");
+  assert.deepEqual(proofCalls, [REPO], "an unrealpathable cwd never reaches Git");
+  assert.deepEqual(canonicalCalls, [MISSING], "the unrealpathable cwd is canonicalized exactly once");
 });
 
 test("M12-16-LAT-01: many runs with distinct raw cwds cause exactly ONE Git proof — zero per-run Git processes", async () => {
   const ownership = await import("../../src/application/runWorkspaceOwnership.js");
-  const AUTHORIZED = "C:\\Target\\Repo";
+  const AUTHORIZED = REPO;
   const proofCalls = [];
   const canonicalCalls = [];
   const verify = ownership.createRunWorkspaceVerifier(AUTHORIZED, {
@@ -221,7 +222,7 @@ test("M12-16-LAT-01: many runs with distinct raw cwds cause exactly ONE Git proo
   assert.equal(canonicalCalls.length, ALIAS_CWDS.length, "repeat pass: raw cwds canonicalized once in the verifier lifetime");
 
   // A foreign canonical identity still fails closed — with no Git either.
-  const foreign = runEvents("run_20260729170999m1216zulu", "D:\\Other\\Repo", "2026-07-29T17:99:00.000Z");
+  const foreign = runEvents("run_20260729170999m1216zulu", OTHER, "2026-07-29T17:99:00.000Z");
   assert.throws(() => verify(foreign, "run_20260729170999m1216zulu"), /workspace mismatch/);
   assert.deepEqual(proofCalls, [AUTHORIZED], "fail-closed mismatch never spawns Git");
 });
@@ -229,7 +230,7 @@ test("M12-16-LAT-01: many runs with distinct raw cwds cause exactly ONE Git proo
 test("M12-16-LAT-02: runs_list over 40 runs with distinct raw cwds performs ZERO per-run Git proofs", async () => {
   const ownership = await import("../../src/application/runWorkspaceOwnership.js");
   const runDir = mkdtempSync(join(tmpdir(), "wao-m1216-lat-"));
-  const AUTHORIZED = "C:\\Target\\Repo";
+  const AUTHORIZED = REPO;
   const proofCalls = [];
   const canonicalCalls = [];
   const runIds = Array.from({ length: 40 }, (_, i) => `run_2026072917000${String(i).padStart(2, "0")}nov${i}`);
@@ -243,7 +244,7 @@ test("M12-16-LAT-02: runs_list over 40 runs with distinct raw cwds performs ZERO
         runEvents(runId, ALIAS_CWDS[i % ALIAS_CWDS.length], `2026-07-29T17:${String(i).padStart(2, "0")}.000Z`),
       );
     });
-    eventsByFile.set(`${foreignId}.jsonl`, runEvents(foreignId, "D:\\Other\\Repo", "2026-07-29T17:59:00.000Z"));
+    eventsByFile.set(`${foreignId}.jsonl`, runEvents(foreignId, OTHER, "2026-07-29T17:59:00.000Z"));
 
     const result = await listRuns({
       runDir,
@@ -261,7 +262,7 @@ test("M12-16-LAT-02: runs_list over 40 runs with distinct raw cwds performs ZERO
     assert.deepEqual(proofCalls, [AUTHORIZED], "the whole inventory scan spawns exactly ONE Git proof (authorized root)");
     // 40 runs + 1 foreign run → exactly ONE canonicalization per DISTINCT raw
     // spelling (6 same-directory aliases + the foreign cwd = 7), never per run.
-    const distinctCwds = [...ALIAS_CWDS, "D:\\Other\\Repo"];
+    const distinctCwds = [...ALIAS_CWDS, OTHER];
     assert.equal(canonicalCalls.length, distinctCwds.length, "no per-run canonicalization");
     for (const cwd of distinctCwds) {
       assert.equal(
@@ -281,7 +282,7 @@ test("M12-16-LAT-02: runs_list over 40 runs with distinct raw cwds performs ZERO
 test("M12-20-LAT-02: the full inventory is scanned and reports unresolvedCount", async () => {
   const ownership = await import("../../src/application/runWorkspaceOwnership.js");
   const runDir = mkdtempSync(join(tmpdir(), "wao-m1220-def-"));
-  const AUTHORIZED = "C:\\Target\\Repo";
+  const AUTHORIZED = REPO;
   const ids = [
     "run_20260801000000001def",
     "run_20260801000000002def",

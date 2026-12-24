@@ -42,6 +42,9 @@ import { join, resolve, dirname } from "node:path";
 // 仓库根：与 docs-consistency 同一条解析链（本文件按 import.meta 位置定根）。
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..");
 
+// zcode 车道的 binary 必须是本机意义上的绝对路径。
+const ZCODE_BINARY = resolve("/z/zcode.cjs");
+
 // ── 夹具：一份结构合法、四轴齐备的车道表（loadLanesConfig 产物同形状） ──────
 function lanesDocOf(lanes) {
   return {
@@ -130,7 +133,7 @@ test("160 合成：effort=null 与 providerID 缺席 → 生效条目不带对�
 
 test("160 句柄：只有 laneOverrides 里出现的车道是启用的；自包含条目原样并存", () => {
   const doc = {
-    laneOverrides: { "glm-pro": { binary: "D:/z/zcode.cjs" } },
+    laneOverrides: { "glm-pro": { binary: ZCODE_BINARY } },
     agents: { experiment: { backend: "codex", cwd: "D:/e", model: { id: "gpt-experiment" } } },
   };
   const handle = registryFromDoc(doc, lanesDocOf([ZCODE_LANE, KIMI_LANE]));
@@ -138,7 +141,7 @@ test("160 句柄：只有 laneOverrides 里出现的车道是启用的；自包�
   // 未规范化视图：同一批条目原文（逐条容错投影面自己 normalize）
   const raw = Object.fromEntries(handle.effectiveEntries());
   assert.equal(raw["glm-pro"].backend, "zcode");
-  assert.equal(raw["glm-pro"].binary, "D:/z/zcode.cjs");
+  assert.equal(raw["glm-pro"].binary, ZCODE_BINARY);
   assert.equal(raw.experiment.model.id, "gpt-experiment");
   // 原始两块：只有注册表里的东西，没有合成结果
   const blocks = handle.rawBlocks();
@@ -172,7 +175,7 @@ test("160 句柄：生效认证矩阵 = 启用车道的档位 case（不存 dril
 
 test("160 句柄：getAgent 的 Unknown agent 语义与单次覆盖（覆盖在合成之后生效）", () => {
   const doc = {
-    laneOverrides: { "glm-pro": { binary: "D:/z/zcode.cjs" } },
+    laneOverrides: { "glm-pro": { binary: ZCODE_BINARY } },
     agents: { custom: { backend: "codex", cwd: "D:/c", model: { id: "gpt" } } },
   };
   const handle = registryFromDoc(doc, lanesDocOf([ZCODE_LANE]));
@@ -538,12 +541,12 @@ test("158a 基线：mergeLaneAxes 保留四轴覆盖、null 轴不留键、兄�
     backend: "zcode", cwd: "D:/w",
     model: { id: "bigmodel-api/GLM-5.3" },
     reasoning: { effort: "max" },
-    binary: "D:/z/zcode.cjs",
+    binary: ZCODE_BINARY,
   };
   assert.equal(JSON.stringify(mergeLaneAxes(priv, ZCODE_LANE)), JSON.stringify(priv));
-  const stripped = mergeLaneAxes({ cwd: "D:/w", binary: "D:/z/zcode.cjs" }, ZCODE_LANE);
+  const stripped = mergeLaneAxes({ cwd: "D:/w", binary: ZCODE_BINARY }, ZCODE_LANE);
   assert.deepEqual(stripped, {
-    cwd: "D:/w", binary: "D:/z/zcode.cjs",
+    cwd: "D:/w", binary: ZCODE_BINARY,
     backend: "zcode", model: { id: "bigmodel-api/GLM-5.3" }, reasoning: { effort: "max" },
   });
   // kimi：effort=null → 不带 reasoning 键
@@ -597,7 +600,7 @@ test("160 文件面：临时注册表（laneOverrides 启用车道 + 自包含�
   try {
     const registryPath = join(dir, "agents.json");
     writeFileSync(registryPath, JSON.stringify({
-      laneOverrides: { "glm-pro": { binary: "D:/z/zcode.cjs" } },
+      laneOverrides: { "glm-pro": { binary: ZCODE_BINARY } },
       agents: { experiment: { backend: "codex", cwd: dir, model: { id: "gpt-experiment" } } },
     }, null, 2));
     const handle = await readRegistry(registryPath);

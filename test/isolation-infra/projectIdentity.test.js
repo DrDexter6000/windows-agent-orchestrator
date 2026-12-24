@@ -182,7 +182,8 @@ test("TD-190 D1 R7: codex 沙箱 → _sandbox（词法、先于 realpath、死�
 
 // D2-②a（2026-10-09 断点续接项②前半）：首事件归属事实的四 kind 有界形状。
 test("TD-190 D2-②a: projectFactFromCwd 四 kind 形状钉（rulesVersion 随档）", () => {
-  const fact = projectFactFromCwd("D:/projects/windows-agent-orchestrator-poc");
+  // Windows 盘符路径：按 win32 语义认它、不碰盘，三个系统上结果一致。
+  const fact = projectFactFromCwd("D:/projects/windows-agent-orchestrator-poc", { platform: "win32", realpath: (p) => p });
   assert.equal(fact.kind, "project");
   assert.equal(fact.rulesVersion, PROJECT_IDENTITY_RULES_VERSION);
   assert.equal(fact.key, "d:/projects/windows-agent-orchestrator-poc");

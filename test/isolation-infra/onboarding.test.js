@@ -644,7 +644,7 @@ test("160 L9：agents: [] 与 laneOverrides: [] 都拒绝且文件不变", async
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
-test("160 S10：--apply 写回后 laneOverrides[glm-flash] 恰为 { binary: foundPath }", async () => {
+test("160 S10：--apply 写回后 laneOverrides[glm-flash] 恰为 { binary: foundPath }", { skip: process.platform !== "win32" && "ZCode 的标准安装位置只有 Windows 路径，别的系统上写回的值过不了绝对路径校验" }, async () => {
   const dir = tempDir("apply-readback");
   try {
     const target = join(dir, "agents.json");

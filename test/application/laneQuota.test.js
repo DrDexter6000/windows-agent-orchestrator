@@ -183,12 +183,14 @@ test("collectLaneQuota：键跟作用域走，不跟车道名——换了作用�
 
 test("collectLaneQuota：不同 CODEX_HOME 分开读——作用域取自生效的 CODEX_HOME（车道 env）", async () => {
   const { calls, readerFor } = recordingReaders(realContextOf);
+  // 本机形状的绝对路径；大小写不同算同一目录只在 Windows 成立，其他系统只差尾斜杠。
+  const onWindows = process.platform === "win32";
   const input = {
     lanes: [lane("sol"), lane("astra"), lane("spare")],
     agents: {
-      sol: agent("sol", { env: { CODEX_HOME: "C:\\Homes\\A" } }),
-      astra: agent("astra", { env: { CODEX_HOME: "c:\\homes\\a\\" } }), // 同一目录的另一种写法
-      spare: agent("spare", { env: { CODEX_HOME: "C:\\Homes\\B" } }),
+      sol: agent("sol", { env: { CODEX_HOME: onWindows ? "C:\\Homes\\A" : "/homes/A" } }),
+      astra: agent("astra", { env: { CODEX_HOME: onWindows ? "c:\\homes\\a\\" : "/homes/A/" } }), // 同一目录的另一种写法
+      spare: agent("spare", { env: { CODEX_HOME: onWindows ? "C:\\Homes\\B" : "/homes/B" } }),
     },
   };
   const { readings } = await collectLaneQuota(input, {

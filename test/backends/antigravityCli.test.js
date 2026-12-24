@@ -36,7 +36,7 @@ import { execFileSync } from "node:child_process";
 import { EventEmitter } from "node:events";
 import { lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join, relative } from "node:path";
+import { dirname, join, relative, sep } from "node:path";
 import { PassThrough } from "node:stream";
 
 import {
@@ -67,7 +67,8 @@ import { BACKEND_CLI } from "../../src/application/backendCliMap.js";
 import { probeRuntimeIdentity } from "../../scripts/reliability/runtimeIdentity.mjs";
 
 const AGY_BINARY = "D:/tools/agy/agy.exe";
-const WORKSPACE = "D:/woa-fixture/worktree";
+// 本机形状的绝对路径、上层没有 git 仓库：非 Windows 上盘符写法是相对路径，会落进本仓库里。
+const WORKSPACE = process.platform === "win32" ? "D:/woa-fixture/worktree" : "/woa-fixture/worktree";
 const RESUME_CONVERSATION_ID = "334f052f-4ab4-4446-a0c8-2e1d0871759c";
 
 // WAO 自己的 agy 主目录：生产是 `<WAO 进程的用户主目录>/.wao/runtimes/antigravity-cli/home`。
@@ -536,7 +537,7 @@ test("init fail-closed（各一条不符用例）：permission_mode / cwd / 首�
     {
       label: "cwd 不是本次工作树",
       agent: baseAgent(),
-      init: { cwd: "D:\\woa-fixture\\other" },
+      init: { cwd: join(dirname(WORKSPACE), "other") },
       pattern: /refusing to run outside the worktree/,
     },
     {
@@ -563,7 +564,7 @@ test("init 核对通过（含续接轮无 model）：initialized → 正文 → 
     frame({
       event: "init",
       conversation_id: RESUME_CONVERSATION_ID,
-      init: { cwd: "D:\\woa-fixture\\worktree\\", permission_mode: "proceed-in-sandbox", tools: [] },
+      init: { cwd: `${join(WORKSPACE)}${sep}`, permission_mode: "proceed-in-sandbox", tools: [] },
     }),
     frame({ event: "step_update", step_update: { step_index: 2, state: "DONE", step_type: "agent_response", text_delta: "PELICAN-42\n" } }),
     frame({ event: "result", result: { conversation_id: RESUME_CONVERSATION_ID, status: "SUCCESS", response: "PELICAN-42\n", usage: { input_tokens: 5, output_tokens: 2 } } }),
@@ -1574,7 +1575,9 @@ function shortPathOf(targetPath) {
   }
 }
 
-test("沙箱 git 授权：`\\\\?\\` 扩展前缀指向工作区内的伪造公共目录 → 真实路径核对拦下、不授权", async () => {
+test("沙箱 git 授权：`\\\\?\\` 扩展前缀指向工作区内的伪造公共目录 → 真实路径核对拦下、不授权", {
+  skip: process.platform !== "win32" && "\\\\?\\ 扩展长度前缀是 Windows 独有的路径写法（别处只是一个不存在的相对路径）",
+}, async () => {
   const layout = makeLinkedWorktree();
   try {
     // 攻击形状：.git 指向工作区里自造的 fakework（它自己的 gitdir/commondir 自洽），

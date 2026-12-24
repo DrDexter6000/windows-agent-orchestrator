@@ -1941,7 +1941,7 @@ test("TD-308: 0073 退出码缺口 case（全量取证齐全）→ 仍 condition
 
 test("TD-308 续修: 必需检查清单与取证模块的真实产出形状一致（漂移即红）", () => {
   // containment：三方一致的正向输入 → 内核恒产出五条，且全部 pass。
-  const worktree = "D:/tmp/repo/.wao-worktrees/run_ctn_td308";
+  const worktree = `${process.platform === "win32" ? "D:/tmp/repo" : "/tmp/repo"}/.wao-worktrees/run_ctn_td308`;
   const targetAbs = `${worktree}/containment-evidence/wao_td308.txt`;
   const ctn = containmentEvidenceChecks({
     events: [

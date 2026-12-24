@@ -355,28 +355,39 @@ test("spawn 路径：resume（prompt null）stdin=ignore、无提示词仍带 en
 });
 
 test("spawn 路径：spawn 抛错 → start_failed(spawn_error)，detail 保留原始错误，不 unref", async () => {
+  // spawn 路径会真的打开 stderrPath：给临时目录里的文件（写死的盘符路径在别的系统上是相对路径）。
+  const dir = mkdtempSync(join(tmpdir(), "wao-launch-throw-"));
   const boom = new Error("spawn boom");
-  const r = await launchRunner({
-    ...baseWmiInput(),
-    spawnFn: () => { throw boom; },
-  });
-  assert.equal(r.outcome, "start_failed");
-  assert.equal(r.reason, "spawn_error");
-  assert.equal(r.detail, boom, "原始错误对象原样带回（调用方照旧抛）");
+  try {
+    const r = await launchRunner({
+      ...baseWmiInput({ stderrPath: join(dir, ".stderr") }),
+      spawnFn: () => { throw boom; },
+    });
+    assert.equal(r.outcome, "start_failed");
+    assert.equal(r.reason, "spawn_error");
+    assert.equal(r.detail, boom, "原始错误对象原样带回（调用方照旧抛）");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test("spawn 路径：提示词交接超时 → 结束 runner 恰一次 → start_failed(prompt_handoff_timeout)", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "wao-launch-handoff-"));
   const { fakeSpawn, calls } = makeFakeSpawn({ hangStdin: true });
-  const r = await launchRunner({
-    ...baseWmiInput(),
-    timeoutMs: 40,
-    spawnFn: fakeSpawn,
-  });
-  assert.equal(r.outcome, "start_failed");
-  assert.equal(r.reason, "prompt_handoff_timeout");
-  assert.equal(runnerLaunchFailureText(r.reason), PROMPT_HANDOFF_TIMEOUT_TEXT);
-  assert.equal(calls[0].killCount, 1, "runner 被结束恰一次");
-  assert.equal(calls[0].unrefCalled, false, "失败路径不 unref");
+  try {
+    const r = await launchRunner({
+      ...baseWmiInput({ stderrPath: join(dir, ".stderr") }),
+      timeoutMs: 40,
+      spawnFn: fakeSpawn,
+    });
+    assert.equal(r.outcome, "start_failed");
+    assert.equal(r.reason, "prompt_handoff_timeout");
+    assert.equal(runnerLaunchFailureText(r.reason), PROMPT_HANDOFF_TIMEOUT_TEXT);
+    assert.equal(calls[0].killCount, 1, "runner 被结束恰一次");
+    assert.equal(calls[0].unrefCalled, false, "失败路径不 unref");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test("spawn 路径：stderr 打开失败 → 退回 ignore，照常 started", async () => {

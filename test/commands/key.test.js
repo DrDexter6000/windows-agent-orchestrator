@@ -517,7 +517,9 @@ test("wao key set --help：说明可见 ASCII、交互输入和命令行安全�
   assert.equal(f.calls.length, 0);
 });
 
-test("readWindowsUserEnvState：区分有值、确认缺席和读取失败，值只经返回值内存传递", async () => {
+test("readWindowsUserEnvState：区分有值、确认缺席和读取失败，值只经返回值内存传递", {
+  skip: process.platform !== "win32" && "读的是 Windows 用户级环境变量（别的系统一律返回 unsupported）",
+}, async () => {
   const exec = (stdout, error = null) => (_command, _argv, _options, callback) => callback(error, stdout);
   assert.deepEqual(await readWindowsUserEnvState(NAME, exec("abc\r\n")), valueState("abc"));
   assert.deepEqual(await readWindowsUserEnvState(NAME, exec("\r\n")), ABSENT);

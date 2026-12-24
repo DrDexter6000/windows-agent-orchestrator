@@ -407,7 +407,9 @@ test("M12-14-F2e: budget errors are a fixed shape — no prompt, path, or argv c
   );
 });
 
-test("M12-14-F3 + I: a .cmd process backend whose contract overflows the budget fails BEFORE transcript/worktree/spawn", async () => {
+const WINDOWS_ARGV_BUDGET = { skip: process.platform !== "win32" && "命令行长度预算只在 Windows 上生效（.cmd 的 8191 上限是 Windows 独有）" };
+
+test("M12-14-F3 + I: a .cmd process backend whose contract overflows the budget fails BEFORE transcript/worktree/spawn", WINDOWS_ARGV_BUDGET, async () => {
   const dir = mkdtempSync(join(tmpdir(), "wao-m1214-f3-"));
   let cmdFile;
   try {
@@ -451,7 +453,7 @@ test("M12-14-F3 + I: a .cmd process backend whose contract overflows the budget 
   }
 });
 
-test("M12-14-F4: spawn rechecks the budget (defense-in-depth) even when preflight is bypassed", async () => {
+test("M12-14-F4: spawn rechecks the budget (defense-in-depth) even when preflight is bypassed", WINDOWS_ARGV_BUDGET, async () => {
   const { ProcessBackend } = await import("../../src/backends/processBackend.js");
   const { ClaudeStreamParser } = await import("../../src/backends/parsers/claudeCode.js");
   // A direct spawn (no preflight) whose buildArgs overflows the .cmd conservative
