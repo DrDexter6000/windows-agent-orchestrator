@@ -138,7 +138,9 @@ left on each subscription and fills the shift:
   paid quota does not expire unused.
 - **Normal**: follows the route as written.
 - **Tight**: moves back, and other vendors take the shift.
-- **Peak hours, held, exhausted**: skipped; if nobody on the route is available, your fallback route takes over.
+- **Peak hours, held, exhausted**: skipped.
+
+If the whole route is tight or out, your fallback route takes over; failing that, whoever has the most quota left goes.
 
 `wao lanes` shows on one screen who to send right now, and why. Your Lead can overrule the roster, but
 has to write down a reason.
@@ -191,13 +193,13 @@ As of 2026-12-24:
 - **Tide Routing** — lanes are now picked from the routes you write: WAO works out from current quota who should take each kind of work and why, and `wao lanes` shows it on one screen; dispatches and review seats that leave the route need a one-line reason.
 - **Workers can stop and ask** — a delivery worker that hits a real conflict stops with a question; the Lead answers by continuation, and the dashboard and statistics count it as a question, not a failure.
 - **New lane `kimi-flash`** (Kimi K3.2 Flash, native image and video input); `opus` and `sonnet` move to 5.6; `helium` replaces `hydrogen`.
-- **`wao key set`** stores an API key from hidden input; **`wao runs gate --run -- <command>`** queues the host's own long test run with delivery verification instead of colliding with it.
+- **`wao key set`** (Windows) stores an API key from hidden input; **`wao runs gate --run -- <command>`** queues the host's own long test run with delivery verification instead of colliding with it.
 - Upgrade notes and full changelog: [`docs/changelog-2026-12-23-v0.18.0.md`](docs/changelog-2026-12-23-v0.18.0.md). The old lane rules (`ownerRules`, ratings, cost tiers) no longer apply; read this before upgrading.
 
 ## Quick start
 
 Follow [`AGENT_ONBOARDING.md`](AGENT_ONBOARDING.md): §3 prerequisites, §4a install, §4b install the
-skill into your agent, §4c answer four questions and enable a lane, §4d validate, §4e connect your MCP
+skill into your agent, §4c answer three questions and enable a lane, §4d validate, §4e connect your MCP
 host, §4f run a first read-only canary.
 
 ## Platform support

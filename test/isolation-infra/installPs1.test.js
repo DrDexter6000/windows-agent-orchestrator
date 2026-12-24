@@ -79,6 +79,29 @@ test("-WhatIf：预检照跑，clone/npm ci/doctor 只打印不执行，目录�
   }
 });
 
+// 仓库改过名：改名前装的 origin 是旧地址，重跑脚本升级不能把它当成别的仓库。
+test("已有安装的 origin 是改名前的地址 → 照常升级；别的仓库仍拒绝", WINDOWS_PS, () => {
+  const tmp = mkdtempSync(join(tmpdir(), "wao-ps1-origin-"));
+  const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith("GIT_")));
+  const git = (...args) => {
+    const r = spawnSync("git", ["-C", tmp, ...args], { encoding: "utf8", env, windowsHide: true });
+    assert.equal(r.status, 0, r.stderr);
+  };
+  try {
+    git("init", "-q");
+    git("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "x");
+    git("remote", "add", "origin", "https://github.com/DrDexter6000/windows-agent-orchestrator.git");
+    const old = runInstallPs1(`-Dest ${psQuote(tmp)} -Ref main -WhatIf`);
+    assert.match(old.stdout, /已是本仓的干净 clone/, `${old.stdout}\n${old.stderr}`);
+    git("remote", "set-url", "origin", "https://github.com/someone/windows-agent-orchestrator.git");
+    const other = runInstallPs1(`-Dest ${psQuote(tmp)} -Ref main -WhatIf`);
+    assert.notEqual(other.status, 0);
+    assert.match(other.stdout + other.stderr, /origin 不指向/);
+  } finally {
+    rmrfRetry(tmp);
+  }
+});
+
 // ===== 3. 非法参数被拒绝（param 绑定生效）=====
 test("非法参数 -BogusParam → exit 1（参数绑定层拒绝，证明传参对 param 块生效）", WINDOWS_PS, () => {
   const r = runInstallPs1("-BogusParam");
