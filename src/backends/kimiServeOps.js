@@ -20,6 +20,7 @@
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import { countChildProcesses } from "../platform/processInfo.js";
 
 // 会话级 40401 = "session … does not exist"（HTTP 200 信封码，非路由 404）。
 export const SERVE_SESSION_GONE_CODE = 40401;
@@ -289,26 +290,11 @@ export function readServeInstances({ kimiHome = null, io } = {}) {
 }
 
 /**
- * serve 名下直接子进程计数（荚规模观察——status/recycle 后验证）。tasklist CSV
- * 无 PPID 列，走 PowerShell CIM 查询；失败返回 -1（观察面不 fail-closed）。
+ * serve 名下直接子进程计数（荚规模观察——status/recycle 后验证）。各系统取法见
+ * platform/processInfo.js；失败返回 -1（观察面不 fail-closed）。
  */
 export async function countServeChildren({ pid, execFileFn, timeoutMs = 10000 }) {
-  const exec = execFileFn ?? (await import("node:child_process")).execFile;
-  return new Promise((resolve) => {
-    exec(
-      "powershell",
-      ["-NoProfile", "-Command",
-        `@(Get-CimInstance Win32_Process -Filter 'ParentProcessId=${Number(pid)}').Count`],
-      { timeout: timeoutMs, windowsHide: true },
-      (error, stdout) => {
-        if (error) resolve(-1);
-        else {
-          const n = Number.parseInt(String(stdout).trim(), 10);
-          resolve(Number.isFinite(n) ? n : -1);
-        }
-      },
-    );
-  });
+  return countChildProcesses(pid, { execFileFn, timeoutMs });
 }
 
 // ===== worker 席位的个人技能停用（kimiWeb 派发前调用，2026-12-20 Lead 实测）=====

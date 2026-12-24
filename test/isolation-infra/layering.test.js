@@ -50,7 +50,7 @@ const REPO_ROOT = resolve(import.meta.dirname, "../..");
 // | application(1)   | src/application/** 中不在 SHARED_MEMBERS/CORE_MEMBERS 例外清单内者 |
 // | core(2)          | src/** 其余（CORE_TOP 顶层 + CORE_DIRS 子目录 + CORE_MEMBERS 例外） |
 // | backends(3)      | src/backends/**                                     |
-// | shared(4)        | SHARED_MEMBERS 精确集合 + src/hostAdapters/**        |
+// | shared(4)        | SHARED_MEMBERS 精确集合 + src/hostAdapters/** + src/platform/** |
 //
 // src 顶层文件没有目录前缀可依，因此三张顶层清单（adapters/shared/core）都是
 // 显式冻结集合：新顶层文件不出现在任何清单 → classifyPath 返回 null →
@@ -83,12 +83,11 @@ const SHARED_MEMBERS = Object.freeze(new Set([
   // only）；消费方 cli.js、mcp/stdio.js、backgroundRunner.js（adapters）与
   // backends/kimiServeIdleWatch.js（backends），故归最底层 shared。
   "src/entryPoint.js",
-  // 第 187 批（TD-398 第二步）登记：按名字命名的 Windows 命名管道独占锁（第 163 批
-  // TD-371 / 决定 0140 的实现）。零相对出边（node:net/crypto/async_hooks/fs/path only），
+  // 按名字命名的跨进程独占锁。出边只有 node 内建模块（crypto/async_hooks/fs/path）与
+  // 同层的 src/platform/exclusiveLockHandle.js（各系统的独占实现），
   // 被 adapters/application/core/backends 各层消费（transcript.js、lineageClose.js、
   // sessionReuse.js、gitLocalExclude.js、serveMaintenance.js、backends/kimiServeStart.js），
-  // 是标准的最底层叶子工具。上一批（第 186 批）暂登记在 CORE_TOP（唯一消费方是 core 的
-  // transcript.js）；本批 backends 也要直接消费它，而 backends 在 core 之下、不能上向
+  // 是标准的最底层叶子工具。backends 直接消费它，而 backends 在 core 之下、不能上向
   // import，故归 shared。src/application/exclusiveLock.js 是兼容再导出（application→shared
   // 下向，合法）。
   "src/exclusiveLock.js",
@@ -385,7 +384,7 @@ function classifyPath(rel) {
   // （codexMcpConfig 零相对依赖、头注释自陈不 import 任何层、唯一消费者
   // mcpWorkspaceActivation）。其名 "adapter" 指出站集成 Codex CLI，与 L4
   // "adapters"（入站外部面/入口）桶是两个概念。
-  if (rel.startsWith("src/hostAdapters/")) return "shared";
+  if (rel.startsWith("src/hostAdapters/") || rel.startsWith("src/platform/")) return "shared";
   if (rel.startsWith("src/backends/")) return "backends";
   if (ADAPTER_DIRS.some((p) => rel.startsWith(p))) return "adapters";
   if (ADAPTER_TOP.has(rel)) return "adapters";

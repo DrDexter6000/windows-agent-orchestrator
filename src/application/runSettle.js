@@ -43,9 +43,10 @@
 //   - Does not import src/commands/*, src/mcp/*, MCP SDK, or zod.
 //   - Depends on transcript.js, projectBuckets.js, delivery.js (isValidRunId),
 //     ownerLiveness.js (lease + pid identity SSOT), processRecovery.js
-//     (parseProcPid)。
-//   - 进程命令行原文绝不输出、绝不落盘：runner 扫描只在远端（PowerShell 内）
-//     匹配，回到本进程的只有计数。
+//     (parseProcPid)、platform/processInfo.js（非 Windows 的进程清单）。
+//   - 进程命令行原文绝不输出、绝不落盘：Windows 的 runner 扫描只在远端
+//     （PowerShell 内）匹配，回到本进程的只有计数；Linux / macOS 在本进程内
+//     匹配，清单用完即弃。
 
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -68,6 +69,7 @@ import { isValidRunId } from "../delivery.js";
 import { readOwnerLease, checkOwnerLiveness, identifyProcessIdentity, machineBootTimeMs, rebootedSinceLastActivity } from "./ownerLiveness.js";
 import { parseProcPid } from "./processRecovery.js";
 import { isOwnerOnlyTelemetryEvent } from "../runEvent.js";
+import { listProcessCommandLines } from "../platform/processInfo.js";
 
 /** 候选筛用的静默窗：最后一条绑定事件须早于该时长之前。 */
 export const SETTLE_QUIET_WINDOW_MS = 15 * 60 * 1000;
@@ -222,14 +224,47 @@ export function buildRunnerScanScript(runId, notBeforeMs = null) {
 }
 
 /**
- * 默认 runner 扫描：PowerShell 内做子串匹配，只回传计数（命令构造见
- * buildRunnerScanScript，判读见 parseRunnerScanOutput）。
+ * Linux / macOS 的 runner 判定（纯函数），判据与扫描脚本一致：名字以 node 开头、
+ * 命令行带三种写法之一（不分大小写）；排除扫描进程自身与全部祖先（防环、步数
+ * 上限）；命令行读不到的 node 进程计入盲区（同样按创建时间收窄；名字也不可信
+ *（null）的照 node 算）。清单里连扫描进程自己都没有 = 清单不可信，按扫描失败。
+ * 边界：清单里看不见的进程（另一个容器里的、`hidepid` 挂载下别的用户的）判不出来。
+ * @param {{pid:number, ppid:number, name:string|null, commandLine:string|null, startedAtMs:number|null}[]} rows
+ * @param {string} runId
+ * @param {number|null} [notBeforeMs]
+ * @param {number} [selfPid]
+ * @returns {{alive:boolean}|{failed:true}}
+ */
+export function judgeRunnerProcesses(rows, runId, notBeforeMs = null, selfPid = process.pid) {
+  const byPid = new Map(rows.map((row) => [row.pid, row]));
+  if (!byPid.has(selfPid)) return { failed: true };
+  const excluded = new Set();
+  for (let pid = selfPid; pid && !excluded.has(pid) && excluded.size < 64; pid = byPid.get(pid)?.ppid) excluded.add(pid);
+  const tokens = ["--run-id", "--resume-run-id", "resume"].map((flag) => `${flag} ${runId}`.toLowerCase());
+  const maybeNode = (row) => (row.name === null ? row.commandLine === null : row.name.toLowerCase().startsWith("node"));
+  const nodes = rows.filter((row) => !excluded.has(row.pid) && maybeNode(row));
+  const hit = nodes.some((row) => tokens.some((token) => row.commandLine?.toLowerCase().includes(token)));
+  if (hit) return { alive: true };
+  const cut = Number.isFinite(notBeforeMs) ? notBeforeMs - 5000 : -Infinity;
+  const blind = nodes.some((row) => row.commandLine === null && (row.startedAtMs === null || row.startedAtMs >= cut));
+  return blind ? { failed: true } : { alive: false };
+}
+
+/**
+ * 默认 runner 扫描。Windows：PowerShell 内做子串匹配，只回传计数（命令构造见
+ * buildRunnerScanScript，判读见 parseRunnerScanOutput）；Linux / macOS：读进程
+ * 清单（platform/processInfo.js）后按 judgeRunnerProcesses 判。
  * @param {string} runId
  * @param {Function} [execFileFn]
  * @param {number|null} [notBeforeMs] — 本运行 run.background_submitted 的时刻（epoch ms）
+ * @param {{platform?:string, io?:object}} [system] — 测试注入缝
  * @returns {Promise<{alive:boolean}|{failed:true}>}
  */
-export function defaultRunnerScan(runId, execFileFn = execFile, notBeforeMs = null) {
+export function defaultRunnerScan(runId, execFileFn = execFile, notBeforeMs = null, { platform, io } = {}) {
+  const listing = listProcessCommandLines({ platform, io, execFileFn });
+  if (listing !== null) {
+    return listing.then((rows) => judgeRunnerProcesses(rows, runId, notBeforeMs), () => ({ failed: true }));
+  }
   return new Promise((resolve) => {
     const command = buildRunnerScanScript(runId, notBeforeMs);
     try {

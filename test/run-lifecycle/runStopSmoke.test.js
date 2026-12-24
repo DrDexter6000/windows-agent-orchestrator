@@ -117,7 +117,7 @@ test("SMOKE-POS: real process stop via MCP run_stop", async () => {
     assert.equal(statusAfter, "", "source checkout clean");
   } finally {
     // Always kill the child if still alive
-    if (child && child.exitCode === null) {
+    if (child && child.exitCode === null && child.signalCode === null) {
       try { child.kill("SIGKILL"); } catch { /* best effort */ }
       await new Promise((r) => child.on("exit", r).on("error", r));
     }
@@ -177,13 +177,13 @@ test("SMOKE-NEG: cross-workspace stop rejected, process survives", async () => {
     }
 
     // Process must still be alive
-    assert.ok(child.exitCode === null, "process must survive cross-workspace rejection");
+    assert.ok(child.exitCode === null && child.signalCode === null, "process must survive cross-workspace rejection");
 
     // Transcript unchanged — no new events
     const eventsAfter = await readTranscript(tp);
     assert.equal(eventsAfter.length, eventsBefore.length, "zero new transcript events");
   } finally {
-    if (child && child.exitCode === null) {
+    if (child && child.exitCode === null && child.signalCode === null) {
       try { child.kill("SIGKILL"); } catch { /* best effort */ }
       await new Promise((r) => child.on("exit", r).on("error", r));
     }

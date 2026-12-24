@@ -1,0 +1,435 @@
+// test/isolation-infra/platformProcess.test.js
+//
+// src/platform/ 的结束进程树与查进程。解析与选目标用夹具测（三个系统的样本在任何
+// 系统上都能跑）；末尾一条起真进程，走本机系统的那条路。
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { randomBytes } from "node:crypto";
+import { once } from "node:events";
+
+import {
+  processTreeTargets,
+  killProcessTree,
+  killProcessTreeAndWait,
+  startKillProcessTree,
+  readProcessGroupTable,
+} from "../../src/platform/processTree.js";
+import {
+  parseProcStat,
+  parsePsSeconds,
+  parsePsTimeTable,
+  parsePsCommandList,
+  readProcessStartTimeMs,
+  readProcessTable,
+  listProcessCommandLines,
+  readProcessName,
+  countChildProcesses,
+} from "../../src/platform/processInfo.js";
+import { snapshotDescendants } from "../../src/backends/processActivity.js";
+import { defaultRunnerScan } from "../../src/application/runSettle.js";
+
+const SELF = 50;
+// pid ppid pgid
+const HEAD = ["1 0 1", "10 1 10", "50 10 50"];
+const table = (...rows) => [...HEAD, ...rows, ""].join("\n");
+
+test("processTreeTargets: 目标不是组长——只走父子关系，绝不按组（同组的 WAO 子进程不动）", () => {
+  const ps = table("60 50 50", "100 50 50", "101 100 50");
+  assert.deepEqual(processTreeTargets(ps, 100, SELF), [101, 100]);
+});
+
+test("processTreeTargets: 目标是组长——被系统收养的同组进程也算，子先于父", () => {
+  const ps = table("200 50 200", "  201   200   200", "202 1 200", "300 1 300");
+  const targets = processTreeTargets(ps, 200, SELF);
+  assert.deepEqual([...targets].sort(), [200, 201, 202]);
+  assert.ok(targets.indexOf(201) < targets.indexOf(200));
+});
+
+test("processTreeTargets: 组长已退出——只有组号还认得出的子孙照样结束", () => {
+  assert.deepEqual(processTreeTargets(table("302 1 300", "303 302 300"), 300, SELF), [303, 302, 300]);
+});
+
+test("processTreeTargets: 自己所在的组不按组杀；自己、祖先、1 号进程不列", () => {
+  const ps = ["1 0 1", "10 1 400", "50 10 400", "70 1 400"].join("\n");
+  assert.deepEqual(processTreeTargets(ps, 400, SELF), [400]);
+  for (const spared of [1, 10, SELF]) assert.deepEqual(processTreeTargets(ps, spared, SELF), []);
+});
+
+// 非 Windows 的结束动作：表按轮给，记录发出的信号。
+function posixKill({ tables, failures = {}, platform = "linux" }) {
+  const signals = [];
+  let reads = 0;
+  return {
+    signals,
+    reads: () => reads,
+    options: {
+      platform,
+      selfPid: SELF,
+      listTable: () => tables(reads++),
+      kill: (pid, signal) => {
+        signals.push([pid, signal]);
+        if (failures[pid]) throw Object.assign(new Error(failures[pid]), { code: failures[pid] });
+      },
+    },
+  };
+}
+
+test("killProcessTree 非 Windows: 第二轮才冒出的子孙再杀一轮", () => {
+  const rounds = [table("100 50 100", "101 100 100"), table("102 1 100"), table()];
+  const fake = posixKill({ tables: (n) => rounds[n] });
+  assert.deepEqual(killProcessTree(100, fake.options), { called: true, exitCode: 0 });
+  assert.deepEqual(fake.signals, [[101, "SIGKILL"], [100, "SIGKILL"], [102, "SIGKILL"]]);
+});
+
+test("killProcessTree 非 Windows: 一直有新子孙也最多三轮", () => {
+  const fake = posixKill({ tables: (n) => table("100 50 100", `${200 + n} 100 100`) });
+  killProcessTree(100, fake.options);
+  assert.equal(fake.reads(), 3);
+  assert.deepEqual(fake.signals.map(([pid]) => pid), [200, 100, 201, 202]);
+});
+
+test("processTreeTargets: 祖先在目标组里也不按组杀", () => {
+  // 本进程另起了组，父进程 10 还在 400 组里。
+  const ps = ["1 0 1", "10 1 400", "50 10 50", "70 1 400"].join("\n");
+  assert.deepEqual(processTreeTargets(ps, 400, SELF), [400]);
+});
+
+test("killProcessTree 非 Windows: 进程表读不到不等于没有子孙——只敢动自己起的直接子进程，退出码给 null", async () => {
+  // 两种读不到：取表给 null，或直接抛。
+  for (const unreadable of [() => null, () => { throw new Error("no table"); }]) {
+    const other = posixKill({ tables: unreadable });
+    assert.deepEqual(killProcessTree(100, other.options), { called: true, exitCode: null });
+    assert.deepEqual(other.signals, [], "不知道谁是祖先，一个信号都不发");
+
+    const own = posixKill({ tables: unreadable });
+    assert.deepEqual(killProcessTree(100, { ...own.options, ownChild: true }), { called: true, exitCode: null });
+    assert.deepEqual(own.signals, [[100, "SIGKILL"]]);
+  }
+
+  const waited = posixKill({ tables: () => null });
+  assert.deepEqual(await killProcessTreeAndWait(100, waited.options), { ok: false });
+
+  const started = posixKill({ tables: () => null });
+  startKillProcessTree(100, started.options);
+  assert.deepEqual(started.signals, [[100, "SIGKILL"]]);
+
+  const later = posixKill({ tables: (n) => (n === 0 ? table("100 50 100", "101 100 100") : null) });
+  assert.deepEqual(killProcessTree(100, later.options), { called: true, exitCode: null });
+  assert.deepEqual(later.signals, [[101, "SIGKILL"], [100, "SIGKILL"]], "已发的信号保留");
+});
+
+test("killProcessTree 非 Windows: 退出码分目标已不在与出错；不该杀的 pid 不发信号", () => {
+  const gone = posixKill({ tables: () => table(), failures: { 100: "ESRCH" } });
+  assert.deepEqual(killProcessTree(100, gone.options), { called: true, exitCode: 128 });
+
+  const denied = posixKill({ tables: () => table("100 50 100"), failures: { 100: "EPERM" } });
+  assert.deepEqual(killProcessTree(100, denied.options), { called: true, exitCode: null });
+
+  const spared = posixKill({ tables: () => table() });
+  for (const pid of [1, 10, SELF, 0, -1, undefined]) {
+    assert.deepEqual(killProcessTree(pid, spared.options), { called: false, exitCode: null });
+  }
+  assert.deepEqual(spared.signals, []);
+});
+
+test("startKillProcessTree 非 Windows: 只结束自己起的直接子进程", () => {
+  const own = posixKill({ tables: () => table("100 50 50") });
+  assert.equal(startKillProcessTree(100, own.options), null);
+  assert.deepEqual(own.signals, [[100, "SIGKILL"]]);
+
+  const other = posixKill({ tables: () => table("100 1 100") });
+  startKillProcessTree(100, other.options);
+  assert.deepEqual(other.signals, [], "父进程不是本进程 = 这个 pid 已不是要结束的那个");
+});
+
+test("startKillProcessTree: 注入的 spawnFn 在任何系统上都代替 taskkill", () => {
+  for (const platform of ["win32", "linux", "darwin"]) {
+    const calls = [];
+    const killer = startKillProcessTree(4242, {
+      platform,
+      spawnFn: (...args) => { calls.push(args); return "killer"; },
+      spawnOptions: { windowsHide: true },
+    });
+    assert.equal(killer, "killer");
+    assert.deepEqual(calls, [["taskkill", ["/pid", "4242", "/T", "/F"], { windowsHide: true }]]);
+  }
+});
+
+test("killProcessTreeAndWait: Windows 等 taskkill 的结果；非 Windows 发信号", async () => {
+  let seen;
+  const execFileFn = (cmd, args, options, callback) => { seen = [cmd, args, options]; callback(new Error("exit 128")); };
+  assert.deepEqual(await killProcessTreeAndWait(77, { execFileFn, platform: "win32" }), { ok: false });
+  assert.deepEqual(seen, ["taskkill", ["/PID", "77", "/T", "/F"], { timeout: 15_000, windowsHide: true }]);
+
+  const fake = posixKill({ tables: () => table("77 1 77") });
+  assert.deepEqual(await killProcessTreeAndWait(77, fake.options), { ok: true });
+  assert.deepEqual(fake.signals, [[77, "SIGKILL"]]);
+});
+
+test("parseProcStat: 进程名带空格和括号时从最后一个 \")\" 之后数", () => {
+  const line = "7 (a) b (c)) S 3 5 7 0 -1 4194560 0 0 0 0 11 22 0 0 20 0 1 0 12345 1000 100\n";
+  assert.deepEqual(parseProcStat(line), { name: "a) b (c)", state: "S", ppid: 3, pgrp: 5, cpuTicks: 33, startTicks: 12345 });
+  for (const bad of ["", "7 no-parens S 3", "7 (x) S 3", null]) assert.equal(parseProcStat(bad), null);
+});
+
+test("parsePsSeconds: etime 与 time 的各种写法", () => {
+  const cases = {
+    "00:05": 5,
+    "   12:34": 754,
+    "01:02:03": 3723,
+    "2-03:04:05": 183845,
+    "0:00.01": 0.01,
+    "1234:56.78": 74096.78,
+  };
+  for (const [text, seconds] of Object.entries(cases)) assert.equal(parsePsSeconds(text), seconds, text);
+  for (const bad of ["", "-", "5", "a:b", undefined]) assert.equal(parsePsSeconds(bad), null);
+});
+
+test("macOS 的 ps 输出: 时间表与进程清单", () => {
+  assert.deepEqual(
+    [...parsePsTimeTable("    1     0  12:00.50\n  200     1   0:00.01\n junk\n")],
+    [[1, { ppid: 0, cpu100ns: 7_205_000_000, ioBytes: 0 }], [200, { ppid: 1, cpu100ns: 100_000, ioBytes: 0 }]],
+  );
+  const names = "  100 node\n  101 node\n  102 Google Chrome\n  103 node\n  104 \n";
+  const commands = [
+    "  100     1 01:00 S    /usr/local/bin/node /w/wao.js --run-id run_a",
+    "  101     1 00:10 Ss   (node)",
+    "  102     1 00:10 R+   /Applications/Google Chrome.app/Contents/MacOS/Google Chrome --x",
+    "  103     1 00:00 Z    (node)",
+    "  104     1 00:10 S    /opt/bin/node x.js",
+  ].join("\n");
+  assert.deepEqual(parsePsCommandList(names, commands, 100_000), [
+    { pid: 100, ppid: 1, name: "node", commandLine: "/usr/local/bin/node /w/wao.js --run-id run_a", startedAtMs: 40_000 },
+    { pid: 101, ppid: 1, name: "node", commandLine: null, startedAtMs: 90_000 },
+    { pid: 102, ppid: 1, name: "Google Chrome", commandLine: "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome --x", startedAtMs: 90_000 },
+    { pid: 104, ppid: 1, name: "node", commandLine: "/opt/bin/node x.js", startedAtMs: 90_000 },
+  ]);
+});
+
+test("macOS 进程清单: 先查命令行，再查名字", async () => {
+  const seen = [];
+  const execFileFn = (cmd, args, options, callback) => {
+    seen.push(args.join(" "));
+    callback(null, args.includes("-axwwo") ? "  100     1 01:00 S    /usr/bin/node a.js\n" : "  100 node\n");
+  };
+  const rows = await listProcessCommandLines({ platform: "darwin", execFileFn });
+  assert.deepEqual(seen, ["-axwwo pid=,ppid=,etime=,stat=,command=", "-axo pid=,ucomm="]);
+  assert.deepEqual(rows.map((row) => [row.pid, row.name]), [[100, "node"]]);
+});
+
+// ---- Linux 的 /proc 夹具 ----
+const fail = (code) => Object.assign(new Error(code), { code });
+const statLine = (pid, comm, state, ppid, ticks = 0, start = 0, pgrp = pid) =>
+  `${pid} (${comm}) ${state} ${ppid} ${pgrp} ${pgrp} 0 -1 4194560 0 0 0 0 ${ticks} 0 0 0 20 0 1 0 ${start} 1000 100`;
+
+function fakeProc(files, { links = {}, errors = {} } = {}) {
+  return {
+    readFile: (path) => {
+      if (errors[path]) throw fail(errors[path]);
+      if (Object.hasOwn(files, path)) return files[path];
+      throw fail("ENOENT");
+    },
+    readdir: () => ["self", ...new Set(Object.keys(files).map((path) => path.split("/")[2]).filter((n) => /^\d+$/.test(n)))],
+    readlink: (path) => {
+      if (Object.hasOwn(links, path)) return links[path];
+      throw fail("EACCES");
+    },
+  };
+}
+
+const PROC = fakeProc({
+  "/proc/stat": "cpu  1 2 3\nbtime 1700000000\nprocesses 9\n",
+  "/proc/100/stat": statLine(100, "MainThread", "S", 1, 250, 500),
+  "/proc/100/io": "rchar: 1000\nwchar: 24\nsyscr: 7\nread_bytes: 4096\n",
+  "/proc/100/cmdline": "node\0/w/wao.js\0--run-id\0run_a\0",
+  "/proc/100/comm": "Kimi\n",
+  "/proc/101/stat": statLine(101, "node", "R", 100, 1, 600),
+  "/proc/101/cmdline": "",
+  "/proc/102/stat": statLine(102, "old", "Z", 100),
+  "/proc/103/stat": statLine(103, "gone", "S", 100),
+  "/proc/999/status": "vanished between readdir and stat",
+}, {
+  links: { "/proc/100/exe": "/usr/bin/node (deleted)" },
+  errors: { "/proc/101/cmdline": "EACCES", "/proc/103/cmdline": "ENOENT" },
+});
+
+test("Linux 启动时间: btime 加启动节拍（每秒 100）；读不到 → null", async () => {
+  assert.equal(await readProcessStartTimeMs(100, { platform: "linux", io: PROC }), 1_700_000_005_000);
+  assert.equal(await readProcessStartTimeMs(555, { platform: "linux", io: PROC }), null);
+  assert.equal(await readProcessStartTimeMs(100, { platform: "aix", io: PROC }), null);
+});
+
+test("macOS 启动时间: etime 反推，LC_ALL=C；ps 失败 → null", async () => {
+  let seen;
+  const execFileFn = (cmd, args, options, callback) => { seen = [cmd, args, options.env.LC_ALL]; callback(null, "01:00\n"); };
+  const before = Date.now();
+  const started = await readProcessStartTimeMs(42, { platform: "darwin", execFileFn });
+  assert.ok(started >= before - 60_000 && started <= Date.now() - 60_000);
+  assert.deepEqual(seen, ["ps", ["-o", "etime=", "-p", "42"], "C"]);
+  const broken = (cmd, args, options, callback) => callback(new Error("exit 1"));
+  assert.equal(await readProcessStartTimeMs(42, { platform: "darwin", execFileFn: broken }), null);
+});
+
+test("Linux 进程表: 读不到的进程跳过、僵尸不算、I/O 读不到记 0", async () => {
+  const rows = await readProcessTable({ platform: "linux", io: PROC });
+  assert.deepEqual([...rows], [
+    [100, { ppid: 1, cpu100ns: 25_000_000, ioBytes: 1024 }],
+    [101, { ppid: 100, cpu100ns: 100_000, ioBytes: 0 }],
+    [103, { ppid: 100, cpu100ns: 0, ioBytes: 0 }],
+  ]);
+  assert.equal(await readProcessTable({ platform: "win32" }), null);
+  assert.equal(await countChildProcesses(100, { platform: "linux", io: PROC }), 2);
+  const descendants = await snapshotDescendants(100, { platform: "linux", io: PROC });
+  assert.deepEqual([...descendants.keys()], [101, 103]);
+});
+
+test("Linux 进程清单: 名字认可执行文件；刚退出的跳过；读不到命令行为 null", async () => {
+  assert.deepEqual(await listProcessCommandLines({ platform: "linux", io: PROC }), [
+    { pid: 100, ppid: 1, name: "node", commandLine: "node /w/wao.js --run-id run_a", startedAtMs: 1_700_000_005_000 },
+    { pid: 101, ppid: 100, name: null, commandLine: null, startedAtMs: 1_700_000_006_000 },
+  ]);
+  assert.equal(listProcessCommandLines({ platform: "win32" }), null);
+  await assert.rejects(() => listProcessCommandLines({ platform: "linux", io: fakeProc({}) }));
+});
+
+test("Linux 进程清单: 命令行被拒且可执行文件读不到时名字为 null；内核线程仍用 stat 名", async () => {
+  const io = fakeProc({
+    "/proc/stat": "btime 1700000000\n",
+    "/proc/7/stat": statLine(7, "kworker/0:1", "S", 2),
+    "/proc/7/cmdline": "",
+    "/proc/8/stat": statLine(8, "MainThread", "S", 1),
+    "/proc/9/stat": statLine(9, "MainThread", "S", 1),
+  }, {
+    links: { "/proc/9/exe": "/usr/bin/node" },
+    errors: { "/proc/8/cmdline": "EACCES", "/proc/9/cmdline": "EACCES" },
+  });
+  const rows = await listProcessCommandLines({ platform: "linux", io });
+  assert.deepEqual(
+    rows.map((row) => [row.pid, row.name, row.commandLine]),
+    [[7, "kworker/0:1", null], [8, null, null], [9, "node", null]],
+  );
+});
+
+test("countChildProcesses: Linux 不读 io；macOS 把超时传给 ps", async () => {
+  const reads = [];
+  const io = { ...PROC, readFile: (path) => { reads.push(path); return PROC.readFile(path); } };
+  assert.equal(await countChildProcesses(100, { platform: "linux", io }), 2);
+  assert.deepEqual(reads.filter((path) => path.endsWith("/io")), []);
+
+  let timeout;
+  const execFileFn = (cmd, args, options, callback) => { timeout = options.timeout; callback(null, "101 100 0:00.00\n"); };
+  assert.equal(await countChildProcesses(100, { platform: "darwin", execFileFn, timeoutMs: 1234 }), 1);
+  assert.equal(timeout, 1234);
+});
+
+test("readProcessName: Linux 读 comm，macOS 用 ps；查不到 → null", async () => {
+  assert.equal(await readProcessName(100, { platform: "linux", io: PROC }), "kimi");
+  assert.equal(await readProcessName(555, { platform: "linux", io: PROC }), null);
+  const execFileFn = (cmd, args, options, callback) => callback(null, "kimi\n");
+  assert.equal(await readProcessName(100, { platform: "darwin", execFileFn }), "kimi");
+});
+
+test("结束进程树的取表: Linux 读 /proc（不起 ps），进程组号照样认得出", () => {
+  const noPs = () => assert.fail("Linux 不该起 ps");
+  // 50 是本进程；100 是组长；102 的父进程已退出、被系统收养，只剩组号认得出。
+  const io = fakeProc({
+    "/proc/50/stat": statLine(50, "node", "S", 1),
+    "/proc/100/stat": statLine(100, "sh", "S", 50),
+    "/proc/101/stat": statLine(101, "a) (b", "S", 100, 0, 0, 100),
+    "/proc/102/stat": statLine(102, "node", "S", 1, 0, 0, 100),
+    "/proc/103/stat": statLine(103, "node", "Z", 100, 0, 0, 100),
+  });
+  assert.equal(
+    readProcessGroupTable({ platform: "linux", io, spawnSyncFn: noPs }),
+    "50 1 50\n100 50 100\n101 100 100\n102 1 100\n",
+  );
+
+  const signals = [];
+  const kill = (pid) => signals.push(pid);
+  const options = { platform: "linux", io, spawnSyncFn: noPs, selfPid: 50, kill };
+  assert.deepEqual(killProcessTree(100, options), { called: true, exitCode: 0 });
+  assert.deepEqual(signals, [101, 102, 100]);
+
+  signals.length = 0;
+  startKillProcessTree(101, options);
+  assert.deepEqual(signals, [], "101 的父进程不是本进程");
+  startKillProcessTree(100, options);
+  assert.deepEqual(signals, [101, 102, 100]);
+
+  // 读不到、或一行也没有（本进程自己总该在表里）→ null。
+  for (const unreadable of [{ ...io, readdir: () => { throw fail("EACCES"); } }, fakeProc({})]) {
+    assert.equal(readProcessGroupTable({ platform: "linux", io: unreadable }), null);
+  }
+});
+
+test("结束进程树的取表: macOS 走 ps；ps 起不来、退出非零或没有输出 → null", () => {
+  let seen;
+  const ps = (cmd, args) => { seen = [cmd, args]; return { status: 0, stdout: "    1     0     1\n  200     1   200\n" }; };
+  assert.equal(readProcessGroupTable({ platform: "darwin", spawnSyncFn: ps }), "    1     0     1\n  200     1   200\n");
+  assert.deepEqual(seen, ["ps", ["-axo", "pid=,ppid=,pgid="]]);
+  for (const broken of [
+    () => ({ status: 1, stdout: "1 0 1" }),
+    () => ({ status: null }),
+    () => ({ status: 0, stdout: "" }),
+    () => { throw new Error("ENOENT"); },
+  ]) {
+    assert.equal(readProcessGroupTable({ platform: "darwin", spawnSyncFn: broken }), null);
+  }
+});
+
+// ---- 真进程（本机系统的那条路，不按平台跳过）----
+test("真进程: defaultRunnerScan 认得出带 --run-id 的 node，它结束后认不出", async () => {
+  const runId = `run_${randomBytes(12).toString("hex")}`;
+  const notBeforeMs = Date.now(); // 读不到命令行的进程只算此后创建的
+  const child = spawn(process.execPath, ["-e", "setTimeout(() => {}, 120000)", "--", "--run-id", runId], {
+    stdio: "ignore", windowsHide: true,
+  });
+  const exited = once(child, "exit");
+  try {
+    await once(child, "spawn");
+    assert.deepEqual(await defaultRunnerScan(runId, undefined, notBeforeMs), { alive: true });
+    child.kill("SIGKILL");
+    await exited;
+    assert.deepEqual(await defaultRunnerScan(runId, undefined, notBeforeMs), { alive: false });
+  } finally {
+    if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
+  }
+});
+
+const isAlive = (pid) => {
+  try { process.kill(pid, 0); return true; } catch (error) { return error.code !== "ESRCH"; }
+};
+async function waitUntilGone(pid) {
+  for (let i = 0; i < 100 && isAlive(pid); i += 1) await new Promise((resolve) => setTimeout(resolve, 100));
+  return !isAlive(pid);
+}
+
+test("真进程: 查得到孙进程与启动时间；killProcessTree 之后两个 pid 都不在", async () => {
+  const sleeper = "setTimeout(() => {}, 120000)";
+  const script = "const { spawn } = require('node:child_process');"
+    + `const c = spawn(process.execPath, ['-e', ${JSON.stringify(sleeper)}], { stdio: 'ignore', windowsHide: true });`
+    + `process.stdout.write(c.pid + '\\n'); ${sleeper};`;
+  const child = spawn(process.execPath, ["-e", script], { stdio: ["ignore", "pipe", "ignore"], windowsHide: true });
+  const exited = once(child, "exit");
+  let grandchild;
+  try {
+    child.stdout.setEncoding("utf8");
+    const [line] = await once(child.stdout, "data");
+    grandchild = Number(line.trim());
+    assert.ok(Number.isInteger(grandchild) && grandchild > 0);
+
+    const startedAt = await readProcessStartTimeMs(child.pid);
+    assert.ok(Math.abs(Date.now() - startedAt) < 30_000, `startedAt=${startedAt} now=${Date.now()}`);
+    assert.ok((await snapshotDescendants(child.pid)).has(grandchild));
+    assert.ok(await countChildProcesses(child.pid) >= 1);
+
+    assert.deepEqual(killProcessTree(child.pid), { called: true, exitCode: 0 });
+    await exited;
+    assert.ok(await waitUntilGone(child.pid), "child still alive");
+    assert.ok(await waitUntilGone(grandchild), "grandchild still alive");
+  } finally {
+    if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
+    if (grandchild && isAlive(grandchild)) process.kill(grandchild, "SIGKILL");
+  }
+});

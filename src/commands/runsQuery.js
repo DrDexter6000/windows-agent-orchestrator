@@ -8,7 +8,7 @@
 import { spawn } from "node:child_process";
 import { mkdir, readdir, rename, rm, stat, unlink } from "node:fs/promises";
 import { existsSync } from "node:fs";
-import { basename, dirname, extname, join, resolve } from "node:path";
+import { basename, delimiter, dirname, extname, join, resolve } from "node:path";
 import { readTranscript, findState, findFirstBound, findLatest, listTranscriptFiles } from "../transcript.js";
 import { resolveTranscriptPath, listTranscriptsDeep } from "../projectBuckets.js";
 import {
@@ -63,6 +63,10 @@ async function prepareHostCommand(command, deps) {
     binary = await resolveBinaryOnPath(binary);
     if (binary === command[0]) throw new Error(`host command not found: ${command[0]}`);
   }
+  if (process.platform !== "win32" && !binary.includes("/")
+    && !(process.env.PATH ?? "").split(delimiter).some((dir) => existsSync(join(dir, binary)))) {
+    throw new Error(`host command not found: ${binary}`);
+  }
   if (process.platform === "win32" && [".cmd", ".bat"].includes(extname(binary).toLowerCase())) {
     const unsafe = command.slice(1).some((arg) => /["%^&|<>!\r\n]/.test(arg) || arg.endsWith("\\"));
     if (unsafe) {
@@ -82,9 +86,10 @@ async function runHostCommand(compiled, handle, deps) {
   const terminate = (signal) => {
     interruptedSignal ??= signal;
     if (childFinished || !child) return;
+    // 各系统都结束整棵树，不转发原信号（它只决定退出码 130 / 143）：只转给直接子
+    // 进程的话，孙进程会在租约释放后继续跑。终端 Ctrl+C 本来就发给整个前台进程组。
     try {
-      if (process.platform === "win32") (deps.killProcessTree ?? killProcessTree)(child.pid);
-      else child.kill(signal);
+      (deps.killProcessTree ?? killProcessTree)(child.pid, { ownChild: true });
     } catch { /* child already exited */ }
   };
   const onSigint = () => terminate("SIGINT");

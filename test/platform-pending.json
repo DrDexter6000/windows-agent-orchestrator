@@ -87,13 +87,6 @@
     },
     {
       "platform": "linux",
-      "file": "application/lineageClose.test.js",
-      "subtest": "TD-<n>: 线系根锁跨进程——持有者活着时按 <n> 秒预算超时（旧实现 <n> 秒后按年龄接管）；被杀后立刻放行",
-      "operator": "fail",
-      "signature": "Error: lineageClose: root lock timeout (run_lock_root)"
-    },
-    {
-      "platform": "linux",
       "file": "application/ownerWorkerActivity.test.js",
       "subtest": "写文件：工作树内给相对路径（大小写不敏感、段边界），工作树外或判不清给 [path_withheld]；增删行未知",
       "operator": "strictEqual",
@@ -112,13 +105,6 @@
       "subtest": "R<n>-EX<n>: 等价路径判定——./前缀、反斜杠、绝对路径都命中；别的目录同名文件不命中",
       "operator": "strictEqual",
       "signature": "AssertionError [ERR_ASSERTION]: 反斜杠写法命中"
-    },
-    {
-      "platform": "linux",
-      "file": "application/serveMaintenance.test.js",
-      "subtest": "TD-<n>: 回收锁跨进程——持有者活着时立即拒绝，持有者被杀后立刻取得（不靠 <n> 秒陈旧）",
-      "operator": "strictEqual",
-      "signature": "AssertionError [ERR_ASSERTION]: 持有者一死由系统放锁：立刻取得"
     },
     {
       "platform": "linux",
@@ -228,29 +214,9 @@
     {
       "platform": "linux",
       "file": "backends/deepSeekAcp.test.js",
-      "kind": "file",
-      "signature": "subtestsFailed"
-    },
-    {
-      "platform": "linux",
-      "file": "backends/deepSeekAcp.test.js",
-      "subtest": "ACP effort 接线 fail-closed：响应未确认请求值 / 缺选项 / JSON-RPC 错误 → 拒绝派发且不发 prompt",
-      "operator": "fail",
-      "signature": "Error: spawn taskkill ENOENT"
-    },
-    {
-      "platform": "linux",
-      "file": "backends/deepSeekAcp.test.js",
       "subtest": "ACP hostPid：fresh 派发的 session.created 落盘承载会话的本机进程 pid",
       "operator": "strictEqual",
       "signature": "AssertionError [ERR_ASSERTION]: runBackground 驱动到 completed"
-    },
-    {
-      "platform": "linux",
-      "file": "backends/deepSeekAcp.test.js",
-      "subtest": "ACP §<n>.<n> resume：上游拒绝 → spawn 失败，绝不回退 session/new（R<n>）",
-      "operator": "fail",
-      "signature": "Error: spawn taskkill ENOENT"
     },
     {
       "platform": "linux",
@@ -261,57 +227,10 @@
     },
     {
       "platform": "linux",
-      "file": "backends/deepSeekAcpModelWiring.test.js",
-      "kind": "file",
-      "signature": "subtestsFailed"
-    },
-    {
-      "platform": "linux",
-      "file": "backends/deepSeekAcpModelWiring.test.js",
-      "subtest": "<n> model 接线 fail-closed：set 响应未确认 / 缺 model 选项 / JSON-RPC 错误 / effort 响应里 model 漂移 → 拒绝且不发 prompt",
-      "operator": "fail",
-      "signature": "Error: spawn taskkill ENOENT"
-    },
-    {
-      "platform": "linux",
-      "file": "backends/deepSeekAcpModelWiring.test.js",
-      "subtest": "<n> model 接线 ⑤：resume 轮只读核对原 model——匹配即过（零 set），不匹配/缺选项即拒（零 prompt）",
-      "operator": "fail",
-      "signature": "Error: spawn taskkill ENOENT"
-    },
-    {
-      "platform": "linux",
-      "file": "backends/deepSeekAcpModelWiring.test.js",
-      "subtest": "<n> model 接线 ⑥：session/new 广告快照不含目标 provider/model → 拒绝派发（零 wire set、零 prompt、不回显请求值）",
-      "operator": "fail",
-      "signature": "Error: spawn taskkill ENOENT"
-    },
-    {
-      "platform": "linux",
-      "file": "backends/kimiServeStart.test.js",
-      "subtest": "TD-<n>: 启动锁跨进程——持有者活着时拿不到（不等待）、被杀后立刻拿到；同一锁目录的不同写法是同一把锁",
-      "operator": "strictEqual",
-      "signature": "AssertionError [ERR_ASSERTION]: 持有者一死由系统放锁：立刻拿到"
-    },
-    {
-      "platform": "linux",
       "file": "backends/oauthDirSweep.test.js",
       "subtest": "TD-<n> sweep: 单目录删除失败（被占为子进程 CWD）→ skip error 继续其余，永不抛",
       "operator": "strictEqual",
       "signature": "AssertionError [ERR_ASSERTION]: 可删目录照常删除"
-    },
-    {
-      "platform": "linux",
-      "file": "backends/processBackend.test.js",
-      "kind": "file",
-      "signature": "testTimeoutFailure"
-    },
-    {
-      "platform": "linux",
-      "file": "backends/processBackend.test.js",
-      "subtest": "abort 能杀掉长时进程",
-      "operator": "strictEqual",
-      "signature": "AssertionError [ERR_ASSERTION]: process should be dead after abort"
     },
     {
       "platform": "linux",
@@ -434,43 +353,10 @@
     },
     {
       "platform": "linux",
-      "file": "delivery/deliveryVerification.test.js",
-      "subtest": "<n>B-<n>: timeout kills the observed command process while it would naturally still be alive",
-      "operator": "==",
-      "signature": "AssertionError [ERR_ASSERTION]: ESRCH must be observed within <n>ms; late death cannot prove timely kill"
-    },
-    {
-      "platform": "linux",
-      "file": "delivery/deliveryVerification.test.js",
-      "subtest": "<n>B-C<n>: timeout command modifies tracked file -> artifact_mutated (CTO RED #<n>)",
-      "operator": "==",
-      "signature": "AssertionError [ERR_ASSERTION]: the child must be killed, not exit on its natural hold timer"
-    },
-    {
-      "platform": "linux",
-      "file": "delivery/runsVerifyCommit.test.js",
-      "subtest": "TD-<n> 反例：命令超时——timedOut+failed+fail-fast+子进程树收束",
-      "operator": "==",
-      "signature": "AssertionError [ERR_ASSERTION]: command should be killed well before the <n>s stall (durationMs <n>ms)"
-    },
-    {
-      "platform": "linux",
       "file": "delivery/runsVerifyCommit.test.js",
       "subtest": "TD-<n> 反例：清理失败——结果照记+cleanup:failed+整体非零退出",
       "operator": "strictEqual",
       "signature": "AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:"
-    },
-    {
-      "platform": "linux",
-      "file": "delivery/runsVerifyCommit.test.js",
-      "subtest": "⑤治根反例：git 慢包装负载下——旧 elapsed 形态必红，新 durationMs 形态仍绿",
-      "operator": "==",
-      "signature": "AssertionError [ERR_ASSERTION]: 单命令 durationMs 应保持在 <n>s 内（实测 <n>ms）——新断言形态负载不敏感"
-    },
-    {
-      "platform": "linux",
-      "file": "dispatch-stop",
-      "kind": "smoke"
     },
     {
       "platform": "linux",
@@ -607,13 +493,6 @@
     },
     {
       "platform": "linux",
-      "file": "isolation-infra/gitLocalExclude.test.js",
-      "subtest": "TD-<n>: 排除锁跨进程——持有者活着时按 <n> 秒预算超时（不按年龄接管）；被杀后立刻放行；同一仓库路径的不同大小写写法是同一把锁",
-      "operator": "fail",
-      "signature": "Error: Timed out waiting for WAO exclude lock: <tmp>/.git/info/exclude"
-    },
-    {
-      "platform": "linux",
       "file": "isolation-infra/installPs1.test.js",
       "subtest": "-Purge 不带 -Uninstall → exit <n> 并说明仅配合 -Uninstall 使用",
       "operator": "match",
@@ -646,20 +525,6 @@
       "subtest": "非法参数 -BogusParam → exit <n>（参数绑定层拒绝，证明传参对 param 块生效）",
       "operator": "match",
       "signature": "AssertionError [ERR_ASSERTION]: 错误输出应点名未知参数（参数绑定层拒绝，而非脚本内部崩溃）"
-    },
-    {
-      "platform": "linux",
-      "file": "isolation-infra/installSmoke.test.js",
-      "subtest": "dispatch-stop 真跑：后台派发 → running → stop 核实 → 进程都不在 → 收口",
-      "operator": "match",
-      "signature": "AssertionError [ERR_ASSERTION]: The input did not match the regular expression /PASS dispatch-stop /. Input:"
-    },
-    {
-      "platform": "linux",
-      "file": "isolation-infra/installSmoke.test.js",
-      "subtest": "lock-two-dirs 与 lock-crash 通过，退出 <n>",
-      "operator": "match",
-      "signature": "AssertionError [ERR_ASSERTION]: The input did not match the regular expression /PASS lock-two-dirs /. Input:"
     },
     {
       "platform": "linux",
@@ -866,117 +731,6 @@
     },
     {
       "platform": "linux",
-      "file": "isolation-infra/runsGateRun.test.js",
-      "kind": "file",
-      "signature": "subtestsFailed"
-    },
-    {
-      "platform": "linux",
-      "file": "isolation-infra/runsGateRun.test.js",
-      "subtest": "host-command agentId projection keeps safe executable names only",
-      "operator": "fail",
-      "signature": "Error [ERR_TEST_FAILURE]: Promise resolution is still pending but the event loop has already resolved"
-    },
-    {
-      "platform": "linux",
-      "file": "isolation-infra/runsGateRun.test.js",
-      "subtest": "resolveBinaryOnPath appends PATHEXT to a name with a non-executable suffix",
-      "operator": "fail",
-      "signature": "Error [ERR_TEST_FAILURE]: Promise resolution is still pending but the event loop has already resolved"
-    },
-    {
-      "platform": "linux",
-      "file": "isolation-infra/runsGateRun.test.js",
-      "subtest": "resolveBinaryOnPath keeps PATH directory order before PATHEXT order",
-      "operator": "fail",
-      "signature": "Error [ERR_TEST_FAILURE]: Promise resolution is still pending but the event loop has already resolved"
-    },
-    {
-      "platform": "linux",
-      "file": "isolation-infra/runsGateRun.test.js",
-      "subtest": "runs gate --run Ctrl+C kills the tree, waits for child close, releases, and exits <n>",
-      "operator": "fail",
-      "signature": "Error [ERR_TEST_FAILURE]: Promise resolution is still pending but the event loop has already resolved"
-    },
-    {
-      "platform": "linux",
-      "file": "isolation-infra/runsGateRun.test.js",
-      "subtest": "runs gate --run SIGINT kills a real .cmd grandchild before releasing",
-      "operator": "fail",
-      "signature": "Error [ERR_TEST_FAILURE]: Promise resolution is still pending but the event loop has already resolved"
-    },
-    {
-      "platform": "linux",
-      "file": "isolation-infra/runsGateRun.test.js",
-      "subtest": "runs gate --run SIGTERM kills the tree, releases, and exits <n>",
-      "operator": "fail",
-      "signature": "Error [ERR_TEST_FAILURE]: Promise resolution is still pending but the event loop has already resolved"
-    },
-    {
-      "platform": "linux",
-      "file": "isolation-infra/runsGateRun.test.js",
-      "subtest": "runs gate --run bare command missing from PATH fails before gate creation",
-      "operator": "fail",
-      "signature": "Error [ERR_TEST_FAILURE]: Promise resolution is still pending but the event loop has already resolved"
-    },
-    {
-      "platform": "linux",
-      "file": "isolation-infra/runsGateRun.test.js",
-      "subtest": "runs gate --run empty command usage error mentions PowerShell and recommends --run -- <command>",
-      "operator": "fail",
-      "signature": "Error [ERR_TEST_FAILURE]: Promise resolution is still pending but the event loop has already resolved"
-    },
-    {
-      "platform": "linux",
-      "file": "isolation-infra/runsGateRun.test.js",
-      "subtest": "runs gate --run inherited HELD bypasses gate creation",
-      "operator": "fail",
-      "signature": "Error [ERR_TEST_FAILURE]: Promise resolution is still pending but the event loop has already resolved"
-    },
-    {
-      "platform": "linux",
-      "file": "isolation-infra/runsGateRun.test.js",
-      "subtest": "runs gate --run passes the same special arguments through to an .exe",
-      "operator": "fail",
-      "signature": "Error [ERR_TEST_FAILURE]: Promise resolution is still pending but the event loop has already resolved"
-    },
-    {
-      "platform": "linux",
-      "file": "isolation-infra/runsGateRun.test.js",
-      "subtest": "runs gate --run rejects gate --format only when given before --run",
-      "operator": "fail",
-      "signature": "Error [ERR_TEST_FAILURE]: Promise resolution is still pending but the event loop has already resolved"
-    },
-    {
-      "platform": "linux",
-      "file": "isolation-infra/runsGateRun.test.js",
-      "subtest": "runs gate --run rejects unsafe .cmd arguments before gate creation",
-      "operator": "fail",
-      "signature": "Error [ERR_TEST_FAILURE]: Promise resolution is still pending but the event loop has already resolved"
-    },
-    {
-      "platform": "linux",
-      "file": "isolation-infra/runsGateRun.test.js",
-      "subtest": "runs gate --run resolves a bare command to a .cmd on PATH",
-      "operator": "fail",
-      "signature": "Error [ERR_TEST_FAILURE]: Promise resolution is still pending but the event loop has already resolved"
-    },
-    {
-      "platform": "linux",
-      "file": "isolation-infra/runsGateRun.test.js",
-      "subtest": "runs gate --run treats everything after --run as the command and strips only one immediately following --",
-      "operator": "fail",
-      "signature": "Error [ERR_TEST_FAILURE]: Promise resolution is still pending but the event loop has already resolved"
-    },
-    {
-      "platform": "linux",
-      "file": "isolation-infra/runsGateRun.test.js",
-      "subtest": "runs gate rejects -- before --run as a usage error without running anything",
-      "operator": "fail",
-      "signature": "Error [ERR_TEST_FAILURE]: Promise resolution is still pending but the event loop has already resolved"
-    },
-    {
-      "platform": "linux",
       "file": "isolation-infra/runsMigrateProjects.test.js",
       "subtest": "TD-<n> 计划器: 记录事实优先于推导（规则演进不拆旧桶）+ legacy 回退",
       "operator": "fail",
@@ -1037,16 +791,6 @@
       "subtest": "硬层守卫：真实仓库里除约定文件外每个会进仓库的文件都从入口经强边+中边可达",
       "operator": "deepStrictEqual",
       "signature": "AssertionError [ERR_ASSERTION]: 这些跟踪文件从入口只经弱边或完全不可达（原则 <n> 孤儿；软层清单与上一跳看 npm run map）。若某个文件以前只靠裸文件名被引用，新增的同名文件会让那条边失效——把引用写成路径即可："
-    },
-    {
-      "platform": "linux",
-      "file": "lock-crash",
-      "kind": "smoke"
-    },
-    {
-      "platform": "linux",
-      "file": "lock-two-dirs",
-      "kind": "smoke"
     },
     {
       "platform": "linux",
@@ -1253,13 +997,6 @@
     },
     {
       "platform": "linux",
-      "file": "run-lifecycle/consultLineage.test.js",
-      "subtest": "CL-<n>: 持有者进程被杀 → 系统自动放锁，等着的另一个进程立刻拿到（没有残锁、没有陈旧判定）",
-      "operator": "fail",
-      "signature": "TypeError: Cannot read properties of null (reading '<n>')"
-    },
-    {
-      "platform": "linux",
       "file": "run-lifecycle/doctorPanelHold.test.js",
       "subtest": "决定 <n>: 会审本可配（两名跨族系候选）时，doctor 仍打印暂停说明",
       "operator": "match",
@@ -1320,13 +1057,6 @@
       "subtest": "非法 id 键名：恰好一条只报个数的 registry_entry_invalid_id FAIL；json 与文本整段输出都不回显键名；合法 worker 检查照常",
       "operator": "strictEqual",
       "signature": "AssertionError [ERR_ASSERTION]: binary 不在 → 照常 FAIL"
-    },
-    {
-      "platform": "linux",
-      "file": "run-lifecycle/m11-11c-sessionReuse.test.js",
-      "subtest": "TD-<n>: 复用路由锁跨进程——持有者活着时等待者 <n> 秒超时（旧实现 <n> 秒后按年龄接管）；被杀即放行；路径大小写折叠成同一把锁",
-      "operator": "fail",
-      "signature": "Error: sessionReuse: timed out waiting for routing lock (key <n>e<n>b<n>)"
     },
     {
       "platform": "linux",
@@ -1449,13 +1179,6 @@
     },
     {
       "platform": "linux",
-      "file": "run-lifecycle/runStopSmoke.test.js",
-      "subtest": "SMOKE-POS: real process stop via MCP run_stop",
-      "operator": "strictEqual",
-      "signature": "AssertionError [ERR_ASSERTION]: must be verified"
-    },
-    {
-      "platform": "linux",
       "file": "run-lifecycle/td251-worktree-release.test.js",
       "subtest": "TD-<n> W<n>b: worktreeReleaseVerdict 闭集（no_worktree/gone/unproven/not_tip/ready）",
       "operator": "fail",
@@ -1488,20 +1211,6 @@
       "subtest": "b<n>: spawn ENOENT under LOCALAPPDATA via real getRunDiagnosis → MSIX hint present; outside → absent",
       "operator": "strictEqual",
       "signature": "AssertionError [ERR_ASSERTION]: 原有启动失败事实 + 一条可能原因"
-    },
-    {
-      "platform": "linux",
-      "file": "transcript/transcript.test.js",
-      "subtest": "TD-<n>: 持有者活着 → 等待者按 <n> 秒预算超时（不按年龄接管）；持有者被杀后立刻放行",
-      "operator": "fail",
-      "signature": "Error: Timed out waiting for transcript append lock: <tmp>/run.jsonl.seq.lock"
-    },
-    {
-      "platform": "linux",
-      "file": "transcript/transcript.test.js",
-      "subtest": "TD-<n>: 持有者进程被杀 → 等着的另一个进程立刻拿到追加锁",
-      "operator": "match",
-      "signature": "AssertionError [ERR_ASSERTION]: 等待者拿到了锁（输出：W start <n>"
     }
   ]
 }

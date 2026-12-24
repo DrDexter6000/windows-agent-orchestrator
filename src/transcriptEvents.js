@@ -89,6 +89,8 @@ export const TRANSCRIPT_EVENT_REGISTRY = Object.freeze([
     type: "run.stop_requested",
     description: "用户请求停止；含 reason:\"user\" 与 Lead 的理由、观察位置事实。认领终态的停止不在 claim 前单独 append，经 transitionState 的 attemptEvents 同批提交；没认领的停止（invalid_pid、停止路由不可用）单独追加——它只是意图，不改变运行状态。",
   },
+  // 字段名 taskkillCalled / taskkillExitCode（及 outcome 值 taskkill_error）在各
+  // 系统上都表示"结束进程树的动作"，不改名（已有记录和读者）。
   {
     type: "run.stop_verified",
     description: "worker runtime 已确认静默；可能来自普通终态清理或显式 `run_stop`，不表示 Lead 一定调用过 stop。载荷含 outcome/taskkillCalled/taskkillExitCode/processAliveBefore/processAliveAfter（进程路径）或 backend/method/taskkillCalled（服务端路径：kimi-web），可重建\"为何 verified\"——以后置 PID 存活检查为准，taskkill exitCode=0 单独不构成 verified。resume 认领失败的清理事实同型：path:\"resume_claim_cleanup\"、detail（rerun_rejected / post_spawn_error）、outcome:\"verified\"（服务端探针另带 method:\"abort+verify\"）。",

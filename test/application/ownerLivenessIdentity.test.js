@@ -156,6 +156,7 @@ test("ID-09: 默认 PowerShell 解析链——经 execFileFn 注入验证（成�
     nowFn: () => NOW,
     isAliveFn: () => true,
     bootTimeFn: () => ANCHOR - 24 * 60 * 60 * 1000,
+    platform: "win32",
     execFileFn: impl,
   });
   // 成功：ISO 'o' 格式（7 位小数秒）→ 解析为 ms。

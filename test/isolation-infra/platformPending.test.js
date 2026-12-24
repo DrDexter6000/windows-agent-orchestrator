@@ -17,11 +17,11 @@ import {
   TEST_TIMEOUT_MS,
   WAVE_PLAN,
   defaultKillTree,
-  processTreeTargets,
   runCanonical,
   runSuite,
   testTimeoutFor,
 } from "../../scripts/canonical-test.mjs";
+import { processTreeTargets } from "../../src/platform/processTree.js";
 import {
   comparePlatformPending,
   normalizePaths,
