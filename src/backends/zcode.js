@@ -399,6 +399,8 @@ export const ZCODE_STANDARD_BINARY_PATHS = Object.freeze([
     ]
     : []),
   "C:\\Program Files\\ZCode\\resources\\glm\\zcode.cjs",
+  "/opt/ZCode/resources/glm/zcode.cjs",
+  "/Applications/ZCode.app/Contents/Resources/glm/zcode.cjs",
 ]);
 
 /**

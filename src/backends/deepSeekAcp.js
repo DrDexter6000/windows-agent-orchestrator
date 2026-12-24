@@ -1011,7 +1011,9 @@ export class DeepSeekAcpBackend {
         pending.delete(frame.id);
         if (frame.error) {
           waiter.reject(new Error("deepseek-acp JSON-RPC error " + (frame.error.code ?? "unknown")
-            + (frame.error.message ? ": " + frame.error.message : "")));
+            + (frame.error.message ? ": " + frame.error.message : "")
+            // dsh 的 message 常只有 "Internal error"，真正的原因在 data.details。
+            + (typeof frame.error.data?.details === "string" ? ` (${bounded(frame.error.data.details)})` : "")));
         } else {
           waiter.resolve(frame.result);
         }

@@ -388,6 +388,11 @@ test("ACP effort 接线 fail-closed：响应未确认请求值 / 缺选项 / JSO
       mode: { error: { code: -32601, message: "method not found" } },
       pattern: /JSON-RPC error -32601/,
     },
+    {
+      name: "message 只有 Internal error 时带上 data.details",
+      mode: { error: { code: -32603, message: "Internal error", data: { details: "session artifact uses .jsonl" } } },
+      pattern: /-32603: Internal error \(session artifact uses \.jsonl\)/,
+    },
   ];
   for (const c of cases) {
     const dir = mkdtempSync(join(tmpdir(), "wao-acp-test-"));
