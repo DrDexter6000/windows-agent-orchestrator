@@ -304,7 +304,7 @@ RunManager 等待 transcript I/O 时就产出 `message` + `done` 并退出；队
 **静默门（silentTimeout）**：解析顺序为调用参数 → registry 条目 → 全局配置（§8）。进程式 backend 读流超过该时长仍无 parser 事件 → `done(failed)`（"silent timeout"）；kimi-web 提交后超过该时长本轮 turn 仍未出现 → silent fail，未配置时连续 8 拍不见本轮 turn 同样失败收口（turn 出现后由无进展出口接管，见 `src/backends/factory.js` 的 vitalSigns）。判读见 `docs/troubleshooting.md` §6.6。
 
 **worker 环境与输出边界**：
-- 进程式 worker 不整体继承 `process.env`：backend 只拷贝固定 OS/runtime 允许名单、分配给该 backend 的凭据通道、非密钥名 `agent.env` 与 WAO 控制变量。
+- 进程式 worker 不整体继承 `process.env`：只拷贝固定名单（非 Windows 另含 `HOME` 等）、该 backend 的凭据通道、非密钥名 `agent.env` 与 WAO 控制变量。
 - `agent.env` 禁止密钥形状名字；registry 只声明继承的凭据通道名，不存凭据值。
 - 显式分配的凭据通道值一律脱敏（不管通道名）；密钥形状环境名（含代理 URL）下不短于 8 字符的值，在事件进 RunManager 内存前、JSONL 落盘前、raw-capture/stdout/stderr 诊断汇里精确匹配脱敏。raw capture 用 UTF-8 流式脱敏器：跨 chunk 或码点字节拆开的值也能移除。
 - backend 可声明纯字符串 `runtimeEnv(agent, task)` 控制变量，不承载凭据。Claude Code 用它禁用内建 subagent、fork 与 auto-memory（只留 `--agents` 给的只读 `investigator`），并仅在 delivery mode 禁用 runtime 自带 Git instructions（`CLAUDE_CODE_DISABLE_GIT_INSTRUCTIONS=1`），避免绕过 WAO 的派发与 commit 所有权；claude-code backend 启用 `--include-partial-messages`，init/streaming/provider retry 投影为 `runtime_activity`（stream delta 固定间隔采样；规则与 cache 口径见 §2.2）；普通一次性 run 用 `--no-session-persistence`（显式 session reuse 不用）。

@@ -22,10 +22,10 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
-  mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync, existsSync,
+  mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync, existsSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { isAbsolute, join } from "node:path";
+import { delimiter, isAbsolute, join, relative } from "node:path";
 import { EventEmitter } from "node:events";
 import { PassThrough } from "node:stream";
 
@@ -34,6 +34,7 @@ import {
   MINIMAX_CONTRACT_DIR_PREFIX,
   MINIMAX_DATA_DIR_ENV,
   MINIMAX_REGION_ENV,
+  minimaxCliCandidates,
 } from "../../src/backends/minimaxCode.js";
 import { backendFor, backendCapabilitySnapshot, probeMachineWiring } from "../../src/backends/factory.js";
 import { normalizeAgent } from "../../src/registry.js";
@@ -386,6 +387,46 @@ test("入口解析：按包内 cli.js 候选找入口；缺省用 PATH node；�
     const compiled = await backend.preflightInvocation(baseAgent(), { prompt: "x" });
     assert.equal(compiled.binary, "node", "缺省 node 来自 PATH（不是 process.execPath）");
     assert.equal(compiled.args[0], cliJs);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("入口发现：非 Windows 从 PATH 上的 mcode 链接认出包内 cli.js；指向包外的不认；Windows 不看 PATH", (t) => {
+  const dir = realpathSync(tempDir("wao-minimax-path-"));
+  try {
+    // npm 在 POSIX 上的布局：<prefix>/bin/mcode 是指向包内脚本的相对软链接。
+    const pkg = join(dir, "lib", "node_modules", "@minimax-ai", "code");
+    const lookalike = join(dir, "lib", "node_modules", "@minimax-ai", "code-fork");
+    for (const root of [pkg, lookalike]) {
+      mkdirSync(join(root, "bin"), { recursive: true });
+      writeFileSync(join(root, "cli.js"), "// fixture\n", "utf8");
+      writeFileSync(join(root, "bin", "mcode.js"), "// fixture\n", "utf8");
+    }
+    const binWith = (name, target) => {
+      const binDir = join(dir, name);
+      mkdirSync(binDir);
+      symlinkSync(relative(binDir, target), join(binDir, "mcode"), "file");
+      return binDir;
+    };
+    let good;
+    try {
+      good = binWith("bin", join(pkg, "bin", "mcode.js"));
+    } catch (error) {
+      if (error?.code !== "EPERM") throw error;
+      t.skip("此环境不允许创建文件软链接");
+      return;
+    }
+    const stray = binWith("stray", join(lookalike, "bin", "mcode.js"));
+    // 不是链接的同名文件（Windows 上 npm 生成的 shell 包装就长这样）不认。
+    const plain = join(dir, "plain");
+    mkdirSync(plain);
+    writeFileSync(join(plain, "mcode"), "#!/bin/sh\n", "utf8");
+    const find = (dirs, platform) => minimaxCliCandidates({ PATH: dirs.join(delimiter) }, { platform });
+
+    assert.deepEqual(find([join(dir, "absent"), stray, plain, good], "linux"), [join(pkg, "cli.js")]);
+    assert.deepEqual(find([stray, plain], "darwin"), []);
+    assert.deepEqual(find([good], "win32"), []);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

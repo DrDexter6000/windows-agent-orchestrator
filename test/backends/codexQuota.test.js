@@ -24,7 +24,7 @@
 // ——本文件绝不启动真实 codex、绝不联网。
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, mkdirSync, rmSync, readFileSync, existsSync } from "node:fs";
+import { mkdtempSync, mkdirSync, rmSync, readFileSync, writeFileSync, existsSync } from "node:fs";
 import { tmpdir, homedir } from "node:os";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -335,6 +335,34 @@ test("readQuota：可执行文件不存在 / 解析不了 → spawn_failed（不
     assert.deepEqual(result, failedShape("spawn_failed"));
     assert.equal(existsSync(unresolvable.logPath), false);
   } finally { cleanupDir(unresolvable.dir); }
+});
+
+test("入口解析：Windows 安装目录里有 codex.js 就用 node 起它；没有（含 Linux、macOS）用 PATH 上的 codex", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "wao-codex-entry-"));
+  try {
+    const binDir = join(dir, "bin");
+    mkdirSync(binDir);
+    writeFileSync(join(binDir, "codex.cmd"), "");
+    const agent = { id: "sol", backend: "codex", cwd: dir };
+    const onPath = { PATH: binDir, PATHEXT: ".CMD" };
+
+    await withProcessEnv({ ...onPath, APPDATA: undefined, LOCALAPPDATA: undefined }, async () => {
+      // 非 Windows 原样交给 spawn 走 PATH；Windows 上由基类按 PATH 找到实际文件。
+      const binary = process.platform === "win32" ? join(binDir, "codex.cmd") : "codex";
+      assert.deepEqual(await new CodexBackend().resolveInvocationPrefix(agent), { binary, args: [] });
+    });
+
+    const appData = join(dir, "appdata");
+    const jsDir = join(appData, "npm", "node_modules", "@openai", "codex", "bin");
+    mkdirSync(jsDir, { recursive: true });
+    writeFileSync(join(jsDir, "codex.js"), "");
+    await withProcessEnv({ ...onPath, APPDATA: appData, LOCALAPPDATA: undefined }, async () => {
+      assert.deepEqual(await new CodexBackend().resolveInvocationPrefix(agent), {
+        binary: process.execPath,
+        args: [`${appData}/npm/node_modules/@openai/codex/bin/codex.js`],
+      });
+    });
+  } finally { cleanupDir(dir); }
 });
 
 test("readQuota：失败结果从不抛出，也不带任何自由文本", async () => {
