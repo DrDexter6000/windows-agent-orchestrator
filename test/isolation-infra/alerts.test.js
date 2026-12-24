@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync, readFileSync, existsSync } from "node:fs";
+import { mkdtempSync, rmSync, readFileSync, existsSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { raiseAlert } from "../../src/alerts.js";
@@ -62,12 +62,20 @@ test("S1-3: notify 抛错时降级 — 不影响日志写入，不抛出（告�
 });
 
 test("S1-3: logPath 写入失败时也不抛错（降级到 stderr，绝不阻塞 run 终态）", async () => {
-  // 不传 logPath → 默认路径可能不可写，但 raiseAlert 必须不抛
-  await assert.doesNotReject(async () => {
-    await raiseAlert("budget", "test", {
-      runId: "r4",
-      logPath: "Z:/nonexistent/path/ALERTS.log", // 不可写路径
-      notify: async () => {},
+  // 父级是普通文件：三个系统上都建不出这个目录，写入必然失败。
+  const dir = mkdtempSync(join(tmpdir(), "wao-alert-"));
+  try {
+    const blocker = join(dir, "not-a-dir");
+    writeFileSync(blocker, "x");
+    await assert.doesNotReject(async () => {
+      await raiseAlert("budget", "test", {
+        runId: "r4",
+        logPath: join(blocker, "ALERTS.log"),
+        notify: async () => {},
+      });
     });
-  });
+    assert.equal(readFileSync(blocker, "utf8"), "x", "没写成");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
