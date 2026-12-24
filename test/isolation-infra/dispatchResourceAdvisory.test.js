@@ -239,3 +239,21 @@ test("147-7: 行内不再出现 `npm run hygiene`（宿主项目没有这条命�
   assert.ok(line.includes("wao worktree reclaim"), "回收命令在场");
   assert.ok(line.includes('SOP wao manual maintenance "批量清退"'), "手册指路在场");
 });
+
+test("缺省状态目录：Windows 是 %LOCALAPPDATA%\\wao，别处是 ~/.wao-machine（不落系统临时目录）", () => {
+  // 两个定位变量都指到一次性目录，不碰用户真实目录；采样只读。
+  const home = makeTempStateDir();
+  const saved = ["LOCALAPPDATA", "HOME"].map((name) => [name, process.env[name]]);
+  for (const [name] of saved) process.env[name] = home;
+  try {
+    const sample = sampleDispatchResourceAdvisory("D:/proj", {
+      exec: makeFakeExec([WORKTREE_PORCELAIN, BRANCH_LIST, ROOT_OUT]).fakeExec,
+    });
+    assert.equal(sample.state.stateDir, join(home, process.platform === "win32" ? "wao" : ".wao-machine"));
+  } finally {
+    for (const [name, value] of saved) {
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
+    }
+  }
+});

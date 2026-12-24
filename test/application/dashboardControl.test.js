@@ -13,6 +13,7 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { EventEmitter } from "node:events";
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync, readFileSync, readdirSync, existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -275,6 +276,7 @@ test("buildServeCommandLine: paths are quoted; spaces survive; a double quote re
 test("defaultControlIo (145b-fix): the serve child is quoted and its cwd is the INSTALL ROOT (src/'s parent)", async () => {
   const calls = [];
   const io = defaultControlIo({
+    platform: "win32",
     wmiBroker: async (input) => { calls.push(input); return { ok: true, pid: 4321 }; },
   });
   const out = await io.spawnServe({
@@ -293,13 +295,13 @@ test("defaultControlIo (145b-fix): the serve child is quoted and its cwd is the 
     calls[0].commandLine.includes('--state-root "c:/Users/<you>/App Data/Local/wao/dashboard"'),
     "a state root with spaces survives quoting",
   );
-  assert.match(calls[0].commandLine, /^".*node(?:-v\d+)?\.exe"\s+".*cli\.js"\s+dashboard\s+serve\s/, "node and the CLI travel as quoted argv");
+  assert.match(calls[0].commandLine, /^".*node(?:-v\d+)?(?:\.exe)?"\s+".*cli\.js"\s+dashboard\s+serve\s/, "node and the CLI travel as quoted argv");
   assert.ok(calls[0].commandLine.startsWith(`"${process.execPath}" `), "the child runs THIS node (process.execPath), quoted");
 });
 
 test("defaultControlIo (145b-fix): an unquotable path is the fixed path_quote reason, never handed to WMI", async () => {
   let brokerCalls = 0;
-  const io = defaultControlIo({ wmiBroker: async () => { brokerCalls += 1; return { ok: true, pid: 1 }; } });
+  const io = defaultControlIo({ platform: "win32", wmiBroker: async () => { brokerCalls += 1; return { ok: true, pid: 1 }; } });
   const out = await io.spawnServe({
     runDir: 'd:/evil"quote',
     stateRoot: "c:/state",
@@ -308,6 +310,70 @@ test("defaultControlIo (145b-fix): an unquotable path is the fixed path_quote re
   });
   assert.deepEqual(out, { ok: false, reason: "path_quote" });
   assert.equal(brokerCalls, 0, "no process is created for an unquotable command line");
+});
+
+/** 假的 child_process.spawn：记下调用，下一拍发 spawn 或 error。 */
+function fakeSpawn({ error } = {}) {
+  const calls = [];
+  const spawnFn = (command, args, options) => {
+    const child = Object.assign(new EventEmitter(), { pid: 4321, unrefed: false });
+    child.unref = () => { child.unrefed = true; };
+    calls.push({ command, args, options, child });
+    queueMicrotask(() => (error ? child.emit("error", error) : child.emit("spawn")));
+    return child;
+  };
+  return { calls, spawnFn };
+}
+
+test("defaultControlIo: off Windows the serve child is a detached process with a plain argv — no shell, no session variables", async () => {
+  const { calls, spawnFn } = fakeSpawn();
+  const io = defaultControlIo({ platform: "linux", spawnFn, wmiBroker: async () => assert.fail("WMI is Windows only") });
+  const installRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..");
+  const deadline = Date.now() + 20_000;
+  const names = ["CLAUDECODE", "CLAUDE_CODE_SESSION_ID", "ANTHROPIC_BASE_URL", "CLAUDE_CODE_OAUTH_TOKEN"];
+  const before = names.map((name) => [name, process.env[name]]);
+  for (const name of names) process.env[name] = "x";
+  try {
+    const out = await io.spawnServe({
+      runDir: "/home/u/my runs", stateRoot: '/home/u/a "quoted" dir', generation: "0123456789abcdef", port: 8080, deadline,
+    });
+    assert.deepEqual(out, { ok: true, pid: 4321 });
+  } finally {
+    for (const [name, value] of before) {
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
+    }
+  }
+  const [{ command, args, options, child }] = calls;
+  assert.equal(command, process.execPath);
+  assert.deepEqual(args, [
+    join(installRoot, "src", "cli.js"), "dashboard", "serve",
+    "--run-dir", "/home/u/my runs", "--state-root", '/home/u/a "quoted" dir',
+    "--generation", "0123456789abcdef", "--deadline", String(deadline), "--port", "8080",
+  ]);
+  assert.equal(options.cwd.toLowerCase(), installRoot.toLowerCase());
+  assert.deepEqual([options.detached, options.stdio, options.shell], [true, "ignore", undefined]);
+  assert.equal(child.unrefed, true, "the launcher does not wait for the instance");
+  // 只比较变量名，不碰值。
+  const passed = Object.keys(options.env).filter((name) => /^(?:CLAUDE|ANTHROPIC)/i.test(name));
+  assert.deepEqual(passed, ["CLAUDE_CODE_OAUTH_TOKEN"], "only the quota token survives");
+  assert.equal("PATH" in options.env || "Path" in options.env, true, "the rest of the environment is inherited");
+});
+
+test("defaultControlIo: off Windows a child that never starts is a structured failure", async () => {
+  const input = { runDir: "/r", stateRoot: "/s", generation: "0123456789abcdef", deadline: Date.now() + 20_000 };
+  const refused = Object.assign(new Error("no"), { code: "ENOENT" });
+  const emitted = defaultControlIo({ platform: "darwin", spawnFn: fakeSpawn({ error: refused }).spawnFn });
+  assert.deepEqual(await emitted.spawnServe(input), { ok: false, detail: "ENOENT" });
+  const thrown = defaultControlIo({ platform: "linux", spawnFn: () => { throw refused; } });
+  assert.deepEqual(await thrown.spawnServe(input), { ok: false, detail: "ENOENT" });
+});
+
+test("status: the recorded identity value is turned into a start time for display", async () => {
+  const { io } = makeWorld({ instance: instanceRecord() });
+  io.startedAtMs = (marker) => marker + 5;
+  const status = await dashboardStatus({ runDir: RUN_DIR, stateRoot: STATE_ROOT, io });
+  assert.equal(status.startedAt, instanceRecord().processCreatedAt + 5);
 });
 
 // ===== 拉起 =====

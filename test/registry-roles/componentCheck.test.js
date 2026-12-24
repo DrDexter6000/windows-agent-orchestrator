@@ -2091,14 +2091,14 @@ test("glue【集成 dry】: stop 按执行形态分车道——serve 与进程�
   delete process.env.STUB_STOP_REFUSE;
   delete process.env.STUB_STOP_UNVERIFIED;
   try {
-    const runLane = (assembly, { runnerExitTimeoutMs: exitBudget = 15000, runnerExitScanFn } = {}) => {
+    const runLane = (assembly, { runnerExitTimeoutMs: exitBudget = 30000, runnerExitScanFn } = {}) => {
       rmSync(argvLog, { force: true });
       const registryPath = join(tmp, `registry-${Math.random().toString(36).slice(2)}.json`);
       writeFileSync(registryPath, JSON.stringify({ agents: { a1: assembly } }));
       const drills = createComponentDrills({
         nodeBin: "node", root: fakeRoot, tmpDir: tmp, waitTimeout: "1000", pollInterval: "50", registry: registryPath,
-        // runner 退出等待总预算注入缝（缺省 30000）：绿路径给 15s（够一次真实
-        // PowerShell 扫描），残留证伪用例传 2s——租约在就只睡眠到截止，不白等。
+        // runner 退出等待总预算注入缝（缺省 30000）：绿路径同缺省（一次真实
+        // PowerShell 扫描约 5s，碰上读不出的进程要重扫），残留证伪用例传 2s——租约在就只睡眠到截止，不白等。
         // runnerExitScanFn 为扫描注入缝（证伪预算纪律用；缺省真实实现）。
         runnerExitTimeoutMs: exitBudget,
         ...(runnerExitScanFn ? { runnerExitScanFn } : {}),
@@ -2159,7 +2159,7 @@ test("glue【集成 dry】: stop 按执行形态分车道——serve 与进程�
     assert.match(proc.argv, /stop run_stub_proc --observed-seq 3 --reason component drill: process stop --run-dir /,
       "进程形经 `wao stop` 进程树击杀路由（携带 status 给出的 observedSeq 与固定 reason）");
     assert.doesNotMatch(proc.argv, /daemon/, "进程形不进 daemon 车道（daemon 已退役）");
-    assert.equal(procBy.get("stopAcknowledged").pass, true);
+    assert.equal(procBy.get("stopAcknowledged").pass, true, procBy.get("stopAcknowledged").detail);
     assert.equal(procBy.get("stopStateAborted").pass, true);
     assert.equal(procBy.get("stopSeqMonotonic").pass, true);
     assert.match(procBy.get("stopAcknowledged").detail, /abortedFact=true/, "判定消费进程形事实（途中 aborted fact）");

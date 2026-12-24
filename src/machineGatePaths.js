@@ -97,16 +97,17 @@ export function verificationWaiterMarkerPath(runId) {
 
 /**
  * Machine-global WAO state directory (PURE — never creates it): win32 →
- * join(process.env.LOCALAPPDATA, "wao") with join(homedir(), ".wao-machine")
- * as the LOCALAPPDATA-missing fallback; elsewhere → join(homedir(),
- * ".wao-machine"). Deliberately NEVER derived from TMP/TEMP/TMPDIR.
+ * join(env.LOCALAPPDATA, "wao") with join(homedir(), ".wao-machine") as the
+ * LOCALAPPDATA-missing fallback; elsewhere → join(homedir(), ".wao-machine").
+ * This module never derives it from TMP/TEMP/TMPDIR; a caller that wants a
+ * different Windows base when LOCALAPPDATA is missing passes windowsFallback.
  *
+ * @param {{platform?: string, env?: Record<string,string|undefined>, windowsFallback?: string}} [opts]
  * @returns {string} absolute directory path (not necessarily existing)
  */
-export function waoMachineStateDir() {
-  return process.platform === "win32" && process.env.LOCALAPPDATA
-    ? join(process.env.LOCALAPPDATA, "wao")
-    : join(homedir(), ".wao-machine");
+export function waoMachineStateDir({ platform = process.platform, env = process.env, windowsFallback } = {}) {
+  const base = env.LOCALAPPDATA || windowsFallback;
+  return platform === "win32" && base ? join(base, "wao") : join(homedir(), ".wao-machine");
 }
 
 /**

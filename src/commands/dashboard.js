@@ -9,7 +9,7 @@
 //
 //   wao dashboard [--cwd DIR] [--port N] [--run-dir DIR] [--no-open]
 //     找本运行目录已在跑的实例（协议/pid+创建时间/端口归属/health+nonce/runDir 全对
-//     才复用）；没有或确定已失效就经 WMI 拉起（dashboardControl 的状态机）。没给 --port 时
+//     才复用）；没有或确定已失效就拉起（dashboardControl 的状态机）。没给 --port 时
 //     优先绑上次发布的端口；它监听失败就退回随机端口。无论复用还是拉起，都把
 //     http://127.0.0.1:<port>/v2/ 交给浏览器；--no-open 或打开失败时把 URL 打印到终端一次
 //     （只进 stdout，不进实例日志）。命令随即退出——实例常驻，属于这个运行目录。
@@ -24,11 +24,11 @@
 //
 // 已知局限（一句话一条）：
 //   - 145b 之前的前台实例没有 instance.json，新代码发现不了也停不了它，要手动关闭。
-//   - 同一台电脑上的其他 Windows 账户与沙箱程序能读看板（Owner 已接受）。
+//   - 同一台电脑上的其他账户与沙箱程序能读看板（Owner 已接受）。
 //
 // The opener is shell-free by construction: the URL is passed as ONE structured argv
-// element to a real executable (rundll32 url.dll,FileProtocolHandler) — no shell
-// builtin, no shell string, no URL interpolation.
+// element to a real executable (Windows: rundll32 url.dll,FileProtocolHandler; macOS:
+// open; elsewhere: xdg-open) — no shell builtin, no shell string, no URL interpolation.
 
 import { mkdirSync } from "node:fs";
 import { resolve } from "node:path";
@@ -52,26 +52,32 @@ import {
 } from "../application/dashboardPaths.js";
 
 /**
- * Production Windows default-browser opener: `rundll32 url.dll,FileProtocolHandler`
- * with structured argv — NO shell, NO cmd.exe, and the URL is never interpolated
- * into a shell string (it travels as a single argv element).
+ * Production default-browser opener: `rundll32 url.dll,FileProtocolHandler` on
+ * Windows, `open` on macOS, `xdg-open` elsewhere, always with structured argv —
+ * NO shell, NO cmd.exe, and the URL is never interpolated into a shell string (it
+ * travels as a single argv element).
  *
  * Lifecycle (M12-8F risk correction): the child is spawned detached with ignored
- * stdio and a hidden console; the promise resolves on the child's SPAWN event,
- * NOT on exit. A lingering default-handler process can therefore never hold the
- * launcher open — after spawn the child is unref()ed. A pre-spawn failure
- * (ENOENT/EACCES/invalid argv) rejects so the advisory print-URL path runs.
+ * stdio and a hidden console; on Windows the promise resolves on the child's SPAWN
+ * event, NOT on exit. xdg-open / open report "no browser here" by exiting non-zero
+ * after they start, so elsewhere the child gets up to `settleMs` to do that. A
+ * lingering default-handler process never holds the launcher open — after spawn the
+ * child is unref()ed. A failure (ENOENT/EACCES/invalid argv, that early non-zero
+ * exit) rejects so the advisory print-URL path runs.
  *
  * @param {string} url — the printed dashboard URL
- * @param {{spawnFn?: Function}} [opts] — spawn injection seam (tests)
- * @returns {Promise<void>} resolves on spawn success, rejects on pre-spawn failure
+ * @param {{spawnFn?: Function, platform?: string, settleMs?: number}} [opts] — injection seams (tests)
+ * @returns {Promise<void>} rejects when the browser could not be opened
  */
-export function openInWindowsDefaultBrowser(url, { spawnFn } = {}) {
+export function openInDefaultBrowser(url, { spawnFn, platform = process.platform, settleMs = 2000 } = {}) {
+  const [command, args] = platform === "win32"
+    ? ["rundll32", ["url.dll,FileProtocolHandler", url]]
+    : [platform === "darwin" ? "open" : "xdg-open", [url]];
   return new Promise((resolveOpen, rejectOpen) => {
     const spawnChild = spawnFn ?? spawn;
     let child;
     try {
-      child = spawnChild("rundll32", ["url.dll,FileProtocolHandler", url], {
+      child = spawnChild(command, args, {
         detached: true,    // run outside the launcher's process group
         stdio: "ignore",   // no pipes — nothing to feed or read
         windowsHide: true, // no console flash
@@ -82,11 +88,19 @@ export function openInWindowsDefaultBrowser(url, { spawnFn } = {}) {
     }
     child.once("spawn", () => {
       child.unref(); // after spawn the child cannot hold the launcher open
-      resolveOpen();
+      if (platform === "win32") {
+        resolveOpen();
+        return;
+      }
+      const timer = setTimeout(resolveOpen, settleMs);
+      child.once("exit", (code) => {
+        clearTimeout(timer);
+        if (code === 0) resolveOpen();
+        else rejectOpen(new Error(`${command} exited with ${code}`));
+      });
     });
     // Pre-spawn failures (e.g. ENOENT) reject → the advisory print path runs.
-    // Errors after spawn are ignored: the promise already settled and the URL
-    // was printed.
+    // Errors after the promise settled are ignored.
     child.once("error", (error) => rejectOpen(error));
   });
 }
@@ -185,7 +199,7 @@ async function launchCommand(args, config, injections = {}) {
     return { ...outcome, url };
   }
   const openUrl = injections.openUrlFn
-    ?? ((u) => openInWindowsDefaultBrowser(u, { spawnFn: injections.spawnFn }));
+    ?? ((u) => openInDefaultBrowser(u, { spawnFn: injections.spawnFn }));
   try {
     await openUrl(url);
   } catch {
@@ -272,7 +286,7 @@ async function restartCommand(args, config, injections = {}) {
     return { ...outcome, url };
   }
   const openUrl = injections.openUrlFn
-    ?? ((u) => openInWindowsDefaultBrowser(u, { spawnFn: injections.spawnFn }));
+    ?? ((u) => openInDefaultBrowser(u, { spawnFn: injections.spawnFn }));
   try {
     await openUrl(url);
   } catch {

@@ -96,14 +96,17 @@ async function buildInMemoryClient(server) {
 async function buildStdioSubprocessTransport({ registryPath, runDir, workspaceRoot, env = {} }) {
   const { StdioClientTransport } = await import("@modelcontextprotocol/sdk/client/stdio.js");
   // 第 147 批修正一：stdio 入口会接真实的分支帽采样/记账——子进程状态目录指到
-  // os.tmpdir()（测试套件已把 TEMP 隔离成一次性目录），不碰用户真实 %LOCALAPPDATA%。
+  // os.tmpdir()（测试套件已把 TEMP 隔离成一次性目录），不碰用户真实的机器状态目录
+  // （Windows 按 LOCALAPPDATA 定位，别处按 HOME）。
   // LOCALAPPDATA 被改写后版本守卫找不到用户级 Node 22 安装，故同时钉 WAO_NODE
   // 到本测试进程的 v22 可执行文件（守卫的既有逃生口）。
+  const advisoryState = join(tmpdir(), "wao-mcp-advisory-state");
   const childEnv = {
     ...process.env,
     WAO_SKIP_VERSION_GUARD: "1",
     WAO_NODE: process.execPath,
-    LOCALAPPDATA: join(tmpdir(), "wao-mcp-advisory-state"),
+    LOCALAPPDATA: advisoryState,
+    ...(process.platform === "win32" ? {} : { HOME: advisoryState }),
     ...env,
   };
   const args = [SHIM, STDIO_ENTRY, "--registry", registryPath, "--run-dir", runDir];

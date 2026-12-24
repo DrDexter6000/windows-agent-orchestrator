@@ -38,6 +38,7 @@ import { createHash } from "node:crypto";
 
 import { proveWorkspace, proveWorkspaceRoot } from "./workspaceBinding.js";
 import { atomicWriteFileSync, removeFileSync } from "../atomicWriteSync.js";
+import { waoMachineStateDir } from "../machineGatePaths.js";
 import {
   codexMcpList,
   codexMcpGet,
@@ -845,7 +846,7 @@ export function renderMcpHostAdvisory({ env = process.env, cwd, probe, stateDir,
     const session = sessionVar ? `${sessionVar}=${env[sessionVar]}` : `day=${now().toISOString().slice(0, 10)}`;
     const project = String(cwd ?? "").replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase();
     const key = createHash("sha256").update(`${host}\n${session}\n${project}`).digest("hex").slice(0, 24);
-    const dir = join(stateDir ?? join(env.LOCALAPPDATA ?? tmpdir(), "wao"), "mcp-host-advisory");
+    const dir = join(stateDir ?? waoMachineStateDir({ env, windowsFallback: tmpdir() }), "mcp-host-advisory");
     const marker = join(dir, `${key}.seen`);
     if (existsSync(marker)) return null;
     const probed = probeHostRegistration(host, { expectedStdio: stdioPath(), cwd, env, ...probe });

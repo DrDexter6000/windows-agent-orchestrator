@@ -21,8 +21,9 @@
 //      代际去接管**；锁过期（期限已到，或期限晚于"现在 + 一代拉起期限 + 1 秒容差"——时钟回拨前签下的）
 //      由"内容核对的移除原语"的唯一赢家接管；任何不符合闭集形状的锁都是坏锁、都可接管；
 //      拿到锁后第二次复用检查，再清理状态目录里不属于当前实例也不属于自己这一代的残余文件。
-//   3. WMI 创建层起 `dashboard serve`（命令行由 buildServeCommandLine 纯函数拼装，
-//      路径值加引号、含 `"` 拒绝拉起）；一个截止时间贯穿等候选、核对与发布；**发布前
+//   3. 起 `dashboard serve`：Windows 经 WMI 创建层（命令行由 buildServeCommandLine
+//      纯函数拼装，路径值加引号、含 `"` 拒绝拉起），其它系统直接起独立的后台进程
+//      （结构化参数、不经 shell）；一个截止时间贯穿等候选、核对与发布；**发布前
 //      复核**：先读锁（仍是自己这一代）、再看钟，离截止至少还剩"子进程一个轮询周期 + 1 秒"，
 //      不满足就不发布、回到起点（子进程在截止时再读一次记录、没看到发布才退出）；回到起点后先等
 //      旧子进程必然已退出（旧截止 + 一个实例轮询周期 + 停机预算），期间照常复用检查、计入总预算。
@@ -37,7 +38,7 @@
 // 已知局限（一句话一条）：
 //   - 145b 之前的前台实例没有 instance.json，这里发现不了也停不了它，要手动关闭。
 //   - 拉起中、尚未发布时运行 stop，会报"没有实例"（实例还没记录可停）。
-//   - 同一台电脑上的其他 Windows 账户与沙箱程序能读看板（Owner 已接受）。
+//   - 同一台电脑上的其他账户与沙箱程序能读看板（Owner 已接受）。
 //   - 发布失败后锁立即释放，未发布的候选还活着时，用户立刻带 --port 重试会报 port_in_use，最多持续
 //     约一个拉起期限（推迟发布这种启动器自己触发的情形已先等旧子进程退出再重试）。
 //   - "上次端口"只是偏好：端口被别的程序占住时退回随机端口（记不住是"谁占的"）。
@@ -45,6 +46,7 @@
 // 架构契约：不 import src/commands/*、src/mcp/*、MCP SDK 或 zod；不 console、不
 // process.exit。所有外部事实经 io 注入（缺省件在本文件底部组装）。
 
+import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { dirname, join, resolve } from "node:path";
@@ -83,7 +85,9 @@ import { ensureDashboardStateDir, verifyDashboardStateDir } from "../application
 import { probeProcessIdentity, listenerPidsOfPort } from "./dashboardWinFacts.js";
 import { buildSnapshotFromFacts, compareDashboardBuild } from "./dashboardBuild.js";
 import { readServerBuildFacts } from "./serverBuildFacts.js";
-import { defaultWmiSpawnBroker } from "./runnerLaunch.js";
+import { defaultWmiSpawnBroker, resolveLaunchMode } from "./runnerLaunch.js";
+import { startMarkerToMs } from "../platform/processInfo.js";
+import { CLAUDE_OAUTH_TOKEN_ENV } from "../envPolicy.js";
 
 /** 控制面失败闭集（错误对象的 code；固定文案见 dashboardControlErrorText）。 */
 export const DASHBOARD_CONTROL_ERRORS = Object.freeze([
@@ -92,7 +96,7 @@ export const DASHBOARD_CONTROL_ERRORS = Object.freeze([
   "port_conflict",            // 显式 --port 与实例端口不同
   "instance_unresponsive",    // 活实例核对不过（读不出/身份/端口查询/健康/nonce/形状/运行目录）
   "lock_wait_failed",         // 有界等待结束仍无实例可用 / 拿不到启动锁
-  "wmi_create_failed",        // WMI 建不了 serve 子进程
+  "wmi_create_failed",        // serve 子进程没建起来（码名沿用 Windows 的 WMI）
   "port_in_use",              // serve 子进程报固定端口被占（EADDRINUSE）
   "listen_failed",            // 显式端口无法监听（EACCES/保留端口范围等）：提示用 --port 0 重试
   "assets_missing",           // serve 子进程报静态资源缺失
@@ -112,7 +116,7 @@ export function dashboardControlErrorText(code) {
     port_conflict: "正在运行的看板实例不在指定的端口上；请用实例自己的端口，或运行 wao dashboard restart。",
     instance_unresponsive: "看板实例无响应（健康检查超时或身份对不上）；请运行 wao dashboard restart。",
     lock_wait_failed: "另一个看板启动正在进行的等待没有结果；请稍后重试，或运行 wao dashboard status 查看。",
-    wmi_create_failed: "WMI 起不了看板实例进程；请检查 PowerShell/WMI 可用性后重试。",
+    wmi_create_failed: "起不了看板实例进程；请检查本机能否新建进程（Windows 上经 PowerShell/WMI）后重试。",
     port_in_use: "指定端口已被占用，看板实例没有启动（WAO 不会动占用端口的进程）；也可以加 --port 0 用随机端口重试。",
     listen_failed: "看板实例无法在指定端口监听（可能已被占用或被系统保留）；可以加 --port 0 用随机端口重试。",
     assets_missing: "看板静态资源缺失，实例没有启动。",
@@ -146,6 +150,20 @@ const LOCK_WAIT_TOTAL_MS = 2 * DASHBOARD_LAUNCH_DEADLINE_MS;
 /** 整次 launchDashboard 的总预算（等待 + 拉起 + 发布复核重试）。 */
 const OVERALL_LAUNCH_BUDGET_MS = 3 * DASHBOARD_LAUNCH_DEADLINE_MS;
 
+/** `dashboard serve` 的实参表；路径值经 quote（WMI 的命令行要加引号，直接起进程不用）。 */
+function serveArgs({ cliJsPath, runDir, stateRoot, generation, port, deadline }, quote = (value) => value) {
+  const args = [
+    quote(cliJsPath),
+    "dashboard", "serve",
+    "--run-dir", quote(runDir),
+    "--state-root", quote(stateRoot),
+    "--generation", generation,
+    "--deadline", String(Math.trunc(deadline)),
+  ];
+  if (Number.isInteger(port) && port > 0) args.push("--port", String(port));
+  return args;
+}
+
 /**
  * serve 子进程命令行的纯拼装（修正一 #2）：
  *   `"<node>" "<cli>" dashboard serve --run-dir "<abs>" --state-root "<abs>"
@@ -163,16 +181,9 @@ export function buildServeCommandLine({ nodePath, cliJsPath, runDir, stateRoot, 
   if (typeof generation !== "string" || !/^[0-9a-f]{16}$/.test(generation)) {
     throw new TypeError("buildServeCommandLine: invalid generation");
   }
-  const parts = [
-    `"${nodePath}"`, `"${cliJsPath}"`,
-    "dashboard", "serve",
-    "--run-dir", `"${runDir}"`,
-    "--state-root", `"${stateRoot}"`,
-    "--generation", generation,
-    "--deadline", String(Math.trunc(deadline)),
-  ];
-  if (Number.isInteger(port) && port > 0) parts.push("--port", String(port));
-  return { ok: true, commandLine: parts.join(" ") };
+  const quote = (value) => `"${value}"`;
+  const args = serveArgs({ cliJsPath, runDir, stateRoot, generation, port, deadline }, quote);
+  return { ok: true, commandLine: [quote(nodePath), ...args].join(" ") };
 }
 
 /**
@@ -387,7 +398,7 @@ export async function launchDashboard({ runDir, stateRoot, port, io }) {
       }
       const spawned = await dep.spawnServe({ runDir, stateRoot, generation, port: spawnPort, deadline });
       if (spawned.ok !== true) {
-        // 路径含 `"` 是配置错误（固定失败码），不是 WMI 故障。
+        // 路径含 `"` 是配置错误（固定失败码），不是建进程故障。
         if (spawned.reason === "path_quote") throw controlError("path_quote");
         throw controlError("wmi_create_failed");
       }
@@ -510,7 +521,8 @@ export async function dashboardStatus({ runDir, stateRoot, io }) {
     present: true,
     pid: Number.isInteger(raw?.pid) && raw.pid > 0 ? raw.pid : null,
     port: Number.isInteger(raw?.port) && raw.port > 0 ? raw.port : null,
-    startedAt: typeof raw?.processCreatedAt === "number" ? raw.processCreatedAt : null,
+    // 记录里的是身份值（Linux 上是启动节拍），显示前换成时刻。
+    startedAt: typeof raw?.processCreatedAt === "number" ? dep.startedAtMs(raw.processCreatedAt) : null,
     protocol: Number.isInteger(raw?.protocol) ? raw.protocol : null,
     runDir: typeof raw?.runDir === "string" ? raw.runDir : null,
     failedCheck: probe.reason ?? null,
@@ -579,24 +591,55 @@ export async function dashboardRestart({ runDir, stateRoot, port, io }) {
   return launchDashboard({ runDir, stateRoot, port, io });
 }
 
-// ── 缺省 io：真实文件/PowerShell/WMI/fetch ──────────────────────────────────
+// ── 缺省 io：真实文件/进程与端口查询/进程创建/fetch ─────────────────────────
 
 /** src/cli.js 的绝对路径（serve 子进程的入口；从本模块位置推导，两种安装形态都对）。 */
 function defaultCliJsPath() {
   return join(dirname(fileURLToPath(import.meta.url)), "..", "cli.js");
 }
 
+// 看板实例沿用启动者的环境，但去掉宿主会话变量（CLAUDE* / ANTHROPIC*）：实例常驻，不该
+// 一直带着某一次会话的身份和端点。只留 Claude Code 的长期 OAuth token——看板读 claude
+// 车道额度只认它，而非 Windows 上没有"用户级环境变量"可以回落。
+function serveEnv(env) {
+  return Object.fromEntries(Object.entries(env).filter(
+    ([name]) => name === CLAUDE_OAUTH_TOKEN_ENV || !/^(?:CLAUDE|ANTHROPIC)/i.test(name),
+  ));
+}
+
+// 非 Windows：独立的后台进程，结构化参数、不经 shell；见到 spawn 事件才算起来了。
+function spawnDetached(spawnFn, args, cwd) {
+  return new Promise((done) => {
+    const failed = (error) => done({ ok: false, detail: error?.code ?? "spawn_failed" });
+    try {
+      const child = spawnFn(process.execPath, args, {
+        cwd, env: serveEnv(process.env), detached: true, stdio: "ignore",
+      });
+      child.once("error", failed);
+      child.once("spawn", () => {
+        child.unref();
+        done({ ok: true, pid: child.pid });
+      });
+    } catch (error) {
+      failed(error);
+    }
+  });
+}
+
 /**
- * 真实的缺省依赖件。WMI 子进程不继承调用方环境：node/CLI/runDir/stateRoot/generation/
- * deadline 全部作为命令行参数显式传入（路径值加引号；含 `"` 由 buildServeCommandLine
- * 拒绝），工作目录为安装根（src/ 的上一级）；子进程的脱敏环境就是用户默认环境。
+ * 真实的缺省依赖件。node/CLI/runDir/stateRoot/generation/deadline 全部作为实参显式
+ * 传给 serve 子进程，工作目录为安装根（src/ 的上一级）。Windows 经 WMI 创建：子进程
+ * 不继承调用方环境（就是用户默认环境），路径值加引号，含 `"` 由 buildServeCommandLine
+ * 拒绝；其它系统直接起进程，环境见 serveEnv。
  */
 export function defaultControlIo(overrides = {}) {
   const cliJs = defaultCliJsPath();
-  // 安装根 = src/ 的上一级（从 cli.js 的位置推）；WMI 子进程的工作目录就是它。
+  // 安装根 = src/ 的上一级（从 cli.js 的位置推）；serve 子进程的工作目录就是它。
   const installRoot = resolve(dirname(cliJs), "..");
-  // 测试缝：WMI 创建层可注入（验证命令行与工作目录，不真起进程）。
+  const useWmi = resolveLaunchMode({ platform: overrides.platform, envValue: null }) === "wmi";
+  // 测试缝：进程创建层可注入（验证命令行与工作目录，不真起进程）。
   const wmiBroker = typeof overrides.wmiBroker === "function" ? overrides.wmiBroker : defaultWmiSpawnBroker;
+  const spawnFn = typeof overrides.spawnFn === "function" ? overrides.spawnFn : spawn;
   return {
     now: Date.now,
     // 这里的定时器必须保持引用：启动器等锁/等候选时事件循环里只剩这一个等待，
@@ -619,6 +662,7 @@ export function defaultControlIo(overrides = {}) {
     stateDirPresent,
     probeIdentity: probeProcessIdentity,
     listenerPids: listenerPidsOfPort,
+    startedAtMs: (marker) => startMarkerToMs(marker, { platform: overrides.platform }),
     async health(port) {
       try {
         const response = await fetch(`http://127.0.0.1:${port}/health`, {
@@ -634,15 +678,9 @@ export function defaultControlIo(overrides = {}) {
       }
     },
     async spawnServe({ runDir, stateRoot, generation, port, deadline }) {
-      const built = buildServeCommandLine({
-        nodePath: process.execPath,
-        cliJsPath: cliJs,
-        runDir,
-        stateRoot,
-        generation,
-        ...(Number.isInteger(port) && port > 0 ? { port } : {}),
-        deadline,
-      });
+      const input = { cliJsPath: cliJs, runDir, stateRoot, generation, port, deadline };
+      if (!useWmi) return spawnDetached(spawnFn, serveArgs(input), installRoot);
+      const built = buildServeCommandLine({ nodePath: process.execPath, ...input });
       if (built.ok !== true) return { ok: false, reason: built.reason }; // path_quote：配置错误，固定失败码
       const created = await wmiBroker({
         commandLine: built.commandLine,

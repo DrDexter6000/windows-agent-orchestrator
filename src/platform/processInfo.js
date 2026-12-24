@@ -1,6 +1,6 @@
 // 查进程，各系统一个入口。shared 层：只依赖 node 内建模块。
 //
-// Linux 直接读 /proc（不起子进程），macOS 用 ps（固定 LC_ALL=C），Windows 用
+// Linux 直接读 /proc（不起子进程），macOS 用 ps（固定 LC_ALL=C）和 lsof，Windows 用
 // 命令行工具。读 /proc 时进程随时会消失：单个进程读不到就跳过。
 import { execFile } from "node:child_process";
 import { readFileSync, readdirSync, readlinkSync } from "node:fs";
@@ -131,11 +131,11 @@ function linuxCommandList(io) {
   return rows;
 }
 
-function runPs(args, execFileFn, timeoutMs = QUERY_TIMEOUT_MS) {
+function runPs(args, execFileFn, timeoutMs = QUERY_TIMEOUT_MS, extraEnv = {}) {
   return new Promise((resolve, reject) => {
     (execFileFn ?? execFile)(
       "ps", args,
-      { env: { ...process.env, LC_ALL: "C" }, timeout: timeoutMs, maxBuffer: 16 * 1024 * 1024 },
+      { env: { ...process.env, LC_ALL: "C", ...extraEnv }, timeout: timeoutMs, maxBuffer: 16 * 1024 * 1024 },
       (error, stdout) => (error ? reject(error) : resolve(String(stdout ?? ""))),
     );
   });
@@ -184,6 +184,85 @@ export async function readProcessStartTimeMs(pid, { platform = process.platform,
       const seconds = parsePsSeconds(await runPs(["-o", "etime=", "-p", String(pid)], execFileFn));
       return seconds === null ? null : Date.now() - seconds * 1000;
     }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * 认"是不是同一个进程"用的值：同一进程一生不变，可用严格相等比对；读不到 → null。
+ * Linux 给开机以来的启动节拍（换成时刻要加 btime，而 btime 会随系统对时跳动），
+ * macOS 给 ps lstart 的时刻（epoch ms）。Windows 那份在 dashboardWinFacts.js。
+ */
+export async function readProcessStartMarker(pid, { platform = process.platform, execFileFn, io = NODE_IO } = {}) {
+  try {
+    if (platform === "linux") return parseProcStat(io.readFile(`/proc/${pid}/stat`, "utf8"))?.startTicks ?? null;
+    if (platform !== "darwin") return null;
+    // lstart 按本地时区打印：固定成 UTC，解析出来才不随调用方的环境变。
+    const text = await runPs(["-o", "lstart=", "-p", String(pid)], execFileFn, QUERY_TIMEOUT_MS, { TZ: "UTC" });
+    const parsed = Date.parse(`${text.trim()} GMT`);
+    return Number.isFinite(parsed) ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+/** readProcessStartMarker 的值 → 启动时刻（epoch ms），只供显示；Linux 读不到 btime → NaN。 */
+export function startMarkerToMs(marker, { platform = process.platform, io = NODE_IO } = {}) {
+  if (platform !== "linux") return marker;
+  const boot = readOrNull(() => linuxBootSeconds(io));
+  return boot === null ? Number.NaN : linuxStartMs(boot, marker);
+}
+
+// /proc/net/tcp：本地地址是 "<IP>:<端口>" 的十六进制（127.0.0.1 写作 0100007F），
+// 状态 0A = 监听，第 10 列是 socket 的 inode。
+function linuxListenerPids(port, io) {
+  const local = `0100007F:${port.toString(16).toUpperCase().padStart(4, "0")}`;
+  const sockets = new Set();
+  for (const line of String(io.readFile("/proc/net/tcp", "utf8")).split("\n")) {
+    const fields = line.trim().split(/\s+/);
+    if (fields[1] === local && fields[3] === "0A") sockets.add(`socket:[${fields[9]}]`);
+  }
+  if (sockets.size === 0) return [];
+  const owners = [];
+  for (const entry of io.readdir("/proc")) {
+    if (!/^\d+$/.test(entry)) continue;
+    const fds = readOrNull(() => io.readdir(`/proc/${entry}/fd`)) ?? []; // 别人的进程读不了
+    if (fds.some((fd) => sockets.has(readOrNull(() => io.readlink(`/proc/${entry}/fd/${fd}`))))) {
+      owners.push(Number(entry));
+    }
+  }
+  return owners.length > 0 ? owners : null;
+}
+
+// lsof 查无结果：退出码 1、两路输出都空。其它失败读作"查不出"。
+function lsofListenerPids(port, execFileFn) {
+  return new Promise((resolve) => {
+    execFileFn(
+      "/usr/sbin/lsof", ["-nP", `-iTCP:${port}`, "-sTCP:LISTEN", "-Fp"],
+      { timeout: QUERY_TIMEOUT_MS },
+      (error, stdout, stderr) => {
+        if (error) {
+          const nothing = error.code === 1 && !String(stdout ?? "").trim() && !String(stderr ?? "").trim();
+          resolve(nothing ? [] : null);
+          return;
+        }
+        const pids = [...String(stdout ?? "").matchAll(/^p(\d+)$/gm)].map((match) => Number(match[1]));
+        resolve(pids.length > 0 ? pids : null);
+      },
+    );
+  });
+}
+
+/**
+ * Linux / macOS 上监听 <port> 的 pid（Linux 只看 127.0.0.1）：没人监听 → []；有人监听
+ * 但找不到持有者，或读不了 → null。Windows 那份在 dashboardWinFacts.js。
+ */
+export async function readListenerPids(port, { platform = process.platform, execFileFn, io = NODE_IO } = {}) {
+  try {
+    if (platform === "linux") return linuxListenerPids(port, io);
+    if (platform === "darwin") return await lsofListenerPids(port, execFileFn ?? execFile);
     return null;
   } catch {
     return null;

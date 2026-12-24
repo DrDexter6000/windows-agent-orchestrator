@@ -80,7 +80,7 @@
 // 只读：本函数不接收也不返回可变状态，不改 transcript。
 
 import { homedir } from "node:os";
-import { resolve, sep, win32 } from "node:path";
+import { posix, resolve, sep, win32 } from "node:path";
 
 import { findState, TERMINAL_STATES, STATE_CHANGE_REASON, PROCESS_MISSING_CONFIRMED_TYPE, isWorkerQuestionTerminal, projectWorkerQuestion } from "./transcript.js";
 import { boundReportScope } from "./metrics.js";
@@ -637,13 +637,15 @@ function findBoundWorktreeRoot(evs, expectedRunId) {
 // 路径写成 `~\...`，`\\?\` 前缀也可能留在非主目录路径上。读侧做树内/树外比较前先把
 // 它们还原成可比较的绝对路径。只认带盘符的 `X:\`/`X:/` 与 UNC `\\server\share`；
 // 只有根没有盘符的 `\foo`、盘符相对的 `D:foo`、其他相对路径都证明不了（返回 null，
-// 调用方照旧输出 resolvedPath）。
+// 调用方照旧输出 resolvedPath）。隔离违规的树内/树外比较另认 POSIX 绝对路径 `/…`
+// （posixPaths；`//` 开头的不认）。
 const HOME_DISPLAY_PATH_RE = /^~([\\/]|$)/;
 const DRIVE_ABSOLUTE_PATH_RE = /^[A-Za-z]:[\\/]/;
+const POSIX_ABSOLUTE_PATH_RE = /^\/(?!\/)/;
 const UNC_PATH_RE = /^\\\\[^\\/]/;
 const UNC_DEVICE_PREFIX_RE = /^\\\\\?\\UNC\\/i;
 
-function _comparisonAbsolutePath(value, homeDir) {
+function _comparisonAbsolutePath(value, homeDir, { posixPaths = false } = {}) {
   if (typeof value !== "string" || value.length === 0) return null;
   let text = value;
   if (HOME_DISPLAY_PATH_RE.test(text)) {
@@ -654,6 +656,7 @@ function _comparisonAbsolutePath(value, homeDir) {
   if (UNC_DEVICE_PREFIX_RE.test(text)) text = `\\\\${text.slice(8)}`;
   else if (text.startsWith("\\\\?\\")) text = text.slice(4);
   if (DRIVE_ABSOLUTE_PATH_RE.test(text)) return text;
+  if (posixPaths && POSIX_ABSOLUTE_PATH_RE.test(text)) return text;
   if (UNC_PATH_RE.test(text)) {
     // UNC 至少要 server + share 两段。
     const parts = text.slice(2).split(/[\\/]+/).filter((part) => part.length > 0);
@@ -662,13 +665,18 @@ function _comparisonAbsolutePath(value, homeDir) {
   return null;
 }
 
-/** 两条已还原的 Windows 绝对路径：target 是否等于 base 或落在 base 之下。 */
+/**
+ * 两条已还原的绝对路径：target 是否等于 base 或落在 base 之下。`/` 开头的按 POSIX
+ * 规则（区分大小写），其余按 Windows 规则；两边种类不同就不在其下。
+ */
 function _isPathAtOrUnder(base, target) {
   if (typeof base !== "string" || typeof target !== "string") return false;
   if (base.length === 0 || target.length === 0) return false;
+  const rules = base.startsWith("/") ? posix : win32;
+  if (target.startsWith("/") !== (rules === posix)) return false;
   try {
-    const rel = win32.relative(win32.resolve(base), win32.resolve(target));
-    return rel === "" || (rel !== ".." && !rel.startsWith(`..${win32.sep}`) && !win32.isAbsolute(rel));
+    const rel = rules.relative(rules.resolve(base), rules.resolve(target));
+    return rel === "" || (rel !== ".." && !rel.startsWith(`..${rules.sep}`) && !rules.isAbsolute(rel));
   } catch {
     return false;
   }
@@ -692,7 +700,8 @@ function _isPathAtOrUnder(base, target) {
  *     互相矛盾。给了 worktreeRoot（绑定本 runId 的 run.started.worktreePath）且能
  *     证明 resolvedPath 在树内、physicalLanding 在树外时，不输出 resolvedPath；
  *     比较前三个路径都还原成可比较的绝对路径（`~\...` 按同一个 homeDir 展开、
- *     `\\?\` 去前缀；只认带盘符或 UNC 的绝对路径，`\foo` 等证明不了）。其余情形
+ *     `\\?\` 去前缀；认带盘符、UNC 或 `/` 开头的绝对路径，`\foo` 等证明不了；
+ *     `/` 开头的按 POSIX 规则比较，与另一种路径互不包含）。其余情形
  *     （词法越界、两者都在树外、树根或路径无法还原）照旧输出。physicalLanding
  *     永远照常输出——被去掉的只是误导性的回退值；
  *   - reportedPath、resolvedPath、physicalLanding、escapedAt 读侧一律当不可信文本，过写入侧同一条显示
@@ -733,9 +742,10 @@ export function projectIsolationViolation(raw, {
   const resolvedPath = display(raw.resolvedPath);
   // TD-402：见上方注释——树内回退值不当作越界落点输出（只在能证明时）。三个路径
   // 都先还原成可比较的绝对路径（`~\...` 按同一个 homeDir 展开、`\\?\` 去前缀）。
-  const rootComparison = _comparisonAbsolutePath(worktreeRoot, homeDir);
-  const resolvedComparison = _comparisonAbsolutePath(raw.resolvedPath, homeDir);
-  const landingComparison = _comparisonAbsolutePath(raw.physicalLanding, homeDir);
+  const comparable = (value) => _comparisonAbsolutePath(value, homeDir, { posixPaths: true });
+  const rootComparison = comparable(worktreeRoot);
+  const resolvedComparison = comparable(raw.resolvedPath);
+  const landingComparison = comparable(raw.physicalLanding);
   const resolvedIsInsideWorktree = physicalLanding !== null
     && resolvedPath !== null
     && rootComparison !== null

@@ -10,11 +10,12 @@
 //   - 读回走 .NET（无 Get-Acl cmdlet），且每个 powershell 子进程都去掉 PSModulePath
 //     ——在"父进程带 PS7 模块路径"的条件下整条链照样绿；
 //   - 先核对后使用：根目录是 junction 时，拒绝之前没有创建任何子项、没有改过 ACL。
-// 真 PowerShell 子进程（进程组）+ 注入 execFileFn 的纯判定用例。
+// 真 PowerShell 子进程（进程组）+ 注入 execFileFn 的纯判定用例；Linux / macOS 的权限位
+// 口径用注入的文件系统（任何平台都跑）加真实目录（Windows 上跳过）。
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, mkdirSync, symlinkSync, rmSync, readdirSync, existsSync } from "node:fs";
+import { mkdtempSync, mkdirSync, symlinkSync, rmSync, readdirSync, existsSync, chmodSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { execFile } from "node:child_process";
@@ -27,6 +28,8 @@ import {
 } from "../../src/application/dashboardAcl.js";
 
 const IS_WIN = process.platform === "win32";
+const NEEDS_POWERSHELL = IS_WIN ? false : "needs a real Windows PowerShell and NTFS ACLs";
+const NEEDS_POSIX = IS_WIN ? "needs real POSIX permission bits" : false;
 // 父进程环境里有真实的 PS7 模块目录（PSModulePath 含 PowerShell\7）就用它复现真实故障；没有就退回
 // 一个假路径——两种都跑，不因环境不同而跳过；用例名里注明用的是哪一种（只写类别，不写路径值）。
 const REAL_PS7_MODULE_DIR = (process.env.PSModulePath ?? "").split(";").find((p) => /PowerShell[\\/]7/i.test(p));
@@ -77,10 +80,105 @@ test("verdict: a CONDITIONAL ace is just another ace record — extra rights for
   assert.equal(verdictOfReport({ ...goodReport(), aces: [goodAce(), conditional] }, ME).ok, false);
 });
 
+// ===== Linux / macOS：同一口径换成权限位（注入的文件系统，任何平台都跑） =====
+
+const POSIX_ROOT = "/state/dashboard";
+const POSIX_INST = "/state/dashboard/0123456789abcdef";
+const posixDir = (over = {}) => ({ type: "dir", uid: 1000, mode: 0o40700, ...over });
+
+function posixDeps(entries = {}, { mkdirError, lstatError } = {}) {
+  const made = [];
+  const failure = (code) => Object.assign(new Error(code), { code });
+  const io = {
+    lstat: (path) => {
+      if (lstatError) throw failure(lstatError);
+      const entry = entries[path];
+      if (!entry) throw failure("ENOENT");
+      return {
+        uid: entry.uid,
+        mode: entry.mode,
+        isDirectory: () => entry.type === "dir",
+        isSymbolicLink: () => entry.type === "link",
+      };
+    },
+    mkdir: (path, options) => {
+      made.push([path, options]);
+      if (mkdirError !== "EACCES") entries[path] ??= posixDir();
+      if (mkdirError) throw failure(mkdirError);
+    },
+  };
+  return { made, deps: { platform: "linux", getuid: () => 1000, io } };
+}
+
+test("posix ensure: missing layers are created 0700, root first; existing ones are only checked", async () => {
+  const fresh = posixDeps();
+  assert.deepEqual(await ensureDashboardStateDir(POSIX_ROOT, POSIX_INST, fresh.deps), { ok: true });
+  assert.deepEqual(fresh.made, [
+    [POSIX_ROOT, { recursive: true, mode: 0o700 }],
+    [POSIX_INST, { recursive: false, mode: 0o700 }],
+  ]);
+
+  const existing = posixDeps({ [POSIX_ROOT]: posixDir(), [POSIX_INST]: posixDir() });
+  assert.deepEqual(await ensureDashboardStateDir(POSIX_ROOT, POSIX_INST, existing.deps), { ok: true });
+  assert.deepEqual(await verifyDashboardStateDir(POSIX_ROOT, POSIX_INST, existing.deps), { ok: true });
+  assert.deepEqual(existing.made, []);
+
+  const raced = posixDeps({}, { mkdirError: "EEXIST" }); // 另一个启动器抢先建好了
+  assert.deepEqual(await ensureDashboardStateDir(POSIX_ROOT, POSIX_INST, raced.deps), { ok: true });
+});
+
+test("posix: every deviation is refused at the layer it is in, and nothing is repaired or built below it", async () => {
+  const violations = [
+    [posixDir({ type: "link" }), "reparse_point"],
+    [posixDir({ type: "file" }), "acl_rejected"],
+    [posixDir({ uid: 1001 }), "acl_rejected"],
+    [posixDir({ mode: 0o40750 }), "acl_rejected"],
+    [posixDir({ mode: 0o40701 }), "acl_rejected"],
+    [posixDir({ mode: 0o40720 }), "acl_rejected"],
+  ];
+  for (const [bad, reason] of violations) {
+    const atRoot = posixDeps({ [POSIX_ROOT]: bad });
+    assert.deepEqual(await ensureDashboardStateDir(POSIX_ROOT, POSIX_INST, atRoot.deps), { ok: false, reason }, JSON.stringify(bad));
+    assert.deepEqual(atRoot.made, [], "nothing is created under a rejected root");
+    const atInstance = posixDeps({ [POSIX_ROOT]: posixDir(), [POSIX_INST]: bad });
+    assert.deepEqual(await verifyDashboardStateDir(POSIX_ROOT, POSIX_INST, atInstance.deps), { ok: false, reason }, JSON.stringify(bad));
+    assert.deepEqual(atInstance.made, []);
+  }
+});
+
+test("posix: verify never creates; unreadable is rejected and a failing mkdir is create_failed", async () => {
+  const absent = posixDeps();
+  assert.deepEqual(await verifyDashboardStateDir(POSIX_ROOT, POSIX_INST, absent.deps), { ok: false, reason: "acl_rejected" });
+  assert.deepEqual(absent.made, []);
+  const unreadable = posixDeps({}, { lstatError: "EACCES" });
+  assert.deepEqual(await ensureDashboardStateDir(POSIX_ROOT, POSIX_INST, unreadable.deps), { ok: false, reason: "acl_rejected" });
+  assert.deepEqual(unreadable.made, []);
+  const denied = posixDeps({}, { mkdirError: "EACCES" });
+  assert.deepEqual(await ensureDashboardStateDir(POSIX_ROOT, POSIX_INST, denied.deps), { ok: false, reason: "create_failed" });
+});
+
+test("posix real directories: 0700 is built, a loosened one is refused and left as it is, a symlink root is refused", { skip: NEEDS_POSIX }, async () => {
+  const [root, inst, done] = freshLayers("wao-dash-posix-");
+  try {
+    assert.deepEqual(await ensureDashboardStateDir(root, inst), { ok: true });
+    for (const dir of [root, inst]) assert.equal(statSync(dir).mode & 0o777, 0o700);
+    chmodSync(inst, 0o755);
+    assert.deepEqual(await ensureDashboardStateDir(root, inst), { ok: false, reason: "acl_rejected" });
+    assert.equal(statSync(inst).mode & 0o777, 0o755, "not repaired");
+
+    const linkRoot = `${root}-link`;
+    symlinkSync(root, linkRoot, "dir");
+    const under = join(linkRoot, "fedcba9876543210");
+    assert.deepEqual(await ensureDashboardStateDir(linkRoot, under), { ok: false, reason: "reparse_point" });
+    assert.ok(!existsSync(under), "nothing was created behind the link");
+  } finally {
+    done();
+  }
+});
+
 // ===== 真实目录（Windows） =====
 
-test("ensure -> verify: both layers (root / instance) are built and verified alike", async () => {
-  if (!IS_WIN) return;
+test("ensure -> verify: both layers (root / instance) are built and verified alike", { skip: NEEDS_POWERSHELL }, async () => {
   const [root, inst, done] = freshLayers("wao-dash-acl3-");
   try {
     assert.deepEqual(await ensureDashboardStateDir(root, inst), { ok: true });
@@ -93,8 +191,7 @@ test("ensure -> verify: both layers (root / instance) are built and verified ali
   }
 });
 
-test(`the child env drops PSModulePath — the chain works under a pwsh-7-style parent environment (${PS7_MODE})`, async () => {
-  if (!IS_WIN) return;
+test(`the child env drops PSModulePath — the chain works under a pwsh-7-style parent environment (${PS7_MODE})`, { skip: NEEDS_POWERSHELL }, async () => {
   const [root, inst, done] = freshLayers("wao-dash-acl-ps7-");
   try {
     // 父进程带 PS7 的模块路径（真实故障形态；环境里有真的就用真的），ensure/verify 仍要绿。
@@ -126,7 +223,7 @@ test("every powershell child env drops PSModulePath (unit, injected execFileFn)"
     seen.push(opts?.env ?? null);
     cb(null, "");
   };
-  await verifyDashboardStateDir("C:/r", "C:/r/i", { execFileFn });
+  await verifyDashboardStateDir("C:/r", "C:/r/i", { platform: "win32", execFileFn });
   assert.ok(seen.length >= 1);
   for (const env of seen) {
     assert.ok(env !== null, "env is constructed explicitly");
@@ -134,8 +231,7 @@ test("every powershell child env drops PSModulePath (unit, injected execFileFn)"
   }
 });
 
-test("a junction as the ROOT is refused with zero side effects: no children created, no ACL touched", async () => {
-  if (!IS_WIN) return;
+test("a junction as the ROOT is refused with zero side effects: no children created, no ACL touched", { skip: NEEDS_POWERSHELL }, async () => {
   const base = mkdtempSync(join(tmpdir(), "wao-dash-acl-jr-"));
   try {
     const target = mkdtempSync(join(tmpdir(), "wao-dash-acl-jt-"));
@@ -154,8 +250,7 @@ test("a junction as the ROOT is refused with zero side effects: no children crea
   }
 });
 
-test("an existing violated dir is refused, never auto-repaired (the instance layer is checked too)", async () => {
-  if (!IS_WIN) return;
+test("an existing violated dir is refused, never auto-repaired (the instance layer is checked too)", { skip: NEEDS_POWERSHELL }, async () => {
   const [root, inst, done] = freshLayers("wao-dash-acl-tamper-");
   try {
     assert.deepEqual(await ensureDashboardStateDir(root, inst), { ok: true });
