@@ -21,7 +21,7 @@ import { worktreeCommand } from "../../src/commands/worktree.js";
 import {
   git, makeRepo, mkdtemp, makeWorktree, makeLinkedWorktree, makeRunTreeIn, commitIn, seedTranscript,
   cleanRunEvents, decidedRunEvents, memberRunEvents, cleanupDir, fixedNow, OLD_TS,
-  lineageRootRunEvents, lineageChildRunEvents, verifiedDeliveryRef,
+  lineageRootRunEvents, lineageChildRunEvents, verifiedDeliveryRef, occupantRunEvents,
 } from "../_worktreeReclaimHarness.mjs";
 
 const bases = [];
@@ -2793,4 +2793,68 @@ test("第 266 批：注册表读失败 → no_release（同 main），没配置�
       { runId: "run_no_registry", outcome: "skipped", reason: "registry_not_configured" },
     ], "没配置注册表 = 跳过（与 main 同一条记录）");
   }
+});
+
+// =====================================================================
+// 占用门：删前再查一次别的未终态运行
+// =====================================================================
+
+const skipOf = (r) => [r.outcome, r.reason, r.detail];
+
+test("占用门（执行）：计划之后新起的占用运行 → 跳过并带占用者，树、空壳与分支保留", async () => {
+  const s = await scenario();
+  const wt = s.wt("run_occ_apply");
+  s.accepted("run_occ_apply", wt);
+  const husk = join(s.repo, ".wao-worktrees", "run_occ_apply_husk");
+  mkdirSync(husk);
+  s.seed("run_occ_apply_husk", cleanRunEvents({ repo: s.repo, wt: husk, branch: "wao/run_occ_apply_husk" }));
+  const { result } = await s.planAndApply({
+    mutate: () => {
+      s.seed("run_late_tree", occupantRunEvents(join(wt, "sub")));
+      s.seed("run_late_husk", occupantRunEvents(husk));
+    },
+  });
+  assert.deepEqual(
+    skipOf(outcomeOf(result, "remove_tree", "run_occ_apply")),
+    ["skipped", "occupied_by_other_run", "run_late_tree"],
+  );
+  assert.equal(outcomeOf(result, "delete_branch", "run_occ_apply").reason, "tree_not_removed");
+  assert.equal(existsSync(join(wt, "a.txt")), true, "树还在");
+  assert.deepEqual(
+    skipOf(outcomeOf(result, "rmdir_husk", "run_occ_apply_husk")),
+    ["skipped", "occupied_by_other_run", "run_late_husk"],
+  );
+  assert.equal(existsSync(husk), true);
+});
+
+test("占用门（执行）：删前占用判断不了 → 跳过 occupancy_unprovable，树保留", async () => {
+  const s = await scenario();
+  const wt = s.wt("run_occ_apply_unknown");
+  s.accepted("run_occ_apply_unknown", wt);
+  const { result } = await s.planAndApply({
+    mutate: () => s.seed("run_late_no_location", [
+      { type: "run.state_change", from: null, to: "running", reason: "spawned" },
+    ]),
+  });
+  assert.deepEqual(
+    skipOf(outcomeOf(result, "remove_tree", "run_occ_apply_unknown")),
+    ["skipped", "occupancy_unprovable", undefined],
+  );
+  assert.equal(existsSync(join(wt, "a.txt")), true);
+});
+
+test("占用门（执行）：计划之后新起的运行占着会审谱系克隆 → 跳过并带占用者，克隆与槽原样", async () => {
+  const s = await scenario();
+  const clone = await seedLineageClone(s, { agentId: "seat_a", runId: "run_occ_seat" });
+  s.seed("run_occ_seat", lineageSeatEvents(fixedNow() - CONSULT_LINEAGE_REUSE_MAX_AGE_MS - 1000));
+  const { result } = await s.planAndApply({
+    mutate: () => s.seed("run_late_seat_user", occupantRunEvents(clone.clonePath)),
+  });
+  assert.deepEqual(
+    skipOf(result.results.find((r) => r.action === "remove_lineage_clone")),
+    ["skipped", "occupied_by_other_run", "run_late_seat_user"],
+  );
+  assert.equal(existsSync(clone.clonePath), true);
+  const slot = JSON.parse(readFileSync(join(s.runDir, ".consult-lineage", `${clone.keyHash}.json`), "utf8"));
+  assert.equal(slot.state, "active", "没删就不标退役");
 });

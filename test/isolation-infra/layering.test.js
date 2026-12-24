@@ -208,8 +208,8 @@ const CORE_DIRS = Object.freeze([
   // TD-410：src/runManager.js 的拆分目录（第 231 批：派发输入校验 dispatchInputs.js、
   // 隔离包含判定 isolationContainment.js、resume 清理 resumeCleanup.js、运行存储占用
   // 扫描 worktreeOccupancy.js；第 232 批：Run 类整类 run.js）。与 runManager.js
-  // 同层（core），被 runManager.js 与 src/run/ 内部互消消费（动态 import 披露清单的
-  // 三条边自第 232 批起随 Run 类记在 run.js 名下）。
+  // 同层（core），被 runManager.js、src/run/ 内部与 application 的清退面（占用门，
+  // 下向）消费（动态 import 披露清单的三条边自第 232 批起随 Run 类记在 run.js 名下）。
   "src/run/",
 ]);
 
