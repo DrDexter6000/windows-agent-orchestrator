@@ -109,7 +109,7 @@ function compileFakeNode(dir, versionString, name = "node.exe") {
     "utf8"
   );
   const out = join(dir, name);
-  const r = spawnSync(csc,["/nologo", `/out:${out}`, srcPath], {
+  const r = spawnSync(csc, ["/nologo", `/out:${out}`, srcPath], {
     encoding: "utf8",
     timeout: 90_000,
     windowsHide: true,
