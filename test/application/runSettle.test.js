@@ -37,6 +37,7 @@ import {
   defaultRunnerScan,
   judgeRunnerProcesses,
 } from "../../src/application/runSettle.js";
+import { PS_SYSTEM_MODULES } from "../../src/platform/processInfo.js";
 
 // Windows 那条扫描路（PowerShell，execFileFn 可注入）。
 const windowsScan = (runId, execFileFn, notBeforeMs = null) =>
@@ -946,7 +947,7 @@ test("SET-31: 默认 runner 扫描——进程出错、旧式裸计数都判失�
   const throwing = () => { throw new Error("spawn failed"); };
   assert.deepEqual(await windowsScan("run_20260101000000000abcdef", throwing), { failed: true });
   assert.equal(calls[0].file, "powershell.exe");
-  assert.match(calls[0].command, /^\$ErrorActionPreference='Stop';/, "CIM 的非终止错误必须升级为终止错误");
+  assert.ok(calls[0].command.startsWith(`${PS_SYSTEM_MODULES}$ErrorActionPreference='Stop';`), "CIM 的非终止错误必须升级为终止错误");
   assert.match(calls[0].command, /--run-id run_20260101000000000abcdef/);
   assert.match(calls[0].command, /--resume-run-id run_20260101000000000abcdef/);
 });
@@ -1326,7 +1327,7 @@ test("SET-52: 扫描命令——命中只认 node 进程；notBeforeMs 给出时
   // 缺省命令逐字节钉住：$hit 的命中条件先按进程名过滤 Name -like 'node*'——
   // Git Bash 包装进程（bash/npm/cmd 链）的命令行同样带 runId，祖先排除在 MSYS
   // fork 助手处断链够不着它们，不按进程名过滤会把结算调用者自己判成活 runner。
-  const expectedCommand = [
+  const expectedCommand = PS_SYSTEM_MODULES + [
     "$ErrorActionPreference='Stop';",
     "$ex=@(); $pp=$PID; $n=0;",
     "while ($pp -and ($ex -notcontains [string]$pp) -and $n -lt 64) { $ex+=[string]$pp; $n++;",
