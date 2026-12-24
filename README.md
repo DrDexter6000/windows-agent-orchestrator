@@ -172,8 +172,9 @@ Wide screens work too. Start it with `npm run cli -- dashboard` in the install f
 
 ## Built by its own members
 
-The orchestrator I used to rely on was a heavyweight standalone app that kept its state machine in
-prompts, and one upgrade broke the whole thing. In June 2026 I went looking for a layer that would add
+The orchestrator I used to rely on was a heavyweight standalone app. I had to move into its interface
+and learn its way of working. It also kept its state machine in prompts, and one upgrade broke the
+whole thing. In June 2026 I went looking for a layer that would add
 to my host instead of replacing it. Nothing fit, so I built my own. The first public commit landed on
 2026-06-29.
 
