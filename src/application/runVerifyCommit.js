@@ -105,6 +105,7 @@ import { ensureWaoWorktreeExclude } from "../gitLocalExclude.js";
 // 与 --expire 护不到的 add 微窗）：避免清掉别的会话正在创建的登记。
 // removeWorktree 是仓库删链接树的唯一能力（上锁/认不出的树不删）。
 import { WORKTREE_PRUNE_EXPIRE, removeWorktree } from "../isolation.js";
+import { sameDirectory } from "../platform/sameDirectory.js";
 
 // CLI 层复用的边界常量（service 是边界权威——no copied boundary constants）。
 export {
@@ -253,20 +254,20 @@ export async function _sweepStaleVerifyWorktrees(gitFn, repoRoot) {
   // `git worktree list` 注册中的 verify-* 属于可能活着的并发核验（或未及
   // self-clean 的本实例），一律跳过；仅清除未注册的孤儿目录（崩溃残留）。
   // 调用点在闸前：安全性由注册检查承担（worktree add 即注册，活实例恒在册）；
-  let registered = new Set();
+  let registered = [];
   // 归一化（分隔符/大小写——Windows 上 porcelain 与 join 的路径形态不一致）
   const norm = (p) => String(p).replace(/[\\/]+/g, "\\").toLowerCase();
   const listRegistered = () => {
     const list = String(gitFn(["worktree", "list", "--porcelain"], { cwd: repoRoot }));
-    const s = new Set();
     // 复核会审修：路径取整行余部（\S+ 漏含空格路径），trim 收边。
-    for (const m of list.matchAll(/^worktree (.+)$/gm)) s.add(norm(m[1].trim()));
-    return s;
+    return [...list.matchAll(/^worktree (.+)$/gm)].map((m) => m[1].trim());
   };
+  // porcelain 给的是展开过软链接的真实路径，dir 按 repoRoot 原写法拼：写法不同再比真实目录。
+  const isRegistered = (list, dir) => list.some((p) => norm(p) === norm(dir) || sameDirectory(p, dir));
   try {
     registered = listRegistered();
   } catch { /* 读不出注册表=无法证明失活——放弃本轮清扫 */ }
-  if (registered.size === 0) return;
+  if (registered.length === 0) return;
   const wtRoot = join(repoRoot, ".wao-worktrees");
   let entries;
   try {
@@ -277,11 +278,11 @@ export async function _sweepStaleVerifyWorktrees(gitFn, repoRoot) {
   for (const name of entries) {
     if (!name.startsWith("verify-")) continue;
     const dir = join(wtRoot, name);
-    if (registered.has(norm(dir))) continue; // 注册中=可能在役，不回收
+    if (isRegistered(registered, dir)) continue; // 注册中=可能在役，不回收
     // 复核会审修（astra）：快照后新建的并发 worktree 会落进本循环——删除前
     // 重查一次注册表，命中即跳过；重查失败同样跳过（无法证明失活=不删）。
     try {
-      if (listRegistered().has(norm(dir))) continue;
+      if (isRegistered(listRegistered(), dir)) continue;
     } catch {
       continue; // 第三轮会审修（astra 反例）：重查失败不得落穿到 rm
     }
