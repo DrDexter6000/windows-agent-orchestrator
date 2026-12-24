@@ -238,6 +238,7 @@ test("WSB-SMOKE: lead_preflight → run_dispatch(delivery) → completed → del
       ({ runnerPid: observedRunnerPid } = await readSmokeSample({ transcriptPath, runDir, runId }));
       if (observedRunnerPid === null) await new Promise((r) => setTimeout(r, 200));
     }
+    assert.ok(observedRunnerPid, "the runner's lease was never seen");
     writeFileSync(releaseFile, "");
 
     // Phase 1: bounded wait for a terminal state. A non-terminal exhaustion or
