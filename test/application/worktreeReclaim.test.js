@@ -21,11 +21,14 @@ import {
 import { indexInventoryUnreliable, splitIndexInventory } from "../../src/isolation.js";
 import { worktreeCommand } from "../../src/commands/worktree.js";
 import { closeRunLineage } from "../../src/application/lineageClose.js";
+import { createReclaimOccupancyGate } from "../../src/run/worktreeOccupancy.js";
 
 import {
   git, makeRepo, mkdtemp, makeWorktree, makeLinkedWorktree, makeRunTreeIn, commitIn, seedTranscript,
   cleanRunEvents, decidedRunEvents, memberRunEvents, cleanupDir, fixedNow, OLD_TS,
   lineageRootRunEvents, lineageChildRunEvents, packagedDeliveryEvents, verifiedDeliveryRef, acceptedDecisionEvent,
+  occupantRunEvents,
+  submittedRunEvents,
 } from "../_worktreeReclaimHarness.mjs";
 
 const bases = [];
@@ -3234,4 +3237,156 @@ test("第 204 批（TD-310）CLI：计划文本在 apply 之前就列出只读�
   assert.ok(itemLine, "逐条列出回收项");
   assert.match(itemLine, /原因=idle/);
   assert.match(itemLine, /代数=0/);
+});
+
+// ============================================================================
+// 占用门：别的未终态运行正在用的树不删
+// ============================================================================
+
+const keptAs = (plan, runId) => itemsOf(plan, runId).map((i) => [i.action, i.category, i.reason, i.detail]);
+const actionsOf = (plan, runId) => itemsOf(plan, runId).map((i) => i.action);
+
+test("占用门（计划）：别的未终态运行 cwd 在树的子目录 → 保留并写占用者；它终态后可删；同名前缀的兄弟目录不算", async () => {
+  const s = await scenario();
+  const runId = "run_occ_tree";
+  const wt = s.wt(runId);
+  s.seed(runId, cleanRunEvents({ repo: s.repo, wt, branch: `wao/${runId}` }));
+  s.seed("run_occ_sibling", occupantRunEvents(`${wt}-sibling`));
+  const { plan: sibling } = await s.plan();
+  assert.deepEqual(actionsOf(sibling, runId), ["remove_tree", "delete_branch"], "兄弟目录不在树内");
+
+  s.seed("run_occupier", occupantRunEvents(join(wt, "sub")));
+  const { plan: busy } = await s.plan();
+  assert.deepEqual(keptAs(busy, runId), [["keep", "running", "occupied_by_other_run", "run_occupier"]]);
+
+  s.seed("run_occupier", occupantRunEvents(join(wt, "sub"), { terminal: true }));
+  const { plan: done } = await s.plan();
+  assert.deepEqual(actionsOf(done, runId), ["remove_tree", "delete_branch"]);
+});
+
+test("占用门（计划）：同一谱系共用树，已收口成员以树为工作目录不算占用", async () => {
+  const s = await scenario();
+  const rootRunId = "run_occ_lineage_root";
+  const wt = s.wt(rootRunId);
+  const member = { repo: wt, wt, branch: `wao/${rootRunId}`, rootRunId }; // cwd = 共用的树
+  s.seed(rootRunId, [...memberRunEvents(member), { type: "run.lineage_closed" }]);
+  s.seed("run_occ_lineage_member", memberRunEvents(member));
+  const { plan } = await s.plan();
+  assert.deepEqual(actionsOf(plan, rootRunId), ["remove_tree", "delete_branch"]);
+});
+
+test("占用门（计划）：占用判断不了 → 保留，归无法判定", async () => {
+  const s = await scenario();
+  const runId = "run_occ_unknown";
+  const wt = s.wt(runId);
+  s.seed(runId, cleanRunEvents({ repo: s.repo, wt, branch: `wao/${runId}` }));
+  // 尚未终态又没有 run.started：它的工作目录证不了。
+  s.seed("run_no_location", [{ type: "run.state_change", from: null, to: "running", reason: "spawned" }]);
+  const { plan } = await s.plan();
+  assert.deepEqual(keptAs(plan, runId), [["keep", "undeterminable", "occupancy_unprovable", undefined]]);
+  assert.equal(plan.counts.byCategory.undeterminable, 1);
+});
+
+test("占用门（计划）：只有提交记录的运行按目标判——在别处不挡，在树里保留并带 runId，没有 cwd 判断不了", async () => {
+  const s = await scenario();
+  const runId = "run_occ_queued";
+  const wt = s.wt(runId);
+  s.seed(runId, cleanRunEvents({ repo: s.repo, wt, branch: `wao/${runId}` }));
+  const planned = async (fields) => {
+    s.seed("run_queued", submittedRunEvents(fields));
+    return (await s.plan()).plan;
+  };
+  assert.deepEqual(actionsOf(await planned({ cwd: s.repo }), runId), ["remove_tree", "delete_branch"]);
+  assert.deepEqual(keptAs(await planned({ cwd: join(wt, "sub") }), runId),
+    [["keep", "running", "occupied_by_other_run", "run_queued"]]);
+  assert.deepEqual(keptAs(await planned({}), runId),
+    [["keep", "undeterminable", "occupancy_unprovable", undefined]]);
+});
+
+test("占用门（计划）：未启动的续接按根运行的位置判——根的位置在树里 → 保留，在别处 → 可删，根找不到 → 判断不了", async () => {
+  const s = await scenario();
+  const runId = "run_occ_cont";
+  const wt = s.wt(runId);
+  s.seed(runId, cleanRunEvents({ repo: s.repo, wt, branch: `wao/${runId}` }));
+  s.seed("run_other_root", occupantRunEvents(join(wt, "sub"), { terminal: true }));
+  s.seed("run_elsewhere", occupantRunEvents(join(s.repo, "elsewhere"), { terminal: true }));
+  const planned = async (rootRunId) => {
+    s.seed("run_queued", submittedRunEvents({ cwd: s.repo, continuation: true, parentRunId: rootRunId, rootRunId }));
+    return (await s.plan()).plan;
+  };
+  assert.deepEqual(keptAs(await planned("run_other_root"), runId),
+    [["keep", "running", "occupied_by_other_run", "run_queued"]]);
+  assert.deepEqual(actionsOf(await planned("run_elsewhere"), runId), ["remove_tree", "delete_branch"]);
+  s.seed("run_bare_root", [{ type: "run.state_change", from: null, to: "failed", reason: "seed" }]);
+  for (const root of ["run_gone", "run_bare_root"]) { // 根找不到 / 根没有位置
+    assert.deepEqual(keptAs(await planned(root), runId),
+      [["keep", "undeterminable", "occupancy_unprovable", undefined]], root);
+  }
+  // 根的树就是目标：计划里线系门先一步保留；占用门自己也判占用。
+  assert.deepEqual(actionsOf(await planned(runId), runId), ["keep"]);
+  assert.deepEqual(createReclaimOccupancyGate(s.runDir)(runId, wt),
+    { reason: "occupied_by_other_run", detail: "run_queued" });
+});
+
+test("占用门（计划）：整个运行库只收集一次，各树与空壳共用", async () => {
+  const s = await scenario();
+  for (const runId of ["run_occ_once_a", "run_occ_once_b"]) {
+    s.seed(runId, cleanRunEvents({ repo: s.repo, wt: s.wt(runId), branch: `wao/${runId}` }));
+  }
+  const husk = join(s.repo, ".wao-worktrees", "run_occ_once_husk");
+  mkdirSync(husk);
+  s.seed("run_occ_once_husk", cleanRunEvents({ repo: s.repo, wt: husk, branch: "wao/run_occ_once_husk" }));
+  const bystander = s.seed("run_bystander", occupantRunEvents(join(s.repo, "elsewhere")));
+  // 占用扫描对每份转录同步头读一次：数旁观者被打开的次数就是扫了几遍。
+  const fsCjs = require("node:fs");
+  const realOpen = fsCjs.openSync;
+  let opened = 0;
+  fsCjs.openSync = (p, ...rest) => {
+    if (resolve(String(p)) === resolve(bystander)) opened += 1;
+    return realOpen(p, ...rest);
+  };
+  syncBuiltinESMExports();
+  let plan;
+  try {
+    ({ plan } = await s.plan());
+  } finally {
+    fsCjs.openSync = realOpen;
+    syncBuiltinESMExports();
+  }
+  assert.equal(plan.items.filter((i) => i.action === "remove_tree" || i.action === "rmdir_husk").length, 3,
+    "夹具前提：三个目标都走到占用门");
+  assert.equal(opened, 1);
+});
+
+test("占用门（计划）：内层树被占用 → 外层按嵌套保护保留；被占用的空壳目录也保留", async () => {
+  const s = await scenario();
+  const outer = s.wt("run_occ_outer");
+  const inner = makeRunTreeIn(outer, "run_occ_inner");
+  for (const [runId, wt] of [["run_occ_outer", outer], ["run_occ_inner", inner]]) {
+    s.seed(runId, decidedRunEvents({
+      repo: s.repo, wt, branch: `wao/${runId}`, baseCommit: s.mainCommit, decision: "accepted",
+    }));
+  }
+  const husk = join(s.repo, ".wao-worktrees", "run_occ_husk");
+  mkdirSync(husk);
+  s.seed("run_occ_husk", cleanRunEvents({ repo: s.repo, wt: husk, branch: "wao/run_occ_husk" }));
+  s.seed("run_user_inner", occupantRunEvents(inner));
+  s.seed("run_user_husk", occupantRunEvents(husk));
+  const { plan } = await s.plan();
+  assert.deepEqual(keptAs(plan, "run_occ_inner"), [["keep", "running", "occupied_by_other_run", "run_user_inner"]]);
+  assert.deepEqual(keptAs(plan, "run_occ_outer"), [["keep", "tree_protection", "has_kept_descendant", undefined]]);
+  assert.deepEqual(keptAs(plan, "run_occ_husk"), [["keep", "running", "occupied_by_other_run", "run_user_husk"]]);
+});
+
+test("占用门（计划）：别的未终态运行 cwd 在会审谱系克隆里 → 该克隆保留并写占用者", async () => {
+  const s = await scenario();
+  const clone = await seedLineageClone(s, { agentId: "seat_a", runId: "run_occ_seat" });
+  s.seed("run_occ_seat", lineageSeatEvents(fixedNow() - CONSULT_LINEAGE_REUSE_MAX_AGE_MS - 1000));
+  s.seed("run_occupier", occupantRunEvents(join(clone.clonePath, "sub")));
+  const { plan } = await s.plan();
+  assert.deepEqual(
+    plan.lineageClones.map((i) => [i.action, i.reason, i.detail]),
+    [["keep", "occupied_by_other_run", "run_occupier"]],
+  );
+  assert.deepEqual(plan.counts.lineageClones, { keep: 1, reclaim: 0 });
 });

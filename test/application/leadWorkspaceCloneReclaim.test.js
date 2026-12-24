@@ -177,6 +177,29 @@ test("LWC-R2: 脏 / 独有提交 / 在跑 / 最近使用 / 无法证明最后使
   }
 });
 
+test("LWC-R2b: 别的未终态运行以克隆子目录为 cwd → 计划之后起的 apply 跳过、重出计划保留（占用门）", async () => {
+  const runDir = mkdtempSync(join(tmpdir(), "wao-lwr-occupied-"));
+  const repo = makeRepo();
+  try {
+    const now = Date.now();
+    const oldTs = new Date(now - LEAD_WORKSPACE_CLONE_REUSE_MAX_AGE_MS - 60_000).toISOString();
+    const own = await makeClonedSlot({ runDir, repo, runId: "run_lwr_a", updatedAt: now - 2 * DAY });
+    writeRunTranscript(runDir, { runId: "run_lwr_a", worktreePath: own.clonePath, ts: oldTs });
+    const before = await planLeadWorkspaceCloneReclaim({ runDir, now: () => now });
+    assert.deepEqual(before.items.map((i) => i.action), ["reclaim"]);
+
+    writeRunTranscript(runDir, { runId: "run_lwr_other", cwd: join(own.clonePath, "sub"), ts: oldTs, terminal: null });
+    const applied = await applyLeadWorkspaceCloneReclaim({ runDir, item: before.items[0], now: () => now });
+    assert.deepEqual(applied, { outcome: "skipped", reason: "in_use" });
+    assert.equal(existsSync(own.clonePath), true);
+    const after = await planLeadWorkspaceCloneReclaim({ runDir, now: () => now });
+    assert.deepEqual(after.items.map((i) => [i.action, i.reason]), [["keep", "in_use"]]);
+  } finally {
+    rm(runDir);
+    rm(repo);
+  }
+});
+
 // ===== R3 apply + 下一轮在原路径重建并续接 =====
 
 /** 本地假后端：会话 id = 路由的 opaque uuid（可续接）。 */

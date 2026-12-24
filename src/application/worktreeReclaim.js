@@ -44,6 +44,11 @@
 //   8 reclaim           已裁决或线系已关（树脏不阻塞，按放弃处理并标注）/
 //                       未裁决且树完全干净 / 空壳目录（不在 git 登记里且为空）
 //
+// 占用门：其余门都放行的树/空壳，还要问有没有别的未终态运行以它（或其子目录）为
+// 工作目录（判法见 worktreeOccupancy 的 createReclaimOccupancyGate）。占用 →
+// running/occupied_by_other_run（明细 = 占用者 runId）；判断不了 → undeterminable/
+// occupancy_unprovable。计划整个运行库只收集一次；apply 删每棵树前重新收集再问。
+//
 // 安全模型：分支凡删必先进 bundle（完整历史；是否零独有只是信息字段，不是
 // 不保全的理由——两条待删分支可能互相覆盖同一个别处没有的提交）。指纹四件套
 // （HEAD / 工作区 diff sha256 / 暂存 diff sha256 / 未跟踪+被忽略清单 sha256）
@@ -134,6 +139,7 @@ import {
   removeWorktreeAdminEntry, splitIndexInventory, TREE_CONTAINS_JUNCTION,
 } from "../isolation.js";
 import { fileNameKey, sameDirectory } from "../platform/sameDirectory.js";
+import { createReclaimOccupancyGate, reclaimOccupancyHold } from "../run/worktreeOccupancy.js";
 
 /** 类别闭集（计划 items[].category 与计数键）。 */
 export const RECLAIM_CATEGORIES = Object.freeze([
@@ -153,6 +159,7 @@ export const RECLAIM_KEEP_REASONS = Object.freeze([
   "referenced_short_sha", "transcript_missing_unmerged", "reference_scan_failed",
   "head_drift", "has_kept_descendant",
   "shared_tree_kept", "husk_not_empty",
+  "occupied_by_other_run", "occupancy_unprovable",
 ]);
 
 /** apply 整体拒绝码闭集。拒绝 = 不再执行任何删除；其中 bundle_* 三码发生时
@@ -1970,6 +1977,20 @@ export async function planWorktreeReclaim({
     }
   }
 
+  /** 整组改判：同一棵树上仍是回收候选的运行全部改为同一保留理由。 */
+  const keepTreeGroup = (treeKey, keep) => {
+    for (const [runId, f] of facts) {
+      if (!f.treeRealPath || fileNameKey(f.treeRealPath) !== treeKey) continue;
+      if (classifications.get(runId)?.category !== "reclaim_candidate") continue;
+      classifications.set(runId, { ...keep });
+    }
+  };
+  /** 占用门命中时的计划分类。 */
+  const occupancyKeep = (hold) => ({
+    category: hold.reason === "occupancy_unprovable" ? "undeterminable" : "running",
+    ...hold,
+  });
+
   // 树成员门（K2/G1/L3）：放在树分组之后、嵌套保护之前。放在树分组之后是为了让
   // "共享树里有成员自己保留"仍按 tree_shared/shared_tree_kept 归类；放在嵌套保护
   // 之前，被成员门保留的内层树会进 blockedPaths，外层树在计划里就以
@@ -1986,16 +2007,11 @@ export async function planWorktreeReclaim({
     for (const m of transcripts.byDeclaredReal.get(treeKey) ?? []) memberIds.add(m);
     const gate = await treeMemberGate(memberIds);
     if (!gate.ok) {
-      const keepReason = {
+      keepTreeGroup(treeKey, {
         category: "pending_lead",
         reason: gate.reason ?? "delivery_packaged_undecided",
         detail: `tree member ${gate.blockedBy}`,
-      };
-      for (const [otherRunId, otherFacts] of facts) {
-        if (!otherFacts.treeRealPath || fileNameKey(otherFacts.treeRealPath) !== treeKey) continue;
-        if (classifications.get(otherRunId)?.category !== "reclaim_candidate") continue;
-        classifications.set(otherRunId, { ...keepReason });
-      }
+      });
       continue;
     }
     f.supersededMembers = gate.superseded;
@@ -2017,19 +2033,36 @@ export async function planWorktreeReclaim({
   for (const real of registeredReals) {
     if (!reclaimTreeReals.has(fileNameKey(real))) blockedPaths.push(real);
   }
-  for (const [runId, f] of facts) {
-    if (classifications.get(runId)?.category !== "reclaim_candidate" || !f.treeRealPath || f.isHusk || f.isLooseSymlink) continue;
+  // 最深的树先判：内层因任何原因保留（含占用）都要挡住外层。占用门只问树属主、
+  // 只在嵌套保护也放行后问；各树与空壳共用一次收集（首次发问时才扫）。
+  const occupancyHoldOf = createReclaimOccupancyGate(runDirAbs);
+  const deepestFirst = [...facts]
+    .filter(([, f]) => f.treeRealPath && !f.isHusk && !f.isLooseSymlink)
+    .sort(([, a], [, b]) => b.treeRealPath.split(sep).length - a.treeRealPath.split(sep).length);
+  for (const [runId, f] of deepestFirst) {
+    if (classifications.get(runId)?.category !== "reclaim_candidate") continue;
     if (blockedPaths.some((b) => isBelow(b, f.treeRealPath))) {
       classifications.set(runId, { category: "tree_protection", reason: "has_kept_descendant" });
+      continue;
     }
+    if (!f.treePath || basename(f.treePath) !== runId) continue;
+    const hold = occupancyHoldOf(runId, f.treePath);
+    if (!hold) continue;
+    blockedPaths.push(f.treeRealPath);
+    keepTreeGroup(fileNameKey(f.treeRealPath), occupancyKeep(hold));
   }
 
   // 空壳目录第 8 类的空判据（非空 → 保留，树级保护类；未裁决的非空空壳已在
-  // 第 5 类被 undecided_dirty_tree 拦下，这里只剩已裁决/线系已关的形态）。
+  // 第 5 类被 undecided_dirty_tree 拦下，这里只剩已裁决/线系已关的形态），空的
+  // 再过占用门。
   for (const h of husks) {
-    if (classifications.get(h.name)?.category === "reclaim_candidate" && !isDirEmpty(h.path)) {
+    if (classifications.get(h.name)?.category !== "reclaim_candidate") continue;
+    if (!isDirEmpty(h.path)) {
       classifications.set(h.name, { category: "tree_protection", reason: "husk_not_empty" });
+      continue;
     }
+    const hold = occupancyHoldOf(h.name, h.path);
+    if (hold) classifications.set(h.name, occupancyKeep(hold));
   }
 
   // ── 生成 items ──
@@ -2757,6 +2790,9 @@ async function reverifyTreeBeforeRemoval(item, ctx) {
   const otherMembers = [...memberIds].filter((m) => !basisSet.has(m));
   const memberGate = await reverifyMemberGate(otherMembers, ctx);
   if (memberGate.skip) return memberGate;
+  // 占用门最后问（其余门都放行才扫）：计划之后才起的运行在这里拦下。
+  const hold = await reclaimOccupancyHold(ctx.runDirAbs, item.runId, p);
+  if (hold) return { skip: hold.reason, detail: hold.detail };
   return { ok: true, dirty: freshDirty };
 }
 
@@ -3592,6 +3628,14 @@ export async function applyWorktreeReclaim({
           runId: item.runId, action: "rmdir_husk", outcome: "skipped",
           reason: huskBasis.skip, detail: huskBasis.detail,
         });
+        continue;
+      }
+      // 目录已不在时不问占用：照旧由 rmdir 报原因。
+      const hold = existsSync(item.treePath)
+        ? await reclaimOccupancyHold(runDirAbs, item.runId, item.treePath)
+        : null;
+      if (hold) {
+        results.push({ runId: item.runId, action: "rmdir_husk", outcome: "skipped", ...hold });
         continue;
       }
       try {

@@ -934,6 +934,39 @@ test("CL-16c: 默认占用扫描：转录里有指向孤儿克隆、未终态的
   } finally { s.cleanup(); }
 });
 
+test("CL-16d: 槽里引用的克隆也过占用判定（计划与删前）——走注入的 occupancyFn；缺省判据要求停止已核验", async () => {
+  const s = await seatWithClone();
+  try {
+    const seen = [];
+    const busy = async (...args) => {
+      seen.push(args);
+      return { occupied: true, why: "run_alive", runId: "run_user" };
+    };
+    const kept = (await planOf(s, { occupancyFn: busy })).items[0];
+    assert.deepEqual([kept.action, kept.reason, kept.detail], ["keep", "occupied_by_other_run", "run_user"]);
+    assert.deepEqual(seen, [[s.runDir, kept.clonePath, s.readTranscriptFn]]);
+    const unknown = (await planOf(s, { occupancyFn: async () => ({ occupied: true, why: "transcript_unreadable" }) })).items[0];
+    assert.deepEqual([unknown.action, unknown.reason], ["keep", "occupancy_unprovable"]);
+    // 已终态但没核验停止的运行仍算占用。
+    writeFileSync(join(s.runDir, "run_user.jsonl"), "");
+    const readTranscriptFn = transcripts(new Map([
+      ["run_idle", runEvents("run_idle", { ts: IDLE_TS })],
+      ["run_user", [
+        { type: "run.started", runId: "run_user", cwd: s.clonePath },
+        { type: "run.state_change", to: "completed", runId: "run_user" },
+      ]],
+    ]));
+    const unstopped = (await planOf(s, { readTranscriptFn })).items[0];
+    assert.deepEqual([unstopped.action, unstopped.reason, unstopped.detail], ["keep", "occupied_by_other_run", "run_user"]);
+    // 计划放行之后占用：apply 删前再问。
+    const item = (await planOf(s)).items[0];
+    assert.equal(item.action, "reclaim");
+    assert.deepEqual(await applyOf(s, item, { occupancyFn: busy }),
+      { outcome: "skipped", reason: "occupied_by_other_run", detail: "run_user" });
+    assert.equal(existsSync(s.clonePath), true);
+  } finally { s.cleanup(); }
+});
+
 test("CL-17: apply 在同一把槽锁内：重核 → 标退役 → 删目录 → 以整个目标是否还在判定；删前放锁会被抓到", async () => {
   const s = await seatWithClone();
   try {

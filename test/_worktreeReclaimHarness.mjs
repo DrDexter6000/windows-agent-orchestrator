@@ -301,6 +301,19 @@ export function lineageChildRunEvents({
   ];
 }
 
+/** 只提交、还没写 run.started 的运行（排队中 / 启动途中）。 */
+export function submittedRunEvents(fields) {
+  return [{ type: "run.background_submitted", background: true, ...fields }];
+}
+
+/** 另一个运行以 cwd 为工作目录的事件（占用门夹具）；terminal=false 即尚未终态。 */
+export function occupantRunEvents(cwd, { terminal = false } = {}) {
+  return [
+    { type: "run.started", backend: "test", cwd },
+    { type: "run.state_change", from: null, to: terminal ? "completed" : "running", reason: "seed" },
+  ];
+}
+
 /** best-effort 清理临时目录（Windows 文件锁下有界重试）。 */
 export async function cleanupDir(dir) {
   for (let attempt = 0; attempt < 6; attempt += 1) {
