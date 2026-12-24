@@ -1,10 +1,10 @@
 // test/application/dashboardWinFacts.test.js
 //
-// 第 145b 批：复用检查的三个 Windows 事实（真 PowerShell、真进程、真端口）。
+// 第 145b 批：复用检查的三个进程与端口事实（本机的真查询、真进程、真端口）。
 //   - readProcessCreatedAt：同一活进程两次读取严格相等（复用检查按严格相等比对）；
 //   - listenerPidsOfPort：真实监听里的端口归属；空端口给空集；失败给 null；
 //   - probeProcessIdentity：same / gone（pid 不在或创建时间对不上）/ unknown（读不出）。
-// 真 PowerShell 子进程（进程组）；注入缝另测纯逻辑分支。
+// 只验 PowerShell 写法的用例注入 platform；要真 PowerShell 的在别处跳过。
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -18,13 +18,14 @@ import {
   buildPortProbeScript,
   parsePortProbeOutput,
 } from "../../src/application/dashboardWinFacts.js";
+import { startMarkerToMs } from "../../src/platform/processInfo.js";
 
 test("readProcessCreatedAt: two reads of THIS live process are strictly equal and plausible", async () => {
   const a = await readProcessCreatedAt(process.pid);
   const b = await readProcessCreatedAt(process.pid);
   assert.notEqual(a, null, "the read succeeds for a live process");
   assert.equal(a, b, "stable across reads (the reuse check compares with ===)");
-  const age = Date.now() - a;
+  const age = Date.now() - startMarkerToMs(a); // Linux 上读到的是启动节拍
   assert.ok(age >= 0 && age < 15 * 60_000, `plausible creation time (${age} ms ago)`);
 });
 
@@ -53,17 +54,32 @@ test("listenerPidsOfPort: a port this test listens on is owned by this pid; a fr
 test("listenerPidsOfPort (145b-fix): a failed PROBE is null; only a truly empty listen table is []", async () => {
   // 两种输出：查询报错（脚本的 catch 走 else 分支）→ null；ObjectNotFound（查无结果）
   // → 空哨兵 → []。第三种：子进程本身失败 → null。
+  const probe = (execFileFn) => listenerPidsOfPort(8080, { platform: "win32", execFileFn });
   const errorProbe = async (cmd, args, opts, done) => done(null, "wao-port-error:" + String.fromCharCode(10));
-  assert.equal(await listenerPidsOfPort(8080, { execFileFn: errorProbe }), null, "a probe error is unknown, never 'nobody listening'");
+  assert.equal(await probe(errorProbe), null, "a probe error is unknown, never 'nobody listening'");
   const emptyProbe = async (cmd, args, opts, done) => done(null, "wao-port:" + String.fromCharCode(10));
-  assert.deepEqual(await listenerPidsOfPort(8080, { execFileFn: emptyProbe }), [], "ObjectNotFound is a real empty table");
+  assert.deepEqual(await probe(emptyProbe), [], "ObjectNotFound is a real empty table");
   const realProbe = async (cmd, args, opts, done) => done(null, "wao-port:123 456" + String.fromCharCode(10));
-  assert.deepEqual(await listenerPidsOfPort(8080, { execFileFn: realProbe }), [123, 456]);
+  assert.deepEqual(await probe(realProbe), [123, 456]);
   const failedProbe = async (cmd, args, opts, done) => done(new Error("powershell exited 1"), "");
-  assert.equal(await listenerPidsOfPort(8080, { execFileFn: failedProbe }), null, "a failed subprocess is unknown too");
+  assert.equal(await probe(failedProbe), null, "a failed subprocess is unknown too");
 });
 
-test("listener probe wrapper (real PowerShell): ONLY a real 'no such listener' is an empty table — a missing command, a module that will not load or any other error is unknown", async () => {
+test("off Windows the same rule holds: only a real 'nothing found' is an empty table, any other failure is unknown", async () => {
+  const lsof = (error, stdout = "", stderr = "") => listenerPidsOfPort(8080, {
+    platform: "darwin",
+    execFileFn: (cmd, args, opts, done) => done(error, stdout, stderr),
+  });
+  const exit1 = Object.assign(new Error("exit 1"), { code: 1 });
+  assert.deepEqual(await lsof(exit1), [], "lsof found nothing");
+  assert.equal(await lsof(exit1, "", "lsof: WARNING"), null, "a complaint is not 'nobody listens'");
+  assert.equal(await lsof(Object.assign(new Error("no lsof"), { code: "ENOENT" })), null);
+  assert.deepEqual(await lsof(null, "p123\nf5\np456\n"), [123, 456]);
+});
+
+const NEEDS_POWERSHELL = process.platform === "win32" ? false : "needs a real Windows PowerShell";
+
+test("listener probe wrapper (real PowerShell): ONLY a real 'no such listener' is an empty table — a missing command, a module that will not load or any other error is unknown", { skip: NEEDS_POWERSHELL }, async () => {
   // 直接跑生产的外壳。PowerShell 把"命令找不到""模块加载失败"和"查无结果"都归在
   // ObjectNotFound 类别里；只有 FullyQualifiedErrorId 以 CmdletizationQuery_NotFound 开头的
   // 才是真的"没有这个监听"。撤销第 6 条（按类别判）时，下面第二、三条会读成 []，本用例变红。
@@ -102,7 +118,7 @@ test(`every powershell child drops PSModulePath from its inherited environment (
   const prev = process.env.PSModulePath;
   process.env.PSModulePath = `${REAL_PS7_MODULE_DIR ?? "C:\\fake\\pwsh7\\modules"};${prev ?? ""}`;
   try {
-    await listenerPidsOfPort(8081, { execFileFn });
+    await listenerPidsOfPort(8081, { platform: "win32", execFileFn });
   } finally {
     if (prev === undefined) delete process.env.PSModulePath;
     else process.env.PSModulePath = prev;

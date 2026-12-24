@@ -231,7 +231,7 @@ async function buildWorld() {
     output(b, "tc4", lines(30, "t")); mark("outMid");
     output(b, "tc5", "a\r\nb\r\n"); mark("outCrlf");
     written(b, `${wt}\\src\\a.js`); mark("writeIn");
-    written(b, `${wt.toLowerCase()}\\lower.txt`); mark("writeCase");
+    written(b, `${wt.toUpperCase()}\\other-case.txt`); mark("writeCase"); // 大小写不同的树根
     written(b, "D:\\elsewhere\\x.txt"); mark("writeOut");
     written(b, `${wt}-evil\\x.txt`); mark("writeSibling");
     written(b, "..\\..\\x.txt"); mark("writeTraversal");
@@ -904,11 +904,15 @@ test("工具调用：一行（工具名 + 输入里最能说明对象的字段�
   assert.equal(row.part, null, "工具调用只有一行摘要，没有全文");
 });
 
-test("写文件：工作树内给相对路径（大小写不敏感、段边界），工作树外或判不清给 [path_withheld]；增删行未知", async () => {
+test("写文件：工作树内给相对路径（Windows 路径大小写不敏感、段边界），工作树外或判不清给 [path_withheld]；增删行未知", async () => {
   const page = await W.activity("run_shapes");
   const pathOf = (name) => rowAt(page, S[name]).path;
   assert.equal(pathOf("writeIn"), "src/a.js");
-  assert.equal(pathOf("writeCase"), "lower.txt", "Windows 绝对路径按大小写折叠判包含");
+  if (process.platform === "win32") {
+    assert.equal(pathOf("writeCase"), "other-case.txt", "Windows 绝对路径按大小写折叠判包含");
+  } else {
+    assert.equal(pathOf("writeCase"), OWNER_PATH_WITHHELD, "别处大小写不同就是另一个目录");
+  }
   assert.equal(pathOf("writeRel"), "src/c.js");
   assert.equal(pathOf("writeOut"), OWNER_PATH_WITHHELD);
   assert.equal(pathOf("writeSibling"), OWNER_PATH_WITHHELD, "wt-evil 不是 wt 的子路径");

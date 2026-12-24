@@ -3144,6 +3144,54 @@ test("TD-402c: 显示形式路径（~\\...、\\\\?\\ 前缀）也能识别树内
   }
 });
 
+// Linux / macOS 的转录里是 `/` 开头的路径。夹具是手写的字面路径，任何平台上结果一样。
+test("TD-402d: `/` 开头的路径按 POSIX 规则认树内回退（区分大小写）；与另一种路径互不包含", () => {
+  const home = "/home/wao-nobody";
+  const root = "/srv/proj/.wao-worktrees/run_posix";
+  const inside = `${root}/src/mixed.js`;
+  const outside = "/outside/linked/mixed.js";
+  const resolvedOf = (resolvedPath, physicalLanding, worktreeRoot = root) => {
+    const out = projectIsolationViolation(
+      { reason: "file_written_physical_outside", resolvedPath, physicalLanding },
+      { env: {}, homeDir: home, worktreeRoot },
+    );
+    assert.equal(out.physicalLanding, physicalLanding, "落点永远照常输出");
+    return out.resolvedPath;
+  };
+
+  // 树内回退 + 树外落点 → 回退值不出。
+  assert.equal(resolvedOf(inside, outside), undefined);
+  assert.equal(resolvedOf("~/wt/src/mixed.js", outside, `${home}/wt`), undefined, "~/ 先展开");
+  assert.equal(resolvedOf(inside, "D:\\outside\\x.js"), undefined, "落点是另一种路径：一定在树外");
+  assert.equal(resolvedOf("C:\\wt\\src\\a.js", outside, "C:\\wt"), undefined, "树是盘符路径、落点是 `/` 路径：同上");
+  // 其余照旧输出。
+  for (const kept of [
+    outside, // 本来就在树外
+    `${root}-evil/src/mixed.js`, // 同名前缀的兄弟目录
+    `${root}/../other/mixed.js`, // .. 逃出
+    "/srv/proj/.WAO-worktrees/run_posix/src/mixed.js", // 大小写不同就是另一个目录
+    "C:\\wt\\src\\a.js", // 与树根种类不同：证明不了在树内
+    "//server/share/mixed.js", // `//` 开头的不认
+    "src/mixed.js",
+  ]) {
+    assert.equal(resolvedOf(kept, outside), kept, kept);
+  }
+  assert.equal(resolvedOf(inside, `${root}/real.js`), inside, "落点也在树内：不去掉");
+
+  // 文字证据走同一份结果（树根取自 run.started）。
+  const runId = "run_posix";
+  const fact = diagnoseFailure([
+    { type: "run.started", runId, agentId: "coder_low", backend: "claude-code", cwd: root, worktreePath: root },
+    {
+      type: "run.isolation_violation", runId, agentId: "coder_low", code: "workdir_escape",
+      eventKind: "file_written", reason: "file_written_physical_outside", destination: "temp",
+      resolvedPath: inside, physicalLanding: outside,
+    },
+  ], runId).evidence[0].fact;
+  assert.ok(fact.includes(`physical landing: ${outside}`), fact);
+  assert.ok(!fact.includes(root), "树内回退路径整个不出现");
+});
+
 // 第 141b 批：机读面。文字证据（上面 DX-ISO-4..7）与 isolationViolation 读同一份清理，
 // 下面逐条钉住清理本身与绑定规则。
 

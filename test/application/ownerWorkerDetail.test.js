@@ -237,7 +237,7 @@ function head(b, ctx, {
   b.clock(at + 1000).add("run.started", {
     backend: "claude-code",
     cwd: ctx.alpha.key,
-    ...(worktree ? { worktreePath: `${ctx.alpha.key}\\.wao-worktrees\\${b.runId}`, worktreeBranch: `wao/${b.runId}` } : {}),
+    ...(worktree ? { worktreePath: join(ctx.alpha.key, ".wao-worktrees", b.runId), worktreeBranch: `wao/${b.runId}` } : {}),
     model: { id: "glm-5.3" },
     laneId,
     roleId,
@@ -664,7 +664,7 @@ async function buildWorld() {
   isolation("run_iso_mixed", {
     reason: "file_written_physical_outside", destination: "temp",
     reportedPath: "..\\escape\\mixed.js",
-    resolvedPath: isoWritten(`${ctx.alpha.key}\\.wao-worktrees\\run_iso_mixed\\src\\mixed.js`),
+    resolvedPath: isoWritten(join(ctx.alpha.key, ".wao-worktrees", "run_iso_mixed", "src", "mixed.js")),
     physicalLanding: isoWritten("D:\\outside\\linked\\mixed.js"),
     escapedAt: "linked",
   });

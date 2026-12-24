@@ -8,22 +8,25 @@
 // instance.json 的 runDir 比较。同一目录的别名写法（大小写、尾斜杠、junction）
 // 必须折到同一把锁上；不存在的目录固定报错，不猜也不创建。
 //
-// 状态目录：%LOCALAPPDATA%\wao\dashboard\<sha256(身份串) 前 16 位>\；测试与内部
-// 调用可用 --state-root <绝对路径> 换根（dashboardAcl.js 负责目录的建立与核对）。
+// 状态目录：%LOCALAPPDATA%\wao\dashboard\<sha256(身份串) 前 16 位>\（Linux / macOS 上
+// 根是 ~/.wao-machine/dashboard）；测试与内部调用可用 --state-root <绝对路径> 换根
+// （dashboardAcl.js 负责目录的建立与核对）。
 //
 // 状态目录里的 last-port.json（文件 I/O 在 dashboardFiles）记最后一次成功发布的端口：
 // 正常 stop 会删 instance.json，端口不能跟着丢（下次优先用同一端口，书签才稳定）。
 //
 // 已知局限（一句话一条）：
 //   - 145b 之前的前台实例没有 instance.json，新代码发现不了也停不了它，要手动关闭。
-//   - 状态目录只防别的 Windows 账户改写；同一账户的其他登录会话、管理员与 SYSTEM 不防。
+//   - 状态目录只防别的账户改写；同一账户的其他登录会话、管理员、SYSTEM 与 root 不防。
 //
 // 架构契约：不 import src/commands/*、src/mcp/*、MCP SDK 或 zod；本模块纯路径算术，
 // 只有 normalizeRunDir 的 realpath 触文件系统（存在性即校验）。
 
 import { realpathSync, statSync } from "node:fs";
-import { resolve, isAbsolute, join } from "node:path";
+import { resolve, join, win32 } from "node:path";
 import { createHash } from "node:crypto";
+
+import { waoMachineStateDir } from "../machineGatePaths.js";
 
 /**
  * 启动协议的版本号；instance.json 的 protocol 与复用检查都以它为准。
@@ -117,15 +120,18 @@ export function lastPortFileOf(stateDir) {
 }
 
 /**
- * 生产状态根：%LOCALAPPDATA%\wao\dashboard。LOCALAPPDATA 缺失或非绝对路径时
- * 固定报错（fail-closed）——绝不落到 cwd 或临时目录上。
+ * 生产状态根。Windows：%LOCALAPPDATA%\wao\dashboard，LOCALAPPDATA 缺失或非绝对路径时
+ * 固定报错（fail-closed）——绝不落到 cwd 或临时目录上。其它系统：机器状态目录下的
+ * dashboard。
  *
  * @param {Record<string,string|undefined>} [env]
+ * @param {{platform?: string}} [opts]
  */
-export function defaultDashboardStateRoot(env = process.env) {
+export function defaultDashboardStateRoot(env = process.env, { platform = process.platform } = {}) {
+  if (platform !== "win32") return join(waoMachineStateDir({ platform }), "dashboard");
   const raw = env.LOCALAPPDATA;
-  if (typeof raw !== "string" || raw.length === 0 || !isAbsolute(raw)) {
+  if (typeof raw !== "string" || raw.length === 0 || !win32.isAbsolute(raw)) {
     throw new Error("无法定位看板状态目录：环境里没有可用的 LOCALAPPDATA；测试与内部调用可用 --state-root 显式指定。");
   }
-  return join(raw, "wao", "dashboard");
+  return win32.join(raw, "wao", "dashboard");
 }
