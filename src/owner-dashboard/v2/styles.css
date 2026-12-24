@@ -204,7 +204,15 @@ button:focus-visible, input:focus-visible, select:focus-visible {
   border-bottom: 1px solid var(--line);
 }
 
+/* Short of room, the small word wraps out of sight before the name or the freshness words give way. */
 .brand {
+  display: flex;
+  flex-wrap: wrap;
+  flex-shrink: 1000;
+  align-items: baseline;
+  height: 28px;
+  overflow: hidden;
+  white-space: nowrap;
   font: 600 20px/28px var(--font);
   letter-spacing: -0.02em;
 }

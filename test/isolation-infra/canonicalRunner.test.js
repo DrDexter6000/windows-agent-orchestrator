@@ -3400,6 +3400,7 @@ test("慢不算失败：只撞时间上限且单跑通过 ⇒ pass 并列名；�
     ["文件级失败不是超时", await run(timedOut({ fileFailure: { message: "test failed", stack: "s", code: "ERR_TEST_FAILURE", failureType: "testCodeFailure" } }))],
     ["只有文案像超时、没有类型", await run(timedOut({ fileFailure: { message: "test timed out after 1200000ms", stack: "s" } }))],
     ["另有未归属的迟到错误", await run(timedOut({ fileDiagnostics: 1 }))],
+    ["诊断计数缺失", await run(timedOut({ fileDiagnostics: undefined }))],
     ["单跑也超时", await run(timedOut(), { alone: { status: "fail", exitCode: 1, tail: "" } })],
     ["单跑被看门狗结束", await run(timedOut(), { alone: { status: "crash", crashReason: "watchdog_timeout", exitCode: null, tail: "" } })],
     ["worker 上下文", await run(timedOut(), { workerContext: true })],

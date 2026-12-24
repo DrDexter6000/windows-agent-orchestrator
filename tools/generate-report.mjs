@@ -175,7 +175,7 @@ function formatDuration(ms) {
 
 // ── TD-181 (a) consumer-side compatibility ───────────────────────────────────
 // `npm test` (canonical runner) overwrites test-results.json with its OWN
-// aggregate schema (schemaVersion 4/5/6: executionWaves/firstRound/isolation…；v5 增 autoAdjudicated/adjudicationAdvisories；v6 增 childStderrTail/fileFailureEcho——TD-255/0059),
+// aggregate schema (schemaVersion 4–7: executionWaves/firstRound/isolation…；v5 增 autoAdjudicated/adjudicationAdvisories；v6 增 childStderrTail/fileFailureEcho——TD-255/0059；v7 增 slowFiles),
 // which previously made this tool crash (no data.summary). Projection below is
 // ADDITIVE compatibility + failure-detail rendering only:
 //   - a reporter-shaped report ({summary, suites}) passes through UNCHANGED;

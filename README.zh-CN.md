@@ -1,6 +1,6 @@
 # Agent Union
 
-[![version](https://img.shields.io/badge/version-v0.18.0-2f2f2f?style=flat-square)](docs/changelog-2026-12-23-v0.18.0.md)
+[![version](https://img.shields.io/badge/version-v0.19.0-2f2f2f?style=flat-square)](docs/changelog-2026-12-25-v0.19.0.md)
 [![license](https://img.shields.io/badge/license-Apache--2.0-2f2f2f?style=flat-square)](LICENSE)
 [![commits](https://img.shields.io/github/commit-activity/t/DrDexter6000/agent-union?style=flat-square&color=2f2f2f)](https://github.com/DrDexter6000/agent-union/commits/main)
 [![last commit](https://img.shields.io/github/last-commit/DrDexter6000/agent-union?style=flat-square&color=2f2f2f)](https://github.com/DrDexter6000/agent-union/commits/main)
@@ -162,13 +162,13 @@ agent，而是全体会员：它们天天用 Agent Union 开发 Agent Union，�
 - 2200 多次提交，455 个测试文件
 - 一路登记了约 490 条技术债，账上还剩 41 条，其中 12 条是有意保留的设计限制
 
-## v0.18.0 新增（2026-12-23）
+## v0.19.0 新增（2026-12-25）
 
-- **潮汐派工（Tide Routing）**——选车道改成照你写的路线派：WAO 按此刻的额度算出每类活该派谁、为什么，`wao lanes` 一屏看完；派发和会审偏离路线要写一句理由。
-- **worker 能停下来问你**——交付 worker 遇到真冲突时停下提问，主控读问题后续接作答，看板和统计把它当提问、不算失败。
-- **新车道 `kimi-flash`**（Kimi K3.2 Flash，原生看图看视频）；`opus`、`sonnet` 换到 5.6；`helium` 替换 `hydrogen`。
-- **`wao key set`**（Windows）隐藏输入设 API key；**`wao runs gate --run -- <命令>`** 让宿主自己的长测试和交付验证排队、不撞车。
-- 升级须知与完整变更：[`docs/changelog-2026-12-23-v0.18.0.md`](docs/changelog-2026-12-23-v0.18.0.md)。旧的派活规矩（`ownerRules`、评分、成本档）不再生效，升级前先读。
+- **改名 Agent Union**——原名 Windows Agent Orchestrator。命令仍是 `wao`，配置照旧，旧仓库地址自动跳转。
+- **支持 Linux**——七家 harness 都用真实 worker 走通了交付、叫停和续接。
+- **额度判断更准**——每份订阅都拿剩余额度比剩余时间；候选车道都紧张时，选剩得最多的那条。`wao lanes` 写明哪个额度窗口紧张、什么时候重置。
+- **派发更稳**——同时派发两个任务，或文件被杀毒软件短暂占用，都不再让派发失败。
+- 升级须知与完整变更：[`docs/changelog-2026-12-25-v0.19.0.md`](docs/changelog-2026-12-25-v0.19.0.md)。升级后重启 MCP 宿主与看板。
 
 ## 快速开始
 

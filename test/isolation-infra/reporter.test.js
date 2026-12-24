@@ -616,6 +616,12 @@ test("TD-181(b) 渲染r2: suiteAborted+首轮crash 组合 ⇒ 总体 FAIL + 中�
   assert.ok(!html.includes("2/4") && !html.includes("2/5"), "诊断行不得混入分母");
 });
 
+test("HTML report: a slow file is named on a passing run", async () => {
+  const html = await renderReportHtml("wao-r2-slow-", { ...canonicalAggregateFixture({ verdict: "pass", waves: [PASSING_WAVE] }), slowFiles: ["b.test.js"] });
+  assert.ok(html.includes("canonical/slow"));
+  assert.ok(html.includes("SLOW：b.test.js"));
+});
+
 test("TD-181(b) 渲染r2: 首轮失败 + failureDetail ⇒ 子测试名/断言进页面；fileFailureDropped 显示省略说明且不计作测试", async () => {
   const failingWave = {
     ...PASSING_WAVE, exitCode: 1, passed: 1, failed: 1,
