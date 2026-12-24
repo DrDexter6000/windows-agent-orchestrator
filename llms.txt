@@ -1,6 +1,6 @@
-# WAO (Windows Agent Orchestrator)
+# Agent Union (WAO)
 
-> Windows-native control plane for supervised worker dispatch through local agent runtimes: MCP-first frozen tool surface, transcript SSOT, deterministic control plane — semantic decisions belong to the Lead agent. This file is a pure index (llms.txt convention); content lives in the linked authorities.
+> Native control plane (Windows and Linux; macOS experimental) for supervised worker dispatch through local agent runtimes: MCP-first frozen tool surface, transcript SSOT, deterministic control plane — semantic decisions belong to the Lead agent. This file is a pure index (llms.txt convention); content lives in the linked authorities.
 
 ## Start Here
 

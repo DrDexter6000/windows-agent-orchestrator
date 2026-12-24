@@ -40,7 +40,7 @@ param(
 # 此行保证本脚本后续任何 .NET 层网络请求都走 TLS12）。
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
 
-$WaoRepoUrl = 'https://github.com/DrDexter6000/windows-agent-orchestrator.git'
+$WaoRepoUrl = 'https://github.com/DrDexter6000/agent-union.git'
 $WaoDocOnboarding = 'AGENT_ONBOARDING.md'
 
 # ── 输出/失败小工具 ───────────────────────────────────────────────────────────
@@ -315,7 +315,8 @@ function Normalize-WaoRemoteUrl {
     if (-not $Url) { return '' }
     $u = $Url.Trim().TrimEnd('/')
     if ($u.EndsWith('.git')) { $u = $u.Substring(0, $u.Length - 4) }
-    return $u.ToLowerInvariant()
+    # 改名前的安装 origin 还是旧地址，GitHub 会转到新地址，算同一个仓库。
+    return $u.ToLowerInvariant() -replace '/drdexter6000/windows-agent-orchestrator$', '/drdexter6000/agent-union'
 }
 
 # 已存在的 $Dest 分流：clean / dirty / not-git / corrupt / remote-mismatch。

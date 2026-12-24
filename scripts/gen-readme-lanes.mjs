@@ -34,16 +34,19 @@ export const HARNESS_NAMES = Object.freeze({
   "antigravity-cli": "Antigravity CLI",
 });
 
+/** 真实派过 worker 的系统。每条预置车道都在 Windows 上跑过；别的系统跑通一条才在这里加一条。 */
+const ALSO_TESTED_ON = Object.freeze({ sol: "Linux" });
+
 const TEXT = Object.freeze({
   en: {
     summary: "Preconfigured lanes (model + harness)",
     note: "Versions are the ones last verified on the maintainer's machine.",
-    header: "| Lane | Model | Harness |",
+    header: "| Lane | Model | Harness | Tested on |",
   },
   zh: {
     summary: "预置车道（模型 + harness）",
     note: "版本是维护者本机最近一次验证时用的。",
-    header: "| 车道 | 模型 | harness |",
+    header: "| 车道 | 模型 | harness | 已测试平台 |",
   },
 });
 
@@ -83,6 +86,10 @@ export function laneVersionsFromRows(lanes, rows) {
   return out;
 }
 
+export function testedOn(laneId) {
+  return Object.hasOwn(ALSO_TESTED_ON, laneId) ? `Windows, ${ALSO_TESTED_ON[laneId]}` : "Windows";
+}
+
 /** 标记之间的内容（不含标记行）。versions：Map<车道 id, 版本|null>。 */
 export function renderLanesBlock(lanes, versions, lang) {
   const text = TEXT[lang];
@@ -90,7 +97,7 @@ export function renderLanesBlock(lanes, versions, lang) {
   const rows = lanes.map((lane) => {
     if (typeof lane?.id !== "string" || lane.id === "") throw new Error("lane without id");
     const version = versions.get(lane.id) ?? MISSING_VERSION;
-    return `| ${lane.id} | ${laneModelName(lane)} | ${harnessName(lane.backend)} ${version} |`;
+    return `| ${lane.id} | ${laneModelName(lane)} | ${harnessName(lane.backend)} ${version} | ${testedOn(lane.id)} |`;
   });
   return [
     "<details>",
@@ -99,7 +106,7 @@ export function renderLanesBlock(lanes, versions, lang) {
     text.note,
     "",
     text.header,
-    "|---|---|---|",
+    "|---|---|---|---|",
     ...rows,
     "",
     "</details>",
@@ -142,12 +149,12 @@ export function maskLanesBlock(text) {
 }
 
 const HARNESS_VERSION_COLUMN = new RegExp(
-  `^\\|.*\\| (?:${Object.values(HARNESS_NAMES).join("|")}) (${MISSING_VERSION}|[0-9][0-9A-Za-z.+-]*) \\|$`,
+  `^\\|.*\\| (?:${Object.values(HARNESS_NAMES).join("|")}) (${MISSING_VERSION}|[0-9][0-9A-Za-z.+-]*) \\| (?:Windows|Linux|macOS|, )+ \\|$`,
 );
 
 /**
  * 守卫：README 标记块必须与「用车道表和块里写的版本重新渲染」的结果逐字一致。
- * 换行先统一成 `\n`；数据行第 3 列须是 `<harness 名> <版本或 —>`（形状不符即失败），版本值本身不核对；
+ * 换行先统一成 `\n`；数据行第 3 列须是 `<harness 名> <版本或 —>`、第 4 列只含系统名（形状不符即失败），版本值本身不核对；
  * 其余（表头、说明句、车道 id、型号、行数、行尾、夹带正文）整块逐字比对，报出第一处不同的行。
  * 返回错误清单（空 = 通过）。
  */
@@ -171,7 +178,7 @@ export function checkLanesBlock(text, lanes, lang) {
     const lane = lanes[tableLine - 3];
     const match = HARNESS_VERSION_COLUMN.exec(line);
     if (match === null) {
-      shapeErrors.push(`标记块第 ${i + 1} 行（README 第 ${startLine + 1 + i} 行）第 3 列须严格为「<harness 名> <版本或 ${MISSING_VERSION}>」且行尾无多余文字：${line}`);
+      shapeErrors.push(`标记块第 ${i + 1} 行（README 第 ${startLine + 1 + i} 行）第 3 列须严格为「<harness 名> <版本或 ${MISSING_VERSION}>」、第 4 列只含系统名且行尾无多余文字：${line}`);
     } else if (lane !== undefined) {
       versions.set(lane.id, match[1] === MISSING_VERSION ? null : match[1]);
     }

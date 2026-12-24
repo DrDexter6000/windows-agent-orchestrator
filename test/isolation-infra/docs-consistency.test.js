@@ -1358,10 +1358,11 @@ test("纯函数 checkLanesBlock：块内夹带内容都失败（多一段正文�
   const cases = [
     ["多一段正文", tampered("</details>", "stray prose\n\n</details>"), /不一致/],
     ["说明句被改", tampered("last verified", "last checked"), /第 4 行.*不一致/],
-    ["表头被改", tampered("| Lane | Model | Harness |", "| Lane | Model | Harness | Notes |"), /第 6 行.*不一致/],
+    ["表头被改", tampered("| Tested on |", "| Tested on | Notes |"), /第 6 行.*不一致/],
     ["第 3 列夹带文字", tampered("ZCode —", "ZCode — plus words"), /第 3 列/],
     ["第 3 列版本写成非版本", tampered("ZCode —", "ZCode abc"), /第 3 列/],
     ["行尾 | 后多文字", tampered("| ZCode — |", "| ZCode — | trailing"), /第 3 列/],
+    ["第 4 列平台被改", tampered("ZCode — | Windows |", "ZCode — | Windows, Linux |"), /第 8 行.*不一致/],
     ["第 3 列 harness 名不对", tampered("| ZCode — |", "| Codex CLI — |"), /第 8 行.*不一致/],
     ["车道 id 被改", tampered("| alpha |", "| alphaa |"), /第 8 行.*alphaa/],
     ["数据行前多一个空格", tampered("| beta |", " | beta |"), /不一致/],

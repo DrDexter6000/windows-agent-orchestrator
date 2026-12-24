@@ -16,7 +16,7 @@ export const SPAWN_RETIRED_MESSAGE = 'Command "spawn" was retired. Use "run" for
 export const WAO_ASK_RETIRED_MESSAGE = 'Command "wao ask" was retired. Use "run" instead; for read-only tasks, use "run --read-only".';
 export const RUNS_DASHBOARD_WEB_RETIRED_MESSAGE = 'Command "runs dashboard --web" was retired. Use "wao dashboard" instead.';
 
-export const HELP_TEXT = `Windows Agent Orchestrator PoC
+export const HELP_TEXT = `Agent Union (wao)
 
 Commands:
   version   # print the WAO version (bare semver from package.json; --version also works)

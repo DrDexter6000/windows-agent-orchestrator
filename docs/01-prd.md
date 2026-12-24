@@ -1,4 +1,4 @@
-# PRD：Windows Agent Orchestrator
+# PRD：Agent Union（WAO）
 
 > 状态：✅ 目标与边界已确认。本文定义 WAO 的产品目标、非目标和验收语义。
 > 里程碑进度的权威来源是 `docs/roadmap.md`；runtime/model 可派发性以 `runs/reliability-summary.json` 为准。
@@ -76,7 +76,7 @@ Niuma 验证了"图编排 + 结构化 handoff + scorecard"的正确性，但它�
 ## 3. 目标（成功长什么样）
 
 1. **替代 RunMaestro 的角色**：可靠协调多个 agent runtime 完成真实开发工作，且不重蹈 RunMaestro 崩溃的覆辙。
-2. **各系统原生、无重依赖**：Node ESM，核心路径不依赖 Docker/WSL。Windows 是主力；Linux 适配中，macOS 随后并先标实验性（因为没有真机）。一份代码、一个版本号，不为某个系统单独发版。支持哪些系统、哪一级，由 Owner 定。
+2. **各系统原生、无重依赖**：Node ESM，核心路径不依赖 Docker/WSL。支持 Windows 与 Linux；macOS 标实验性（因为没有真机）。一份代码、一个版本号，不为某个系统单独发版。支持哪些系统、哪一级，由 Owner 定。
 3. **每个 run 可观测、可回放、可恢复**：transcript 是事实来源，进程崩溃/机器重启后能接续。
 4. **架构不自我坍塌**：薄确定性原语 + 可插拔策略，编排逻辑不侵入 agent 的 system prompt。
 5. **开放可控**：用户完全掌握编排逻辑，可版本化，可改进一次惠及所有未来任务。
