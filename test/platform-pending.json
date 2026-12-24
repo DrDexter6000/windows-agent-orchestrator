@@ -269,20 +269,6 @@
     },
     {
       "platform": "linux",
-      "file": "commands/skillLink.test.js",
-      "subtest": "决定<n>: unlink --all 按槽位路径去重（共享槽位一条），只删指向本检出的",
-      "operator": "fail",
-      "signature": "Error: 摘链接失败（<tmp>/.claude/skills/wao-orchestrator：ENOTDIR）——已摘掉 <n> 个链接，其余未动；请人工检查"
-    },
-    {
-      "platform": "linux",
-      "file": "commands/skillLink.test.js",
-      "subtest": "决定<n>: unlink --apply 只删链接本身，目标检出文件原样还在",
-      "operator": "fail",
-      "signature": "Error: 摘链接失败（<tmp>/.claude/skills/wao-orchestrator：ENOTDIR）——已摘掉 <n> 个链接，其余未动；请人工检查"
-    },
-    {
-      "platform": "linux",
       "file": "delivery/runsVerifyCommit.test.js",
       "subtest": "TD-<n> 反例：清理失败——结果照记+cleanup:failed+整体非零退出",
       "operator": "strictEqual",
