@@ -1078,9 +1078,10 @@ export function firstRoundFailureDetail(report, rel, childInfo = {}) {
       childSignal: childInfo.childSignal ?? null,
     });
     // 只撞了单文件时间上限：文件级超时，没有任何失败子测（超时前已失败的子测照常单独上报），
-    // 也没有未归属的迟到错误（只进 diagnostic）。缺字段按不是处理。
-    const timedOutOnly = rawFileFailure?.failureType === "testTimeoutFailure" && allFailing.length === 0
-      && suite.fileDiagnostics === 0;
+    // 也没有未归属的迟到错误（只进 diagnostic），波子进程正常以 1 退出。缺字段按不是处理。
+    const timedOutOnly = rawFileFailure?.failureType === "testTimeoutFailure"
+      && Array.isArray(suite.tests) && allFailing.length === 0 && suite.fileDiagnostics === 0
+      && childInfo.childExitCode === 1 && childInfo.childSignal == null;
     let kept = rawTests.length;
     let dropped = Math.max(0, allFailing.length - FAILURE_DETAIL_TEST_CAP);
     let cap = FAILURE_DETAIL_TEXT_CAP;
@@ -1523,8 +1524,8 @@ export async function runWave({ name, files, concurrency, reporterArg, runChild,
 // ── Orchestration: waves serially, then ≤1 isolation rerun per failed file. ──
 // Adapters are injectable for deterministic causal tests. The verdict is derived
 // ONLY from first-round results (isolation alone never washes green; the closed
-// exceptions are TD-248/0054 registry adjudication, files that only hit the
-// time limit (slowFiles) and, off win32, the platform-pending list); any
+// exceptions are TD-248/0054 registry adjudication, on win32 files that
+// only hit the time limit (slowFiles) and, off win32, the platform-pending list); any
 // groupError also forces non-green. Each wave spec carries its pooled categories
 // so the bounded report can attribute every file to category + wave.
 // TD-165 R2.4: the ONE no-early-abort exception — when a wave dies to the
@@ -1649,7 +1650,8 @@ export async function runCanonical({ waveSpecs, reporterArg, runChild, readRepor
   const autoAdjudicated = [];
   const adjudicationAdvisories = [];
   // 慢不算失败：首轮只撞时间上限、单跑通过的文件不计入有效失败，逐个响亮打印。
-  // 真挂死单跑也会挂（stable_fail）；worker 上下文同登记册，不放行。
+  // 真挂死单跑也会挂（stable_fail）；worker 上下文同登记册，不放行。只限 win32 的本机全量：
+  // 别的系统上清单外的超时一律拦（docs/testing.md「三个系统」）。
   const slowFiles = [];
   if (!suiteAborted) {
     for (const iso of isolation) {
@@ -1665,7 +1667,7 @@ export async function runCanonical({ waveSpecs, reporterArg, runChild, readRepor
         today: effectiveToday,
       });
       iso.autoAdjudication = { matched: verdict0054.matched, adjudicated: verdict0054.adjudicated, failedGates: verdict0054.failedGates, fileFailureEcho: failure?.failureDetail?.fileFailureEcho ?? null };
-      if (failure?.status === "fail" && failure.failureDetail?.timedOutOnly === true && !effectiveWorkerContext) {
+      if (failure?.status === "fail" && failure.failureDetail?.timedOutOnly === true && !effectiveWorkerContext && platform === "win32") {
         slowFiles.push(iso.path);
       } else if (verdict0054.adjudicated) {
         autoAdjudicated.push({ path: iso.path, matches: verdict0054.matches });
