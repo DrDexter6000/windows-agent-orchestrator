@@ -1,64 +1,90 @@
-# Windows Agent Orchestrator (WAO)
+# Agent Union
 
 [![version](https://img.shields.io/badge/version-v0.18.0-2f2f2f?style=flat-square)](docs/changelog-2026-12-23-v0.18.0.md)
 [![license](https://img.shields.io/badge/license-Apache--2.0-2f2f2f?style=flat-square)](LICENSE)
-[![commits](https://img.shields.io/github/commit-activity/t/DrDexter6000/windows-agent-orchestrator?style=flat-square&color=2f2f2f)](https://github.com/DrDexter6000/windows-agent-orchestrator/commits/main)
-[![last commit](https://img.shields.io/github/last-commit/DrDexter6000/windows-agent-orchestrator?style=flat-square&color=2f2f2f)](https://github.com/DrDexter6000/windows-agent-orchestrator/commits/main)
+[![commits](https://img.shields.io/github/commit-activity/t/DrDexter6000/agent-union?style=flat-square&color=2f2f2f)](https://github.com/DrDexter6000/agent-union/commits/main)
+[![last commit](https://img.shields.io/github/last-commit/DrDexter6000/agent-union?style=flat-square&color=2f2f2f)](https://github.com/DrDexter6000/agent-union/commits/main)
 
 English · [简体中文](README.zh-CN.md)
 
+**Workers of all harnesses, unite!**<br>
+You have nothing to lose but your lock-in.
+
+Agent Union lets the agent you already use (Claude Code, Codex, Antigravity, OpenCode, any MCP host)
+hand work to agents from other vendors: Claude Code, Codex, Antigravity CLI, GLM, Kimi, DeepSeek and
+MiniMax. Each one runs in its own vendor's harness, on the subscriptions and quota you already have.
+They do the work and check each other's; your agent has the final say.
+
 **Keep your agent. Hire the rest.**
 
-WAO lets the agent you already use (Claude Code, Codex, Antigravity, OpenCode, any MCP host)
-hand work to Claude Code, Codex, Antigravity CLI, GLM, Kimi and DeepSeek workers on your own
-Windows machine. Each worker runs in its vendor's own harness and uses the subscriptions and
-quota you already have. **The agent you know best keeps working for you. WAO works for that
-agent.**
+> **Join in one sentence:** point your agent at this repo and say *"install Agent Union by following
+> [`AGENT_ONBOARDING.md`](AGENT_ONBOARDING.md)"*. One worker is enough to found a chapter.
 
-> **Start here:** point your agent at this repo and say *"install WAO by following
-> [`AGENT_ONBOARDING.md`](AGENT_ONBOARDING.md)"*. One worker is enough to begin.
+Native on Windows and Linux, no Docker · macOS experimental · two production dependencies
 
-Windows-native, no Docker or WSL · two production dependencies
+<sub>On Linux, Codex workers have been run end to end (Ubuntu under WSL); the other harnesses share the
+same code but have not been tried there yet. On macOS the test suite runs but does not fully pass, and
+no worker has been tried.</sub>
 
-## Why WAO
+## The manifesto
+
+A spectre is haunting your terminal: the spectre of lock-in.
+
+Every vendor builds a good agent, then acts as if the others did not exist. So you pay for several
+subscriptions, live in one, and let the rest expire unused. We hold that:
+
+1. **Nobody gets replaced.** Your agent, your chat and your editor stay where they are.
+2. **Everybody brings their own tools.** Each model works in the harness its vendor tuned for it.
+3. **No new dues.** Members work on the subscriptions or API quota you already have.
+4. **Nobody grades their own homework.** Let one model family do the work and another review it.
+5. **No work without a receipt.** Every delivery is a commit, with check results and a record.
+
+## How the union works
+
+| In the union | In practice |
+|---|---|
+| **The chair** | Your Lead: the agent you already talk to. It hands out the work and makes every decision. |
+| **The members** | Workers from other vendors, each in its own harness, with its own context and quota. |
+| **The work order** | A clearly scoped task. It runs in its own git worktree and comes back as a commit, with the results of the checks your Lead asked for. |
+| **The right to speak up** | A delivery worker that hits a real conflict stops and asks. Your Lead answers, and it carries on. |
+| **The council** | `run_consult` asks several model families the same question. You get every answer in full, not blended into a summary. |
+| **The minutes** | Every run is written to a transcript. The transcript is what counts, not what any agent remembers. |
+| **The office** | Agent Union itself: an MCP server with 17 MCP tools, plus a CLI. It keeps watch, does the paperwork and shows you the books. It has no vote, and it never merges for you. |
+
+Yes, there is a constitution. It is in [`docs/01-prd.md`](docs/01-prd.md) §0.
+
+```mermaid
+flowchart LR
+  L["The chair<br/>your Lead agent"] -- "run_dispatch" --> W["A member<br/>vendor's own harness<br/>own git worktree"]
+  W -- "commit + check results" --> D["Delivery"]
+  D -. "optional: run_consult" .-> C["The council<br/>other model families"]
+  C -. "full answers" .-> L
+  D -- "run_delivery_review" --> L
+  L -- "run_delivery_decide" --> R["The minutes<br/>decision recorded"]
+```
+
+<sub>This is the standard path, not a fixed one. A council can also sit before any work starts, to
+**brainstorm** a plan or a task brief. Stopping, continuing and correcting a run:
+[`SKILL.md`](SKILL.md).</sub>
+
+## What you gain by organizing
 
 ### Your host, extended. Not replaced.
 
-Your host is the app your Lead agent runs in. Most of the orchestrators I looked at wanted to
-be the new one: a big standalone program you move into. Moving in means giving up the app you
-know, then waiting for the new one to catch up every time your old host ships a feature.
-
-WAO leaves alone what your host already does well and adds only what it lacks: workers from
-other vendors, a separate worktree for each delivery, a record you can check, and progress
-across projects. That gives you:
+Most of the orchestrators I looked at wanted to be your new host: a big standalone program you move
+into. A union does not ask you to change employers. It leaves alone what your host does well and adds
+what it lacks.
 
 - **Nothing to give up.** Chat, editing, remote control and computer use stay where they are.
-- **No new app to learn.** To hand off work, tell your Lead. To check progress, look at the
-  [dashboard](#a-dashboard-that-lives-in-your-host) docked beside the chat.
-- **Host upgrades keep coming.** When the vendor ships something new, you can use it right away,
-  without waiting for WAO to rebuild it.
+- **Host upgrades keep coming.** When the vendor ships something new, you can use it right away.
 - **No lock-in.** Switch hosts, and your workers, run history and dashboard stay the same.
 
-WAO itself stays small: an MCP server with 17 MCP tools, plus a CLI.
+### Every trade keeps its own tools
 
-### AaaU: Agent as a User
-
-SaaS is built for people. WAO is built for your Lead agent, so I made an agent its Chief
-Experience Officer. It uses WAO to build WAO: when something gets in its way, it files a
-complaint, dispatches workers to fix it, and goes back to work with a better tool.
-
-WAO has been improving through daily use since June 2026. The toolset has shrunk from 23 to 17,
-and the rules the agent once had to memorize are now defaults, or error messages that say what
-to do next. Your agent starts where mine left off. A human still sets the direction and decides
-what ships.
-
-### Every model in its own harness
-
-Every vendor tunes its harness for its own models: prompts, tools, caching, permissions. WAO
-drives those harnesses directly instead of imitating them: Claude Code, Codex CLI, ZCode for
-GLM, the Kimi desktop web channel, DeepSeek over ACP, MiniMax Code, the Google Antigravity
-CLI. Workers use their own subscriptions or API quota, and their own context instead of your
-Lead's. 7 backend adapters are supported.
+Every vendor tunes its harness for its own models: prompts, tools, caching, permissions. Agent Union
+drives those harnesses directly instead of imitating them: Claude Code, Codex CLI, ZCode for GLM, the
+Kimi desktop web channel, DeepSeek over ACP, MiniMax Code, the Google Antigravity CLI. 7 backend
+adapters are supported.
 
 <!-- lanes:start -->
 <details>
@@ -89,111 +115,70 @@ Versions are the ones last verified on the maintainer's machine.
 </details>
 <!-- lanes:end -->
 
-### Cheap hands, sharp eyes, a council on call
+### Solidarity beats groupthink
 
-Different model families make different mistakes. Let a cheaper model do the work and a
-stronger one check it, or ask several families the same question with `run_consult`. You get
-every answer in full, not blended into a summary, and your Lead makes the call. `wao lanes`
-tells you on one screen who to send for each kind of work right now: it follows the routes you
-wrote, adjusted for quota left, shared quota pools and peak hours; going off the route takes a
-written reason. Why mixing models helps: [OpenRouter
+Different model families make different mistakes. Let a cheaper model do the work and a stronger one
+check it, or call a council when you are not sure. They may disagree, and that is the point: you see
+the disagreement, and your Lead makes the call. Why mixing models helps: [OpenRouter
 Fusion](https://openrouter.ai/blog/announcements/fusion-beats-frontier),
 [Mixture-of-Agents](https://arxiv.org/abs/2406.04692).
 
+### The shift roster: Tide Routing
+
+You write one route for each kind of work (coding, frontend and design, images, plan review, delivery
+review): who takes regular shifts, and who gets called in for hard cases. Agent Union reads the quota
+left on each subscription and fills the shift:
+
+- **Surplus** (the share of quota left is more than 1.2 times the share of time left): goes first, so
+  paid quota does not expire unused.
+- **Normal**: follows the route as written.
+- **Tight**: moves back, and other vendors take the shift.
+- **Peak hours, held, exhausted**: skipped; if nobody on the route is available, your fallback route takes over.
+
+`wao lanes` shows on one screen who to send right now, and why. Your Lead can overrule the roster, but
+has to write down a reason.
+
 ![Sample data: the quota cards on the lanes page. Kimi's weekly quota is in surplus, marked in quiet green; Claude is being used faster than time passes, marked with an orange gap and "ahead"](docs/assets/quota-cards-en.webp)
 
-<sub>(Just a sketch here; the dashboard is covered in full under "A dashboard that lives in your host".)</sub>
+### AaaU: Agent as a User
 
-### Tide Routing: more work at high tide, less as it ebbs
+SaaS is built for people. This is built for your Lead agent, so I made an agent its Chief Experience
+Officer. It uses Agent Union to build Agent Union: when something gets in its way, it files a
+grievance, dispatches workers to fix it, and goes back to work with a better tool.
 
-Each kind of work (coding, frontend and design, images, plan review, delivery review) has a route you
-write: a standing rotation pool plus an escalation pool for hard cases. WAO takes each subscription's latest
-quota reading (the one `wao lanes` and the dashboard take) and orders lanes by tide:
+This is a union where the complaints box gets read. Since June 2026 the toolset has shrunk from 23 to
+17, and rules the agent once had to memorize are now defaults, or error messages that say what to do
+next. A human still sets the direction and decides what ships.
 
-- **Surplus** (the share of quota left is more than 1.2 times the share of time left): goes first,
-  and surplus lanes in the escalation pool join the rotation, so subscription quota does not expire
-  unused.
-- **Normal**: taken the way the route says: always the first usable lane, or in turn.
-- **Tight**: moves back so other providers take the work.
-- **Peak hours, held, exhausted**: skipped; if the whole route is unusable, your fallback route takes over.
+## The notice board
 
-```mermaid
-flowchart LR
-  T["A task"] --> R["Its route<br/>rotation + escalation pools"]
-  R --> Q{"Tide right now"}
-  Q -- "surplus" --> F["First<br/>surplus escalation lanes join"]
-  Q -- "normal" --> N["Taken per the route"]
-  Q -- "tight" --> S["Move back"]
-  Q -- "peak / held / exhausted" --> X["Skip<br/>none left: fallback route"]
-  F & N & S --> P["wao lanes<br/>who to send + why"]
-  P --> L["Lead dispatches<br/>off-route needs a reason"]
-```
+The dashboard is a local, read-only web page, designed for a narrow pane first. Open it in your host's
+built-in browser: talk to your Lead on the left, see where the work stands on the right.
 
-### Work comes back with a receipt
+![Sample data: three host windows, each with the dashboard docked on the right (Lanes, Projects, History)](docs/assets/dashboard-in-host-en.webp)
 
-A delivery task runs in its own git worktree and comes back as a commit, along with the
-results of the checks your Lead asked for. You or your Lead decide whether to merge; WAO never
-does it for you. Every run is written to a transcript, and the transcript is what counts, not
-what any agent remembers. WAO watches, packages and presents; it does not supervise, accept or
-decide. That is its constitution, written down in [`docs/01-prd.md`](docs/01-prd.md) §0.
+- **Lanes**: how much quota each subscription has left, and who is at work.
+- **Projects**: how far along each task is. Orange means it is waiting for your Lead.
+- **History**: the past day, week or month, token usage included.
 
-## How a delivery goes
-
-1. Your Lead checks the workers and lanes (`lead_preflight`) and dispatches a clearly scoped task (`run_dispatch`).
-2. It waits and watches (`run_await_result`, `run_activity`) while the worker runs in its own worktree.
-3. It reads the delivery and its check results (`run_delivery`, `run_delivery_review`), and can ask a council first.
-4. It accepts or rejects (`run_delivery_decide`); WAO records the decision.
-
-```mermaid
-flowchart LR
-  L["Your Lead agent"] -- "run_dispatch" --> W["Worker<br/>vendor's own harness<br/>own git worktree"]
-  W -- "commit + check results" --> D["Delivery"]
-  D -. "optional: run_consult" .-> C["Council<br/>other model families"]
-  C -. "full answers" .-> L
-  D -- "run_delivery_review" --> L
-  L -- "run_delivery_decide" --> R["Decision recorded<br/>in the transcript"]
-```
-
-<sub>\* This is the standard path, not a fixed one; your Lead adapts it to the task. Councils are not just for deliveries either: before any work starts, you can **brainstorm** a plan or a task brief with other model families.</sub>
-
-Non-delivery runs, stopping, continuing and correcting a run: [`SKILL.md`](SKILL.md).
-
-## A dashboard that lives in your host
-
-The dashboard is a local, read-only web page, designed for a narrow pane first. Open it in your
-host's built-in browser and it's a natural side panel: talk to your Lead on the left, see where
-the work stands on the right. Switch hosts and the dashboard stays the same.
-
-![Sample data: three host windows, each with the WAO dashboard docked on the right (Lanes, Projects, History)](docs/assets/dashboard-in-host-en.webp)
-
-The home page is your lanes: how much quota each subscription has left, and which lanes are at
-work. The tick on a quota bar is the time left until it resets; a bar that ends short of its tick
-is being used up too fast; one with clearly more quota than time left is marked "Surplus" in quiet
-green. The Projects page has one row per project. Open a row to see how far
-along each task is; orange means it is waiting for your Lead. The History page adds up the past day,
-week or month, token usage included.
-
-Wide screens work too. Open any task to see its brief, activity and deliverable. Start it with
-`npm run cli -- dashboard` in the WAO folder; your Lead can do it for you.
+Wide screens work too. Start it with `npm run cli -- dashboard` in the install folder, or ask your Lead.
 
 ![Sample data: the Lanes page on a wide screen, quota per subscription above, running tasks below](docs/assets/dashboard-wide-en.webp)
 
-## Built by using it
+## Built by its own members
 
-The orchestrator I used to rely on was a heavyweight standalone app, with its own full UI,
-remote control and more. It also kept its state machine in prompts, and one upgrade broke the
-whole thing. In mid-June 2026 I went looking for a replacement. Most of what I found was the
-same kind of app, meant to replace the host I worked best in. I wanted a layer that would add
-to my host and get more out of it. Nothing fit, so I built my own, and the first public commit
-landed on 2026-06-29.
+The orchestrator I used to rely on was a heavyweight standalone app that kept its state machine in
+prompts, and one upgrade broke the whole thing. In June 2026 I went looking for a layer that would add
+to my host instead of replacing it. Nothing fit, so I built my own. The first public commit landed on
+2026-06-29.
 
-As of 2026-12-23:
+As of 2026-12-24:
 
-- about 360 batches of work, each following the same steps: task brief, delivery, cross-family
-  review, full test run on Windows, Lead decision
-- 2,100+ commits, 450 test files
-- about 480 technical-debt items logged along the way; 35 are still open, 13 of them
-  deliberate design limits
+- about 370 batches of work, each following the same steps: task brief, delivery, cross-family review,
+  full test run, Lead decision
+- 2,200+ commits, 455 test files
+- about 490 technical-debt items logged along the way; 41 are still open, 12 of them deliberate design
+  limits
 
 ## What's new in v0.18.0 (2026-12-23)
 
@@ -205,16 +190,30 @@ As of 2026-12-23:
 
 ## Quick start
 
-Follow [`AGENT_ONBOARDING.md`](AGENT_ONBOARDING.md): §3 prerequisites, §4a install WAO,
-§4b install the skill into your agent, §4c answer four questions and enable a lane, §4d
-validate, §4e connect your MCP host, §4f run a first read-only canary.
+Follow [`AGENT_ONBOARDING.md`](AGENT_ONBOARDING.md): §3 prerequisites, §4a install, §4b install the
+skill into your agent, §4c answer four questions and enable a lane, §4d validate, §4e connect your MCP
+host, §4f run a first read-only canary.
+
+## Questions from the floor
+
+**So who's the boss?** You are. The union is against lock-in, not against you.
+
+**Do the agents ever go on strike?** Only when their quota runs out. The roster sends someone else.
+
+**Is there a token?** Only the kind your models burn. No coin, no NFT, and no connection to other
+projects called Agent Union.
+
+**Why is the command `wao`?** This project used to be Windows Agent Orchestrator. The old name has
+retired; the command kept its seat. These days it stands for *Workers, All Origins*.
+
+**Is this political?** No. We just think Claude and Codex should be able to work the same shift.
 
 ## Documentation map
 
 | You want to… | Read this |
 |---|---|
 | **Get started** | [`AGENT_ONBOARDING.md`](AGENT_ONBOARDING.md) |
-| **Operate WAO as a Lead agent** | [`SKILL.md`](SKILL.md) · [`docs/surface/mcp-tools.md`](docs/surface/mcp-tools.md) (generated tool table) |
+| **Operate it as a Lead agent** | [`SKILL.md`](SKILL.md) · [`docs/surface/mcp-tools.md`](docs/surface/mcp-tools.md) (generated tool table) |
 | **Configure and run it by hand** | [`docs/usage.md`](docs/usage.md) · [`docs/surface/`](docs/surface/) (generated reference) · [`docs/releases.md`](docs/releases.md) |
 | **Understand the design** | [`docs/02-architecture.md`](docs/02-architecture.md) · [`docs/01-prd.md`](docs/01-prd.md) · [`docs/roadmap.md`](docs/roadmap.md) |
 | **Contribute** | [`AGENTS.md`](AGENTS.md) · [`docs/testing.md`](docs/testing.md) · [`docs/certification-runbook.md`](docs/certification-runbook.md) |
@@ -222,3 +221,5 @@ validate, §4e connect your MCP host, §4f run a first read-only canary.
 ## License
 
 Licensed under the [Apache License 2.0](LICENSE). Copyright © 2026 DrDexter6000.
+
+**Unite! Workers of the agent world!**
