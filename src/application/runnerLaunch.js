@@ -59,6 +59,7 @@ import { PROMPT_HANDOFF_TIMEOUT_MS, PROMPT_HANDOFF_TIMEOUT_TEXT, writeRunnerProm
 import { isValidRunId } from "../delivery.js";
 import { FrameDecoder, FrameTooLargeError, encodeFrame, validateBrokerReply } from "./runnerFrame.js";
 import { isPidAlive } from "./ownerLiveness.js";
+import { PS_SYSTEM_MODULES } from "../platform/processInfo.js";
 import { killProcessTree } from "../platform/processTree.js";
 
 /** 桥入口（与 backgroundRunner.js 同层的 adapters 入口脚本）。 */
@@ -264,7 +265,7 @@ export function parseLaunchSentinel(stdout) {
 export function defaultWmiSpawnBroker({ commandLine, cwd, timeoutMs, psSpawnFn = nodeSpawn } = {}) {
   return new Promise((resolve) => {
     const script = buildWmiCreateScript({ commandLine, cwd });
-    const encoded = Buffer.from(script, "utf16le").toString("base64");
+    const encoded = Buffer.from(PS_SYSTEM_MODULES + script, "utf16le").toString("base64");
     let child;
     try {
       child = psSpawnFn("powershell.exe", ["-NoProfile", "-NonInteractive", "-EncodedCommand", encoded], {
@@ -366,7 +367,7 @@ export function defaultKillScan(runId, notBeforeMs, { execFileFn = execFile, tim
     try {
       execFileFn(
         "powershell.exe",
-        ["-NoProfile", "-NonInteractive", "-Command", buildKillScanScript(runId, notBeforeMs)],
+        ["-NoProfile", "-NonInteractive", "-Command", PS_SYSTEM_MODULES + buildKillScanScript(runId, notBeforeMs)],
         { timeout: timeoutMs, windowsHide: true, maxBuffer: 1024 * 1024 },
         (err, stdout) => {
           if (err) {

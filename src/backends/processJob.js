@@ -36,6 +36,7 @@
 import { execFile } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { join } from "node:path";
+import { PS_SYSTEM_MODULES } from "../platform/processInfo.js";
 
 // 有界：一次性脚本（含 csc 编译 Add-Type）缺省 15 秒，超时结束 PowerShell。
 const DEFAULT_ATTACH_TIMEOUT_MS = 15_000;
@@ -116,7 +117,7 @@ function encodeCommand(script) {
 // spawn_failed。
 function runAttachScript(script, timeoutMs) {
   return new Promise((resolve, reject) => {
-    execFile(powershellPath(), ["-NoProfile", "-NonInteractive", "-EncodedCommand", encodeCommand(script)], {
+    execFile(powershellPath(), ["-NoProfile", "-NonInteractive", "-EncodedCommand", encodeCommand(PS_SYSTEM_MODULES + script)], {
       windowsHide: true,
       timeout: timeoutMs,
       maxBuffer: ATTACH_MAX_BUFFER,

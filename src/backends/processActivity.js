@@ -42,7 +42,7 @@ import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 import { stat } from "node:fs/promises";
 import { join } from "node:path";
-import { readProcessTable } from "../platform/processInfo.js";
+import { PS_SYSTEM_MODULES, readProcessTable } from "../platform/processInfo.js";
 
 // 降频满载的机器上 PowerShell 起进程本身可超 10s。
 const SNAPSHOT_TIMEOUT_MS = 30_000;
@@ -100,7 +100,7 @@ function runFile(file, args) {
 
 function defaultRun(command) {
   const shell = join(process.env.SystemRoot ?? "C:\\Windows", "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
-  return runFile(shell, ["-NoProfile", "-NonInteractive", "-Command", command]);
+  return runFile(shell, ["-NoProfile", "-NonInteractive", "-Command", PS_SYSTEM_MODULES + command]);
 }
 
 /**

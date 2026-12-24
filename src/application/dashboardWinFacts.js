@@ -21,7 +21,7 @@
 
 import { execFile } from "node:child_process";
 import { isPidAlive } from "./ownerLiveness.js";
-import { readListenerPids, readProcessStartMarker } from "../platform/processInfo.js";
+import { PS_SYSTEM_MODULES, readListenerPids, readProcessStartMarker } from "../platform/processInfo.js";
 
 const PROBE_TIMEOUT_MS = 20_000;
 
@@ -42,7 +42,7 @@ const runPowerShell = (script, { execFileFn = execFile, timeoutMs = PROBE_TIMEOU
   try {
     execFileFn(
       "powershell.exe",
-      ["-NoProfile", "-NonInteractive", "-Command", script],
+      ["-NoProfile", "-NonInteractive", "-Command", PS_SYSTEM_MODULES + script],
       { timeout: timeoutMs, windowsHide: true, maxBuffer: 1024 * 1024, env: childEnv() },
       (err, stdout) => {
         if (err) {

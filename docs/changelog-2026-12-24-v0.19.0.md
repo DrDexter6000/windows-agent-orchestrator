@@ -28,6 +28,7 @@
 
 ### 派发与清理
 
+- Windows 上，宿主只传少量环境变量、电脑又装了很多 PowerShell 模块时，叫停能核实并结束 worker，后台派发也能起来；以前查一次进程要 20 多秒，超时后只报"没核实"或"WMI 起不了进程"。
 - 同时派发两个任务、或槽位文件被杀毒软件短暂占用时，派发不再失败。
 - 没写用途的派发偏离路线被拒时，提示审查该走 `wao consult run`（MCP `run_consult`）。
 - 认证运行不再推动车道轮换。
@@ -49,10 +50,6 @@
 - **要动手**：重启所有 MCP 宿主与看板（`wao dashboard restart`）。
 - **可选**：把检出的远端改到新地址：`git remote set-url origin https://github.com/DrDexter6000/agent-union.git`。不改也能升级。
 - **留意**：私有 `routes.quota.watchBelowPct` 不再生效，读到不报错，可以删掉；"紧张"改按上面的算法判断。
-
-## 已知问题
-
-- 在 GitHub 全新的 Windows 机器上，从零安装检查的"派发并叫停"一项没通过，旧版本用的是同样的代码：叫停时没能确认进程身份，就不结束它，回执如实写 `verified: false` 并给出进程号；也有一次后台派发报"WMI 起不了进程"。看起来是首次启动 PowerShell 与 WMI 太慢，还没查实。日常使用的 Windows 电脑上同一项检查通过。
 
 ## 本次发版自带的变化
 

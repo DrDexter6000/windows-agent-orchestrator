@@ -20,6 +20,7 @@ import {
   parsePsSeconds,
   parsePsTimeTable,
   parsePsCommandList,
+  PS_SYSTEM_MODULES,
   readProcessStartTimeMs,
   readProcessTable,
   listProcessCommandLines,
@@ -261,6 +262,17 @@ test("Linux 启动时间: btime 加启动节拍（每秒 100）；读不到 → 
   assert.equal(await readProcessStartTimeMs(100, { platform: "linux", io: PROC }), 1_700_000_005_000);
   assert.equal(await readProcessStartTimeMs(555, { platform: "linux", io: PROC }), null);
   assert.equal(await readProcessStartTimeMs(100, { platform: "aix", io: PROC }), null);
+});
+
+test("Windows 查进程的命令先限定系统自带模块（否则环境不全时会全扫，超过时限）", async () => {
+  const seen = [];
+  const execFileFn = (cmd, args, options, callback) => { seen.push(args.at(-1)); callback(new Error("exit 1")); };
+  const system = { platform: "win32", execFileFn };
+  assert.equal(await readProcessStartTimeMs(42, system), null);
+  assert.equal(await countChildProcesses(42, system), -1);
+  assert.deepEqual(await defaultRunnerScan("run_x", execFileFn, null, { platform: "win32" }), { failed: true });
+  assert.equal(seen.length, 3);
+  for (const command of seen) assert.ok(command.startsWith(PS_SYSTEM_MODULES), command);
 });
 
 test("macOS 启动时间: etime 反推，LC_ALL=C；ps 失败 → null", async () => {

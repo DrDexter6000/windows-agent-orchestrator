@@ -12,6 +12,13 @@ const LINUX_TICKS_PER_SECOND = 100;
 const QUERY_TIMEOUT_MS = 10_000;
 
 /**
+ * 用到 cmdlet 的 Windows PowerShell 命令，最前面放这句：只从系统自带的模块里找。不写，
+ * 环境变量不全时（MCP 宿主常只传十来个）PowerShell 会把机器上装的模块全扫一遍：
+ * 264 个模块的机器上，一次查询从 0.5 秒变成 22 秒，超过这里的时限。
+ */
+export const PS_SYSTEM_MODULES = "$env:PSModulePath=$PSHOME+'\\Modules';";
+
+/**
  * /proc/<pid>/stat → 要用的几项；坏行 → null。进程名里可以有空格和括号，字段从
  * 最后一个 ")" 之后数。
  */
@@ -150,7 +157,7 @@ function windowsStartTimeMs(pid, execFileFn) {
           "-NoProfile",
           "-NonInteractive",
           "-Command",
-          `(Get-Process -Id ${pid} -ErrorAction Stop).StartTime.ToUniversalTime().ToString('o')`,
+          `${PS_SYSTEM_MODULES}(Get-Process -Id ${pid} -ErrorAction Stop).StartTime.ToUniversalTime().ToString('o')`,
         ],
         { timeout: QUERY_TIMEOUT_MS, windowsHide: true },
         (err, stdout) => {
@@ -340,7 +347,7 @@ export async function countChildProcesses(pid, {
     return new Promise((resolve) => {
       (execFileFn ?? execFile)(
         "powershell",
-        ["-NoProfile", "-Command", `@(Get-CimInstance Win32_Process -Filter 'ParentProcessId=${Number(pid)}').Count`],
+        ["-NoProfile", "-Command", `${PS_SYSTEM_MODULES}@(Get-CimInstance Win32_Process -Filter 'ParentProcessId=${Number(pid)}').Count`],
         { timeout: timeoutMs, windowsHide: true },
         (error, stdout) => {
           if (error) resolve(-1);

@@ -69,7 +69,7 @@ import { isValidRunId } from "../delivery.js";
 import { readOwnerLease, checkOwnerLiveness, identifyProcessIdentity, machineBootTimeMs, rebootedSinceLastActivity } from "./ownerLiveness.js";
 import { parseProcPid } from "./processRecovery.js";
 import { isOwnerOnlyTelemetryEvent } from "../runEvent.js";
-import { listProcessCommandLines } from "../platform/processInfo.js";
+import { listProcessCommandLines, PS_SYSTEM_MODULES } from "../platform/processInfo.js";
 
 /** 候选筛用的静默窗：最后一条绑定事件须早于该时长之前。 */
 export const SETTLE_QUIET_WINDOW_MS = 15 * 60 * 1000;
@@ -266,7 +266,7 @@ export function defaultRunnerScan(runId, execFileFn = execFile, notBeforeMs = nu
     return listing.then((rows) => judgeRunnerProcesses(rows, runId, notBeforeMs), () => ({ failed: true }));
   }
   return new Promise((resolve) => {
-    const command = buildRunnerScanScript(runId, notBeforeMs);
+    const command = PS_SYSTEM_MODULES + buildRunnerScanScript(runId, notBeforeMs);
     try {
       execFileFn(
         "powershell.exe",
