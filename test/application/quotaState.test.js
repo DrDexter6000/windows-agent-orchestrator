@@ -25,7 +25,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 
-import { computeQuotaState, DEFAULT_QUOTA_RULES, QUOTA_STATE_VALUES } from "../../src/application/quotaState.js";
+import { computeQuotaState, DEFAULT_QUOTA_RULES, QUOTA_STATE_VALUES, tightWordOf } from "../../src/application/quotaState.js";
 import { noQuotaSource, quotaReadingFailed, quotaReadingOk, quotaWindow as w } from "../../src/backends/quotaRead.js";
 
 const T0 = Date.parse("2026-12-21T08:00:00.000Z");
@@ -358,6 +358,40 @@ test("computeQuotaState 每个返回都带布尔 low（非订阅底线紧张的�
   ];
   assert.deepEqual(results.map((r) => r.low), [false, false, false, false, false, false, true, true]);
   assert.ok(results.every((r) => typeof r.low === "boolean"));
+});
+
+test("leftPct：主额度可判窗口里剩得最少的那个（最短的板）；没有可判窗口为 null", () => {
+  const leftOf = (reading) => stateOf(reading).leftPct;
+  assert.equal(leftOf(okReading({ windows: [w(300, 20, T0 + 2 * HOUR), w(10080, 70, T0 + 5 * DAY)] })), 30);
+  assert.equal(leftOf(okReading({ windows: [w(300, 81, T0 + 2 * HOUR), w(10080, 10, T0 + 1 * DAY)] })), 19);
+  assert.equal(leftOf(okReading({ windows: [w(10080, 99.2, T0 + 5 * DAY)] })), 0.8, "与展示同样两位小数，不带浮点尾巴");
+  // 订阅类只认长度已知、重置未到的窗口：过期的、长度未知的读数不当"最短的板"。
+  assert.equal(leftOf(okReading({ windows: [w(300, 99, T0 - HOUR), w(10080, 50, T0 + 5 * DAY)] })), 50, "已过重置时刻的不算");
+  assert.equal(leftOf(okReading({ windows: [
+    { windowMins: null, usedPercent: 99, resetsAt: sec(T0 + HOUR), nextRegen: null },
+    w(10080, 50, T0 + 5 * DAY),
+  ] })), 50, "长度未知的不算");
+  assert.equal(leftOf(okReading({ windows: [w(null, 85, null, { percent: 5, at: sec(T0 + HOUR) })] })), 15, "滚动恢复类不要求长度");
+  assert.equal(leftOf(okReading({ windows: [w(10080, 95, null)] })), 5, "其余类");
+  // 只看主额度项。
+  const twoLimits = quotaReadingOk({ limits: [
+    { limitId: "main", limitName: null, windows: [w(10080, 50, T0 + 5 * DAY)] },
+    { limitId: "extra", limitName: "extra", windows: [w(10080, 90, T0 + 5 * DAY)] },
+  ], balances: [] }, iso(T0), "fake-source");
+  assert.equal(leftOf(twoLimits), 50);
+  // 没有窗口 / 没有读数 / 数据坏 → null。
+  assert.equal(leftOf(okReading({ windows: null, balances: [{ currency: "CNY", total: 61.6 }] })), null, "余额类");
+  assert.equal(leftOf(noQuotaSource(iso(T0))), null, "无数据源");
+  assert.equal(leftOf(quotaReadingFailed("http_error", iso(T0), "fake-source")), null);
+  assert.equal(computeQuotaState(null, null, T0).leftPct, null);
+  assert.equal(leftOf(okReading({ windows: [w(10080, 99, T0 - HOUR)] })), null, "唯一的窗口已过重置时刻");
+});
+
+test("tightWordOf：紧张，剩 X%；读不出百分比只写紧张", () => {
+  assert.equal(tightWordOf({ state: "tight", leftPct: 31 }), "紧张，剩 31%");
+  assert.equal(tightWordOf({ state: "tight", leftPct: 0.8 }), "紧张，剩 0.8%");
+  assert.equal(tightWordOf({ state: "tight", leftPct: null }), "紧张");
+  assert.equal(tightWordOf({ state: "tight" }), "紧张");
 });
 
 test("snapshot_miss → 「快照里没有新鲜读数（未真读），状态未知」；真读失败照旧写「读取失败」", () => {

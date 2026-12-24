@@ -11,8 +11,9 @@
 //   - first：重排后的第一格"能用且不紧张"就取它；否则在全部能用的格之间轮换——从
 //     轮换记录里上一单的下一格开始（紧张的格留在池里，不紧张的优先）；第一格在
 //     高峰时不固定落到第二格，而是按记录轮换；
-//   - rotate：从上一单的下一格开始，取第一条能用且不紧张的；都紧张时取第一条能用的；
+//   - rotate：从上一单的下一格开始，取第一条能用且不紧张的；都紧张时取剩得最多的；
 //   - 组格：组内取第一条能用的（不紧张优先）；
+//   - 紧张车道之间按剩余百分比从多到少（同值或读不出保持原顺序，读不出的排后）；
 //   - fallback（"全部候选都不能用或都紧张时，改按那条路线算"）：全都紧张且写了
 //     fallback → 它有不紧张的 pick 才采用，两边都紧张保留本路线的紧张 pick；
 //     一条都不能用且 fallback 给不出 pick → 回本路线"取第一条没用尽的"兜底；
@@ -753,7 +754,88 @@ test("fallback：本路线全不能用、fallback 给出紧张但能用的 pick 
   }).purposes["frontend-design"];
   assert.equal(plan.pick, "w", "紧张但真能用 → 采用");
   assert.match(plan.reason, /本路线全部不可用，按 worker 路线/);
-  assert.match(plan.reason, /候选都紧张，取第一条能用的：w 剩 30%/);
+  assert.match(plan.reason, /候选都紧张，取剩得最多的：w 剩 30%/);
+});
+
+// ── 紧张车道之间按剩余百分比排 ───────────────────────────────────────────────
+
+/** 紧张车道行的额度：leftPct=null 表示读不出。 */
+const tightQuota = (leftPct) => ({ ...quota("tight", leftPct === null ? "无法读出" : `剩 ${leftPct}%`), leftPct });
+
+test("都紧张：取剩得最多的（first 与 rotate 都一样），理由说取剩得最多的", () => {
+  const laneRows = rows({ a: { quota: tightQuota(0.8) }, b: { quota: tightQuota(31) } });
+  for (const mode of ["first", "rotate"]) {
+    const plan = computeRoutePlan({
+      routes: routesOf({ image: route([["a"], ["b"]], mode) }),
+      laneRows, rotation: {}, nowMs: NOW,
+    }).purposes.image;
+    assert.equal(plan.pick, "b", `${mode}: 后一条剩得多 → 取后一条`);
+    assert.equal(plan.reason, "a 紧张（tight），跳过；候选都紧张，取剩得最多的：b 剩 31%", mode);
+    assert.deepEqual(plan.candidates, ["b", "a"]);
+  }
+});
+
+test("都紧张：剩余相同或读不出保持原顺序，读不出的排在读得出的后面", () => {
+  const planOf = (...lefts) => computeRoutePlan({
+    routes: routesOf({ worker: route([["a"], ["b"], ["c"]], "first") }),
+    laneRows: rows({ a: { quota: tightQuota(lefts[0]) }, b: { quota: tightQuota(lefts[1]) }, c: { quota: tightQuota(lefts[2]) } }),
+    rotation: {}, nowMs: NOW,
+  }).purposes.worker;
+  assert.deepEqual(planOf(10, 10, 10).candidates, ["a", "b", "c"], "相同 → 原顺序");
+  assert.deepEqual(planOf(null, null, null).candidates, ["a", "b", "c"], "都读不出 → 原顺序");
+  const mixed = planOf(null, 0.8, 31);
+  assert.equal(mixed.pick, "c");
+  assert.deepEqual(mixed.candidates, ["c", "b", "a"], "读不出的排在读得出的后面");
+  assert.equal(planOf(null, 0, null).pick, "b", "剩 0% 也是读得出，排在读不出的前面");
+});
+
+test("组格内都紧张：代表取剩得最多的；相同取原顺序；有不紧张的照旧取不紧张的", () => {
+  const planOf = (specs) => computeRoutePlan({
+    routes: routesOf({ worker: route([["a", "b", "c"]], "first") }),
+    laneRows: rows(specs), rotation: {}, nowMs: NOW,
+  }).purposes.worker;
+  assert.equal(planOf({ a: { quota: tightQuota(5) }, b: { quota: tightQuota(31) }, c: { quota: tightQuota(20) } }).pick, "b");
+  assert.equal(planOf({ a: { quota: tightQuota(5) }, b: { quota: tightQuota(5) }, c: { quota: tightQuota(5) } }).pick, "a");
+  assert.equal(planOf({ a: { quota: tightQuota(50) }, b: {}, c: { quota: tightQuota(90) } }).pick, "b", "不紧张的仍在紧张的前面");
+});
+
+test("候选：不紧张的照旧排在紧张的前面且互相不换序；末尾紧张部分按剩余从多到少", () => {
+  const plan = computeRoutePlan({
+    routes: routesOf({ worker: route([["a"], ["b"], ["c"], ["d"], ["e"]], "first") }),
+    laneRows: rows({
+      a: { quota: { ...quota("normal"), leftPct: 25 } },
+      b: { quota: tightQuota(0.8) },
+      c: { quota: { ...quota("normal"), leftPct: 90 } },
+      d: { quota: tightQuota(null) },
+      e: { quota: tightQuota(31) },
+    }),
+    rotation: {}, nowMs: NOW, candidateCap: 5,
+  }).purposes.worker;
+  assert.equal(plan.pick, "a", "不紧张的首选不因剩得少换掉");
+  assert.deepEqual(plan.candidates, ["a", "c", "e", "b", "d"]);
+});
+
+test("候选：同族系的紧张车道留剩得多的那条", () => {
+  const plan = computeRoutePlan({
+    routes: routesOf({ worker: route([["a"], ["b"], ["c"]], "first") }),
+    laneRows: rows({
+      a: { family: "GLM" },
+      b: { family: "GPT", quota: tightQuota(5) },
+      c: { family: "GPT", quota: tightQuota(31) },
+    }),
+    rotation: {}, nowMs: NOW,
+  }).purposes.worker;
+  assert.deepEqual(plan.candidates, ["a", "c"]);
+});
+
+test("全部高峰时的兜底：落在紧张车道上时也取剩得最多的", () => {
+  const plan = computeRoutePlan({
+    routes: routesOf({ worker: route([["a"], ["b"]], "first") }),
+    laneRows: rows({ a: { peak, quota: tightQuota(0.8) }, b: { peak, quota: tightQuota(31) } }),
+    rotation: {}, nowMs: NOW,
+  }).purposes.worker;
+  assert.equal(plan.pick, "b");
+  assert.match(plan.reason, /取没用尽的 b 剩 31%/);
 });
 
 test("组格：组内富余优先", () => {

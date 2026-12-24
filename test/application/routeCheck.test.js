@@ -864,6 +864,109 @@ test("会审当前用途只有非结构 issue（escalate 形状不对被去掉�
   } finally { h.cleanup(); }
 });
 
+// ── 额度提醒 ─────────────────────────────────────────────────────────────────
+
+/** 额度借读夹具：used = 车道 → 周窗口已用%（离重置 5 天）；每条车道各自一个键。
+ *  计次：提醒只用核对时借到的这一份，不另读。 */
+function quotaPeek(used, nowMs = 1700000000000) {
+  const peek = async () => {
+    peek.calls += 1;
+    return {
+      readings: new Map(Object.entries(used).map(([lane, usedPercent]) => [lane, quotaReadingOk(
+        { limits: [{ limitId: null, limitName: null, windows: [w(10080, usedPercent, nowMs + 5 * 86_400_000)] }], balances: [] },
+        new Date(nowMs).toISOString(),
+        "fake-source",
+      )])),
+      cacheKeys: new Map(Object.keys(used).map((lane) => [lane, `K-${lane}`])),
+    };
+  };
+  peek.calls = 0;
+  return peek;
+}
+
+test("worker 额度提醒：所选车道紧张/用尽时多一段，verdict 与事实不变；不紧张没有", async () => {
+  const h = await makeHandle();
+  const check = (lane, peekFn) => checkWorkerDispatchRoute({
+    ...checkBase(h.dir), peekFn, purpose: "worker", lane, laneHandle: h.handle, lanesDoc: h.lanesDoc,
+  });
+  try {
+    // glm-a 紧张（剩 0.8%）：pick 换到同格的 glm-b，派 glm-a 仍算符合路线。
+    const peek = quotaPeek({ "glm-a": 99.2, "glm-b": 10 });
+    const tight = await check("glm-a", peek);
+    assert.equal(tight.line, "额度提醒：glm-a 紧张，剩 0.8%");
+    assert.deepEqual(tight.fact, { purpose: "worker", verdict: "ok", expected: ["glm-a", "glm-b"] });
+    assert.equal(peek.calls, 1, "不另读额度");
+    const used = await check("glm-a", quotaPeek({ "glm-a": 100, "glm-b": 10 }));
+    assert.equal(used.line, "额度提醒：glm-a 用尽");
+    assert.equal(used.fact.verdict, "ok");
+    const calm = await check("glm-b", quotaPeek({ "glm-a": 99.2, "glm-b": 10 }));
+    assert.equal(calm.line, null, "所选车道不紧张没有提醒（别的车道紧张不算）");
+  } finally { h.cleanup(); }
+});
+
+test("worker 额度提醒与已有提示用「；」并在一行：带理由偏离、不 firm 照派、剔除项", async () => {
+  const h = await makeHandle({
+    routes: { worker: { order: [["retired-x", "glm-a"]], mode: "first", escalate: ["exp-z"] } },
+  });
+  const check = (lane, peekFn, why) => checkWorkerDispatchRoute({
+    ...checkBase(h.dir), peekFn, purpose: "worker", lane, why, redactString: (s) => s,
+    laneHandle: h.handle, lanesDoc: h.lanesDoc,
+  });
+  try {
+    const onRoute = await check("glm-a", quotaPeek({ "glm-a": 90 }));
+    assert.equal(onRoute.line, `${ROUTE_PRUNED_LINE}；额度提醒：glm-a 紧张，剩 10%`);
+    const why = await check("exp-z", quotaPeek({ "exp-z": 90 }), "用户指定");
+    assert.equal(why.fact.verdict, "off_route_why");
+    assert.equal(why.line,
+      `路线偏离（带理由照派）：按 worker 路线该派 glm-a；所选 exp-z；${ROUTE_PRUNED_LINE}；额度提醒：exp-z 紧张，剩 10%`);
+    // glm-a 读数失败 → 不 firm；偏离的 glm-b 紧张。
+    const unsurePeek = async () => {
+      const borrowed = await quotaPeek({ "glm-b": 90 })();
+      borrowed.readings.set("glm-a", { status: "read_failed", reasonCode: "timeout", observedAt: "2026-01-01T00:00:00Z", source: null });
+      return borrowed;
+    };
+    const unsure = await check("glm-b", unsurePeek);
+    assert.equal(unsure.fact.verdict, "unsure");
+    assert.ok(unsure.line.endsWith("；额度提醒：glm-b 紧张，剩 10%"), unsure.line);
+    assert.ok(unsure.line.includes("不 firm"), unsure.line);
+  } finally { h.cleanup(); }
+});
+
+test("没有真核对（skipped / unchecked）不提醒", async () => {
+  const peekFn = quotaPeek({ "glm-a": 90, "rev-1": 90 });
+  const broken = await makeHandle({ routes: { worker: { order: "not-a-cell" }, "plan-review": { order: "not-a-cell" } } });
+  const absent = await makeHandle({ routes: null });
+  try {
+    const args = (h) => ({ ...checkBase(h.dir), peekFn, laneHandle: h.handle, lanesDoc: h.lanesDoc });
+    const unchecked = await checkWorkerDispatchRoute({ ...args(broken), purpose: "worker", lane: "glm-a" });
+    assert.equal(unchecked.line, "路线不可用，未核对");
+    const uncheckedSeats = await checkConsultSeats({ ...args(broken), purpose: "plan-review", seats: ["rev-1"] });
+    assert.deepEqual(uncheckedSeats.lines, ["路线不可用，未核对"]);
+    const skipped = await checkWorkerDispatchRoute({ ...args(absent), purpose: "worker", lane: "glm-a" });
+    assert.equal(skipped.line, null);
+    const skippedSeats = await checkConsultSeats({ ...args(absent), purpose: "plan-review", seats: ["rev-1"] });
+    assert.deepEqual(skippedSeats.lines, []);
+  } finally { broken.cleanup(); absent.cleanup(); }
+});
+
+test("会审额度提醒：多席合成一行（顿号隔开），紧张写剩余、用尽写用尽；不紧张没有", async () => {
+  const h = await makeHandle();
+  const check = (peekFn, seats = ["rev-1", "rev-2"]) => checkConsultSeats({
+    ...checkBase(h.dir), peekFn, purpose: "plan-review", seats,
+    laneHandle: h.handle, lanesDoc: h.lanesDoc, agentsById: AGENTS_BY_ID,
+  });
+  try {
+    const both = await check(quotaPeek({ "rev-1": 90, "rev-2": 100 }));
+    assert.deepEqual(both.lines.filter((line) => line.startsWith("额度提醒")), ["额度提醒：rev-1 紧张，剩 10%、rev-2 用尽"]);
+    assert.equal(both.fact.verdict, "ok", "只告知：verdict 不变");
+    assert.deepEqual(Object.keys(both.fact).sort(), ["expected", "purpose", "verdict"]);
+    const sameLane = await check(quotaPeek({ "rev-1": 90 }), ["rev-1", "rev-1"]);
+    assert.ok(sameLane.lines.includes("额度提醒：rev-1 紧张，剩 10%"), "同一车道只提一次");
+    const calm = await check(quotaPeek({ "rev-1": 10, "rev-2": 10 }));
+    assert.equal(calm.lines.some((line) => line.startsWith("额度提醒")), false);
+  } finally { h.cleanup(); }
+});
+
 // ── 轮换记录 ─────────────────────────────────────────────────────────────────
 
 test("rotate 路线读轮换状态：上一单是 a → pick=b；派 b 照派、派 a 拒派", async () => {
