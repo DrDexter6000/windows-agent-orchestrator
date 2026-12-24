@@ -45,6 +45,7 @@ import { normalizeRouteFact, ROUTE_FACT_EXPECTED_MAX } from "../runManager.js";
 import { normalizeAgent } from "../registry.js";
 import { modelFamilyOf, UNKNOWN_FAMILY } from "./modelFamily.js";
 import { preflightLanePlan } from "./lanePlan.js";
+import { tightWordOf } from "./quotaState.js";
 import { recordRotation, defaultRouteStatePath } from "./routeState.js";
 import { DISPATCH_LABEL_MAX_CHARS } from "./dispatchLabel.js";
 
@@ -275,7 +276,7 @@ async function computePlanForCheck({
       && issue.purpose.length > 0 && issue.structural === false && chainSet.has(issue.purpose));
     return {
       status: "checked", plan, purposePlan, route, routeTable, purpose, adoptedCell, adoptedChain,
-      adoptedChainCells, pruned,
+      adoptedChainCells, pruned, quotaStates: plan.quotaStates,
     };
   } catch {
     return { status: "unchecked", plan: null, purposePlan: null, route: null, routeTable: null, purpose };
@@ -300,6 +301,17 @@ function withPrunedLine(line, pruned) {
   return typeof line === "string" && line.length > 0 ? `${line}；${ROUTE_PRUNED_LINE}` : ROUTE_PRUNED_LINE;
 }
 
+/** 额度提醒（只告知）：所选车道此刻紧张或用尽时恰一行，多席用顿号并起来；
+ *  都不是=null。 */
+function quotaReminderOf(lanes, quotaStates) {
+  const notes = lanes.flatMap((lane) => {
+    const quota = quotaStates?.[lane];
+    if (quota?.state === "exhausted") return [`${lane} 用尽`];
+    return quota?.state === "tight" ? [`${lane} ${tightWordOf(quota)}`] : [];
+  });
+  return notes.length > 0 ? `额度提醒：${notes.join("、")}` : null;
+}
+
 /**
  * worker 类用途的派发核对（CLI run 与 MCP run_dispatch 共用同一函数）。
  * 拒派抛 LaneOffRouteError（零副作用）；其余返回核对结果。
@@ -321,8 +333,9 @@ function withPrunedLine(line, pruned) {
  * @param {Function} [input.userEnvReader] 用户环境按名只读读器（透传 peek）
  * @returns {Promise<{status: "skipped"|"unchecked"|"checked", fact: object|null,
  *   line: string|null, rotationEligible: boolean}>}
- *   fact=核对事实（skipped 时 null）；line=文本出口的提示行（ok/skipped 时 null）；
- *   rotationEligible=真核对过（受理后该记轮换）。
+ *   fact=核对事实（skipped 时 null）；line=文本出口的提示行（含额度提醒；skipped、
+ *   或符合路线且没有剔除项/额度提醒时 null）；rotationEligible=真核对过（受理后该
+ *   记轮换）。
  */
 export async function checkWorkerDispatchRoute({
   purpose, lane, why, redactString, laneHandle, lanesDoc, purposeDefaulted = false,
@@ -351,6 +364,8 @@ export async function checkWorkerDispatchRoute({
   }
   const purposePlan = checked.purposePlan;
   const pruned = checked.pruned === true;
+  const reminder = quotaReminderOf([lane], checked.quotaStates);
+  const withReminder = (line) => [line, reminder].filter(Boolean).join("；") || null;
   // pick 所在格直接取 routePlan 算出的"实际采纳的格"（多跳 fallback 也带下来了；
   // 不从 reason 文案反推）。
   const expected = Array.isArray(checked.adoptedCell) ? checked.adoptedCell : [];
@@ -358,7 +373,7 @@ export async function checkWorkerDispatchRoute({
     return {
       status: "checked",
       fact: buildRouteFact({ verdict: "ok", purpose, expected, why: undefined, redactString }),
-      line: pruned ? ROUTE_PRUNED_LINE : null,
+      line: withReminder(pruned ? ROUTE_PRUNED_LINE : null),
       rotationEligible,
       purpose,
       lane,
@@ -376,10 +391,10 @@ export async function checkWorkerDispatchRoute({
     return {
       status: "checked",
       fact: buildRouteFact({ verdict: "off_route_why", purpose, expected, why, redactString }),
-      line: withPrunedLine(
+      line: withReminder(withPrunedLine(
         `路线偏离（带理由照派）：按 ${purpose} 路线该派 ${expectedTextOf(expected)}；所选 ${lane}`,
         pruned,
-      ),
+      )),
       rotationEligible,
       purpose,
       lane,
@@ -391,10 +406,10 @@ export async function checkWorkerDispatchRoute({
     return {
       status: "checked",
       fact: buildRouteFact({ verdict: "unsure", purpose, expected, why: undefined, redactString }),
-      line: withPrunedLine(
+      line: withReminder(withPrunedLine(
         `路线偏离照派（路线不 firm）：按 ${purpose} 路线该派 ${expectedTextOf(expected)}；所选 ${lane}`,
         pruned,
-      ),
+      )),
       rotationEligible,
       purpose,
       lane,
@@ -602,6 +617,8 @@ export async function checkConsultSeats({
   if (offenders.length > 0) {
     lines.push(`路线偏离（带理由照派）：${offenders.join("；")}`);
   }
+  const reminder = quotaReminderOf(seatList, checked.quotaStates);
+  if (reminder !== null) lines.push(reminder);
   return {
     status: "checked",
     fact: buildRouteFact({

@@ -32,6 +32,7 @@ import { resolveTranscriptPath } from "../../src/projectBuckets.js";
 import { readTranscript, JsonlTranscript } from "../../src/transcript.js";
 import { LANE_OFF_ROUTE_CODE } from "../../src/application/routeCheck.js";
 import { continueRun } from "../../src/application/runContinue.js";
+import { quotaReadingOk, quotaWindow } from "../../src/backends/quotaRead.js";
 
 // ── 夹具 ─────────────────────────────────────────────────────────────────────
 
@@ -138,6 +139,27 @@ test("符合路线：照派，回执 route=\"ok\"，run.started.route 在场，�
     const doc = JSON.parse(readFileSync(h.routeStatePath, "utf8"));
     assert.equal(doc.rotation.worker.lane, "glm-a", "受理后记轮换");
     assert.equal(doc.rotation.worker.runId, parsed.runId);
+  } finally { h.cleanup(); }
+});
+
+test("所选车道紧张：stderr 一行额度提醒，照派、回执 route 仍是 \"ok\"", async () => {
+  const h = await makeEnv();
+  // 额度借读：glm-a 周窗口剩 10%（CLI 用真实时钟，重置时刻按此刻算）。
+  h.cfg.laneQuotaPeekFn = async () => ({
+    readings: new Map([["glm-a", quotaReadingOk(
+      { limits: [{ limitId: null, limitName: null, windows: [quotaWindow(10080, 90, Date.now() + 5 * 86_400_000)] }], balances: [] },
+      new Date().toISOString(),
+      "fake-source",
+    )]]),
+    cacheKeys: new Map([["glm-a", "K-glm-a"]]),
+  });
+  try {
+    const { stdout, stderr } = await withCapturedConsole(async () => {
+      await runCommand(["glm-a", "--prompt", "t", "--format", "json"], h.cfg);
+    });
+    assert.deepEqual(stderr.filter((l) => l.includes("额度提醒")), ["[wao] 额度提醒：glm-a 紧张，剩 10%"]);
+    assert.equal(JSON.parse(stdout.join("\n")).route, "ok");
+    assert.equal(h.capture.spawned, 1);
   } finally { h.cleanup(); }
 });
 

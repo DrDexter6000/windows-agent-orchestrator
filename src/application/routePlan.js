@@ -18,10 +18,13 @@
 //   - first：第一格（富余重排后的第一格，见下）"能用且不紧张"就取它；否则在全部
 //     能用的格之间轮换——从轮换记录里上一单的下一格开始，紧张的格也留在池里，
 //     但不紧张的优先；第一格在高峰时不固定落到第二格（轮换会换格）；
-//   - rotate：从上一单的下一格开始，取第一条能用且不紧张的；都紧张时取第一条
-//     能用的；富余格优先（先按原 order 算轮换顺序，再把其中能用的富余格稳定地
-//     挪到最前，理由如实写"富余优先"）；
+//   - rotate：从上一单的下一格开始，取第一条能用且不紧张的；都紧张时取剩得最多
+//     的；富余格优先（先按原 order 算轮换顺序，再把其中能用的富余格稳定地挪到
+//     最前，理由如实写"富余优先"）；
 //   - 组格：组内取第一条能用的（同样不紧张优先）；
+//   - 紧张车道之间（都紧张的首选、组格代表、候选末尾的紧张部分、兜底取）按剩余
+//     百分比从多到少（quota.leftPct）：同值或读不出保持原顺序，读不出的排在读得出
+//     的后面；不紧张车道的位置与先后不变；
 //   - fallback（任务书："本路线全部候选都不能用或都紧张时，改按那条路线算"）：
 //     全部能用格都紧张且写了 fallback → 算 fallback 路线，它给出真能用且不紧张
 //     的 pick 才采用（两边都紧张就保留本路线的紧张 pick——同样紧张时优先本路线，
@@ -89,11 +92,21 @@ function causeOf(row) {
   return "不可用";
 }
 
-/** 组格的代表：组内富余优先，再取第一条能用的（不紧张优先）；整组不能用=null。 */
+/** 只换紧张车道之间的先后：在紧张行原来占的位置上按剩余百分比从多到少重排（稳定
+ *  排序；读不出按 -1 排在读得出的后面），不紧张的原地不动。 */
+function tightByLeft(rows) {
+  const leftOf = (row) => row.quota.leftPct ?? -1;
+  const sorted = rows.filter(tight).sort((a, b) => leftOf(b) - leftOf(a));
+  let next = 0;
+  return rows.map((row) => (tight(row) ? sorted[next++] : row));
+}
+
+/** 组格的代表：组内富余优先，再取第一条能用的（不紧张优先，都紧张取剩得最多的）；
+ *  整组不能用=null。 */
 function cellRowOf(ids, rowOf) {
   const candidates = ids.map(rowOf).filter(usable);
   const ordered = [...candidates.filter((row) => surplus(row)), ...candidates];
-  return ordered.find((row) => !tight(row)) ?? ordered[0] ?? null;
+  return ordered.find((row) => !tight(row)) ?? tightByLeft(candidates)[0] ?? null;
 }
 
 /**
@@ -170,9 +183,9 @@ function planPurpose(name, route, ctx, fallbackOf, rotationName = name) {
       pickWhy = isEscalateRow(head) ? "加码车道富余，优先" : surplus(head) ? "富余优先" : "按首选";
       pickKind = "head";
     } else if (pool.length > 0) {
-      pickRow = pool.find((row) => !tight(row)) ?? pool[0];
+      pickRow = pool.find((row) => !tight(row)) ?? tightByLeft(pool)[0];
       if (pool.every((row) => tight(row))) {
-        pickWhy = "候选都紧张，取第一条能用的";
+        pickWhy = "候选都紧张，取剩得最多的";
         pickKind = "tight-all";
       } else if (surplus(pickRow) && pickRow === pool[0]) {
         pickWhy = isEscalateRow(pickRow) ? "加码车道富余，优先" : "富余优先";
@@ -220,8 +233,8 @@ function planPurpose(name, route, ctx, fallbackOf, rotationName = name) {
   // 没有可用 pick（没有 fallback，或 fallback 也没给出能用的 pick）：本路线
   // "取第一条没用尽、也没暂停的"兜底（高峰可以，暂停不行）。
   if (pickRow === null && cells.length > 0) {
-    const nonExhausted = cells.flat().map(rowOf)
-      .find((row) => row != null && !exhausted(row) && !held(row)) ?? null;
+    const nonExhausted = tightByLeft(cells.flat().map(rowOf)
+      .filter((row) => row != null && !exhausted(row) && !held(row)))[0] ?? null;
     if (nonExhausted !== null) {
       pickRow = nonExhausted;
       pickWhy = "全部不可用（高峰/暂停），取没用尽的";
@@ -264,7 +277,7 @@ function planPurpose(name, route, ctx, fallbackOf, rotationName = name) {
       ? [...pickOrder.slice(pickAt), ...pickOrder.slice(0, pickAt)]
       : [];
     const rest = fromPick.map((i) => cellRows[i]).filter((row) => row !== null && row !== pickRow);
-    const seq = [pickRow, ...rest.filter((row) => !tight(row)), ...rest.filter((row) => tight(row))];
+    const seq = [pickRow, ...rest.filter((row) => !tight(row)), ...tightByLeft(rest.filter(tight))];
     const seenFamilies = new Set();
     for (const row of seq) {
       if (row.family != null && seenFamilies.has(row.family)) continue;

@@ -36,6 +36,7 @@ import { dispatchRun as realDispatchRun } from "../../src/application/runDispatc
 import { requireCommandsExitCodeWarning } from "../../src/scorecard.js";
 import { buildDispatchAcceptedNextStep } from "../../src/mcp/tools/run_dispatch.js";
 import { NEXT_STEP_MAX_LEN } from "../../src/application/runNextStep.js";
+import { quotaReadingOk, quotaWindow } from "../../src/backends/quotaRead.js";
 import { readTranscript, findState, findLatest } from "../../src/transcript.js";
 // 第 147 批：分支帽提示的 SSOT 与采样/记账拆分（MCP 回执用例注入同一对函数）。
 import {
@@ -2413,6 +2414,32 @@ test("route nextStep: off_route_why 照派 → nextStep 含提示行、≤上限
     assert.ok(sc.nextStep.includes("[wao] 路线偏离（带理由照派）"), `nextStep 含 off_route_why 提示行：${sc.nextStep}`);
     assert.ok(sc.nextStep.includes("glm_a"), "提示行含路线期望");
     assert.ok(!sc.nextStep.includes(specialWhy), "nextStep 不回显 why 原文");
+    assert.ok(sc.nextStep.length <= NEXT_STEP_MAX_LEN, `整句 ${sc.nextStep.length} ≤ 上限`);
+  } finally { await h.cleanup(); }
+});
+
+test("route nextStep: 所选车道紧张 → nextStep 带额度提醒、≤上限；route 仍 \"ok\"、无新字段", async () => {
+  const peekFn = async () => ({
+    readings: new Map([["glm_a", quotaReadingOk(
+      { limits: [{ limitId: null, limitName: null, windows: [quotaWindow(10080, 90, Date.now() + 5 * 86_400_000)] }], balances: [] },
+      new Date().toISOString(),
+      "fake-source",
+    )]]),
+    cacheKeys: new Map([["glm_a", "K-glm-a"]]),
+  });
+  const h = await makeRouteNextStepClient({
+    routes: { worker: { order: [["glm_a"]], mode: "first", escalate: [] } },
+    peekFn,
+  });
+  try {
+    const res = await h.client.callTool({
+      name: "run_dispatch",
+      arguments: { agentId: "glm_a", prompt: "x", expectedWorkspaceRoot: h.dir },
+    });
+    assert.equal(res.isError, undefined, "只告知不拦");
+    const sc = res.structuredContent;
+    assert.equal(sc.route, "ok");
+    assert.ok(sc.nextStep.includes("[wao] 额度提醒：glm_a 紧张，剩 10%"), sc.nextStep);
     assert.ok(sc.nextStep.length <= NEXT_STEP_MAX_LEN, `整句 ${sc.nextStep.length} ≤ 上限`);
   } finally { await h.cleanup(); }
 });
