@@ -182,7 +182,7 @@ agent，而是全体会员：它们天天用 Agent Union 开发 Agent Union，�
 >
 > - **Windows**：七家 harness 全部跑通。
 > - **Linux**：七家 harness 全部跑通。
-> - **macOS**（实验性）：还有一部分测试没通过，harness 还没试。
+> - **macOS**（实验性）：测试已通过，harness 还没试。
 
 ## 会员提问
 

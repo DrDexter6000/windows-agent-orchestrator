@@ -211,7 +211,7 @@ host, §4f run a first read-only canary.
 >
 > - **Windows**: all seven harnesses work.
 > - **Linux**: all seven harnesses work.
-> - **macOS** (experimental): some tests still fail, and no harness has been tried yet.
+> - **macOS** (experimental): all tests pass, and no harness has been tried yet.
 
 ## Questions from the floor
 
