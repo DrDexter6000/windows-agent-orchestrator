@@ -257,7 +257,7 @@ function topbarNodes(vm, lang, actions, theme, menuOpen) {
     h(
       "div",
       { class: "top" },
-      h("span", { class: "brand" }, h("span", { text: "WAO" }), h("small", { class: "brand-sub", text: t(lang, "top.brandSub") })),
+      h("span", { class: "brand" }, h("span", { text: "Agent Union" }), h("small", { class: "brand-sub", text: t(lang, "top.brandSub") })),
       h("span", { class: `fresh fresh-${vm.freshness.kind}`, role: "status", text: freshnessLabel(vm.freshness, lang) }),
       h("button", {
         type: "button",

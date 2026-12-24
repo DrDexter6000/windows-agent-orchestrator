@@ -166,6 +166,29 @@ test("reporter deduplicates same test", async () => {
   });
 });
 
+test("reporter: a same-named failure is kept whatever ran before it, with its own error", async () => {
+  await withTempDir(async (dir) => {
+    const { default: TestReporter } = await import("../../test/reporter.mjs");
+    const failure = (stack) => ({ actual: "1", expected: "2", operator: "strictEqual", stack });
+    for (const [label, order, stacks] of [
+      ["pass then fail", [null, "first"], ["first"]],
+      ["fail then pass", ["first", null], ["first"]],
+      ["two failures", ["first", "second"], ["first", "second"]],
+    ]) {
+      const reporter = new TestReporter();
+      const filePath = join(dir, "test", "a.test.js");
+      for (const stack of order) {
+        reporter.write(makeCompleteEvent("same", filePath, stack === null, 1, stack === null ? undefined : failure(stack)));
+        if (stack !== null) reporter.write(makeFailEvent("same", filePath, failure(stack)));
+      }
+      await new Promise((resolve, reject) => { reporter.on("finish", resolve); reporter.on("error", reject); reporter.end(); });
+      const data = JSON.parse(await readFile(join(dir, "test-results.json"), "utf8"));
+      assert.equal(data.suites[0].status, "fail", label);
+      assert.deepEqual(data.suites[0].tests.filter((t) => t.status === "fail").map((t) => t.error.stack), stacks, label);
+    }
+  });
+});
+
 test("reporter handles empty test run", async () => {
   await withTempDir(async (dir) => {
     const { default: TestReporter } = await import("../../test/reporter.mjs");
@@ -591,6 +614,12 @@ test("TD-181(b) 渲染r2: suiteAborted+首轮crash 组合 ⇒ 总体 FAIL + 中�
   assert.ok(html.includes("2/3 files passing"), "文件计数 = 文件口径（2 pass + 1 crash）");
   assert.ok(html.includes("✖ 1 file failed"), "失败文件数 = 1（crash 文件）");
   assert.ok(!html.includes("2/4") && !html.includes("2/5"), "诊断行不得混入分母");
+});
+
+test("HTML report: a slow file is named on a passing run", async () => {
+  const html = await renderReportHtml("wao-r2-slow-", { ...canonicalAggregateFixture({ verdict: "pass", waves: [PASSING_WAVE] }), slowFiles: ["b.test.js"] });
+  assert.ok(html.includes("canonical/slow"));
+  assert.ok(html.includes("SLOW：b.test.js"));
 });
 
 test("TD-181(b) 渲染r2: 首轮失败 + failureDetail ⇒ 子测试名/断言进页面；fileFailureDropped 显示省略说明且不计作测试", async () => {

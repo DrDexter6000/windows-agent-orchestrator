@@ -1581,8 +1581,8 @@ test("A-foot the detail's footer no longer shows the machine reference or a seco
 
 test("A-deliver the Deliverable's own words: the decision square keeps its distance; WAO's own observations say so; a seat count reads 1/1 seats answered", async () => {
   assert.match(cssRule(".sb-decision .sym"), /margin-right:\s*6px/, "the decision square is not glued to its words");
-  assert.equal(i18n.STRINGS.en["sb.d.source.system_observed"], "checked by WAO");
-  assert.equal(i18n.STRINGS.zh["sb.d.source.system_observed"], "WAO 核对过");
+  assert.equal(i18n.STRINGS.en["sb.d.source.system_observed"], "checked by Agent Union");
+  assert.equal(i18n.STRINGS.zh["sb.d.source.system_observed"], "Agent Union 核对过");
   assert.equal(i18n.STRINGS.en["ov.seats"], "{in}/{total} answered");
   assert.equal(i18n.STRINGS.zh["ov.seats"], "{in}/{total} 人已答");
 });
@@ -1989,7 +1989,7 @@ test("subscription footnote & TPS empty strings: hidden lanes excluded from subt
   assert.match(enSub, /hidden lanes/i);
   assert.match(zhSub, /每周重置/);
   assert.match(zhSub, /过去 7 天/);
-  assert.match(zhSub, /隐藏车道不计入 WAO token 小计/);
+  assert.match(zhSub, /隐藏车道不计入 token 小计/);
   assert.ok(!enSub.includes("row dropped") && !enSub.includes("all are hidden"), "EN 去掉全藏移除订阅行半句");
   assert.ok(!zhSub.includes("全藏"), "ZH 去掉全藏移除订阅行半句");
   assert.equal(i18n.STRINGS.zh["tk.tps.empty"], "当前时段没有可用的速度记录。");
@@ -2009,7 +2009,7 @@ test("W1 the words: no Attention / anomalies / liveness / unsettled / settle on 
   }
   // Chinese text is Chinese: no English UI words. Placeholders ({ago}) and data words (the verdicts,
   // the product names) are the allowed exceptions, listed here — a new English word needs a line here.
-  const allowed = new Set(["EN", "WAO", "wao", "dashboard", "restart", "Git", "FIX_FIRST", "Ctrl", "Worker", "worker", "runs", "lineage", "close", "token"]); // Worker/worker: the Owner's own title/working copy for the lanes page; the copy prompt quotes the close command (273); token: the usage line's own word, the Owner's prototype writes it verbatim
+  const allowed = new Set(["EN", "Agent", "Union", "WAO", "wao", "dashboard", "restart", "Git", "FIX_FIRST", "Ctrl", "Worker", "worker", "runs", "lineage", "close", "token"]); // Worker/worker: the Owner's own title/working copy for the lanes page; the copy prompt quotes the close command (273); token: the usage line's own word, the Owner's prototype writes it verbatim
   for (const [key, value] of Object.entries(i18n.STRINGS.zh)) {
     const stripped = value.replace(/\{[a-z]+\}/g, " ");
     for (const word of stripped.matchAll(/[A-Za-z][A-Za-z0-9_]+/g)) {

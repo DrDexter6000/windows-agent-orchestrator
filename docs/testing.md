@@ -4,7 +4,7 @@
 
 ## 两种跑法
 
-- **全量**：`npm test`。`scripts/canonical-test.mjs` 按 `test/manifest.json` 把全部测试文件分波跑完，再把失败文件单独重跑一次做隔离判定。耗时随机器负载约 15–40 分钟。在 Node 24 上运行器给子进程加 `--test-force-exit`，测试跑完后才出现的错误或残留句柄可能漏报，以 Node 22 全量为准。每个测试文件在 manifest 里恰好归入一个资源组（pure / git / worktree / process / lock / timeout / mcp），运行器按组分波；单跑复核只给首轮失败加上 `stable_fail` / `isolation_pass` / `environment_invalid` 分类，不会把它改判为通过。结果写在 `test-results.json`：每个文件的 `durationMs`（文件内各测试耗时之和，不含模块加载）和复核条目的 `isolationDurationMs` 只作观测，缺失时为 `null`，不影响结论。同一台机器上的全量与交付验证共用一把串行化闸，后到者排队，排队不计入任何预算（见[交付与验收](usage/delivery.md)场景 4b）。全量期间 WAO 会向 Windows 申请保持唤醒（尽力而为；`WAO_KEEP_AWAKE=0` 关闭，行为见 `docs/02-architecture.md` §4.5）。
+- **全量**：`npm test`。`scripts/canonical-test.mjs` 按 `test/manifest.json` 把全部测试文件分波跑完，再把失败文件单独重跑一次做隔离判定。耗时随机器负载约 15–40 分钟。在 Node 24 上运行器给子进程加 `--test-force-exit`，测试跑完后才出现的错误或残留句柄可能漏报，以 Node 22 全量为准。每个测试文件在 manifest 里恰好归入一个资源组（pure / git / worktree / process / lock / timeout / mcp），运行器按组分波；单跑复核只给首轮失败加上 `stable_fail` / `isolation_pass` / `environment_invalid` 分类，不会单凭它改判为通过（例外见下文“全量里出现失败时”）。结果写在 `test-results.json`：每个文件的 `durationMs`（文件内各测试耗时之和，不含模块加载）和复核条目的 `isolationDurationMs` 只作观测，缺失时为 `null`，不影响结论。同一台机器上的全量与交付验证共用一把串行化闸，后到者排队，排队不计入任何预算（见[交付与验收](usage/delivery.md)场景 4b）。全量期间 WAO 会向 Windows 申请保持唤醒（尽力而为；`WAO_KEEP_AWAKE=0` 关闭，行为见 `docs/02-architecture.md` §4.5）。
 - **定向**：`npm run test:one -- <测试文件…>`。它与全量用同一套子进程环境与超时，文件名拼错或匹配不到会直接失败。不用它而直接调 `node --test` 时，必须带 `--test-timeout=1200000`，否则挂死的测试没有上限；子进程被版本守卫拒绝时设 `WAO_SKIP_VERSION_GUARD=1`。大批定向测试不要与全量同时在一台机器上跑。
 
 ## 一个开发批次怎么跑
@@ -55,6 +55,7 @@
 
 ## 全量里出现失败时
 
+- Windows 上只撞到单文件时间上限、没有失败子测、单跑通过的文件，运行器不算失败，打一行 `SLOW`：在提交说明里记下文件名；反复出现或与本次改动有关就去查。
 - 失败文件**全部**被运行器判为单跑通过（`isolation_pass`），且这些文件与本次改动无关：在提交说明里记下文件名，放行，不整轮重跑。
 - 单跑通过的文件里有与本次改动相关的，或者出现任何 `stable_fail`、`environment_invalid` 或别的失败形态：按真红处理，修好后重跑。判读见 `docs/troubleshooting.md` §8.1。
 - 出现 `watchdog_timeout` 后，重跑前先按 `docs/troubleshooting.md` §8.3 清掉遗留的子进程。

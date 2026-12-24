@@ -555,7 +555,7 @@ const recorder = () => {
 
 const psOf = (over = {}) => ({ page: "now", project: null, section: null, run: null, lane: null, type: null, status: null, health: null, q: "", ...over });
 
-test("V1 the thin top bar: WAO + 看板, the freshness words (Live / Polling / Offline · last / Not updating · as of), and the ⋯ menu with the language switch and the theme switch that says what it does", () => {
+test("V1 the thin top bar: Agent Union + 看板, the freshness words (Live / Polling / Offline · last / Not updating · as of), and the ⋯ menu with the language switch and the theme switch that says what it does", () => {
   const topbarOf = (over = {}) => ({
     page: "now",
     freshness: { kind: "polling", sinceMs: null },
@@ -564,8 +564,8 @@ test("V1 the thin top bar: WAO + 看板, the freshness words (Live / Polling / O
   const root = region();
   const actions = recorder();
   renderTopbar(root, topbarOf(), "en", actions, "dark", false);
-  assert.equal(byClass(root, "brand")[0]?.textContent, "WAODashboard", "the brand and its small word");
-  assert.deepEqual(byClass(root, "brand").map((n) => n.children[0].textContent), ["WAO"]);
+  assert.equal(byClass(root, "brand")[0]?.textContent, "Agent UnionDashboard", "the brand and its small word");
+  assert.deepEqual(byClass(root, "brand").map((n) => n.children[0].textContent), ["Agent Union"]);
   assert.equal(byClass(root, "brand-sub")[0]?.textContent, "Dashboard");
   const menuBtn = byClass(root, "menu-btn")[0];
   assert.equal(menuBtn.textContent, "⋯");

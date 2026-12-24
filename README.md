@@ -1,6 +1,6 @@
 # Agent Union
 
-[![version](https://img.shields.io/badge/version-v0.18.0-2f2f2f?style=flat-square)](docs/changelog-2026-12-23-v0.18.0.md)
+[![version](https://img.shields.io/badge/version-v0.19.0-2f2f2f?style=flat-square)](docs/changelog-2026-12-24-v0.19.0.md)
 [![license](https://img.shields.io/badge/license-Apache--2.0-2f2f2f?style=flat-square)](LICENSE)
 [![commits](https://img.shields.io/github/commit-activity/t/DrDexter6000/agent-union?style=flat-square&color=2f2f2f)](https://github.com/DrDexter6000/agent-union/commits/main)
 [![last commit](https://img.shields.io/github/last-commit/DrDexter6000/agent-union?style=flat-square&color=2f2f2f)](https://github.com/DrDexter6000/agent-union/commits/main)
@@ -189,13 +189,13 @@ As of 2026-12-24:
 - about 490 technical-debt items logged along the way; 41 are still open, 12 of them deliberate design
   limits
 
-## What's new in v0.18.0 (2026-12-23)
+## What's new in v0.19.0 (2026-12-24)
 
-- **Tide Routing** — lanes are now picked from the routes you write: WAO works out from current quota who should take each kind of work and why, and `wao lanes` shows it on one screen; dispatches and review seats that leave the route need a one-line reason.
-- **Workers can stop and ask** — a delivery worker that hits a real conflict stops with a question; the Lead answers by continuation, and the dashboard and statistics count it as a question, not a failure.
-- **New lane `kimi-flash`** (Kimi K3.2 Flash, native image and video input); `opus` and `sonnet` move to 5.6; `helium` replaces `hydrogen`.
-- **`wao key set`** (Windows) stores an API key from hidden input; **`wao runs gate --run -- <command>`** queues the host's own long test run with delivery verification instead of colliding with it.
-- Upgrade notes and full changelog: [`docs/changelog-2026-12-23-v0.18.0.md`](docs/changelog-2026-12-23-v0.18.0.md). The old lane rules (`ownerRules`, ratings, cost tiers) no longer apply; read this before upgrading.
+- **Now called Agent Union** — formerly Windows Agent Orchestrator. The command is still `wao`, your configuration carries over, and the old repository address redirects.
+- **Linux support** — all seven harnesses delivered, stopped and continued with real workers.
+- **Better quota calls** — every subscription is judged by quota left against time left; when every candidate lane is tight, the one with the most left is picked. `wao lanes` says which quota window is tight and when it resets.
+- **Steadier dispatch** — two dispatches at the same moment, or a file briefly held by antivirus, no longer fail a dispatch.
+- Upgrade notes and full changelog: [`docs/changelog-2026-12-24-v0.19.0.md`](docs/changelog-2026-12-24-v0.19.0.md). Restart your MCP hosts and the dashboard after upgrading.
 
 ## Quick start
 
@@ -211,7 +211,7 @@ host, §4f run a first read-only canary.
 >
 > - **Windows**: all seven harnesses work.
 > - **Linux**: all seven harnesses work.
-> - **macOS** (experimental): some tests still fail, and no harness has been tried yet.
+> - **macOS** (experimental): all tests pass, and no harness has been tried yet.
 
 ## Questions from the floor
 

@@ -3038,7 +3038,7 @@ function td255IsoDate(plusDays) {
   return `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, "0")}-${String(d.getUTCDate()).padStart(2, "0")}`;
 }
 
-async function runTd255RegistryCase({ fixtureSource, fixtureRel }) {
+async function runTd255RegistryCase({ fixtureSource, fixtureRel, testTimeoutMs, platform }) {
   const root = mkdtempSync(join(E2E_SCRATCH_ROOT, "td255-reg-"));
   const prevExitCode = process.exitCode; // runSuite 尾部会置 process.exitCode（TD-181(b)④ 同款恢复纪律）
   try {
@@ -3071,6 +3071,8 @@ async function runTd255RegistryCase({ fixtureSource, fixtureRel }) {
       exitFn: () => {},
       runCanonicalImpl: (options) => runCanonical({
         ...options,
+        ...(testTimeoutMs === undefined ? {} : { testTimeoutMs }),
+        ...(platform === undefined ? {} : { platform }),
         // 本组用例断言的是"自动裁定翻绿"本身，必须不依赖运行环境——worker
         // 工作树里（cwd/脚本路径在 .wao-worktrees/ 下）环境自动判定为 worker
         // 语境会按决定 0054 关闭裁定，用例就红了。显式注入非 worker 语境。
@@ -3374,6 +3376,73 @@ test("TD-248 集成: worker 上下文——matched 也恒 fail，advisory 溯源
   assert.equal(out.adjudicationAdvisories.length, 1);
   assert.equal(out.adjudicationAdvisories[0].kind, "worker-context-suppressed");
   assert.deepEqual(out.adjudicationAdvisories[0].entryIds, ["IF-T"]);
+});
+
+test("慢不算失败：只撞时间上限且单跑通过 ⇒ pass 并列名；其余每种形态都仍是 fail", async () => {
+  const timedOut = (over = {}) => ({ suites: [{
+    name: "test/flake.test.js", status: "fail", tests: [],
+    fileFailure: { message: "test timed out after 1200000ms", stack: "s", code: "ERR_TEST_FAILURE", failureType: "testTimeoutFailure" }, fileDiagnostics: 0, ...over,
+  }] });
+  const run = (report, { alone = { status: "pass", exitCode: 0, tail: "" }, workerContext = false, platform = "win32", child = { exitCode: 1 } } = {}) => runCanonical({
+    ...flakeWaveSpec(), reporterArg: "R", platform, runChild: async () => ({ stdout: "", stderr: "", ...child }),
+    readReport: async () => report, deleteReport: noopDelete, isolator: async () => alone,
+    registryEntries: [], workerContext, today: "2026-12-24",
+  });
+  const slow = await run(timedOut());
+  assert.equal(slow.finalVerdict, "pass");
+  assert.deepEqual(slow.slowFiles, ["flake.test.js"]);
+  assert.equal(slow.firstRound.verdict, "fail", "首轮事实不改写");
+  assert.equal(slow.firstRound.failures.length, 1, "首红原始记录仍在");
+
+  const failing = flakeFailReport().suites[0].tests;
+  for (const [label, out] of [
+    ["超时前已有失败子测", await run(timedOut({ tests: failing }))],
+    ["文件级失败不是超时", await run(timedOut({ fileFailure: { message: "test failed", stack: "s", code: "ERR_TEST_FAILURE", failureType: "testCodeFailure" } }))],
+    ["只有文案像超时、没有类型", await run(timedOut({ fileFailure: { message: "test timed out after 1200000ms", stack: "s" } }))],
+    ["另有未归属的迟到错误", await run(timedOut({ fileDiagnostics: 1 }))],
+    ["诊断计数缺失", await run(timedOut({ fileDiagnostics: undefined }))],
+    ["单跑也超时", await run(timedOut(), { alone: { status: "fail", exitCode: 1, tail: "" } })],
+    ["单跑被看门狗结束", await run(timedOut(), { alone: { status: "crash", crashReason: "watchdog_timeout", exitCode: null, tail: "" } })],
+    ["worker 上下文", await run(timedOut(), { workerContext: true })],
+    ["别的系统", await run(timedOut(), { platform: "linux" })],
+    ["子进程异常退出码", await run(timedOut(), { child: { exitCode: 7 } })],
+    ["子进程被信号结束", await run(timedOut(), { child: { exitCode: 1, signal: "SIGKILL" } })],
+    ["报告残缺、没有子测列表", await run(timedOut({ tests: undefined }))],
+  ]) {
+    assert.equal(out.finalVerdict, "fail", label);
+    assert.deepEqual(out.slowFiles, [], label);
+  }
+});
+
+test("慢不算失败·端到端：真实 node --test 超时的文件单跑通过（Node 22 在文件级报超时；Node 24 报在子测上，仍是 fail）", async () => {
+  mkdirSync(E2E_SCRATCH_ROOT, { recursive: true });
+  const src = [
+    'import { test } from "node:test";',
+    'import { readFileSync } from "node:fs";',
+    'import { join } from "node:path";',
+    'test("slow only in the first round", async () => {',
+    '  const phase = readFileSync(join(process.cwd(), "td255-phase.txt"), "utf8");',
+    '  if (phase === "first") await new Promise((r) => setTimeout(r, 60000));',
+    '});',
+    "",
+  ].join("\n");
+  const report = await runTd255RegistryCase({ fixtureSource: src, fixtureRel: "slow.test.js", testTimeoutMs: 3000, platform: "win32" });
+  const hidden = await runTd255RegistryCase({
+    fixtureRel: "hidden.test.js", testTimeoutMs: 3000, platform: "win32",
+    fixtureSource: src.replace('test("slow', [
+      'test("same name", () => {});',
+      'test("same name", () => { if (readFileSync(join(process.cwd(), "td255-phase.txt"), "utf8") === "first") throw new Error("real failure"); });',
+      'test("slow',
+    ].join("\n")),
+  });
+  assert.equal(hidden.isolation[0].classification, "isolation_pass");
+  assert.equal(hidden.finalVerdict, "fail", "同名子测先过后败，再撞时间上限：真实失败不得被当成慢");
+  assert.deepEqual(hidden.slowFiles, []);
+  const fileLevel = Number(process.versions.node.split(".")[0]) < 24;
+  assert.equal(report.isolation[0].classification, "isolation_pass");
+  assert.equal(report.firstRound.verdict, "fail");
+  assert.equal(report.finalVerdict, fileLevel ? "pass" : "fail");
+  assert.deepEqual(report.slowFiles, fileLevel ? ["slow.test.js"] : []);
 });
 
 test("TD-248 集成: 条目过期——衰减回 fail，advisory 提示重新裁定", async () => {

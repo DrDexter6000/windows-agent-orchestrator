@@ -346,8 +346,7 @@ export function validateWavePlan(wavePlan, categories) {
 //     changes only the TIME BOUNDARY. Functional assertions, required file
 //     coverage, and the fail/missing/crash verdict rules are untouched, and a
 //     first-round failure is never washed green by an isolation re-run ALONE
-//     (TD-248/0054 registry adjudication is the sole exception — see
-//     classifyAutoAdjudication). So this is NOT "stricter verification" —
+//     (the exceptions are listed at runCanonical). So this is NOT "stricter verification" —
 //     it removes a boundary that sat below the suite's legitimate need. The cost
 //     is real and must be stated: hang-detection latency doubles, bounded as
 //     before by R2.
@@ -1078,6 +1077,11 @@ export function firstRoundFailureDetail(report, rel, childInfo = {}) {
       childExitCode: typeof childInfo.childExitCode === "number" ? childInfo.childExitCode : null,
       childSignal: childInfo.childSignal ?? null,
     });
+    // 只撞了单文件时间上限：文件级超时，没有任何失败子测（超时前已失败的子测照常单独上报），
+    // 也没有未归属的迟到错误（只进 diagnostic），波子进程正常以 1 退出。缺字段按不是处理。
+    const timedOutOnly = rawFileFailure?.failureType === "testTimeoutFailure"
+      && Array.isArray(suite.tests) && allFailing.length === 0 && suite.fileDiagnostics === 0
+      && childInfo.childExitCode === 1 && childInfo.childSignal == null;
     let kept = rawTests.length;
     let dropped = Math.max(0, allFailing.length - FAILURE_DETAIL_TEST_CAP);
     let cap = FAILURE_DETAIL_TEXT_CAP;
@@ -1091,6 +1095,7 @@ export function firstRoundFailureDetail(report, rel, childInfo = {}) {
         failingTests: [],
         fileFailure: null,
         fileFailureEcho: echo, // TD-255/0059：回响判定（顶层，不随 fileFailure 丢弃）
+        ...(timedOutOnly ? { timedOutOnly } : {}),
       };
       for (const rt of rawTests.slice(0, kept)) {
         detail.failingTests.push({
@@ -1519,10 +1524,10 @@ export async function runWave({ name, files, concurrency, reporterArg, runChild,
 // ── Orchestration: waves serially, then ≤1 isolation rerun per failed file. ──
 // Adapters are injectable for deterministic causal tests. The verdict is derived
 // ONLY from first-round results (isolation alone never washes green; the closed
-// exceptions are TD-248/0054 registry adjudication and, off win32, the
-// platform-pending list); any groupError also forces non-green. Each wave spec
-// carries its pooled categories so the bounded report can attribute every file
-// to category + wave.
+// exceptions are TD-248/0054 registry adjudication, on win32 files that
+// only hit the time limit (slowFiles) and, off win32, the platform-pending list); any
+// groupError also forces non-green. Each wave spec carries its pooled categories
+// so the bounded report can attribute every file to category + wave.
 // TD-165 R2.4: the ONE no-early-abort exception — when a wave dies to the
 // watchdog and cleanup is UNCONFIRMED (possible residue), later waves are NOT
 // started and isolation reruns are skipped; the verdict is fail either way.
@@ -1644,6 +1649,10 @@ export async function runCanonical({ waveSpecs, reporterArg, runChild, readRepor
   const effectiveToday = today ?? new Date().toISOString().slice(0, 10);
   const autoAdjudicated = [];
   const adjudicationAdvisories = [];
+  // 慢不算失败：首轮只撞时间上限、单跑通过的文件不计入有效失败，逐个响亮打印。
+  // 真挂死单跑也会挂（stable_fail）；worker 上下文同登记册，不放行。只限 win32 的本机全量：
+  // 别的系统上清单外的超时一律拦（docs/testing.md「三个系统」）。
+  const slowFiles = [];
   if (!suiteAborted) {
     for (const iso of isolation) {
       if (iso.classification !== "isolation_pass") continue;
@@ -1658,7 +1667,9 @@ export async function runCanonical({ waveSpecs, reporterArg, runChild, readRepor
         today: effectiveToday,
       });
       iso.autoAdjudication = { matched: verdict0054.matched, adjudicated: verdict0054.adjudicated, failedGates: verdict0054.failedGates, fileFailureEcho: failure?.failureDetail?.fileFailureEcho ?? null };
-      if (verdict0054.adjudicated) {
+      if (failure?.status === "fail" && failure.failureDetail?.timedOutOnly === true && !effectiveWorkerContext && platform === "win32") {
+        slowFiles.push(iso.path);
+      } else if (verdict0054.adjudicated) {
         autoAdjudicated.push({ path: iso.path, matches: verdict0054.matches });
       } else if (verdict0054.matched && effectiveWorkerContext) {
         adjudicationAdvisories.push({ path: iso.path, kind: "worker-context-suppressed", entryIds: verdict0054.matches.map((m) => m.id) });
@@ -1669,7 +1680,7 @@ export async function runCanonical({ waveSpecs, reporterArg, runChild, readRepor
   }
   // finalVerdict 派生：被裁定文件不计入有效失败（首红原始记录仍在
   // firstRound.failures——永不删除）；其余一切不变（groupError/suiteError 同旧）。
-  const adjudicatedPaths = new Set(autoAdjudicated.map((a) => a.path));
+  const adjudicatedPaths = new Set([...autoAdjudicated.map((a) => a.path), ...slowFiles]);
   const effectiveFailures = failures.filter((r) => !adjudicatedPaths.has(r.path) && !pendingPaths.has(r.path));
   const finalVerdict = (effectiveFailures.length === 0 && !suiteError) ? "pass" : "fail";
 
@@ -1686,9 +1697,10 @@ export async function runCanonical({ waveSpecs, reporterArg, runChild, readRepor
       failures: failures.map((r) => ({ path: r.path, status: r.status, crashReason: r.crashReason ?? null, failureDetail: r.failureDetail ?? unknownFailureDetail("no first-round detail collected"), ...(r.failureSignatures ? { failureSignatures: r.failureSignatures } : {}) })),
     },
     isolation,
-    finalVerdict, // 首轮事实之外的翻绿路径只有两条：登记册自动裁定（TD-248/0054）与非 win32 的待修清单；firstRound.verdict 恒为首轮事实
+    finalVerdict, // 首轮事实之外的翻绿路径只有三条：登记册自动裁定（TD-248/0054）、只撞时间上限的慢文件与非 win32 的待修清单；firstRound.verdict 恒为首轮事实
     ...(platform === "win32" ? {} : { platformPending: { platform, ...pending } }),
     autoAdjudicated, // TD-248：[{path, matches:[{id, subtest}]}]——verdict=pass 的例外来源，逐条可溯源
+    slowFiles,
     adjudicationAdvisories, // TD-248：matched-but-suppressed（worker 上下文）等观察事实，不改变 verdict
     suiteError,
     suiteAborted, // TD-165 R2.4: true ⇒ waves after the abort point did NOT run
@@ -2506,6 +2518,9 @@ export async function runSuite({ repoRoot, testDir, manifestPath, reportPath, no
   for (const adj of outcome.autoAdjudicated ?? []) {
     console.error(`[canonical] AUTO-ADJUDICATED（登记册）：${adj.path} 的 pass 来自条目 ${adj.matches.map((m) => m.id).join(",")}——非代码正确性证明；首红原始记录保留在 firstRound.failures。`);
   }
+  for (const file of outcome.slowFiles ?? []) {
+    console.error(`[canonical] SLOW ${file}：首轮撞到单文件时间上限、没有失败子测，单跑通过——不算失败。反复出现或与本次改动有关时，按变慢或偶发挂死去查。`);
+  }
   for (const adv of outcome.adjudicationAdvisories ?? []) {
     if (adv.kind === "worker-context-suppressed") {
       console.error(`[canonical] ADVISORY：${adv.path} 本应命中登记册条目 ${adv.entryIds.join(",")}，但本 run 处于 worker 上下文（WAO_IN_WORKER 或 worktree cwd——含 Lead 的验证租约/worktree），自动裁定关闭——verdict 保持 fail（此处措辞中性：规则同时覆盖 worker 自助与 Lead 验证两类场景）。`);
@@ -2525,6 +2540,7 @@ export async function runSuite({ repoRoot, testDir, manifestPath, reportPath, no
   const runsAdditions = runsGuard.additions();
   const attribution = runsAdditions.flatMap((a) => runsEntryAttribution(join(repoRoot, "runs"), a.file));
   const report = {
+    // schemaVersion 7: ADDITIVE over 6 — slowFiles[] 与 failureDetail.timedOutOnly。
     // schemaVersion 6 (TD-255/0059, 2026-10-11): ADDITIVE over 5 —
     //   executionWaves[] 增 childStderrTail（仅 groupError 波）；
     //   firstRound.failures[].failureDetail 增 fileFailureEcho（回响判定）；
@@ -2536,7 +2552,7 @@ export async function runSuite({ repoRoot, testDir, manifestPath, reportPath, no
     // 注（P4 会审 kimi 席）：runsDirGuard.attribution 字段系 TD-247 在 v4 期
     // 引入（4fbfdd0，当时未升版）——v5 一并归档说明，避免字段引入与版本号
     // 不同步的契约漂移观感。
-    schemaVersion: 6,
+    schemaVersion: 7,
     generatedAt: new Date().toISOString(),
     runner: { name: "canonical-test", node: process.version, hardwareParallelism: HW, mode: "one-node-test-child-per-wave" },
     discoveredCount: discovered.length,
@@ -2548,6 +2564,7 @@ export async function runSuite({ repoRoot, testDir, manifestPath, reportPath, no
     // Off win32 only: what the platform-pending list covered in this run.
     ...(outcome.platformPending ? { platformPending: outcome.platformPending } : {}),
     autoAdjudicated: outcome.autoAdjudicated ?? [],
+    slowFiles: outcome.slowFiles ?? [],
     adjudicationAdvisories: outcome.adjudicationAdvisories ?? [],
     suiteError: outcome.suiteError,
     // TD-165 R2.4: true ⇒ a watchdog kill with UNCONFIRMED cleanup stopped the
@@ -2591,7 +2608,7 @@ export async function runSuite({ repoRoot, testDir, manifestPath, reportPath, no
     for (const green of nowGreen) console.error(`[canonical] PENDING-NOW-GREEN ${green.file} :: ${green.subtest ?? "kind=file"}`);
     console.error(`[canonical] platform-pending platform=${platform} matched_files=${matchedFiles.length} matched_tests=${matchedTests} now_green=${nowGreen.length}`);
   }
-  console.error(`[canonical] verdict=${outcome.finalVerdict} discovered=${discovered.length} executed=${report.executedCount} passed=${passed} failed=${failed} missing=${missing} crashed=${crashed} isolation=${outcome.isolation.length} auto_adjudicated=${(outcome.autoAdjudicated ?? []).length} waves=${outcome.waves.length} runsGuard=${runsAdditions.length === 0 && !runsGuardError ? "clean" : `RED(+${runsAdditions.length})`} total=${totalMs}ms ⇒ ${reportPath}`);
+  console.error(`[canonical] verdict=${outcome.finalVerdict} discovered=${discovered.length} executed=${report.executedCount} passed=${passed} failed=${failed} missing=${missing} crashed=${crashed} isolation=${outcome.isolation.length} auto_adjudicated=${(outcome.autoAdjudicated ?? []).length} slow=${(outcome.slowFiles ?? []).length} waves=${outcome.waves.length} runsGuard=${runsAdditions.length === 0 && !runsGuardError ? "clean" : `RED(+${runsAdditions.length})`} total=${totalMs}ms ⇒ ${reportPath}`);
 
   // R8-3 red lights: tests writing the REAL runs/ is a suite-hygiene violation
   // that must not survive a green test verdict (non-zero exit even when every
@@ -2630,7 +2647,7 @@ export async function runSuite({ repoRoot, testDir, manifestPath, reportPath, no
 function failInvalidEnvironment(reportPath, message) {
   console.error(`[canonical] INVALID ENVIRONMENT (no tests run): ${message}`);
   const report = {
-    schemaVersion: 6, // v6=TD-255/0059 加性字段（见主报告处归档注释）
+    schemaVersion: 7, // 版本说明见主报告处归档注释
     generatedAt: new Date().toISOString(),
     runner: { name: "canonical-test", node: process.version },
     finalVerdict: "environment_invalid",

@@ -1678,12 +1678,12 @@ async function overviewVm(visit = visitAgo(3 * HOUR)) {
 }
 const topbarOf = (net, page = "now", nowMs = GEN_MS) => model.buildTopbar(net, page, nowMs);
 
-test("V1 the thin top bar: WAO + the small word, the freshness words, and the ⋯ menu carrying the language switch and the theme switch (which says what it does); the bar itself has neither nav nor counts", async () => {
+test("V1 the thin top bar: Agent Union + the small word, the freshness words, and the ⋯ menu carrying the language switch and the theme switch (which says what it does); the bar itself has neither nav nor counts", async () => {
   const net = netOf(await getShop());
   const root = region();
   const actions = noopActions();
   renderTopbar(root, topbarOf(net, "now"), "en", actions, "dark", false);
-  assert.deepEqual(byClass(root, "brand").map((n) => n.children[0].textContent), ["WAO"]);
+  assert.deepEqual(byClass(root, "brand").map((n) => n.children[0].textContent), ["Agent Union"]);
   assert.equal(byClass(root, "brand-sub")[0].textContent, "Dashboard");
   // Freshness with its square; a status, not a control.
   const fresh = byClass(root, "fresh")[0];
