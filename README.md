@@ -33,7 +33,8 @@ they do not run in another vendor's harness, and mostly not on another vendor's 
 subscriptions, and they never speak to each other.
 
 **On the other side, the orchestrators.** Most of them can bring the vendors together, on one condition:
-you move out of the harness you know and into theirs.
+you move house. The harness you know stays behind, along with its interface, your habits and features
+like Remote Control. Then you settle into theirs and learn everything from scratch.
 
 Agent Union sits between the two. You keep your harness, and it gains what its own subagents cannot give
 it: colleagues from other companies. We hold that:
