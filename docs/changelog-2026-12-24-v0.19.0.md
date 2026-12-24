@@ -50,6 +50,10 @@
 - **可选**：把检出的远端改到新地址：`git remote set-url origin https://github.com/DrDexter6000/agent-union.git`。不改也能升级。
 - **留意**：私有 `routes.quota.watchBelowPct` 不再生效，读到不报错，可以删掉；"紧张"改按上面的算法判断。
 
+## 已知问题
+
+- 在 GitHub 全新的 Windows 机器上，从零安装检查的"派发并叫停"一项没通过，旧版本用的是同样的代码：叫停时没能确认进程身份，就不结束它，回执如实写 `verified: false` 并给出进程号；也有一次后台派发报"WMI 起不了进程"。看起来是首次启动 PowerShell 与 WMI 太慢，还没查实。日常使用的 Windows 电脑上同一项检查通过。
+
 ## 本次发版自带的变化
 
 - 版本号 0.18.0 → 0.19.0；README 双语徽章与「What's new」，看板截图重拍；本快照与 `docs/releases.md` 一行。
