@@ -1329,7 +1329,7 @@ export function createLineageStore(runDir, ioOverrides) {
       await writeAtomicEntry(join(dir, `${keyHash}.json`), entry, io);
     },
     async deleteEntry(keyHash) {
-      await io.unlink(join(dir, `${keyHash}.json`)).catch((error) => {
+      await withTransientRetryAsync(() => io.unlink(join(dir, `${keyHash}.json`))).catch((error) => {
         if (error?.code !== "ENOENT") throw error;
       });
     },

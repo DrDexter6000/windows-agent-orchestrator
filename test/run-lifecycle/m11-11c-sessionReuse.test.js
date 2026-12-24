@@ -2292,18 +2292,21 @@ test("槽文件被别的进程短暂占住（EPERM/EBUSY）时重试改名与删
       if (code) throw Object.assign(new Error(code), { code });
       return io[name](...args);
     };
-    const held = createReuseStore(dir, {
-      rename: failing("rename", ["EPERM", "EBUSY"]), unlink: failing("unlink", ["EPERM"]),
-    });
-    const file = join(held.dir, "k.json");
-    await held.writeEntry("k", { runId: "run_a" });
-    assert.deepEqual(JSON.parse(readFileSync(file, "utf8")), { runId: "run_a" });
-    await held.deleteEntry("k");
-    assert.equal(existsSync(file), false);
+    for (const create of [createReuseStore, createLineageStore]) {
+      const held = create(dir, {
+        rename: failing("rename", ["EPERM", "EBUSY"]), unlink: failing("unlink", ["EPERM"]),
+      });
+      const file = join(held.dir, "k.json");
+      await held.writeEntry("k", { runId: "run_a" });
+      assert.deepEqual(JSON.parse(readFileSync(file, "utf8")), { runId: "run_a" });
+      await held.deleteEntry("k");
+      assert.equal(existsSync(file), false);
+      await held.deleteEntry("k"); // 不在 = 已删
 
-    const denied = createReuseStore(dir, { rename: failing("rename", ["EACCES"]) });
-    await assert.rejects(denied.writeEntry("k", { runId: "run_b" }), { code: "EACCES" });
-    assert.deepEqual(readdirSync(held.dir), []);
+      const denied = create(dir, { rename: failing("rename", ["EACCES"]) });
+      await assert.rejects(denied.writeEntry("k", { runId: "run_b" }), { code: "EACCES" });
+      assert.deepEqual(readdirSync(held.dir), []);
+    }
   } finally { cleanupDir(dir); }
 });
 
