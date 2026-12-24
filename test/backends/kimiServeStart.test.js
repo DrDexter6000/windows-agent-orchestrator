@@ -25,8 +25,10 @@ import {
   acquireServeStartLock,
   ensureServeRunning,
   holdServeStartLock,
+  isKimiProcessAlive,
   kimiServeChildEnv,
   releaseServeStartLock,
+  resolveKimiExe,
   serveStartLockName,
   serveStartPendingPath,
   settleOwnServeChild,
@@ -563,6 +565,44 @@ test("端口核对 settleOwnServeChild（按需拉起与 recycle 共用）：在
   reads = 0;
   assert.equal(await settleOwnServeChild({ ...base, pid: null, readInstancesFn }), null);
   assert.equal(reads, 0);
+});
+
+// ===== 三个系统的 exe 解析与进程核验 =====
+
+test("resolveKimiExe（Linux / macOS）: 文件名是 kimi、PATH 以 \":\" 分隔，次序 kimiHome/bin → PATH → ~/.kimi-code/bin", () => {
+  const fromHome = join("/kh", "bin", "kimi");
+  const fromPath = [join("/usr/bin", "kimi"), join("/opt/k", "kimi")];
+  const fallback = join("/home/u", ".kimi-code", "bin", "kimi");
+  for (const platform of ["linux", "darwin"]) {
+    const resolve = (present) => resolveKimiExe({
+      platform, kimiHome: "/kh", env: { PATH: "/usr/bin:/opt/k" }, homeDirFn: () => "/home/u",
+      existsFn: (p) => present.includes(p),
+    });
+    assert.deepEqual(resolve([fallback, ...fromPath, fromHome]), { exe: fromHome, candidates: [fromHome, ...fromPath, fallback] }, platform);
+    assert.deepEqual(resolve([]), { refused: "kimi_exe_unresolvable", tried: [fromHome, ...fromPath, fallback] }, platform);
+  }
+});
+
+test("isKimiProcessAlive: 进程活着且程序名含 kimi 才算；别的名字、读不到、读取抛错、pid 不在都按不是", async () => {
+  const named = (name) => ({ readProcessNameFn: async () => name });
+  assert.equal(await isKimiProcessAlive(process.pid, named("kimi")), true);
+  assert.equal(await isKimiProcessAlive(process.pid, named("kimi.exe")), true);
+  assert.equal(await isKimiProcessAlive(process.pid, named("node")), false);
+  assert.equal(await isKimiProcessAlive(process.pid, named(null)), false);
+  assert.equal(await isKimiProcessAlive(process.pid, { readProcessNameFn: async () => { throw new Error("boom"); } }), false);
+  const unreachable = { readProcessNameFn: async () => { throw new Error("unreachable"); } };
+  assert.equal(await isKimiProcessAlive(0, unreachable), false);
+  assert.equal(await isKimiProcessAlive(2 ** 31 - 2, named("kimi")), false, "分配不到的 pid");
+});
+
+test("存活核验是异步的：给出 false 的 Promise 不得被当成活着", async () => {
+  const h = harness({ clockStepMs: 10_000 });
+  try {
+    const instances = () => [{ serverId: "x", pid: 4321, port: PORT, startedAt: Date.now(), heartbeatAt: Date.now() + 3_600_000 }];
+    writeFileSync(serveStartPendingPath(PORT, h.lockDir), JSON.stringify({ childPid: 4321 }), "utf8");
+    const r = await ensureServeRunning(h.args(fakeServe("refused"), { readInstancesFn: instances, childAliveFn: async () => false }));
+    assert.equal(r.started, true, "实例记录与待就绪记录的 pid 都核验为不在 → 照常拉起");
+  } finally { h.cleanup(); }
 });
 
 // ===== TD-398：启动锁 = 命名管道独占锁（进程一死由系统放锁）=====

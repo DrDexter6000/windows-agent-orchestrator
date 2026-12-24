@@ -18,6 +18,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 
 import { waoDoctorCommand } from "../../src/commands/doctor.js";
+import { shellEnvHint } from "../../src/commands/key.js";
 import { CLAUDE_OAUTH_TOKEN_ENV } from "../../src/envPolicy.js";
 
 async function makeRegistryRoot() {
@@ -37,7 +38,7 @@ function captureConsole() {
   return [lines, () => { console.log = original; }];
 }
 
-async function doctorChecks(root, { userEnvReader } = {}) {
+async function doctorChecks(root, { userEnvReader, platform } = {}) {
   const [lines, restoreConsole] = captureConsole();
   // doctor 有 FAIL 检查时会设 process.exitCode=1（doctor.js:787）——在【测试进程
   // 里】跑 doctor 必须恢复退出码，否则 node --test 判文件级红（管道陷阱复盘：
@@ -48,6 +49,7 @@ async function doctorChecks(root, { userEnvReader } = {}) {
       registry: join(root, "agents.json"),
       stateDir: join(root, "wao"),
       runDir: join(root, "runs"),
+      ...(platform ? { platform } : {}),
       ...(userEnvReader ? { userEnvReader } : {}),
     });
   } finally {
@@ -108,7 +110,12 @@ test("TD-229 doctor：令牌缺席（env 删值 + reader 返回空）→ INFO �
   const root = await makeRegistryRoot();
   const restore = withoutProcessToken();
   try {
-    const checks = await doctorChecks(root, { userEnvReader: async () => undefined });
+    const userEnvReader = async () => undefined;
+    const posix = await doctorChecks(root, { userEnvReader, platform: "linux" });
+    const posixFix = posix.find((c) => c.name === "claude_oauth_token_mode").fix;
+    assert.ok(posixFix.includes(shellEnvHint(CLAUDE_OAUTH_TOKEN_ENV)), `非 Windows 指向 shell 启动文件：${posixFix}`);
+    assert.ok(!posixFix.includes("wao key set"), "非 Windows 不指向只支持 Windows 的命令");
+    const checks = await doctorChecks(root, { userEnvReader, platform: "win32" });
     const check = checks.find((c) => c.name === "claude_oauth_token_mode");
     assert.ok(check, "有条目");
     assert.equal(check.status, "info", "缺席也恒 INFO");

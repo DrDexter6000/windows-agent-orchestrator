@@ -168,8 +168,9 @@ async function main() {
     process.exitCode = 1;
     return;
   }
-  // B 审计臂（kimi 诊断批）：父进程镜像名解析（best-effort，失败缺席）。
-  armMcpParentImage();
+  // B 审计臂（kimi 诊断批）：父进程镜像名解析（best-effort，失败缺席）。先起、
+  // 接上传输前 await：第一个请求到达时环境变量已写好。
+  const parentImageArmed = armMcpParentImage();
   const { registryPath, runDir, workspaceRoot } = parsed;
   // M10-pre2: workspaceRoot has already been validated by parseMcpArgs
   // (absolute, non-empty, non-duplicate). Resolve it for canonical form.
@@ -191,6 +192,7 @@ async function main() {
     ...(validatedWorkspaceRoot ? { workspaceRoot: validatedWorkspaceRoot } : {}),
   });
   const transport = new StdioServerTransport();
+  await parentImageArmed;
   await server.connect(transport);
   // Diagnostics to stderr only; stdout stays protocol-pure. The banner is a
   // FIXED string — never echo registryPath/runDir here, because MCP hosts

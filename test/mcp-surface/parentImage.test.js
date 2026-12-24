@@ -18,15 +18,42 @@ test("B 臂: parseTasklistCsvImage——CSV 首列镜像名解析与形状拒绝
   assert.equal(parseTasklistCsvImage(null), null, "非字符串缺席");
 });
 
-test("B 臂: armMcpParentImage——解析成功置 env；失败/异常静默缺席", () => {
+test("B 臂: armMcpParentImage（Windows）——原样大小写置 env；失败/异常静默缺席", async () => {
+  const win = (overrides) => armMcpParentImage({ platform: "win32", ...overrides });
   const env = {};
-  const ok = armMcpParentImage({ ppid: 4242, spawnFn: () => ({ stdout: '"kimi.exe","4242","x"\n' }), env });
-  assert.equal(ok, "kimi.exe");
-  assert.equal(env[MCP_PARENT_IMAGE_ENV], "kimi.exe");
+  const ok = await win({ ppid: 4242, spawnFn: () => ({ stdout: '"ZCode.exe","4242","x"\n' }), env });
+  assert.equal(ok, "ZCode.exe");
+  assert.equal(env[MCP_PARENT_IMAGE_ENV], "ZCode.exe");
 
   const env2 = {};
-  assert.equal(armMcpParentImage({ ppid: 4242, spawnFn: () => ({ error: new Error("x") }), env: env2 }), null);
+  assert.equal(await win({ ppid: 4242, spawnFn: () => ({ error: new Error("x") }), env: env2 }), null);
   assert.equal(MCP_PARENT_IMAGE_ENV in env2, false, "失败不置 env");
-  assert.equal(armMcpParentImage({ ppid: 0, spawnFn: () => { throw new Error("unreachable"); }, env: env2 }), null, "非法 ppid 短路");
-  assert.equal(armMcpParentImage({ ppid: 1, spawnFn: () => { throw new Error("boom"); }, env: env2 }), null, "异常吞掉=缺席");
+  assert.equal(await win({ ppid: 0, spawnFn: () => { throw new Error("unreachable"); }, env: env2 }), null, "非法 ppid 短路");
+  assert.equal(await win({ ppid: 1, spawnFn: () => { throw new Error("boom"); }, env: env2 }), null, "异常吞掉=缺席");
+});
+
+test("armMcpParentImage（Linux / macOS）——取父进程名置 env，不调 tasklist；形状不合或读不到静默缺席", async () => {
+  const noSpawn = () => { throw new Error("must not spawn tasklist"); };
+  for (const platform of ["linux", "darwin"]) {
+    const env = {};
+    const seen = [];
+    const image = await armMcpParentImage({
+      ppid: 4242, platform, spawnFn: noSpawn, env,
+      readProcessNameFn: async (pid, options) => { seen.push([pid, options.platform]); return "codex"; },
+    });
+    assert.equal(image, "codex");
+    assert.equal(env[MCP_PARENT_IMAGE_ENV], "codex");
+    assert.deepEqual(seen, [[4242, platform]]);
+  }
+  for (const readProcessNameFn of [
+    async () => null,
+    async () => "",
+    async () => "tmux: server",
+    async () => "a".repeat(65),
+    async () => { throw new Error("boom"); },
+  ]) {
+    const env = {};
+    assert.equal(await armMcpParentImage({ ppid: 4242, platform: "linux", env, readProcessNameFn }), null);
+    assert.equal(MCP_PARENT_IMAGE_ENV in env, false);
+  }
 });

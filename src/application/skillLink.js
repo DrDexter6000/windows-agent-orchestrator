@@ -21,8 +21,9 @@
 //     拒绝并如实报状态——没有 --force。
 //   - 宿主自己的主目录（homeProof，如 ~/.claude）不存在时拒绝（宿主没装）；
 //     它在而 skills 子目录不在时可以建这个子目录。
-//   - unlink --apply 只删 linked-current，用非递归 fs.rmdirSync 删链接本身，
-//     删完确认链接没了、目标检出里的文件还在；绝不用 rmSync({ recursive })。
+//   - unlink --apply 只删 linked-current，只删链接本身（Windows 用非递归
+//     fs.rmdirSync；Linux / macOS 的符号链接用 fs.unlinkSync），删完确认链接没了、
+//     目标检出里的文件还在；绝不用 rmSync({ recursive })。
 //   - link 在不等于宿主已加载：宿主是否真读该目录以 hostDescriptors 的
 //     skillSlot 核实证据为准，本模块不声称加载。
 //   - skillManual 宿主（antigravity）恒零写入：不读目录链接（junction 无效），
@@ -32,7 +33,7 @@
 // commands/mcp/SDK/zod。测试经 homeDir / checkoutRoot / gitProbe 注入缝隔离，
 // 绝不碰真实用户主目录。
 
-import { existsSync, lstatSync, mkdirSync, readlinkSync, realpathSync, rmdirSync, symlinkSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, readlinkSync, realpathSync, rmdirSync, symlinkSync, unlinkSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -301,8 +302,8 @@ export async function linkSkill({
 
 /**
  * skill unlink --host <id> | --all [--apply]。默认只预览；--apply 才删。
- * 只删 linked-current；用非递归 rmdirSync 删链接本身，删完确认链接没了、
- * 目标检出里的文件还在。其余状态不动、如实报告。
+ * 只删 linked-current；只删链接本身，删完确认链接没了、目标检出里的文件还在。
+ * 其余状态不动、如实报告。platform / fsOps 是测试注入缝。
  */
 export async function unlinkSkill({
   host = null,
@@ -310,9 +311,15 @@ export async function unlinkSkill({
   apply = false,
   homeDir = homedir(),
   checkoutRoot = deriveCheckoutRoot(),
+  platform = process.platform,
+  fsOps = { rmdirSync, unlinkSync },
 } = {}) {
   if (!all && !host) throw new Error("skill unlink requires --host <host id>（或 --all 配合卸载流程）");
   const target = resolve(checkoutRoot);
+  // junction 是目录项，Windows 用 rmdir 摘；Linux / macOS 的符号链接 rmdir 报 ENOTDIR，用 unlink。
+  const [removeLink, removeName] = platform === "win32"
+    ? [fsOps.rmdirSync, "非递归 rmdir"]
+    : [fsOps.unlinkSync, "unlink"];
 
   let slots;
   if (all) {
@@ -354,13 +361,13 @@ export async function unlinkSkill({
         dir: slot.dir,
         hosts: slot.hosts,
         state: slot.state,
-        action: apply ? `跳过（状态 ${slot.state}，只删 linked-current）` : `--apply 将${slot.state === "linked-current" ? "删除链接本身（非递归 rmdir）" : "跳过（状态 " + slot.state + "）"}`,
+        action: apply ? `跳过（状态 ${slot.state}，只删 linked-current）` : `--apply 将${slot.state === "linked-current" ? `删除链接本身（${removeName}）` : "跳过（状态 " + slot.state + "）"}`,
       });
       continue;
     }
-    // 非递归删链接本身：junction 是目录项，rmdir 只摘链接不碰目标。
+    // 非递归删链接本身：只摘链接，不碰目标。
     try {
-      rmdirSync(slot.slotPath);
+      removeLink(slot.slotPath);
     } catch (error) {
       throw new Error(`摘链接失败（${slot.slotPath}：${error?.code ?? error?.message}）——已摘掉 ${removed} 个链接，其余未动；请人工检查`);
     }

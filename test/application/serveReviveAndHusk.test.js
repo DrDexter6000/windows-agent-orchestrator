@@ -76,17 +76,18 @@ test("TD-261b: resolveKimiExe——显式指定执行器缺席即拒不降级；
     assert.deepEqual(resolveKimiExe({ kimiExe: homeExe, existsFn: existsSync }), { exe: homeExe, candidates: [homeExe] });
     assert.equal(resolveKimiExe({ kimiExe: join(root, "gone.exe"), existsFn: existsSync }).refused, "kimi_exe_unresolvable",
       "显式缺席不降级（sol 条款）");
-    assert.equal(resolveKimiExe({ kimiExe: "kimi", kimiHome: home, env: { PATH: "" }, existsFn: existsSync }).exe, homeExe,
+    const resolveWin = (opts) => resolveKimiExe({ platform: "win32", ...opts });
+    assert.equal(resolveWin({ kimiExe: "kimi", kimiHome: home, env: { PATH: "" }, existsFn: existsSync }).exe, homeExe,
       "kimiHome/bin 优先");
-    assert.equal(resolveKimiExe({ kimiExe: "kimi", env: { PATH: "" }, existsFn: existsSync, homeDirFn: () => hd }).exe, hdExe,
+    assert.equal(resolveWin({ kimiExe: "kimi", env: { PATH: "" }, existsFn: existsSync, homeDirFn: () => hd }).exe, hdExe,
       "homedir/.kimi-code/bin 兜底");
     const pathDir = join(root, "pd");
     mkdirSync(pathDir, { recursive: true });
     const pathExe = join(pathDir, "kimi.exe");
     writeFileSync(pathExe, "", "utf8");
-    assert.equal(resolveKimiExe({ kimiExe: "kimi", env: { PATH: pathDir }, existsFn: existsSync }).exe, pathExe,
+    assert.equal(resolveWin({ kimiExe: "kimi", env: { PATH: pathDir }, existsFn: existsSync }).exe, pathExe,
       "PATH 扫描优先于 homedir");
-    assert.equal(resolveKimiExe({ kimiExe: "kimi", env: { PATH: "" }, existsFn: () => false }).refused, "kimi_exe_unresolvable");
+    assert.equal(resolveWin({ kimiExe: "kimi", env: { PATH: "" }, existsFn: () => false }).refused, "kimi_exe_unresolvable");
   } finally { cleanupDir(root); }
 });
 

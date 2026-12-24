@@ -1,15 +1,20 @@
-// 保持唤醒（决定 0093；决定 0122 修订）：WAO 有活在跑时，向 Windows 申请"系统与显示
-// 都需要"的执行状态。显示请求挡住的是两条实测入睡路径——用电池合盖，以及屏幕熄灭时
-// 停电（拉各斯常停电）：机器几秒内就会睡过去，持有显示请求时这两条都没有入睡
-// （决定 0122）。睡眠会冻住 worker、全量测试与交付验证，醒来后它们被误判成停滞或超时。
+// 保持唤醒（决定 0093；决定 0122 修订）：WAO 有活在跑时不让机器自己睡。睡眠会冻住
+// worker、全量测试与交付验证，醒来后它们被误判成停滞或超时。同一进程里的持有者共用一个
+// 子进程，最后一个释放时放手。不改任何电源设置；用户自己选"睡眠"照样会睡。尽力而为：
+// 子进程起不来就不保持，绝不影响调用方。
 //
-// 做法：起一个隐藏的 Windows PowerShell 子进程调用 SetThreadExecutionState
-// （ES_CONTINUOUS | ES_SYSTEM_REQUIRED | ES_DISPLAY_REQUIRED），然后轮询等启动它的
-// WAO 进程退出。申请随子进程的线程一起失效，WAO 崩溃也不会把机器一直撑着。同一进程里
-// 的持有者共用一个子进程，最后一个释放时结束它。不改任何电源设置；用户自己选"睡眠"
-// 照样会睡。尽力而为：子进程起不来就不保持，绝不影响调用方。
+// macOS：caffeinate -i -w <WAO 的 pid>。Linux：systemd-inhibit --what=idle 挂着一个
+// cat，它的 stdin 是管道；放手=关掉管道，cat 退出，抑制解除；WAO 退出或崩溃时管道自动
+// 断开。命令不在或被拒（服务器、容器）就不保持。这两个系统只挡空闲睡眠。
 //
-// 代启屏保（决定 0122）：显示请求在这台机器上同时挡住了灭屏和屏保，而 WAO 运行频繁，
+// Windows：向系统申请"系统与显示都需要"的执行状态。显示请求挡住的是两条实测入睡路径——
+// 用电池合盖，以及屏幕熄灭时停电（拉各斯常停电）：机器几秒内就会睡过去，持有显示请求时
+// 这两条都没有入睡（决定 0122）。做法：起一个隐藏的 Windows PowerShell 子进程调用
+// SetThreadExecutionState（ES_CONTINUOUS | ES_SYSTEM_REQUIRED | ES_DISPLAY_REQUIRED），
+// 然后轮询等启动它的 WAO 进程退出。申请随子进程的线程一起失效，WAO 崩溃也不会把机器
+// 一直撑着。
+//
+// 代启屏保（决定 0122，只在 Windows）：显示请求在这台机器上同时挡住了灭屏和屏保，而 WAO 运行频繁，
 // 画面会长时间停在原地，有烧屏风险。所以子进程持有期间每一轮都重读用户在
 // HKCU:\Control Panel\Desktop 的屏保设置（开关、超时、屏保文件；用户改了下一轮就生效），
 // 在交互会话里、空闲满超时、屏保开着、文件在、且当前没有屏保在跑时，代用户启动一次屏保
@@ -19,7 +24,7 @@
 // Windows PowerShell 5.1 跑在 .NET Framework 上没有 Environment.TickCount64，
 // 有符号与无符号的转换不放在 PowerShell 里做。
 //
-// 关闭：环境变量 WAO_KEEP_AWAKE=0（两个测试入口给测试子进程设了它）。非 Windows 不做事。
+// 关闭：环境变量 WAO_KEEP_AWAKE=0（两个测试入口给测试子进程设了它）。
 import { spawn } from "node:child_process";
 import { join } from "node:path";
 
@@ -44,6 +49,9 @@ export const KEEP_AWAKE_CS = [
 // 子进程只拿这几个变量：PowerShell 与 Add-Type 编译要用的系统路径和临时目录，
 // 不带调用方环境里的凭据。
 const HELPER_ENV_NAMES = ["SystemRoot", "SystemDrive", "windir", "TEMP", "TMP", "PATH", "PATHEXT", "ComSpec"];
+// Linux / macOS：找命令用 PATH；systemd-inhibit 连总线用其余几项。
+const POSIX_HELPER_ENV_NAMES = ["PATH", "HOME", "DBUS_SESSION_BUS_ADDRESS", "XDG_RUNTIME_DIR"];
+const SUPPORTED_PLATFORMS = ["win32", "darwin", "linux"];
 
 let shared = null; // { child, holders }
 
@@ -56,8 +64,8 @@ export function keepAwakeDisabled(env = process.env) {
  * @param {{env?: object, platform?: string, spawnImpl?: Function, parentPid?: number}} [opts] — 测试注入缝
  */
 export function holdAwake({ env = process.env, platform = process.platform, spawnImpl = spawn, parentPid = process.pid } = {}) {
-  if (platform !== "win32" || keepAwakeDisabled(env)) return { release() {} };
-  if (!shared) shared = { child: startHelper({ env, spawnImpl, parentPid }), holders: 0 };
+  if (!SUPPORTED_PLATFORMS.includes(platform) || keepAwakeDisabled(env)) return { release() {} };
+  if (!shared) shared = { child: startHelper({ platform, env, spawnImpl, parentPid }), holders: 0 };
   const mine = shared;
   mine.holders += 1;
   let released = false;
@@ -68,7 +76,11 @@ export function holdAwake({ env = process.env, platform = process.platform, spaw
       mine.holders -= 1;
       if (mine.holders === 0 && shared === mine) {
         shared = null;
-        try { mine.child?.kill(); } catch { /* 已退出 */ }
+        // 只有 Linux 的子进程带 stdin 管道：关掉它让 cat 自己退出；其余直接结束子进程。
+        try {
+          if (mine.child?.stdin) mine.child.stdin.end();
+          else mine.child?.kill();
+        } catch { /* 已退出 */ }
       }
     },
   };
@@ -117,28 +129,40 @@ export function keepAwakeScript(parentPid, { pollMs = 15000, saverIdleSec } = {}
   ].join("\n");
 }
 
-function startHelper({ env, spawnImpl, parentPid }) {
-  const systemRoot = env.SystemRoot ?? "C:\\Windows";
-  const helperEnv = {};
-  for (const name of HELPER_ENV_NAMES) {
-    if (env[name] !== undefined) helperEnv[name] = env[name];
-  }
-  try {
-    const child = spawnImpl(
+function pickEnv(env, names) {
+  return Object.fromEntries(names.filter((name) => env[name] !== undefined).map((name) => [name, env[name]]));
+}
+
+// 本系统的子进程：[命令, 参数, spawn 选项]。
+function helperCommand({ platform, env, parentPid }) {
+  if (platform === "win32") {
+    const systemRoot = env.SystemRoot ?? "C:\\Windows";
+    return [
       join(systemRoot, "System32", "WindowsPowerShell", "v1.0", "powershell.exe"),
       ["-NoLogo", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
         "-EncodedCommand", Buffer.from(keepAwakeScript(parentPid), "utf16le").toString("base64")],
-      {
-        // 工作目录不跟调用方：它若在运行的工作树里，这个子进程会挡住树的删除。
-        cwd: systemRoot,
-        env: helperEnv,
-        stdio: "ignore",
-        windowsHide: true,
-      },
-    );
+      // 工作目录不跟调用方：它若在运行的工作树里，这个子进程会挡住树的删除。
+      { cwd: systemRoot, env: pickEnv(env, HELPER_ENV_NAMES), stdio: "ignore", windowsHide: true },
+    ];
+  }
+  const options = { cwd: "/", env: pickEnv(env, POSIX_HELPER_ENV_NAMES), stdio: "ignore" };
+  if (platform === "darwin") return ["caffeinate", ["-i", "-w", String(parentPid)], options];
+  return [
+    "systemd-inhibit",
+    ["--what=idle", "--mode=block", "--who=WAO", "--why=WAO is running agent work", "cat"],
+    { ...options, stdio: ["pipe", "ignore", "ignore"] },
+  ];
+}
+
+function startHelper({ platform, env, spawnImpl, parentPid }) {
+  try {
+    const child = spawnImpl(...helperCommand({ platform, env, parentPid }));
     child.on?.("error", () => {});
+    // 管道写端的错误（EPIPE）不许冒泡。
+    child.stdin?.on?.("error", () => {});
     // 不拖住调用方的事件循环：调用方照常退出，子进程随之退出。
     child.unref?.();
+    child.stdin?.unref?.();
     return child;
   } catch {
     return null;

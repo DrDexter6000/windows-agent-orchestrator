@@ -70,7 +70,7 @@ MCP host registration (the MCP tool surface is host-neutral; hosts: claude-code,
 
 Skill slot (junction hosts: claude-code, codex, zcode, kimi-code; antigravity skips directory links — skill link prints the exact entry for its skills.json; other hosts print manual guidance; host config files are never written):
   skill link --host <host> [--apply]   # default preview: slot, link target, current state; --apply creates the junction to this checkout
-  skill unlink (--host <host> | --all) [--apply]   # removes only the link that targets this checkout (non-recursive rmdir); --all for uninstall
+  skill unlink (--host <host> | --all) [--apply]   # removes only the link that targets this checkout (non-recursive rmdir; unlink on Linux/macOS); --all for uninstall
 
 Project state (.wao/) — wao-namespace subcommands; write them bare (wao doctor), namespaced (wao wao doctor), or npm form (npm run cli -- wao doctor):
   wao init [--cwd DIR]
