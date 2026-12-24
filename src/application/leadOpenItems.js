@@ -88,6 +88,7 @@ import { readdirSync } from "node:fs";
 import { resolve } from "node:path";
 
 import { isValidRunId, gitProbeEnv } from "../delivery.js";
+import { sameDirectory } from "../platform/sameDirectory.js";
 import { resolveTranscriptPathDetailed } from "../projectBuckets.js";
 import {
   identifyProjectFromCwd,
@@ -180,7 +181,8 @@ function joinRunIdsBounded(ids, budget, cap) {
 
 // 路径归一：分隔符统一 + 尾斜杠剥除 + win32 大小写折叠（projectIdentity R2
 // 同款）。sameNormalizedPath 只用于"派发自不同工作树"提示（原始 cwd 对绑定
-// 根比形状，不 realpath）——归属本身已改按记录的项目身份（见 3b）。
+// 根：先比形状，不同再看是不是同一个目录——项目放在软链接下时两边写法不同）
+// ——归属本身已改按记录的项目身份（见 3b）。
 function normalizedPath(p) {
   let s = p.replace(/\\/g, "/");
   if (!/^[A-Za-z]:\/$/.test(s)) s = s.replace(/\/+$/, "");
@@ -189,7 +191,7 @@ function normalizedPath(p) {
 
 function sameNormalizedPath(a, b) {
   if (typeof a !== "string" || typeof b !== "string" || a.length === 0 || b.length === 0) return false;
-  return normalizedPath(a) === normalizedPath(b);
+  return normalizedPath(a) === normalizedPath(b) || sameDirectory(a, b);
 }
 
 // 运行树条目判定：路径以 .wao-worktrees/<合法 runId> 结尾（WAO 隔离树按 runId

@@ -1,6 +1,7 @@
 import { realpathSync } from "node:fs";
-import { isAbsolute, join, resolve, sep } from "node:path";
+import { basename, dirname, isAbsolute, join, resolve, sep } from "node:path";
 
+import { sameDirectory } from "../../platform/sameDirectory.js";
 import { LineStreamParser } from "./lineStream.js";
 import {
   messageEvent,
@@ -140,30 +141,35 @@ function stripDosDevicePrefix(value) {
   return withBackslashes.replace(/^(?:\\\\\?\\|\\\\.\\)/, "");
 }
 
-/** 逐段去掉末尾的点与空格（`.` 和 `..` 段保持原样）。 */
+/** 逐段去掉末尾的点与空格（`.` 和 `..` 段保持原样），分隔符原样保留。 */
 function stripTrailingDotsPerSegment(value) {
   if (typeof value !== "string") return value;
-  return value
-    .split(/[\\/]/)
-    .map((segment) => {
-      const trimmed = segment.replace(/[. ]+$/g, "");
-      return trimmed.length === 0 ? segment : trimmed;
-    })
-    .join("\\");
+  return value.replace(/(?<=[^\\/. ])[. ]+(?=[\\/]|$)/g, "");
 }
 
 /**
- * 真实路径优先、取不到就按归一化路径（大小写不敏感）：给 `.agents` 判断用。目标文件可能
- * 还不存在（正要被写），所以 realpath 失败是常态，退回归一化比较。
+ * 一个路径的两种写法（给 `.agents` 判断用，大小写不敏感）：原样的，和展开链接后的。目标
+ * 可能还不存在（正要被写），所以展开的是最深的现存祖先，再接上余下的段。
  */
-function normalizedRealOrPlain(candidate) {
-  const stripped = stripTrailingDotsPerSegment(stripDosDevicePrefix(candidate));
-  if (typeof stripped !== "string" || stripped.trim().length === 0) return null;
-  try {
-    return normalizeWorkspacePath(stripTrailingDotsPerSegment(stripDosDevicePrefix(realpathSync.native(stripped))));
-  } catch {
-    return normalizeWorkspacePath(stripped);
+function pathSpellings(candidate) {
+  const plain = stripTrailingDotsPerSegment(stripDosDevicePrefix(candidate));
+  let head = plain;
+  const tail = [];
+  let real = plain;
+  for (;;) {
+    try {
+      real = join(realpathSync.native(head), ...tail);
+      break;
+    } catch {
+      const parent = dirname(head);
+      if (parent === head) break;
+      tail.unshift(basename(head));
+      head = parent;
+    }
   }
+  return [plain, stripTrailingDotsPerSegment(stripDosDevicePrefix(real))]
+    .map(normalizeWorkspacePath)
+    .filter((spelling) => spelling !== null);
 }
 
 
@@ -190,23 +196,24 @@ export function normalizeWorkspacePath(value) {
 }
 
 /**
- * 写类工具的目标路径是否落在 `<workspace>\.agents` 下（真实路径优先、退回归一化；
- * 大小写不敏感，`\\?\` 前缀归一掉）。落在下面就整轮失败——见文件头。
+ * 写类工具的目标路径是否落在 `<workspace>\.agents` 下（大小写不敏感，`\\?\` 前缀归一掉）。
+ * 目标与工作区都按两种写法比，任一组合落在下面就整轮失败——见文件头。worker 进程看到的
+ * cwd 是展开过链接的，`workspaceRoots` 由调用方一次算好。
  */
-function isWorkspaceAgentsPath(rawPath, workspace) {
+function isWorkspaceAgentsPath(rawPath, workspace, workspaceRoots) {
   if (!isNonBlankString(rawPath) || !isNonBlankString(workspace)) return false;
   const absolute = isAbsolute(rawPath) ? rawPath : resolve(workspace, rawPath);
-  const target = normalizedRealOrPlain(absolute);
-  const workspaceRoot = normalizedRealOrPlain(workspace);
-  if (target === null || workspaceRoot === null) return false;
-  const agentsRoot = join(workspaceRoot, WORKSPACE_AGENTS_DIR);
-  return target === agentsRoot || target.startsWith(`${agentsRoot}${sep}`);
+  return pathSpellings(absolute).some((target) => workspaceRoots.some((root) => {
+    const agentsRoot = join(root, WORKSPACE_AGENTS_DIR);
+    return target === agentsRoot || target.startsWith(`${agentsRoot}${sep}`);
+  }));
 }
 
 /**
- * init 事件的 fail-closed 核对（纯函数；返回第一处不符的固定原因，全部相符返回 null）。
+ * init 事件的 fail-closed 核对（返回第一处不符的固定原因，全部相符返回 null）。
  *   - permission_mode 必须等于后端固定 settings 的 toolPermission；
- *   - cwd 必须是本次工作树（归一后比较）；
+ *   - cwd 必须是本次工作树（归一后相同，或经链接是同一个目录——运行时进程拿到的是展开过
+ *     链接的写法）；
  *   - 首轮 model 必须回显配置的 model.id（续接轮的 init 不带 model，调用方传 null 跳过）。
  */
 export function checkAntigravityInit(init, { permissionMode, workspace, modelId } = {}) {
@@ -220,7 +227,8 @@ export function checkAntigravityInit(init, { permissionMode, workspace, modelId 
   const expectedWorkspace = normalizeWorkspacePath(workspace);
   if (expectedWorkspace !== null) {
     const actual = normalizeWorkspacePath(fact.cwd);
-    if (actual === null || actual !== expectedWorkspace) {
+    if (actual === null
+      || (actual !== expectedWorkspace && !sameDirectory(fact.cwd, String(workspace).trim()))) {
       return "antigravity-cli init guard: the runtime reported cwd "
         + `${JSON.stringify(echoed(fact.cwd) ?? null)} but this run's workspace is `
         + `${JSON.stringify(String(workspace).trim())} — refusing to run outside the worktree`;
@@ -305,6 +313,7 @@ export class AntigravityCliParser extends LineStreamParser {
   constructor(opts = {}) {
     super();
     this._expectedWorkspace = typeof opts?.expectedWorkspace === "string" ? opts.expectedWorkspace : null;
+    this._workspaceRoots = isNonBlankString(this._expectedWorkspace) ? pathSpellings(this._expectedWorkspace) : [];
     this._expectedModelId = typeof opts?.expectedModelId === "string" && opts.expectedModelId.length > 0
       ? opts.expectedModelId
       : null;
@@ -439,7 +448,7 @@ export class AntigravityCliParser extends LineStreamParser {
   _handleWriteStep(step, state, identity) {
     const events = [];
     const path = writePathOf(step.tool_info);
-    if (path !== null && isWorkspaceAgentsPath(path, this._expectedWorkspace)) {
+    if (path !== null && isWorkspaceAgentsPath(path, this._expectedWorkspace, this._workspaceRoots)) {
       const reason = `${DOT_AGENTS_VIOLATION_PREFIX} (path: ${echoed(path) ?? "(unknown)"})`;
       this._failure = { runtime: "antigravity-cli", message: reason };
       return this._failWith(reason);

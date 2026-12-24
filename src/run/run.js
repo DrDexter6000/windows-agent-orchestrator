@@ -550,7 +550,8 @@ export class Run {
         // TD-372 (review fix): the qualification is bound to the intent's EXACT
         // raw path and is one-shot. It only covers one provable ordinary file
         // write: ENOENT from the target itself (not a failed worktree-root
-        // realpath), identical raw paths, no `\\?\`/`\\.\`/UNC prefix,
+        // realpath), identical raw paths (apart from the workspace root's held
+        // vs link-expanded spelling), no `\\?\`/`\\.\`/UNC prefix,
         // and a canonical Win32 segment shape (no trailing dot/space, ADS colon, or
         // reserved device name such as NUL). Everything else keeps the
         // pre-batch fail-closed behavior: no toolCallId (a write first seen at
@@ -567,6 +568,8 @@ export class Run {
             unresolvedAt,
             intentPath,
             fileWrittenPath: rawEvent.path,
+            effectiveCwd: this.effectiveCwd,
+            realpath: this.containmentDeps?.realpath,
           });
         if (relaxedByInsideIntent) return null;
         return {

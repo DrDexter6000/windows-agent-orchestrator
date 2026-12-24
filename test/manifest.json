@@ -346,6 +346,7 @@
       "application/ownerReadModel.test.js",
       "delivery/td146ReclaimedRunEntryPoints.test.js",
       "delivery/delivery.test.js",
+      "delivery/symlinkedProject.test.js",
       "delivery/deliveryReviewKernel.test.js",
       "delivery/deliveryReviewProjection.test.js",
       "delivery/deliveryReviewSmoke.test.js",

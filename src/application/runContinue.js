@@ -1022,7 +1022,9 @@ function readOnlyTreeFromRootStarted(rootStarted, rootRunId) {
     return null;
   }
   const cloneRoot = join(sourceRoot, WORKTREES_DIR);
-  if (!sameRealPathIdentity(dirname(path), cloneRoot)) return null;
+  // 比到仓库根那一级：`.wao-worktrees` 可能已被删掉，删掉后链接写法与真实路径就对不上了。
+  const recordedRoot = dirname(path);
+  if (basename(recordedRoot) !== WORKTREES_DIR || !sameRealPathIdentity(dirname(recordedRoot), sourceRoot)) return null;
   return { path, branch, baseCommit, sourceRoot, cloneRoot, cloneName: rootRunId };
 }
 

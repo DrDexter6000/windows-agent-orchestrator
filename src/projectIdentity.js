@@ -109,10 +109,19 @@ export function identifyProjectFromCwd(raw, io = {}) {
       };
     }
   }
-  // R5 系统临时目录 → scratch（一次性探针目录不占项目桶）
-  const tmp = (io.tmpdir ?? defaultTmpdir(platform)).replace(/\\/g, "/").toLowerCase();
+  // R5 系统临时目录 → scratch（一次性探针目录不占项目桶）。tmpdir 自己可能经链接到达
+  //（macOS /var → /private/var），cwd 记的可能是展开后的写法——两种写法都认。
+  const tmp = io.tmpdir ?? defaultTmpdir(platform);
+  const tmpSpellings = [tmp];
+  if (tmp.length > 0) {
+    try { tmpSpellings.push(realpath(tmp)); } catch { /* 展不开：只认原写法 */ }
+  }
   const folded = p.toLowerCase();
-  if (tmp.length > 0 && (folded === tmp || folded.startsWith(tmp + "/"))) {
+  const underTmp = tmpSpellings.some((spelling) => {
+    const base = spelling.replace(/\\/g, "/").toLowerCase();
+    return base.length > 0 && (folded === base || folded.startsWith(base + "/"));
+  });
+  if (underTmp) {
     return { kind: "scratch", key: "_scratch" };
   }
   // R3 junction/symlink 解析（解析失败如实 unattributed——不静默用未解析路径
