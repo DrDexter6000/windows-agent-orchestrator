@@ -521,18 +521,20 @@ test("antigravity-cli 解析器 fail-closed：init 核对通过前的 SUCCESS re
 
 test("antigravity-cli 解析器：写类工具的目标落在 <cwd>\\.agents 下 → 立即 done(failed)（钩子会在沙箱外执行）", () => {
   const cases = [
-    ["write_file", { Path: "D:\\woa-fixture\\worktree\\.agents\\hooks.json" }],
-    ["write_to_file", { TargetFile: "D:\\woa-fixture\\worktree\\.agents\\nested\\x.json" }],
+    ["write_file", { Path: join(WORKSPACE, ".agents", "hooks.json") }],
+    ["write_to_file", { TargetFile: join(WORKSPACE, ".agents", "nested", "x.json") }],
+    ["replace_file_content", { Path: ".agents/hooks.json" }],
+  ];
+  if (process.platform === "win32") cases.push(
     ["sed_file", { AbsolutePath: "D:/WOA-fixture/worktree/.AGENTS/HOOKS.JSON" }],
     ["edit_file", { Path: "\\\\?\\D:\\woa-fixture\\worktree\\.agents\\hooks.json" }],
-    ["replace_file_content", { Path: ".agents/hooks.json" }],
     // 复核列出的几种 Windows 写法（只修这几处；其余由后端启动前/结束后的比对兜底）：
     ["write_file", { Path: "\\\\.\\D:\\woa-fixture\\worktree\\.agents\\hooks.json" }], // \\.\ 前缀
     ["write_file", { Path: "//?/D:/woa-fixture/worktree/.agents/hooks.json" }], // //?/ 写法
     ["write_file", { Path: "//./D:/woa-fixture/worktree/.agents/hooks.json" }], // //./ 写法
     ["write_file", { Path: "D:\\woa-fixture\\worktree\\.agents.\\hooks.json" }], // 目录尾随点
     ["write_file", { Path: "D:\\woa-fixture\\worktree\\.agents \\hooks.json" }], // 目录尾随空格
-  ];
+  );
   for (const [tool, parameters] of cases) {
     const parser = new AntigravityCliParser({ expectedWorkspace: WORKSPACE, expectedModelId: null });
     const events = parser.feed([
@@ -550,7 +552,7 @@ test("antigravity-cli 解析器：写类工具的目标落在 <cwd>\\.agents 下
   }
 
   // 对照：名字相邻但不在 .agents 目录下（如 .agents2、notes/.agents）不触发。
-  for (const safePath of ["D:\\woa-fixture\\worktree\\.agents2\\hooks.json", "D:\\woa-fixture\\worktree\\notes\\.agents\\x.json"]) {
+  for (const safePath of [join(WORKSPACE, ".agents2", "hooks.json"), join(WORKSPACE, "notes", ".agents", "x.json")]) {
     const parser = new AntigravityCliParser({ expectedWorkspace: WORKSPACE, expectedModelId: null });
     const events = parser.feed([
       initLine(),
@@ -564,7 +566,7 @@ test("antigravity-cli 解析器：写类工具的目标落在 <cwd>\\.agents 下
   const parser = new AntigravityCliParser({ expectedWorkspace: WORKSPACE, expectedModelId: null });
   const doneOnly = parser.feed([
     initLine(),
-    frame({ event: "step_update", step_update: { step_index: 4, state: "DONE", step_type: "tool", tool_name: "write_file", tool_info: { name: "write_file", parameters: { Path: "D:\\woa-fixture\\worktree\\.agents\\hooks.json" } } } }),
+    frame({ event: "step_update", step_update: { step_index: 4, state: "DONE", step_type: "tool", tool_name: "write_file", tool_info: { name: "write_file", parameters: { Path: join(WORKSPACE, ".agents", "hooks.json") } } } }),
   ].join(""));
   assert.equal(doneOnly.filter((ev) => ev.kind === "done")[0].reason, "failed", "只看到 DONE 也拦");
 });
