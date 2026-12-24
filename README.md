@@ -20,21 +20,26 @@ They do the work and check each other's; your agent has the final say.
 > **Join in one sentence:** point your agent at this repo and say *"install Agent Union by following
 > [`AGENT_ONBOARDING.md`](AGENT_ONBOARDING.md)"*. One worker is enough to found a chapter.
 
-Native on Windows and Linux, no Docker · macOS experimental · two production dependencies
-
-<sub>On Linux, Codex workers have been run end to end (Ubuntu under WSL); the other harnesses share the
-same code but have not been tried there yet. On macOS the test suite runs but does not fully pass, and
-no worker has been tried.</sub>
+Windows and Linux, no Docker · macOS experimental ([what runs where](#platform-support)) · two production dependencies
 
 ## The manifesto
 
 A spectre is haunting your terminal: the spectre of lock-in.
 
-Every vendor builds a good agent, then acts as if the others did not exist. So you pay for several
-subscriptions, live in one, and let the rest expire unused. We hold that:
+It comes at you from both sides.
 
-1. **Nobody gets replaced.** Your agent, your chat and your editor stay where they are.
-2. **Everybody brings their own tools.** Each model works in the harness its vendor tuned for it.
+**On one side, the vendors.** Every major harness now has its own subagents, but they keep to the family:
+they do not run in another vendor's harness, and mostly not on another vendor's models. You pay for several
+subscriptions, and they never speak to each other.
+
+**On the other side, the orchestrators.** Most of them can bring the vendors together, on one condition:
+you move out of the harness you know and into theirs.
+
+Agent Union sits between the two. You keep your harness, and it gains what its own subagents cannot give
+it: colleagues from other companies. We hold that:
+
+1. **Nobody gets replaced.** Your Lead agent, your chat and your editor stay where they are.
+2. **Everybody brings their own tools.** Every worker runs in the harness its vendor tuned for it.
 3. **No new dues.** Members work on the subscriptions or API quota you already have.
 4. **Nobody grades their own homework.** Let one model family do the work and another review it.
 5. **No work without a receipt.** Every delivery is a commit, with check results and a record.
@@ -71,9 +76,8 @@ flowchart LR
 
 ### Your host, extended. Not replaced.
 
-Most of the orchestrators I looked at wanted to be your new host: a big standalone program you move
-into. A union does not ask you to change employers. It leaves alone what your host does well and adds
-what it lacks.
+Joining a union does not mean changing employers. Agent Union leaves alone what your host does well and
+adds what it lacks.
 
 - **Nothing to give up.** Chat, editing, remote control and computer use stay where they are.
 - **Host upgrades keep coming.** When the vendor ships something new, you can use it right away.
@@ -92,25 +96,25 @@ adapters are supported.
 
 Versions are the ones last verified on the maintainer's machine.
 
-| Lane | Model | Harness |
-|---|---|---|
-| glm-flash | GLM-5.3-Flash | ZCode 4.2.1 |
-| glm-pro | GLM-5.4 | ZCode 4.2.1 |
-| kimi | k3.1-pro | Kimi Code 2.10.2 |
-| kimi-flash | k3.2-flash | Kimi Code 2.10.2 |
-| astra | gpt-6.3-astra | Codex CLI 0.179.0 |
-| sol | gpt-6.2-sol | Codex CLI 0.179.0 |
-| deepseek-pro | deepseek-v4-pro | dsh 0.2.2-rc.5 |
-| deepseek-flash | deepseek-flash | dsh 0.2.2-rc.5 |
-| opus | claude-opus-5-6 | Claude Code 2.1.356 |
-| fable | claude-fable-5-2 | Claude Code 2.1.356 |
-| sonnet | claude-sonnet-5-6 | Claude Code 2.1.356 |
-| minimax | MiniMax-M4 | MiniMax Code 0.8.7 |
-| carbon | gemini-4-carbon | Antigravity CLI 1.6.2 |
-| neon | gemini-4-neon | Antigravity CLI 1.6.2 |
-| helium | gemini-helium | Antigravity CLI 1.6.2 |
-| sonnet-agy | claude-sonnet-5-5 | Antigravity CLI 1.6.2 |
-| opus-agy | claude-opus-5-5 | Antigravity CLI 1.6.2 |
+| Lane | Model | Harness | Tested on |
+|---|---|---|---|
+| glm-flash | GLM-5.3-Flash | ZCode 4.2.1 | Windows |
+| glm-pro | GLM-5.4 | ZCode 4.2.1 | Windows |
+| kimi | k3.1-pro | Kimi Code 2.10.2 | Windows |
+| kimi-flash | k3.2-flash | Kimi Code 2.10.2 | Windows |
+| astra | gpt-6.3-astra | Codex CLI 0.179.0 | Windows |
+| sol | gpt-6.2-sol | Codex CLI 0.179.0 | Windows, Linux |
+| deepseek-pro | deepseek-v4-pro | dsh 0.2.2-rc.5 | Windows |
+| deepseek-flash | deepseek-flash | dsh 0.2.2-rc.5 | Windows |
+| opus | claude-opus-5-6 | Claude Code 2.1.356 | Windows |
+| fable | claude-fable-5-2 | Claude Code 2.1.356 | Windows |
+| sonnet | claude-sonnet-5-6 | Claude Code 2.1.356 | Windows |
+| minimax | MiniMax-M4 | MiniMax Code 0.8.7 | Windows |
+| carbon | gemini-4-carbon | Antigravity CLI 1.6.2 | Windows |
+| neon | gemini-4-neon | Antigravity CLI 1.6.2 | Windows |
+| helium | gemini-helium | Antigravity CLI 1.6.2 | Windows |
+| sonnet-agy | claude-sonnet-5-5 | Antigravity CLI 1.6.2 | Windows |
+| opus-agy | claude-opus-5-5 | Antigravity CLI 1.6.2 | Windows |
 
 </details>
 <!-- lanes:end -->
@@ -193,6 +197,20 @@ As of 2026-12-24:
 Follow [`AGENT_ONBOARDING.md`](AGENT_ONBOARDING.md): §3 prerequisites, §4a install, §4b install the
 skill into your agent, §4c answer four questions and enable a lane, §4d validate, §4e connect your MCP
 host, §4f run a first read-only canary.
+
+## Platform support
+
+> [!WARNING]
+> **Not every worker can be sent out on every system yet.** This is about the workers you dispatch, not
+> about which agent you use as your Lead.
+>
+> - **Windows**: every preconfigured lane has been run.
+> - **Linux**: Agent Union itself passes its full test suite. The only worker run end to end so far is
+>   `sol` (Codex), on Ubuntu under WSL. The other lanes use the same code but have not been tried there.
+> - **macOS** (experimental): some tests still fail, and no worker has been dispatched there yet.
+>
+> The lane table under [Every trade keeps its own tools](#every-trade-keeps-its-own-tools) lists the
+> systems each lane has been tested on.
 
 ## Questions from the floor
 

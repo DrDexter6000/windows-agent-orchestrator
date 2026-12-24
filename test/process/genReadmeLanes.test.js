@@ -20,6 +20,7 @@ import {
   readLanes,
   renderLanesBlock,
   spliceLanesBlock,
+  testedOn,
 } from "../../scripts/gen-readme-lanes.mjs";
 
 const LANES = [
@@ -64,11 +65,11 @@ test("夹具车道表 → 期望块（英文；版本缺失写 —）", () => {
     "",
     "Versions are the ones last verified on the maintainer's machine.",
     "",
-    "| Lane | Model | Harness |",
-    "|---|---|---|",
-    "| glm-flash | GLM-5.3-Flash | ZCode 4.2.0 |",
-    "| astra | gpt-6.3-astra | Codex CLI — |",
-    "| opus | claude-opus-5-5 | Claude Code — |",
+    "| Lane | Model | Harness | Tested on |",
+    "|---|---|---|---|",
+    "| glm-flash | GLM-5.3-Flash | ZCode 4.2.0 | Windows |",
+    "| astra | gpt-6.3-astra | Codex CLI — | Windows |",
+    "| opus | claude-opus-5-5 | Claude Code — | Windows |",
     "",
     "</details>",
   ].join("\n"));
@@ -78,8 +79,13 @@ test("中文块：summary、说明句、表头按语言", () => {
   const block = renderLanesBlock(LANES.slice(0, 1), new Map([["glm-flash", "4.2.0"]]), "zh");
   assert.match(block, /<summary>预置车道（模型 \+ harness）<\/summary>/);
   assert.match(block, /\n版本是维护者本机最近一次验证时用的。\n/);
-  assert.match(block, /\n\| 车道 \| 模型 \| harness \|\n\|---\|---\|---\|\n\| glm-flash \| GLM-5\.3-Flash \| ZCode 4\.2\.0 \|\n/);
+  assert.match(block, /\n\| 车道 \| 模型 \| harness \| 已测试平台 \|\n\|---\|---\|---\|---\|\n\| glm-flash \| GLM-5\.3-Flash \| ZCode 4\.2\.0 \| Windows \|\n/);
   assert.throws(() => renderLanesBlock(LANES, new Map(), "fr"), /unknown language/);
+});
+
+test("已测试平台：只有真在别的系统上派过活的车道才多写一个", () => {
+  assert.equal(testedOn("sol"), "Windows, Linux");
+  assert.equal(testedOn("astra"), "Windows", "同一个 harness 的另一条车道不算");
 });
 
 test("版本取行：先按席位，再按唯一 backend 行；多行同 backend 且无席位命中 → null", () => {

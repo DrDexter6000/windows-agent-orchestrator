@@ -18,19 +18,22 @@ Agent Union 让它把活派给别家的 agent：Claude Code、Codex、Antigravit
 > **一句话入会：**把这个仓库丢给你的 agent，说"按
 > [`AGENT_ONBOARDING.md`](AGENT_ONBOARDING.md) 装好 Agent Union"。有一个 worker 就能成立分会。
 
-Windows、Linux 原生，不要 Docker · macOS 实验性 · 只有两个生产依赖
-
-<sub>Linux 上完整跑过 Codex（WSL 里的 Ubuntu）；其他几家用的是同一套代码，但还没在 Linux 上试过。
-macOS 上测试能跑，但还没全过，也没试过真实的 worker。</sub>
+Windows、Linux 都能用，不要 Docker · macOS 实验性（[各平台支持到哪一步](#平台支持)） · 只有两个生产依赖
 
 ## 宣言
 
 一个幽灵，厂商锁定的幽灵，在你的终端里游荡。
 
-每家厂商都做了个好 agent，然后都当别家不存在。结果你买了好几份订阅，只住在其中一家，其余的到期作废。我们主张：
+它从两头堵你。
 
-1. **谁也不用被取代。** 你的 agent、对话、编辑器，原来在哪还在哪。
-2. **各带各的家伙。** 每个模型都在自家厂商调好的 harness 里干活。
+**一头是厂商。** 主流 harness 都有了自己的 subagent，但只认自家人：进不了别家的 harness，多半也用不了别家的大模型。你买了好几份订阅，它们却老死不相往来。
+
+**另一头是编排工具。** 它们大多能把各家凑到一起，条件是你先搬家：放下用惯的厂商 harness，住进它那一个。
+
+Agent Union 就坐在这两头中间。harness 还用你手上那个，我们只给它补上自家 subagent 给不了的：别家的工友。我们主张：
+
+1. **谁也不被取代。** 你的 lead agent（主控）、对话、编辑器，原来在哪还在哪。
+2. **各带各的家伙。** 每个 worker 都在自家厂商调好的 harness 里干活。
 3. **不另收会费。** 会员用的是你已有的订阅或 API 额度。
 4. **谁也别给自己批作业。** 一家干活，换另一家来审。
 5. **没有凭据不算交活。** 每次交付都是一个提交，附检查结果，有记录可查。
@@ -66,7 +69,7 @@ flowchart LR
 
 ### 不是替代宿主，是补充和赋能宿主
 
-我看过的编排工具，大多想当你的新宿主：一个独立的重型程序，要你整个搬过去。入会不用换东家：宿主做得好的一样不碰，只补它缺的。
+入会不用换东家：宿主做得好的一样不碰，只补它缺的。
 
 - **什么都不用放弃。** 对话、编辑、远程操作、computer use，原来在哪用，现在还在哪用。
 - **宿主升级，照样享受。** 厂商推出的新功能，立即就能用上。
@@ -83,25 +86,25 @@ Google Antigravity CLI。共支持 7 个 backend 适配器。
 
 版本是维护者本机最近一次验证时用的。
 
-| 车道 | 模型 | harness |
-|---|---|---|
-| glm-flash | GLM-5.3-Flash | ZCode 4.2.1 |
-| glm-pro | GLM-5.4 | ZCode 4.2.1 |
-| kimi | k3.1-pro | Kimi Code 2.10.2 |
-| kimi-flash | k3.2-flash | Kimi Code 2.10.2 |
-| astra | gpt-6.3-astra | Codex CLI 0.179.0 |
-| sol | gpt-6.2-sol | Codex CLI 0.179.0 |
-| deepseek-pro | deepseek-v4-pro | dsh 0.2.2-rc.5 |
-| deepseek-flash | deepseek-flash | dsh 0.2.2-rc.5 |
-| opus | claude-opus-5-6 | Claude Code 2.1.356 |
-| fable | claude-fable-5-2 | Claude Code 2.1.356 |
-| sonnet | claude-sonnet-5-6 | Claude Code 2.1.356 |
-| minimax | MiniMax-M4 | MiniMax Code 0.8.7 |
-| carbon | gemini-4-carbon | Antigravity CLI 1.6.2 |
-| neon | gemini-4-neon | Antigravity CLI 1.6.2 |
-| helium | gemini-helium | Antigravity CLI 1.6.2 |
-| sonnet-agy | claude-sonnet-5-5 | Antigravity CLI 1.6.2 |
-| opus-agy | claude-opus-5-5 | Antigravity CLI 1.6.2 |
+| 车道 | 模型 | harness | 已测试平台 |
+|---|---|---|---|
+| glm-flash | GLM-5.3-Flash | ZCode 4.2.1 | Windows |
+| glm-pro | GLM-5.4 | ZCode 4.2.1 | Windows |
+| kimi | k3.1-pro | Kimi Code 2.10.2 | Windows |
+| kimi-flash | k3.2-flash | Kimi Code 2.10.2 | Windows |
+| astra | gpt-6.3-astra | Codex CLI 0.179.0 | Windows |
+| sol | gpt-6.2-sol | Codex CLI 0.179.0 | Windows, Linux |
+| deepseek-pro | deepseek-v4-pro | dsh 0.2.2-rc.5 | Windows |
+| deepseek-flash | deepseek-flash | dsh 0.2.2-rc.5 | Windows |
+| opus | claude-opus-5-6 | Claude Code 2.1.356 | Windows |
+| fable | claude-fable-5-2 | Claude Code 2.1.356 | Windows |
+| sonnet | claude-sonnet-5-6 | Claude Code 2.1.356 | Windows |
+| minimax | MiniMax-M4 | MiniMax Code 0.8.7 | Windows |
+| carbon | gemini-4-carbon | Antigravity CLI 1.6.2 | Windows |
+| neon | gemini-4-neon | Antigravity CLI 1.6.2 | Windows |
+| helium | gemini-helium | Antigravity CLI 1.6.2 | Windows |
+| sonnet-agy | claude-sonnet-5-5 | Antigravity CLI 1.6.2 | Windows |
+| opus-agy | claude-opus-5-5 | Antigravity CLI 1.6.2 | Windows |
 
 </details>
 <!-- lanes:end -->
@@ -169,6 +172,17 @@ Agent Union，哪里别扭就写投诉单，再派活改掉，改完接着用。
 
 照 [`AGENT_ONBOARDING.md`](AGENT_ONBOARDING.md) 做：§3 前置条件，§4a 安装，§4b 给你的 agent
 装 skill，§4c 回答四个问题、启用车道，§4d 自检，§4e 接上 MCP host，§4f 跑一次只读试跑。
+
+## 平台支持
+
+> [!WARNING]
+> **不是每家 worker 在每个系统上都能派。** 这里说的是派出去干活的 worker，不是你拿哪个 agent 当主控。
+>
+> - **Windows**：预置车道全部跑过。
+> - **Linux**：Agent Union 自身的全量测试全部通过；真正派过活的 worker 目前只有 `sol`（Codex），是在 WSL 里的 Ubuntu 上跑的。其他车道用的是同一套代码，但还没在 Linux 上试过。
+> - **macOS**（实验性）：还有一部分测试没通过，也还没派过真实的 worker。
+>
+> 每条车道在哪些系统上测过，见[原汤化原食](#原汤化原食)一节里的车道表。
 
 ## 会员提问
 
