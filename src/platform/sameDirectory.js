@@ -20,3 +20,8 @@ export function sameDirectory(a, b) {
     return false;
   }
 }
+
+/** 按文件名去重用的键：只在 Windows 折叠大小写，别处只差大小写的就是两个文件。 */
+export function fileNameKey(path, platform = process.platform) {
+  return platform === "win32" ? path.toLowerCase() : path;
+}

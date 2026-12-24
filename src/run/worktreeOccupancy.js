@@ -5,8 +5,8 @@
 // 只读克隆的清退（disposeReadOnlyClone）。从 src/runManager.js 原样拆出（纯搬迁，
 // 行为不变）；runManager.js 经 import 使用，导出面不变。
 
-import { existsSync, readFileSync, realpathSync, openSync, readSync, closeSync } from "node:fs";
-import { resolve, sep } from "node:path";
+import { existsSync, lstatSync, readFileSync, realpathSync, openSync, readSync, closeSync } from "node:fs";
+import { basename, dirname, join, resolve, sep } from "node:path";
 import { TERMINAL_STATES, findState } from "../transcript.js";
 import { listTranscriptsDeep } from "../projectBuckets.js";
 import { probeReadOnlyClone, removeReadOnlyClone } from "../isolation.js";
@@ -17,9 +17,9 @@ import { probeReadOnlyClone, removeReadOnlyClone } from "../isolation.js";
 // 工作目录（不建嵌套树、不切 A 的分支）。A 收尾时只查自己，删除可能落在 B
 // 脚下；Windows 上 git 还可能先删一部分文件、再在被占用的目录上失败。删除
 // 前扫描运行存储：任一**其它尚未终态** run 的 run.started.cwd 或
-// run.started.worktreePath 等于本树、或位于本树之内（真实路径比较，win32
-// 大小写折叠；路径已不在盘上时按词法 resolve 比较，其余解析失败判断不了）→
-// 保留（tree_in_use）。
+// run.started.worktreePath 等于本树、或位于本树之内（原写法与真实路径任一命中，
+// win32 大小写折叠）→ 保留（tree_in_use）。记录的目录可能还没建出来：展开最近的
+// 存在的上级再接上剩余段；展不开或别的解析失败 → 判断不了。
 //
 // 扫描面与读放量（有界）：listTranscriptsDeep（strict）枚举 runsRoot 根层 +
 // projects/* 全部桶的 run_*.jsonl（历史 wf_* 工作流转录与非 .jsonl 文件不在面内；
@@ -100,6 +100,31 @@ function readBoundEventsSkippingBadLines(filePath, runId) {
   return out;
 }
 
+/**
+ * 记录路径的真实路径。末尾几段还没建出来（或已删掉）时，展开最近的存在的上级、接上剩余段。
+ * 展不开（没有存在的上级、路上有悬空链接）→ null；别的解析失败（I/O、权限、非法路径）抛出。
+ */
+function realPathAllowingMissingTail(path) {
+  const tail = [];
+  for (let head = path; ;) {
+    try {
+      return join(realpathSync(head), ...tail);
+    } catch (error) {
+      if (error?.code !== "ENOENT" && error?.code !== "ENOTDIR") throw error;
+    }
+    try {
+      lstatSync(head);
+      return null; // 条目在、却解析不出：悬空链接，指向哪里判断不了
+    } catch (error) {
+      if (error?.code !== "ENOENT" && error?.code !== "ENOTDIR") throw error;
+    }
+    const parent = dirname(head);
+    if (parent === head) return null;
+    tail.unshift(basename(head));
+    head = parent;
+  }
+}
+
 /** child 是否等于 ancestor 或位于其内（win32 大小写折叠，原生 sep 段边界）。 */
 function pathCoversFold(ancestor, child) {
   const a = String(ancestor).replace(/\/+$/, "").toLowerCase();
@@ -123,25 +148,25 @@ export async function worktreeOccupiedByOtherRuns(runsRoot, selfRunId, treePath)
   const unprovable = { inUse: false, unprovable: true };
   try {
     const treeRealPath = realpathSync(treePath);
+    const treeSpellings = [resolve(treePath), treeRealPath];
+    // true = 在本树内；false = 确证在树外；null = 展不开，判断不了。
     const covers = (p) => {
-      let anchor;
-      try {
-        anchor = realpathSync(p);
-      } catch (error) {
-        // 只有路径不在盘上才按词法锚比较；其余解析失败（I/O、权限、非法路径）
-        // 可能藏着指向本树的别名，抛出 → 判断不了
-        if (error?.code !== "ENOENT" && error?.code !== "ENOTDIR") throw error;
-        anchor = resolve(p);
-      }
-      return pathCoversFold(treeRealPath, anchor);
+      const spelled = resolve(p);
+      if (treeSpellings.some((tree) => pathCoversFold(tree, spelled))) return true;
+      const real = realPathAllowingMissingTail(spelled);
+      return real === null ? null : pathCoversFold(treeRealPath, real);
     };
-    const locationCovers = (loc) => [loc.cwd, loc.worktreePath].some((p) => typeof p === "string" && covers(p));
+    const locationCovers = (loc) => {
+      const results = [loc.cwd, loc.worktreePath].filter((p) => typeof p === "string").map(covers);
+      if (results.includes(true)) return true;
+      return results.includes(null) ? null : false;
+    };
     const files = listTranscriptsDeep(runsRoot, { strict: true }).filter((e) => e.name.startsWith("run_"));
     for (const entry of files) {
       const runId = entry.name.slice(0, -".jsonl".length); // 转录的属主：文件名即 runId
       if (runId === selfRunId) continue;
       const head = readDispatchLocationFromHead(entry.path, runId);
-      if (head !== null && !locationCovers(head)) continue; // 头读确证在树外
+      if (head !== null && locationCovers(head) === false) continue; // 头读确证在树外
       // 命中本树，或头读下不了结论：整读，按绑定事件判。拼接或混写进来的别的
       // run 的事件不能替它作证。
       const bound = readBoundEventsSkippingBadLines(entry.path, runId);
@@ -149,12 +174,14 @@ export async function worktreeOccupiedByOtherRuns(runsRoot, selfRunId, treePath)
       if (TERMINAL_STATES.includes(findState(bound))) continue; // 终态 run 不占用
       const location = dispatchLocation(bound.find((e) => e.type === "run.started"));
       if (location !== null) {
-        if (locationCovers(location)) return { inUse: true, byRunId: runId };
+        const covered = locationCovers(location);
+        if (covered === true) return { inUse: true, byRunId: runId };
+        if (covered === null) return unprovable;
         continue;
       }
       // 尚未终态、没有可用的 run.started：提交时的 cwd 只作正面证据
       const submittedHere = bound.some((e) => e.type === "run.background_submitted"
-        && typeof e.cwd === "string" && e.cwd.length > 0 && covers(e.cwd));
+        && typeof e.cwd === "string" && e.cwd.length > 0 && covers(e.cwd) === true);
       if (submittedHere) return { inUse: true, byRunId: runId };
       return unprovable;
     }

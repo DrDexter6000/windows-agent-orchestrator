@@ -5,10 +5,11 @@
 
 import test from "node:test";
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
-  existsSync, mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync,
+  existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync,
+  rmSync, symlinkSync, writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve, sep } from "node:path";
@@ -26,14 +27,26 @@ import {
   resolveDeliveryCommit,
 } from "../../src/delivery.js";
 import {
-  createWorktree, removeWorktree, removeWorktreeNoForce, terminalWorktreeVerdict,
+  createReadOnlyClone, createWorktree, provePrivateClone, removeReadOnlyClone, removeWorktree,
+  removeWorktreeNoForce, terminalWorktreeVerdict,
 } from "../../src/isolation.js";
-import { sameDirectory } from "../../src/platform/sameDirectory.js";
+import { fileNameKey, sameDirectory } from "../../src/platform/sameDirectory.js";
 import { _sweepStaleVerifyWorktrees } from "../../src/application/runVerifyCommit.js";
-import { applyWorktreeReclaim } from "../../src/application/worktreeReclaim.js";
+import { applyWorktreeReclaim, planWorktreeReclaim } from "../../src/application/worktreeReclaim.js";
 import { collectLeadOpenItems } from "../../src/application/leadOpenItems.js";
 import { identifyProjectFromCwd } from "../../src/projectIdentity.js";
+import { worktreeOccupiedByOtherRuns } from "../../src/run/worktreeOccupancy.js";
+import { dispatchRun } from "../../src/application/runDispatch.js";
+import { continueRun } from "../../src/application/runContinue.js";
+import { consultLineageSourceRoot, deriveConsultLineageKeyHash } from "../../src/application/consultLineage.js";
+import { proveWorkspaceRoot } from "../../src/application/workspaceBinding.js";
+import { registryFromDoc } from "../../src/registry.js";
+import { loadLanesConfig } from "../../src/dispatchResolution.js";
+import { JsonlTranscript, findLatest, readTranscript } from "../../src/transcript.js";
+import { resolveTranscriptPath } from "../../src/projectBuckets.js";
+import { worktreeCommand } from "../../src/commands/worktree.js";
 import { git, initGitRepo } from "../_gitRepoFixture.mjs";
+import { commitIn, decidedRunEvents, fixedNow, seedTranscript } from "../_worktreeReclaimHarness.mjs";
 
 const RUN_ID = "run_linked0001";
 const ISOLATION = { type: "worktree", strategy: "persistent" };
@@ -422,4 +435,286 @@ test("跨工作树提示：派发记录是链接写法、绑定根是真实路�
   assert.equal(lines.length, 1, JSON.stringify(lines));
   assert.match(lines[0], new RegExp(RUN_ID));
   assert.doesNotMatch(lines[0], /another worktree/);
+});
+
+// ----- 占用扫描：别的运行记下的 cwd 可能还没建出来 -----
+
+/** 运行存储里放一条别的运行的转录：开跑时 cwd 如给定；terminal = 是否已终态。 */
+function occupancyStore(fx, name, cwd, { terminal = false } = {}) {
+  const store = join(fx.root, name);
+  seedTranscript(store, "run_other", [
+    { type: "run.started", backend: "test", cwd },
+    { type: "run.state_change", from: null, to: "pending", reason: "created" },
+    ...(terminal ? [{ type: "run.state_change", from: "pending", to: "completed", reason: "done" }] : []),
+  ]);
+  return store;
+}
+
+test("占用扫描：cwd 是经链接写的、还没建出来的子目录，仍算占用", async (t) => {
+  const fx = makeProject(t);
+  const wt = await createWorktree(fx.repo, RUN_ID);
+  const realTree = join(fx.realRepo, ".wao-worktrees", RUN_ID);
+  const inUse = { inUse: true, byRunId: "run_other" };
+
+  const linked = occupancyStore(fx, "store-linked", join(wt.path, "not", "yet"));
+  assert.deepEqual(await worktreeOccupiedByOtherRuns(linked, RUN_ID, wt.path), inUse);
+  assert.deepEqual(await worktreeOccupiedByOtherRuns(linked, RUN_ID, realTree), inUse, "树按真实路径给出");
+  const real = occupancyStore(fx, "store-real", join(realTree, "not", "yet"));
+  assert.deepEqual(await worktreeOccupiedByOtherRuns(real, RUN_ID, wt.path), inUse, "树按链接写法给出");
+
+  const outside = occupancyStore(fx, "store-outside", join(fx.repo, "not", "yet"));
+  assert.deepEqual(await worktreeOccupiedByOtherRuns(outside, RUN_ID, wt.path), { inUse: false }, "树外的照旧不占用");
+});
+
+test("占用扫描：cwd 展不开就按判断不了保留；已终态的不挡", async (t) => {
+  const fx = makeProject(t);
+  const wt = await createWorktree(fx.repo, RUN_ID);
+  // 指向树里一个还没建出来的目录的链接：经它写的 cwd 可能就在树里。
+  const dangling = join(fx.root, "dangling");
+  symlinkSync(join(fx.realRepo, ".wao-worktrees", RUN_ID, "later"), dangling, "junction");
+  const unprovable = [join(dangling, "sub")];
+  if (sep === "\\") {
+    const drive = ["Q", "R", "W", "Y"].map((letter) => `${letter}:\\`).find((root) => !existsSync(root));
+    if (drive) unprovable.push(join(drive, "gone"));
+  }
+  for (const [index, cwd] of unprovable.entries()) {
+    const live = occupancyStore(fx, `store-live-${index}`, cwd);
+    assert.deepEqual(
+      await worktreeOccupiedByOtherRuns(live, RUN_ID, wt.path), { inUse: false, unprovable: true }, cwd,
+    );
+    const done = occupancyStore(fx, `store-done-${index}`, cwd, { terminal: true });
+    assert.deepEqual(await worktreeOccupiedByOtherRuns(done, RUN_ID, wt.path), { inUse: false }, cwd);
+  }
+});
+
+// ----- 只读续接与谱系键 -----
+
+function registryFor(fx, cwd) {
+  const registryPath = join(fx.root, "agents.json");
+  const doc = { agents: { coder_hq: { backend: "claude-code", cwd } } };
+  writeFileSync(registryPath, JSON.stringify(doc));
+  return { registryPath, registry: registryFromDoc(doc, loadLanesConfig()) };
+}
+
+/** 假 spawn：记下后台 runner 的 argv，不起进程。 */
+function fakeSpawn() {
+  const calls = [];
+  const spawnFn = (cmd, args) => {
+    calls.push(args);
+    return { unref() {}, stdin: { once() {}, end(text, done) { done?.(); } } };
+  };
+  const json = (flag) => JSON.parse(calls[0][calls[0].indexOf(flag) + 1]);
+  return { calls, spawnFn, json };
+}
+
+const supportsReuse = () => ({ supportsSessionReuse: true });
+
+/** 只读根跑完的事实：克隆建在记录路径上、终态、停止已核实、树已释放。 */
+async function finishReadOnlyRun(transcript, cwd, clone) {
+  await transcript.append("run.started", {
+    backend: "claude-code", cwd, worktreePath: clone.path, worktreeBranch: clone.branch,
+    worktreeForm: "private_clone", worktreeBaseCommit: clone.baseCommit, worktreeStrategy: "ephemeral",
+  });
+  await transcript.appendReadOnlyDeclared();
+  await transcript.append("session.created", { backend: "claude-code", backendSessionId: "proc_4321", serveUrl: null });
+  await transcript.transitionState("pending", "completed", "done");
+  await transcript.append("run.stop_verified", { backend: "claude-code", path: "_runCleanup", outcome: "verified" });
+  await transcript.append("run.worktree_released", {});
+  await transcript.append("run.cleanup_done", {});
+}
+
+const continueReadOnly = (fx, { runDir, parentRunId, root, spawnFn }) => continueRun({
+  ...registryFor(fx, fx.repo), parentRunId, prompt: "follow up", runDir, authorizedWorkspaceRoot: root,
+  skipCredentialCheck: true, spawnFn, backendFor: supportsReuse,
+});
+
+test("只读续接：链接路径派发的运行，.wao-worktrees 在或已被删都能续接", async (t) => {
+  const fx = makeProject(t);
+  const runDir = join(fx.root, "runs");
+  mkdirSync(runDir);
+  const seed = async (runId, recordedPath) => {
+    const clone = await createReadOnlyClone(fx.repo, runId);
+    removeReadOnlyClone(clone.path);
+    const transcript = new JsonlTranscript(join(runDir, `${runId}.jsonl`), { runId, agentId: "coder_hq" });
+    await transcript.append("run.background_submitted", { background: true, cwd: fx.repo, deliveryRequested: false });
+    await transcript.transitionState(null, "pending", "background_spawned");
+    await transcript.append("run.session_reuse", { mode: "run_lineage", turn: "first", rootRunId: runId });
+    await finishReadOnlyRun(transcript, fx.repo, { ...clone, path: recordedPath ?? clone.path });
+    return clone;
+  };
+
+  for (const [runId, dropWorktreesRoot] of [[RUN_ID, false], ["run_linked0002", true]]) {
+    const clone = await seed(runId);
+    if (dropWorktreesRoot) rmSync(join(fx.realRepo, ".wao-worktrees"), { recursive: true, force: true });
+    const { spawnFn, json } = fakeSpawn();
+    const result = await continueReadOnly(fx, { runDir, parentRunId: runId, root: fx.repo, spawnFn });
+    assert.equal(result.accepted, true, `${runId}: ${JSON.stringify(result)}`);
+    const reuse = json("--reuse-worktree-json");
+    assert.equal(reuse.path, clone.path, "续接用记录里的原写法");
+    // runner 接手前按同一套证明再核一遍（src/runManager.js）。
+    const proven = await provePrivateClone({
+      ancestorDirs: [reuse.sourceRoot], cloneRoot: resolve(reuse.path, ".."), cloneName: runId,
+      branch: reuse.branch, expectedSource: reuse.sourceRoot, expectedHead: clone.baseCommit,
+    });
+    assert.equal(proven.ok, true, JSON.stringify(proven));
+  }
+
+  // 记录的树不在本仓的 .wao-worktrees 下：照旧拒。
+  await seed("run_linked0003", join(fx.root, "link", ".wao-worktrees", "run_linked0003"));
+  const { calls, spawnFn } = fakeSpawn();
+  const refused = await continueReadOnly(fx, { runDir, parentRunId: "run_linked0003", root: fx.repo, spawnFn });
+  assert.equal(refused.accepted, false);
+  assert.equal(calls.length, 0);
+});
+
+for (const [name, spellings] of [
+  ["链接写法派发、真实路径续接", (fx) => [fx.repo, fx.realRepo]],
+  ["真实路径派发、链接写法续接", (fx) => [fx.realRepo, fx.repo]],
+]) {
+  test(`谱系键：${name}，命中同一个槽，不能两轮同时驱动`, async (t) => {
+    const fx = makeProject(t);
+    const [first, second] = spellings(fx);
+    const runDir = join(fx.root, "runs");
+    const dispatch = fakeSpawn();
+    const dispatched = await dispatchRun({
+      ...registryFor(fx, first), agentId: "coder_hq", prompt: "survey", runDir, cwd: first, readOnly: true,
+      leadSession: "cli-one-shot", leadSessionOneShot: true, backendFor: supportsReuse, spawnFn: dispatch.spawnFn,
+    });
+    assert.equal(dispatched.continuable, true, JSON.stringify(dispatched));
+    const uuid = dispatch.json("--session-reuse-json").opaqueUuid;
+
+    const clone = await createReadOnlyClone(first, dispatched.runId);
+    removeReadOnlyClone(clone.path);
+    const path = resolveTranscriptPath(runDir, dispatched.runId);
+    await finishReadOnlyRun(
+      new JsonlTranscript(path, { runId: dispatched.runId, agentId: "coder_hq" }), first, clone,
+    );
+    assert.equal(findLatest(await readTranscript(path), "run.session_reuse").rootRunId, dispatched.runId);
+
+    const next = fakeSpawn();
+    const input = { runDir, parentRunId: dispatched.runId };
+    const child = await continueReadOnly(fx, { ...input, root: second, spawnFn: next.spawnFn });
+    assert.equal(child.accepted, true, JSON.stringify(child));
+    assert.equal(next.json("--session-reuse-json").opaqueUuid, uuid, "同一个 provider 会话");
+
+    // 子运行还没终态：换回第一种写法再续同一个父运行，必须被挡。
+    const again = fakeSpawn();
+    const refused = await continueReadOnly(fx, { ...input, root: first, spawnFn: again.spawnFn });
+    assert.equal(refused.accepted, false, JSON.stringify(refused));
+    assert.equal(again.calls.length, 0);
+    const slots = readdirSync(join(runDir, ".lineage-reuse")).filter((n) => n.endsWith(".json"));
+    assert.equal(slots.length, 1, `两种写法只占一个槽：${slots.join(",")}`);
+  });
+}
+
+test("谱系键：会审谱系按证明过的源仓根算键，两种写法是同一个槽", (t) => {
+  const fx = makeProject(t);
+  const keyFor = (spelling) => deriveConsultLineageKeyHash({
+    rootConsultId: "consult_linked",
+    workspace: consultLineageSourceRoot(proveWorkspaceRoot(spelling).root),
+    agentId: "coder_hq",
+    laneFingerprint: `lane:${"0".repeat(16)}`,
+    roleSha256: "none",
+  });
+  assert.equal(keyFor(fx.repo), keyFor(fx.realRepo));
+});
+
+// ----- 批量清退与 CLI 删树 -----
+
+test("清退分类：经链接路径，引用文本读不出的未并入分支仍归无法判定", async (t) => {
+  const fx = makeProject(t);
+  const wt = await createWorktree(fx.repo, RUN_ID);
+  commitIn(wt.path, "feature.txt", "x\n");
+  const runDir = join(fx.root, "runs");
+  seedTranscript(runDir, RUN_ID, decidedRunEvents({
+    repo: fx.repo, wt: wt.path, branch: `wao/${RUN_ID}`, baseCommit: fx.base, decision: "accepted",
+  }));
+  mkdirSync(join(fx.realRepo, "docs"));
+  writeFileSync(join(fx.realRepo, "docs", "locked.md"), "x\n");
+  const locked = realpathSync.native(join(fx.realRepo, "docs", "locked.md"));
+  // 产品按 git 报的真实路径读：注入按文件认，不按路径字符串认。
+  const referenceScanIo = {
+    lstatSync,
+    readdirSync,
+    readFileSync: (path, encoding) => {
+      if (realpathSync.native(path) === locked) throw Object.assign(new Error("injected"), { code: "EBUSY" });
+      return readFileSync(path, encoding);
+    },
+  };
+
+  const { plan } = await planWorktreeReclaim({ repoCwd: fx.repo, runDir, now: fixedNow, referenceScanIo });
+  const item = plan.items.find((i) => i.runId === RUN_ID);
+  assert.equal(item.category, "undeterminable");
+  assert.equal(item.reason, "reference_scan_failed");
+  assert.equal(plan.items.some((i) => i.action === "remove_tree"), false);
+});
+
+test("批量清退：runDir 经链接落在待删树里、本身还没建出来，也拒绝", async (t) => {
+  const fx = makeProject(t);
+  const wt = await createWorktree(fx.repo, RUN_ID);
+  for (const runDir of [join(wt.path, "runs"), join(wt.path, "a", "b", "runs")]) {
+    const planPath = join(fx.root, "plan.json");
+    const plan = JSON.stringify({
+      version: 1,
+      runDir,
+      repo: { gitCommonDir: join(fx.realRepo, ".git"), mainWorktreePath: fx.realRepo },
+      items: [{ action: "remove_tree", treePath: join(fx.realRepo, ".wao-worktrees", RUN_ID) }],
+    });
+    writeFileSync(planPath, plan);
+    const result = await applyWorktreeReclaim({
+      planPath, expectSha256: createHash("sha256").update(plan).digest("hex"),
+    });
+    assert.ok(["preserve_dir_inside_target", "preserve_dir_unsafe"].includes(result.refused), JSON.stringify(result));
+  }
+  assert.equal(existsSync(join(wt.path, "src", "a.js")), true);
+});
+
+test("CLI worktree remove：经链接给出的树，上锁的拒删，删不掉的报错，能删的删登记的那棵", async (t) => {
+  const fx = makeProject(t);
+  const wt = await createWorktree(fx.repo, RUN_ID);
+  git(["worktree", "lock", wt.path], fx.repo);
+  await assert.rejects(() => worktreeCommand(["remove", wt.path], {}), /上锁/);
+  git(["worktree", "unlock", wt.path], fx.repo);
+
+  // 进程以树为当前目录时删不掉，是 Windows 的行为；Linux/macOS 允许删，目录不会留下。
+  if (sep === "\\") {
+    const holder = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], {
+      cwd: wt.path, stdio: "ignore", windowsHide: true,
+    });
+    const exited = new Promise((done) => holder.once("exit", done));
+    try {
+      await new Promise((done) => holder.once("spawn", done));
+      await assert.rejects(() => worktreeCommand(["remove", wt.path], {}), /目录仍在/);
+    } finally {
+      holder.kill();
+      await exited;
+    }
+  }
+
+  const logged = t.mock.method(console, "log", () => {});
+  await worktreeCommand(["remove", wt.path], {});
+  const { removed } = JSON.parse(logged.mock.calls[0].arguments[0]);
+  logged.mock.restore();
+  assert.equal(resolve(removed), join(fx.realRepo, ".wao-worktrees", RUN_ID), "报的是 git 登记的树");
+  assert.equal(existsSync(join(fx.realRepo, ".wao-worktrees", RUN_ID)), false);
+});
+
+// ----- 派发输入去重 -----
+
+test("派发输入去重：只在 Windows 把只差大小写的两个名字当成一个", (t) => {
+  assert.equal(fileNameKey("src/Ref.txt", "win32"), fileNameKey("src/ref.txt", "win32"));
+  for (const platform of ["linux", "darwin"]) {
+    assert.notEqual(fileNameKey("src/Ref.txt", platform), fileNameKey("src/ref.txt", platform), platform);
+  }
+
+  const fx = makeProject(t);
+  writeFileSync(join(fx.realRepo, "src", "Ref.txt"), "a\n");
+  writeFileSync(join(fx.realRepo, "src", "ref.txt"), "bb\n");
+  const stored = readdirSync(join(fx.realRepo, "src")).filter((n) => n.toLowerCase() === "ref.txt");
+  const { files } = resolveDispatchInputs({
+    sourceRoot: fx.repo, inputs: ["src/Ref.txt", "src/ref.txt"], readOnly: true, delivery: false,
+  });
+  // 区分大小写的文件系统上是两个文件，都要收下；Windows 上本来就是一个。
+  if (stored.length === 2) assert.deepEqual(files.map((f) => f.rel), ["src/Ref.txt", "src/ref.txt"]);
+  else if (sep === "\\") assert.equal(files.length, 1);
 });

@@ -8,6 +8,7 @@
 
 import { copyFileSync, lstatSync, mkdirSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { fileNameKey } from "../platform/sameDirectory.js";
 import { REASONING_EFFORTS } from "../registry.js";
 
 // R7-AB: SSOT for the working-directory existence early-refusal shared by the
@@ -452,8 +453,8 @@ export function resolveDispatchInputs({ sourceRoot, inputs, readOnly, delivery }
     const realRel = relative(realRoot, real);
     if (realRel === "" || realRel.startsWith("..") || isAbsolute(realRel)) throw new DispatchInputsError("dispatch_input_outside_repo");
     const rel = realRel.split(sep).join("/");
-    if (seen.has(rel.toLowerCase())) continue;
-    seen.add(rel.toLowerCase());
+    if (seen.has(fileNameKey(rel))) continue;
+    seen.add(fileNameKey(rel));
     totalBytes += stat.size;
     if (totalBytes > DISPATCH_INPUT_MAX_TOTAL_BYTES) throw new DispatchInputsError("dispatch_inputs_too_large");
     files.push({ rel, size: stat.size });
