@@ -69,8 +69,8 @@
 import { execFileSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { existsSync } from "node:fs";
-import { readdir, rm } from "node:fs/promises";
-import { join } from "node:path";
+import { lstat, readdir, rm } from "node:fs/promises";
+import { basename, join } from "node:path";
 
 import {
   readTranscript,
@@ -105,7 +105,6 @@ import { ensureWaoWorktreeExclude } from "../gitLocalExclude.js";
 // 与 --expire 护不到的 add 微窗）：避免清掉别的会话正在创建的登记。
 // removeWorktree 是仓库删链接树的唯一能力（上锁/认不出的树不删）。
 import { WORKTREE_PRUNE_EXPIRE, removeWorktree } from "../isolation.js";
-import { sameDirectory } from "../platform/sameDirectory.js";
 
 // CLI 层复用的边界常量（service 是边界权威——no copied boundary constants）。
 export {
@@ -262,8 +261,9 @@ export async function _sweepStaleVerifyWorktrees(gitFn, repoRoot) {
     // 复核会审修：路径取整行余部（\S+ 漏含空格路径），trim 收边。
     return [...list.matchAll(/^worktree (.+)$/gm)].map((m) => m[1].trim());
   };
-  // porcelain 给的是展开过软链接的真实路径，dir 按 repoRoot 原写法拼：写法不同再比真实目录。
-  const isRegistered = (list, dir) => list.some((p) => norm(p) === norm(dir) || sameDirectory(p, dir));
+  // 按目录名认：verify-* 带随机段，同名即同一棵。登记里是展开过软链接的真实路径，按整条
+  // 路径比会在写法不同、目录又展不开时把在役的当成孤儿。
+  const isRegistered = (list, name) => list.some((p) => norm(basename(p)) === norm(name));
   try {
     registered = listRegistered();
   } catch { /* 读不出注册表=无法证明失活——放弃本轮清扫 */ }
@@ -271,6 +271,8 @@ export async function _sweepStaleVerifyWorktrees(gitFn, repoRoot) {
   const wtRoot = join(repoRoot, ".wao-worktrees");
   let entries;
   try {
+    // 本身是链接：里面可能是别的仓库的目录，不清。
+    if ((await lstat(wtRoot)).isSymbolicLink()) return;
     entries = await readdir(wtRoot);
   } catch {
     return; // 无 .wao-worktrees 目录（首次核验）——正常
@@ -278,11 +280,11 @@ export async function _sweepStaleVerifyWorktrees(gitFn, repoRoot) {
   for (const name of entries) {
     if (!name.startsWith("verify-")) continue;
     const dir = join(wtRoot, name);
-    if (isRegistered(registered, dir)) continue; // 注册中=可能在役，不回收
+    if (isRegistered(registered, name)) continue; // 注册中=可能在役，不回收
     // 复核会审修（astra）：快照后新建的并发 worktree 会落进本循环——删除前
     // 重查一次注册表，命中即跳过；重查失败同样跳过（无法证明失活=不删）。
     try {
-      if (isRegistered(listRegistered(), dir)) continue;
+      if (isRegistered(listRegistered(), name)) continue;
     } catch {
       continue; // 第三轮会审修（astra 反例）：重查失败不得落穿到 rm
     }

@@ -133,6 +133,7 @@ import {
   findTreeLinkHazard, indexInventoryUnreliable, leadWorkspaceCloneRootPath, removeWorktree,
   removeWorktreeAdminEntry, splitIndexInventory, TREE_CONTAINS_JUNCTION,
 } from "../isolation.js";
+import { fileNameKey, sameDirectory } from "../platform/sameDirectory.js";
 
 /** 类别闭集（计划 items[].category 与计数键）。 */
 export const RECLAIM_CATEGORIES = Object.freeze([
@@ -353,7 +354,7 @@ function isBelow(child, ancestor) {
 }
 
 function samePath(a, b) {
-  return typeof a === "string" && typeof b === "string" && a.toLowerCase() === b.toLowerCase();
+  return typeof a === "string" && typeof b === "string" && fileNameKey(a) === fileNameKey(b);
 }
 
 /** 解析 `git worktree list --porcelain`（含 detached 行）。 */
@@ -3043,10 +3044,10 @@ export async function applyWorktreeReclaim({
   // apply 一律用计划里的 runDir（生成与执行必须是同一个转录库）；调用方另传
   // 了不同的目录就整体拒绝——换库复核会把"找不到转录"误判成"不在跑"。
   const planRunDir = resolve(String(plan.runDir ?? ""));
-  const runDirAbs = resolve(runDir ?? plan.runDir);
-  if (runDir != null && !samePath(runDirAbs, planRunDir)) {
-    return { refused: "run_dir_mismatch", detail: `${runDirAbs} != 计划 ${planRunDir}` };
+  if (runDir != null && !samePath(resolve(runDir), planRunDir) && !sameDirectory(runDir, planRunDir)) {
+    return { refused: "run_dir_mismatch", detail: `${resolve(runDir)} != 计划 ${planRunDir}` };
   }
+  const runDirAbs = planRunDir;
   const treeItems = plan.items.filter((i) => i.action === "remove_tree");
   const branchItems = plan.items.filter((i) => i.action === "delete_branch");
   const huskItems = plan.items.filter((i) => i.action === "rmdir_husk");

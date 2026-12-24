@@ -1073,7 +1073,7 @@ async function ensureReadOnlyLineageTree(tree, { createFn } = {}) {
   });
   const removeOwnClone = () => {
     if (created.created !== true) return;
-    try { removeReadOnlyClone(tree.path); } catch { /* best effort */ }
+    try { removeReadOnlyClone(join(tree.cloneRoot, tree.cloneName)); } catch { /* best effort */ }
   };
   if (created.ok !== true) {
     removeOwnClone();

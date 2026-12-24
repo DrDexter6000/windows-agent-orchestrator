@@ -3,7 +3,7 @@ import { basename, dirname, isAbsolute, join, resolve, sep } from "node:path";
 import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmdirSync, rmSync, statSync } from "node:fs";
 import { isValidRunId, gitChildEnv, gitProbeEnv, isCanonicalCommitId } from "./delivery.js";
 import { ensureWaoWorktreeExclude } from "./gitLocalExclude.js";
-import { sameDirectory } from "./platform/sameDirectory.js";
+import { fileNameKey, sameDirectory } from "./platform/sameDirectory.js";
 
 /**
  * Worktree 隔离能力层（M3-1）。
@@ -263,7 +263,7 @@ export function findWorktreeAdminEntry(gitCommonDir, wtPath) {
     } catch {
       return null;
     }
-    const norm = (p) => String(p).replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase();
+    const norm = (p) => fileNameKey(String(p).replace(/\\/g, "/").replace(/\/+$/, ""));
     const want = norm(`${path}${sep}.git`);
     // 登记里是真实路径，wtPath 可能经链接到达。树目录这时多半已删、展不开，改比它的上一级。
     const pointsAtTree = (gitFile) => norm(gitFile) === want
@@ -484,12 +484,12 @@ export function removeWorktree(wtPath) {
  * wtPath 在 git 登记里对应的链接工作树条目：在它里面问 `git worktree list`，它必须是主工作树
  * 之后的某个条目。主检出、独立仓库、--separate-git-dir 仓库、子模块、复制出来或伪造 .git
  * 指针的目录、工作树的子目录都不在其列。路径经 realpathSync.native（展开 junction 与 8.3
- * 短名）后按 win32 语义大小写折叠比较；不是或 git 读不出一律 null。
+ * 短名）后比较，大小写只在 Windows 折叠；不是或 git 读不出一律 null。
  * @param {string} wtPath
  * @returns {{path: string, head?: string, branch?: string, locked?: true} | null}
  */
 export function linkedWorktreeEntry(wtPath) {
-  const real = (p) => realpathSync.native(p).toLowerCase();
+  const real = (p) => fileNameKey(realpathSync.native(p));
   try {
     const target = real(resolve(wtPath));
     const out = execFileSync("git", ["worktree", "list", "--porcelain"], {
@@ -585,9 +585,9 @@ const defaultTerminalGit = (cwd, args) => execFileSync("git", ["--no-optional-lo
   timeout: 30_000,
 }).toString();
 
-/** 大小写折叠路径比较（win32 身份语义，与 worktreeReclaim 的 samePath 同型）。 */
+/** 路径比较，大小写只在 Windows 折叠（与 worktreeReclaim 的 samePath 同型）。 */
 function samePathFold(a, b) {
-  return typeof a === "string" && typeof b === "string" && a.toLowerCase() === b.toLowerCase();
+  return typeof a === "string" && typeof b === "string" && fileNameKey(a) === fileNameKey(b);
 }
 
 /** child 是否严格位于 ancestor 之下一级以上（段边界，非前缀字符串）。 */

@@ -9,7 +9,7 @@ import { execFileSync, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
   existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync,
-  rmSync, symlinkSync, writeFileSync,
+  rmSync, symlinkSync, unlinkSync, writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve, sep } from "node:path";
@@ -38,7 +38,7 @@ import { identifyProjectFromCwd } from "../../src/projectIdentity.js";
 import { worktreeOccupiedByOtherRuns } from "../../src/run/worktreeOccupancy.js";
 import { dispatchRun } from "../../src/application/runDispatch.js";
 import { continueRun } from "../../src/application/runContinue.js";
-import { consultLineageSourceRoot, deriveConsultLineageKeyHash } from "../../src/application/consultLineage.js";
+import { consultLineageSourceRoot, deriveConsultLineageKeyHash, pathInsideClone } from "../../src/application/consultLineage.js";
 import { proveWorkspaceRoot } from "../../src/application/workspaceBinding.js";
 import { registryFromDoc } from "../../src/registry.js";
 import { loadLanesConfig } from "../../src/dispatchResolution.js";
@@ -191,6 +191,54 @@ test("清扫经链接也不删登记着的 verify-* 目录，没登记的孤儿�
   assert.equal(existsSync(orphan), false);
 });
 
+test("清扫：.wao-worktrees 本身是链接时一个都不删；登记的目录展不开时按名字保留", async (t) => {
+  const fx = makeProject(t);
+  const shared = join(fx.root, "shared");
+  mkdirSync(join(shared, "verify-other"), { recursive: true });
+  symlinkSync(shared, join(fx.realRepo, ".wao-worktrees"), "junction");
+  const gitFn = (args, opts) => (args[1] === "list"
+    ? `worktree ${fx.realRepo}\n\nworktree ${join(fx.root, "unmounted", ".wao-worktrees", "verify-away")}\n`
+    : execFileSync("git", args, { ...opts, encoding: "utf8" }));
+  await _sweepStaleVerifyWorktrees(gitFn, fx.repo);
+  assert.equal(existsSync(join(shared, "verify-other")), true, "链接指到的可能是别的仓库的目录");
+
+  unlinkSync(join(fx.realRepo, ".wao-worktrees"));
+  mkdirSync(join(fx.realRepo, ".wao-worktrees", "verify-away"), { recursive: true });
+  await _sweepStaleVerifyWorktrees(gitFn, fx.repo);
+  assert.equal(existsSync(join(fx.realRepo, ".wao-worktrees", "verify-away")), true, "登记里有同名的树就不删");
+});
+
+test("复用克隆占用：运行记的子目录已删掉、写法又经链接，仍算在克隆里", (t) => {
+  const fx = makeProject(t);
+  assert.equal(pathInsideClone(join(fx.repo, "gone", "deep"), fx.realRepo), true);
+  assert.equal(pathInsideClone(join(fx.root, "link", "repo-other", "gone"), fx.realRepo), false);
+});
+
+test("批量清退：计划与执行用同一运行目录的两种写法，照常执行；别的目录仍拒", async (t) => {
+  const fx = makeProject(t);
+  const realRuns = join(fx.root, "real", "runs");
+  mkdirSync(realRuns);
+  const outPath = join(fx.root, "plan.json");
+  const { planSha256 } = await planWorktreeReclaim({
+    repoCwd: fx.repo, runDir: join(fx.root, "link", "runs"), outPath, now: fixedNow,
+  });
+  const apply = (runDir) => applyWorktreeReclaim({ planPath: outPath, expectSha256: planSha256, runDir, now: fixedNow });
+  assert.equal((await apply(realRuns)).refused, undefined);
+  assert.equal((await apply(fx.root)).refused, "run_dir_mismatch");
+});
+
+test("手动删树：两棵登记的树只差大小写时，删的是给出的那棵", async (t) => {
+  const fx = makeProject(t);
+  if (existsSync(join(fx.realRepo, "SRC"))) return t.skip("这块盘不分大小写，建不出两棵");
+  const upper = join(fx.root, "Tree");
+  const lower = join(fx.root, "tree");
+  for (const path of [upper, lower]) git(["worktree", "add", "--detach", path], fx.realRepo);
+  await worktreeCommand(["remove", lower], {});
+  assert.deepEqual([existsSync(upper), existsSync(lower)], [true, false]);
+  const left = git(["worktree", "list", "--porcelain"], fx.realRepo);
+  assert.ok(left.includes(`worktree ${upper}`) && !left.includes(`worktree ${lower}`), left);
+});
+
 test("批量清退：runDir 经链接落在待删树里仍拒绝", async (t) => {
   const fx = makeProject(t);
   const wt = await createWorktree(fx.repo, RUN_ID);
@@ -333,6 +381,10 @@ test("派发输入：经链接写的仓库内绝对路径收下；链接本身�
   assert.throws(() => resolveOne(join(fx.repo, "hop", "x.js")), refused("dispatch_input_outside_repo"));
   assert.throws(() => resolveOne(join(fx.repo, ".git", "config")), refused("dispatch_input_outside_repo"));
   assert.throws(() => resolveOne(fx.repo), refused("dispatch_input_outside_repo"));
+  assert.throws(
+    () => resolveOne(`${fx.repo}${sep}hop${sep}..${sep}src${sep}a.js`), refused("dispatch_input_outside_repo"),
+    "链接后跟 `..`：实际位置与折叠后的写法不是一处",
+  );
   assert.throws(
     () => resolveOne(`${fx.repo}${sep}src${sep}..${sep}..${sep}..${sep}outside${sep}x.js`),
     refused("dispatch_input_outside_repo"),

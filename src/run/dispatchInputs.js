@@ -423,8 +423,8 @@ export function resolveDispatchInputs({ sourceRoot, inputs, readOnly, delivery }
     let abs = resolve(realRoot, raw);
     let lexical = relative(realRoot, abs);
     // 词法上在根之外的绝对路径，可能是经链接写的仓库内文件：把所在目录展开后再判。
-    // 文件名本身不展开——链接本身照旧不收。
-    if (isAbsolute(raw) && (lexical.startsWith("..") || isAbsolute(lexical))) {
+    // 文件名本身不展开——链接本身照旧不收。带 `..` 的不走这条：链接后跟 `..` 折叠后不是原来那处。
+    if (isAbsolute(raw) && !raw.split(/[\\/]/).includes("..") && (lexical.startsWith("..") || isAbsolute(lexical))) {
       try {
         abs = join(realpathSync.native(dirname(abs)), basename(abs));
         lexical = relative(realRoot, abs);

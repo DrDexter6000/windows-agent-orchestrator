@@ -57,6 +57,7 @@ import { readdirSync, realpathSync } from "node:fs";
 import { mkdir, readFile, rename, unlink, readdir, writeFile } from "node:fs/promises";
 import { basename, dirname, join, resolve } from "node:path";
 
+import { realPathAllowingMissingTail } from "../platform/sameDirectory.js";
 import { gitProbeEnv } from "../delivery.js";
 import { TERMINAL_STATES, readTranscript, findState } from "../transcript.js";
 import { resolveTranscriptPath, listTranscriptsDeep } from "../projectBuckets.js";
@@ -790,13 +791,13 @@ async function inspectClone(inspectCloneFn, clonePath, recordedHead) {
 }
 
 /**
- * 路径身份（真实路径 + Windows 不区分大小写 + 统一分隔符）。realpath 读不出（目录已
- * 删除等）时退回 resolve 的词法路径——只用于"是否在克隆内"的边界比较。
+ * 路径身份（真实路径 + Windows 不区分大小写 + 统一分隔符）。末尾几段已删除时展开最近的
+ * 存在的上级；展不开才退回 resolve 的词法路径——只用于"是否在克隆内"的边界比较。
  */
 function foldPathIdentity(p) {
   let real;
   try {
-    real = realpathSync.native(resolve(p));
+    real = realPathAllowingMissingTail(resolve(p), realpathSync.native) ?? resolve(p);
   } catch {
     real = resolve(p);
   }

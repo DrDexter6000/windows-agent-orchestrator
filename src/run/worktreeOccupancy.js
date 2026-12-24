@@ -5,11 +5,12 @@
 // 只读克隆的清退（disposeReadOnlyClone）。从 src/runManager.js 原样拆出（纯搬迁，
 // 行为不变）；runManager.js 经 import 使用，导出面不变。
 
-import { existsSync, lstatSync, readFileSync, realpathSync, openSync, readSync, closeSync } from "node:fs";
-import { basename, dirname, join, resolve, sep } from "node:path";
+import { existsSync, readFileSync, realpathSync, openSync, readSync, closeSync } from "node:fs";
+import { resolve, sep } from "node:path";
 import { TERMINAL_STATES, findState } from "../transcript.js";
 import { listTranscriptsDeep } from "../projectBuckets.js";
 import { probeReadOnlyClone, removeReadOnlyClone } from "../isolation.js";
+import { realPathAllowingMissingTail } from "../platform/sameDirectory.js";
 
 // ── 终态自动回收的"不在使用中"门：运行存储占用扫描 ─────────────────────────
 //
@@ -98,31 +99,6 @@ function readBoundEventsSkippingBadLines(filePath, runId) {
     if (ev?.runId === runId) out.push(ev);
   }
   return out;
-}
-
-/**
- * 记录路径的真实路径。末尾几段还没建出来（或已删掉）时，展开最近的存在的上级、接上剩余段。
- * 展不开（没有存在的上级、路上有悬空链接）→ null；别的解析失败（I/O、权限、非法路径）抛出。
- */
-function realPathAllowingMissingTail(path) {
-  const tail = [];
-  for (let head = path; ;) {
-    try {
-      return join(realpathSync(head), ...tail);
-    } catch (error) {
-      if (error?.code !== "ENOENT" && error?.code !== "ENOTDIR") throw error;
-    }
-    try {
-      lstatSync(head);
-      return null; // 条目在、却解析不出：悬空链接，指向哪里判断不了
-    } catch (error) {
-      if (error?.code !== "ENOENT" && error?.code !== "ENOTDIR") throw error;
-    }
-    const parent = dirname(head);
-    if (parent === head) return null;
-    tail.unshift(basename(head));
-    head = parent;
-  }
 }
 
 /** child 是否等于 ancestor 或位于其内（win32 大小写折叠，原生 sep 段边界）。 */
