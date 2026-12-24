@@ -3100,7 +3100,10 @@ export async function applyWorktreeReclaim({
   })();
   if (!firstFree) throw new Error(`worktree reclaim: 保全目录命名空间耗尽（${preserveBase}）`);
   if (preserveInsideTarget(firstFree)) return { refused: "preserve_dir_inside_target" };
-  if (targets.some((t) => isBelow(runDirAbs, t))) return { refused: "run_dir_inside_target" };
+  // targets 是 `git worktree list` 的写法（展开过链接），runDir 是原写法：两种写法都查。
+  let runDirReal = runDirAbs;
+  try { runDirReal = realpathSync(runDirAbs); } catch { /* 还不在盘上：只有原写法可查 */ }
+  if (targets.some((t) => isBelow(runDirAbs, t) || isBelow(runDirReal, t))) return { refused: "run_dir_inside_target" };
   // 保全目录的落点（第 150 批 TD-374 e）：词法上不在目标里还不够——归档祖先是链接时，递归
   // mkdir 与文件创建会沿着它走到别处（实测归档根预先是 junction，补丁与副本物理上落进了
   // 另一个目录）。受信锚 = run-dir 所在目录真实路径下的 runs-archive；零写盘拒绝。

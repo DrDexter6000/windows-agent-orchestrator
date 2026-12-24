@@ -963,6 +963,39 @@ test("TD-372-A: honest in-worktree write then delete, with an inside intent, is 
   }
 });
 
+// The workspace WAO holds is a link; a worker process sees (and reports) the
+// expanded real path, sometimes next to the original spelling for one file.
+test("链接写法的工作区：worker 按真实路径上报的写入一路走到打包，写后即删仍认得是同一个文件", async (t) => {
+  const fixture = await makeFixture({ runId: "run_linked_spelling" });
+  try {
+    const real = join(fixture.root, "real-worktree");
+    await rm(fixture.effectiveCwd, { recursive: true });
+    await mkdir(real);
+    if (!(await createJunctionOrSkip(t, real, fixture.effectiveCwd))) return;
+    const realDir = realpathSync.native(fixture.effectiveCwd);
+    const kept = join(realDir, "src", "kept.js");
+    const gone = join(realDir, "gone.js");
+    fixture.setEvents(async function* events() {
+      yield { kind: "write_intent", path: kept, toolCallId: "kept", correlationStatus: "tracked" };
+      await createFile(kept);
+      yield { kind: "file_written", path: kept, toolCallId: "kept" };
+      yield {
+        kind: "write_intent", path: join(fixture.effectiveCwd, "gone.js"),
+        toolCallId: "gone", correlationStatus: "tracked",
+      };
+      await createFile(gone);
+      await rm(gone, { force: true });
+      yield { kind: "file_written", path: gone, toolCallId: "gone" };
+      yield { kind: "done", reason: "completed" };
+    });
+    const output = await finishFixture(fixture);
+    assert.deepEqual(output.events.filter((event) => event.type === "run.isolation_violation"), []);
+    assert.equal(fixture.getPackageCount(), 1);
+  } finally {
+    await rm(fixture.root, { recursive: true, force: true });
+  }
+});
+
 test("TD-372-B: file_written ENOENT with no matching intent stays file_written_physical_unresolved", async () => {
   const fixture = await makeFixture({ runId: "run_td372_b" });
   const relativePath = join("src", "never-created-td372.js");
