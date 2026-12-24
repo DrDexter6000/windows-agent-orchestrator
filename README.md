@@ -1,6 +1,6 @@
 # Agent Union
 
-[![version](https://img.shields.io/badge/version-v0.19.0-2f2f2f?style=flat-square)](docs/changelog-2026-12-25-v0.19.0.md)
+[![version](https://img.shields.io/badge/version-v0.19.0-2f2f2f?style=flat-square)](docs/changelog-2026-12-24-v0.19.0.md)
 [![license](https://img.shields.io/badge/license-Apache--2.0-2f2f2f?style=flat-square)](LICENSE)
 [![commits](https://img.shields.io/github/commit-activity/t/DrDexter6000/agent-union?style=flat-square&color=2f2f2f)](https://github.com/DrDexter6000/agent-union/commits/main)
 [![last commit](https://img.shields.io/github/last-commit/DrDexter6000/agent-union?style=flat-square&color=2f2f2f)](https://github.com/DrDexter6000/agent-union/commits/main)
@@ -189,13 +189,13 @@ As of 2026-12-24:
 - about 490 technical-debt items logged along the way; 41 are still open, 12 of them deliberate design
   limits
 
-## What's new in v0.19.0 (2026-12-25)
+## What's new in v0.19.0 (2026-12-24)
 
 - **Now called Agent Union** — formerly Windows Agent Orchestrator. The command is still `wao`, your configuration carries over, and the old repository address redirects.
 - **Linux support** — all seven harnesses delivered, stopped and continued with real workers.
 - **Better quota calls** — every subscription is judged by quota left against time left; when every candidate lane is tight, the one with the most left is picked. `wao lanes` says which quota window is tight and when it resets.
 - **Steadier dispatch** — two dispatches at the same moment, or a file briefly held by antivirus, no longer fail a dispatch.
-- Upgrade notes and full changelog: [`docs/changelog-2026-12-25-v0.19.0.md`](docs/changelog-2026-12-25-v0.19.0.md). Restart your MCP hosts and the dashboard after upgrading.
+- Upgrade notes and full changelog: [`docs/changelog-2026-12-24-v0.19.0.md`](docs/changelog-2026-12-24-v0.19.0.md). Restart your MCP hosts and the dashboard after upgrading.
 
 ## Quick start
 
