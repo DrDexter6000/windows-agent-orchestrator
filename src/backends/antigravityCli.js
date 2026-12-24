@@ -1524,10 +1524,10 @@ export class AntigravityCliBackend extends ProcessBackend {
 
   /**
    * 没有系统钥匙串时（WSL、无桌面的 Linux）agy 把登录存在主目录的文件里，worker 的主目录是 WAO 自己的，
-   * 用户在自己主目录登录过也看不到：报错里直接给出该跑的那条命令。Windows 的登录与主目录无关，不加。
+   * 用户在自己主目录登录过也看不到：报错里直接给出该跑的那条命令。Windows 与 macOS 的登录在系统凭据库、与主目录无关，不加。
    */
   _withLoginHint(ev) {
-    if (this._platform === "win32" || ev?.kind !== "done" || !/authentication failed/i.test(String(ev.error ?? ""))) return ev;
+    if (this._platform !== "linux" || ev?.kind !== "done" || !/authentication failed/i.test(String(ev.error ?? ""))) return ev;
     const home = join(this._homeDirFn(), ANTIGRAVITY_RUNTIME_HOME_RELATIVE);
     return { ...ev, error: `${ev.error} — agy workers run in WAO's own home directory; sign in there once: HOME="${home}" agy login` };
   }

@@ -87,6 +87,9 @@ test("已测试平台按 harness 记：一家跑通，用它的车道都标上",
   assert.equal(testedOn("codex"), "Windows, Linux");
   assert.equal(testedOn("antigravity-cli"), "Windows, Linux");
   assert.equal(testedOn("not-tried-elsewhere"), "Windows");
+  for (const lane of readLanes(join(import.meta.dirname, "..", ".."))) {
+    assert.equal(testedOn(lane.backend), "Windows, Linux", `${lane.id}：车道表里的 harness 都在 Linux 上跑过；改名要跟着改，新加的一家先去跑`);
+  }
 });
 
 test("版本取行：先按席位，再按唯一 backend 行；多行同 backend 且无席位命中 → null", () => {

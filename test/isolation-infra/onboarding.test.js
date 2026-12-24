@@ -14,7 +14,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { mkdtempSync, rmSync, readFileSync, writeFileSync, existsSync, readdirSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { isAbsolute, join } from "node:path";
 import { spawnSync } from "node:child_process";
 
 import {
@@ -644,11 +644,11 @@ test("160 L9：agents: [] 与 laneOverrides: [] 都拒绝且文件不变", async
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
-test("160 S10：--apply 写回后 laneOverrides[glm-flash] 恰为 { binary: foundPath }", { skip: process.platform !== "win32" && "ZCode 的标准安装位置只有 Windows 路径，别的系统上写回的值过不了绝对路径校验" }, async () => {
+test("160 S10：--apply 写回后 laneOverrides[glm-flash] 恰为 { binary: foundPath }", async () => {
   const dir = tempDir("apply-readback");
   try {
     const target = join(dir, "agents.json");
-    const foundPath = ZCODE_STANDARD_BINARY_PATHS[0];
+    const foundPath = ZCODE_STANDARD_BINARY_PATHS.find((p) => isAbsolute(p));
     const result = await runOnboarding({
       lanesDoc: LANES, installRoot: ROOT, targetRegistryPath: target,
       reliabilitySummaryPath: join(dir, "summary.json"), apply: true, agentId: "glm-flash",

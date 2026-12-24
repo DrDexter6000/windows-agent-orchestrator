@@ -52,7 +52,7 @@ read_when: 配置一条车道、写 Owner 的个人设定、kimi / deepseek / mi
 
 只写本机才知道的值，车道表里的默认值不要抄。`wao onboarding --agent <车道> --apply` 只写核实过的值，找不到就拒绝并点名缺的键，不写占位：
 
-- **zcode**：`binary` = 桌面捆绑 `zcode.cjs` 的绝对路径，标准位置 `%LOCALAPPDATA%\Programs\ZCode\resources\glm\zcode.cjs`（Linux 为 `/opt/ZCode/resources/glm/zcode.cjs`；装在别处就手写）。
+- **zcode**：`binary` = 桌面捆绑 `zcode.cjs` 的绝对路径，标准位置 `%LOCALAPPDATA%\Programs\ZCode\resources\glm\zcode.cjs`（Linux 为 `/opt/ZCode/resources/glm/zcode.cjs`；装在别处就手写；桌面更新会漂移）。
   - 承重环境桥 `ZCODE_BUILTIN_PROVIDER_CONFIG_FILE`、`ZCODE_PERSONAL_PROVIDER_CONFIG_FILE` 须解析到真实文件，顺序与子进程一致：覆盖的 `env` → 进程环境 → Windows User 作用域。能解析到就别在覆盖里写（会盖掉有效值）；解析不到也别写占位，就绪面会点名缺哪个。文件在 `%USERPROFILE%\.zcode\v2\`（`provider_config.json`；`runtime\provider\windows-x86_64\<桌面版本>\...\zcode-builtin.json`，桌面装新版后要先启动一次才会生成）。
   - 桌面端应用内更新在安装前会结束所有跑 `zcode.cjs` 的进程，包括 WAO worker（运行以 `zcode app-server transport closed` 失败）：有 worker 在跑时别点更新。
 - **kimi**：`serveUrl` 须是你自己拉起的本地回环端点（见下文「kimi 车道的 worker serve」），`kimiHome`、`serveWorkspaceDir` 同属本机值。没有可信端点就显示未启用，onboarding 也不替你编端口，kimi 要手工启用：拉起 serve，在 `laneOverrides.<kimi 车道>`（`kimi` 或 `kimi-flash`，两条共用同一个 serve）写 `serveUrl`，再跑 `npm run cli -- registry validate`。
