@@ -48,13 +48,28 @@ function normalizeMsysDrivePath(rawPath) {
 // confirmed physical escape (junction/link resolves outside); "physical_unresolved"
 // means the physical location could not be proven (fail closed without
 // claiming outside).
-function resolveLexicallyContainedWrite(rawPath, effectiveCwd) {
+function resolveLexicallyContainedWrite(rawPath, effectiveCwd, realpath) {
   if (typeof rawPath !== "string" || rawPath.trim().length === 0) return false;
   if (typeof effectiveCwd !== "string" || effectiveCwd.trim().length === 0) return false;
   const candidate = normalizeMsysDrivePath(rawPath);
   const base = resolve(effectiveCwd);
   const target = resolve(base, candidate);
-  return isPathInside(base, target) ? { base, target } : false;
+  if (isPathInside(base, target)) return { base, target };
+  // A worker process sees the link-expanded cwd (getcwd, git output): a path it
+  // reports under that spelling is mapped to the same relative position under the
+  // held spelling, and the physical check runs as before. `..` forms do not take
+  // this route (the writer walks a link first, then `..`), and an unreadable
+  // root stays outside.
+  if (_hasParentTraversalSegment(candidate)) return false;
+  let realBase;
+  try {
+    realBase = realpath(base);
+  } catch {
+    return false;
+  }
+  return isPathInside(realBase, target)
+    ? { base, target: join(base, relative(realBase, target)) }
+    : false;
 }
 
 // A physical_unresolved verdict is only reachable when the lexical check held,
@@ -98,7 +113,7 @@ function physicalContainmentOutcome(lexical, physicalBase, physicalTarget) {
 // file_written is post-write evidence, so inability to prove the target's
 // physical location fails closed for delivery runs (physical_unresolved).
 function classifyReportedWriteContainmentOnce(rawPath, effectiveCwd, { realpath }) {
-  const lexical = resolveLexicallyContainedWrite(rawPath, effectiveCwd);
+  const lexical = resolveLexicallyContainedWrite(rawPath, effectiveCwd, realpath);
   if (!lexical) return { verdict: "lexical_outside" };
   let physicalBase;
   try {
@@ -118,7 +133,7 @@ function classifyReportedWriteContainmentOnce(rawPath, effectiveCwd, { realpath 
 }
 
 function classifyReportedWriteIntentContainmentOnce(rawPath, effectiveCwd, { realpath, lstat }) {
-  const lexical = resolveLexicallyContainedWrite(rawPath, effectiveCwd);
+  const lexical = resolveLexicallyContainedWrite(rawPath, effectiveCwd, realpath);
   if (!lexical) return { verdict: "lexical_outside" };
   let physicalBase;
   try {
@@ -450,16 +465,20 @@ export function classifyIsolationDestination({
       : readIsolationDestinationRoots(effectiveCwd, deps);
     let best = null;
     for (const root of roots) {
-      let rootPath;
-      try {
-        rootPath = physical ? realpathFn(root.path) : resolve(root.path);
-      } catch {
-        continue; // unreadable root → skipped
+      // A lexical landing may use either spelling of a linked root. Only roots
+      // are resolved here, never the reported path.
+      for (const spell of physical ? [realpathFn] : [resolve, realpathFn]) {
+        let rootPath;
+        try {
+          rootPath = spell(root.path);
+        } catch {
+          continue; // unreadable root → skipped
+        }
+        if (typeof rootPath !== "string" || rootPath.length === 0) continue;
+        if (!_isPathAtOrUnder(landing, rootPath)) continue;
+        const depth = _pathDepth(rootPath);
+        if (best === null || depth > best.depth) best = { kind: root.kind, depth };
       }
-      if (typeof rootPath !== "string" || rootPath.length === 0) continue;
-      if (!_isPathAtOrUnder(landing, rootPath)) continue;
-      const depth = _pathDepth(rootPath);
-      if (best === null || depth > best.depth) best = { kind: root.kind, depth };
     }
     return best?.kind ?? "other";
   } catch {
@@ -470,8 +489,9 @@ export function classifyIsolationDestination({
 function _lexicalIsolationLanding(rawPath, effectiveCwd) {
   if (typeof rawPath !== "string" || rawPath.trim().length === 0) return null;
   if (typeof effectiveCwd !== "string" || effectiveCwd.trim().length === 0) return null;
-  const base = resolve(effectiveCwd);
-  return resolve(base, normalizeMsysDrivePath(rawPath));
+  // Same mapping as the verdict, so escapedAt can walk a link-expanded report.
+  return resolveLexicallyContainedWrite(rawPath, effectiveCwd, realpathSync.native)?.target
+    ?? resolve(resolve(effectiveCwd), normalizeMsysDrivePath(rawPath));
 }
 
 // "Deepest existing prefix" realpath + the still-missing suffix (Owner's TD-373
@@ -622,9 +642,11 @@ export function describeIsolationOutsideWrite({
 // ===== TD-372 review fix: qualification for the file_written relaxation =========
 //
 // The relaxation is only for ONE provable ordinary file write: the file_written
-// report must be byte-identical to the intent's raw report, the ENOENT must come
-// from the target (not the worktree root), and the path must not be a Win32
-// device/ADS/trailing-dot/trailing-space shape. Prefixes disable it too.
+// report must be byte-identical to the intent's raw report (the one exception:
+// the workspace root written in its held spelling in one and link-expanded in
+// the other), the ENOENT must come from the target (not the worktree root), and
+// neither path may be a Win32 device/ADS/trailing-dot/trailing-space shape.
+// Prefixes disable it too.
 const WIN32_RESERVED_DEVICE_RE =
   /^(?:CON|PRN|AUX|NUL|COM[0-9\u00B9\u00B2\u00B3]|LPT[0-9\u00B9\u00B2\u00B3]|CONIN\$|CONOUT\$)$/i;
 
@@ -662,16 +684,35 @@ export function hasNonCanonicalWindowsSegment(rawPath) {
   return false;
 }
 
+/** True when two raw reports differ only in how the workspace root is spelled. */
+function _differOnlyByRootSpelling(left, right, effectiveCwd, realpath) {
+  if (typeof effectiveCwd !== "string" || effectiveCwd.length === 0) return false;
+  const base = resolve(effectiveCwd);
+  let realBase;
+  try {
+    realBase = realpath(base);
+  } catch {
+    return false;
+  }
+  const held = (raw) => (raw.startsWith(`${base}${sep}`) || !raw.startsWith(`${realBase}${sep}`)
+    ? raw
+    : `${base}${raw.slice(realBase.length)}`);
+  return held(left) === held(right);
+}
+
 /**
- * The complete TD-372 relaxation predicate (pure; exported for tests). The
- * caller separately requires a confirmable toolCallId and the map entry (which
- * is consumed before this is called).
+ * The complete TD-372 relaxation predicate (exported for tests). The caller
+ * separately requires a confirmable toolCallId and the map entry (which is
+ * consumed before this is called).
  * @param {object} input
  * @param {string} input.verdict
  * @param {string} input.errorCode
  * @param {string} [input.unresolvedAt]
  * @param {string} input.intentPath — the write_intent's raw reported path
  * @param {string} input.fileWrittenPath — the file_written's raw reported path
+ * @param {string} [input.effectiveCwd] — the run's workspace; without it the two
+ *   paths must be byte-identical
+ * @param {Function} [input.realpath]
  * @returns {boolean}
  */
 export function isTd372RelaxableConfirmation({
@@ -680,13 +721,15 @@ export function isTd372RelaxableConfirmation({
   unresolvedAt,
   intentPath,
   fileWrittenPath,
+  effectiveCwd,
+  realpath = realpathSync.native,
 } = {}) {
   if (verdict !== "physical_unresolved" || errorCode !== "ENOENT") return false;
   if (unresolvedAt !== "target") return false;
   if (typeof intentPath !== "string" || typeof fileWrittenPath !== "string") return false;
-  if (intentPath !== fileWrittenPath) return false;
-  if (_hasParentTraversalSegment(fileWrittenPath)) return false;
-  if (_hasUnsupportedPrefix(fileWrittenPath)) return false;
-  if (process.platform === "win32" && hasNonCanonicalWindowsSegment(fileWrittenPath)) return false;
-  return true;
+  if (intentPath !== fileWrittenPath
+    && !_differOnlyByRootSpelling(intentPath, fileWrittenPath, effectiveCwd, realpath)) return false;
+  return [intentPath, fileWrittenPath].every((path) => !_hasParentTraversalSegment(path)
+    && !_hasUnsupportedPrefix(path)
+    && !(process.platform === "win32" && hasNonCanonicalWindowsSegment(path)));
 }

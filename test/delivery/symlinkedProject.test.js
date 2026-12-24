@@ -1,5 +1,6 @@
 // 项目放在软链接路径下（macOS 的 /tmp、/var，软链接的家目录/项目盘；Windows 上是 junction）。
-// git 报出的路径是展开过链接的真实路径，WAO 手里的是原写法——两边按字符串比会判错。
+// git 报出的路径、Linux/macOS 子进程拿到的 cwd 都是展开过链接的真实路径，WAO 手里的是原写法
+// ——两边按字符串比会判错。
 // 每个场景：真 git 仓库 <root>/real/repo，经 <root>/link（指向 real 的链接）访问。
 
 import test from "node:test";
@@ -10,8 +11,16 @@ import {
   existsSync, mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve, sep } from "node:path";
 
+import {
+  ANTIGRAVITY_PERMISSION_MODE, AntigravityCliParser, checkAntigravityInit,
+} from "../../src/backends/parsers/antigravityCli.js";
+import { resolveDispatchInputs } from "../../src/run/dispatchInputs.js";
+import {
+  classifyReportedWriteContainment, classifyReportedWriteIntentContainment, describeIsolationOutsideWrite,
+  isTd372RelaxableConfirmation,
+} from "../../src/run/isolationContainment.js";
 import {
   assertCommittedDeliveryRef, packageDelivery, proveContinuationWorktree, proveLinkedWorktree,
   resolveDeliveryCommit,
@@ -196,6 +205,187 @@ test("临时目录判定：tmpdir 是链接写法、cwd 是真实路径，仍算
     platform: process.platform, realpath: realpathSync.native, tmpdir: join(fx.root, "link"),
   });
   assert.equal(identity.kind, "scratch");
+});
+
+// ----- worker 进程上报的路径（WAO 存原写法，子进程看到的是真实路径）-----
+
+const noSleep = async () => {};
+const classifiers = [classifyReportedWriteContainment, classifyReportedWriteIntentContainment];
+
+/** <root>/outside/x.js，并在仓库里放一个指过去的链接 hop。 */
+function addEscapeLink(fx) {
+  mkdirSync(join(fx.root, "outside"));
+  writeFileSync(join(fx.root, "outside", "x.js"), "x\n");
+  symlinkSync(join(fx.root, "outside"), join(fx.realRepo, "hop"), "junction");
+}
+
+test("隔离判定：worker 按真实路径报工作区内的写入算在内，原写法、相对写法照旧", async (t) => {
+  const fx = makeProject(t);
+  for (const reported of [join(fx.realRepo, "src", "a.js"), join(fx.repo, "src", "a.js"), join("src", "a.js")]) {
+    for (const classify of classifiers) {
+      assert.deepEqual(await classify(reported, fx.repo, { sleep: noSleep }), { verdict: "inside" }, reported);
+    }
+  }
+  assert.deepEqual(
+    await classifyReportedWriteIntentContainment(join(fx.realRepo, "new", "b.js"), fx.repo, { sleep: noSleep }),
+    { verdict: "inside" },
+    "还没建出来的文件",
+  );
+  assert.deepEqual(
+    await classifyReportedWriteContainment(join(fx.realRepo, "src", "gone.js"), fx.repo, { sleep: noSleep }),
+    { verdict: "physical_unresolved", errorCode: "ENOENT", path: "src/gone.js", unresolvedAt: "target" },
+    "记录的相对路径与原写法上报时一样",
+  );
+});
+
+test("隔离判定：真实路径写法下经链接逃出的仍判越界", async (t) => {
+  const fx = makeProject(t);
+  addEscapeLink(fx);
+  for (const classify of classifiers) {
+    assert.deepEqual(
+      await classify(join(fx.realRepo, "hop", "x.js"), fx.repo, { sleep: noSleep }),
+      { verdict: "physical_outside", physicalLanding: join(fx.root, "outside", "x.js") },
+    );
+    assert.deepEqual(
+      await classify(join(fx.root, "real", "other", "x.js"), fx.repo, { sleep: noSleep }),
+      { verdict: "lexical_outside" },
+    );
+  }
+});
+
+test("隔离判定：真实路径写法带 `..`、工作区根读不出，仍按词法越界", async (t) => {
+  const fx = makeProject(t);
+  addEscapeLink(fx);
+  const rootUnreadable = (path) => {
+    if (path === resolve(fx.repo)) throw Object.assign(new Error("denied"), { code: "EPERM" });
+    return realpathSync.native(path);
+  };
+  for (const classify of classifiers) {
+    assert.deepEqual(
+      await classify(`${fx.realRepo}${sep}hop${sep}..${sep}src${sep}a.js`, fx.repo, { sleep: noSleep }),
+      { verdict: "lexical_outside" },
+    );
+    assert.deepEqual(
+      await classify(join(fx.realRepo, "src", "a.js"), fx.repo, { realpath: rootUnreadable, sleep: noSleep }),
+      { verdict: "lexical_outside" },
+    );
+  }
+});
+
+test("写后即删的放宽：意图与确认一处写原写法、一处写真实路径仍对得上，别的差异照旧不认", (t) => {
+  const fx = makeProject(t);
+  const relaxed = (intentPath, fileWrittenPath) => isTd372RelaxableConfirmation({
+    verdict: "physical_unresolved", errorCode: "ENOENT", unresolvedAt: "target",
+    intentPath, fileWrittenPath, effectiveCwd: fx.repo,
+  });
+  const linked = join(fx.repo, "src", "t.js");
+  const real = join(fx.realRepo, "src", "t.js");
+  assert.equal(relaxed(linked, real), true);
+  assert.equal(relaxed(real, linked), true);
+  assert.equal(relaxed(real, real), true);
+  assert.equal(relaxed(linked, join(fx.realRepo, "src", "other.js")), false);
+  assert.equal(relaxed(join("src", "t.js"), real), false, "相对与绝对之差不在放宽之列");
+  assert.equal(
+    relaxed(`${fx.repo}${sep}src${sep}..${sep}t.js`, `${fx.realRepo}${sep}src${sep}..${sep}t.js`),
+    false,
+  );
+});
+
+test("越界记录：真实路径写法的链接逃逸仍指得出是哪一层；目的地按展开后的位置认", (t) => {
+  const fx = makeProject(t);
+  addEscapeLink(fx);
+  const describe = (rawPath, verdict, rootsFn) => describeIsolationOutsideWrite({
+    rawPath, verdict, effectiveCwd: fx.repo, redact: (text) => text, rootsFn,
+  });
+  assert.equal(describe(join(fx.realRepo, "hop", "x.js"), "physical_outside", () => []).escapedAt, "hop");
+  // 根目录清单用链接写法（macOS 的 tmpdir 就是），上报用真实写法。
+  const tempRoot = () => [{ kind: "temp", path: join(fx.root, "link") }];
+  assert.equal(describe(join(fx.root, "real", "stray.js"), "lexical_outside", tempRoot).destination, "temp");
+});
+
+test("派发输入：经链接写的仓库内绝对路径收下；链接本身、.git、逃出仓库照旧拒", (t) => {
+  const fx = makeProject(t);
+  addEscapeLink(fx);
+  const resolveOne = (input) => resolveDispatchInputs({
+    sourceRoot: fx.realRepo, inputs: [input], readOnly: true, delivery: false,
+  }).files.map((file) => file.rel);
+  const refused = (code) => (error) => {
+    assert.equal(error.reasonCode, code, error.message);
+    return true;
+  };
+
+  assert.deepEqual(resolveOne(join(fx.repo, "src", "a.js")), ["src/a.js"]);
+  assert.throws(() => resolveOne(join(fx.repo, "src", "missing.js")), refused("dispatch_input_not_found"));
+  assert.throws(() => resolveOne(join(fx.repo, "hop")), refused("dispatch_input_not_found"), "链接本身不收");
+  assert.throws(() => resolveOne(join(fx.repo, "hop", "x.js")), refused("dispatch_input_outside_repo"));
+  assert.throws(() => resolveOne(join(fx.repo, ".git", "config")), refused("dispatch_input_outside_repo"));
+  assert.throws(() => resolveOne(fx.repo), refused("dispatch_input_outside_repo"));
+  assert.throws(
+    () => resolveOne(`${fx.repo}${sep}src${sep}..${sep}..${sep}..${sep}outside${sep}x.js`),
+    refused("dispatch_input_outside_repo"),
+  );
+});
+
+test("antigravity init：cwd 报真实路径也是本次工作区，别的目录仍拒", (t) => {
+  const fx = makeProject(t);
+  const check = (cwd) => checkAntigravityInit(
+    { cwd, permission_mode: ANTIGRAVITY_PERMISSION_MODE },
+    { workspace: fx.repo },
+  );
+  assert.equal(check(fx.realRepo), null);
+  assert.equal(check(fx.repo), null);
+  assert.match(check(join(fx.realRepo, "src")), /outside the worktree/);
+  assert.match(check(join(fx.root, "missing")), /outside the worktree/);
+});
+
+/** 喂一轮 init + 一步 write_file，返回这步是否让整轮失败。 */
+function writeStepRefused(workspace, path) {
+  const parser = new AntigravityCliParser({ expectedWorkspace: workspace });
+  const frame = (obj) => `${JSON.stringify(obj)}\n`;
+  const events = parser.feed(
+    frame({ event: "init", init: { cwd: workspace, permission_mode: ANTIGRAVITY_PERMISSION_MODE } })
+    + frame({
+      event: "step_update",
+      step_update: {
+        step_index: 1, state: "ACTIVE", step_type: "tool", tool_name: "write_file",
+        tool_info: { name: "write_file", parameters: { Path: path } },
+      },
+    }),
+  );
+  return events.some((event) => event.kind === "done" && /under \.agents/.test(event.error));
+}
+
+test("antigravity .agents 防护：工作区与目标无论哪种写法、文件在不在，都拦得住", (t) => {
+  const fx = makeProject(t);
+  const targets = () => [
+    join(".agents", "hooks.json"),
+    join(fx.repo, ".agents", "hooks.json"),
+    join(fx.realRepo, ".agents", "hooks.json"),
+  ];
+  const assertRefused = (label) => {
+    for (const workspace of [fx.repo, fx.realRepo]) {
+      for (const target of targets()) {
+        assert.equal(writeStepRefused(workspace, target), true, `${label}: ${workspace} <- ${target}`);
+      }
+    }
+  };
+  assertRefused("还没有 .agents");
+  mkdirSync(join(fx.realRepo, ".agents"));
+  writeFileSync(join(fx.realRepo, ".agents", "hooks.json"), "{}\n");
+  assertRefused("文件已存在");
+
+  for (const workspace of [fx.repo, fx.realRepo]) {
+    assert.equal(writeStepRefused(workspace, join(fx.realRepo, "src", "a.js")), false);
+    assert.equal(writeStepRefused(workspace, join(fx.repo, ".agents-notes", "x.md")), false);
+  }
+});
+
+test("antigravity .agents 防护：.agents 本身是指向别处的链接，经它写仍拦", (t) => {
+  const fx = makeProject(t);
+  mkdirSync(join(fx.root, "hooks"));
+  writeFileSync(join(fx.root, "hooks", "hooks.json"), "{}\n");
+  symlinkSync(join(fx.root, "hooks"), join(fx.realRepo, ".agents"), "junction");
+  assert.equal(writeStepRefused(fx.repo, join(fx.realRepo, ".agents", "hooks.json")), true);
 });
 
 test("跨工作树提示：派发记录是链接写法、绑定根是真实路径，不算另一棵树", async (t) => {

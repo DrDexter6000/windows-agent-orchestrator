@@ -7,7 +7,7 @@
 // 行为不变）；runManager.js 经 import 使用，导出面不变。
 
 import { copyFileSync, lstatSync, mkdirSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
-import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { REASONING_EFFORTS } from "../registry.js";
 
 // R7-AB: SSOT for the working-directory existence early-refusal shared by the
@@ -419,8 +419,18 @@ export function resolveDispatchInputs({ sourceRoot, inputs, readOnly, delivery }
   const seen = new Set();
   let totalBytes = 0;
   for (const raw of inputs) {
-    const abs = resolve(realRoot, raw);
-    const lexical = relative(realRoot, abs);
+    let abs = resolve(realRoot, raw);
+    let lexical = relative(realRoot, abs);
+    // 词法上在根之外的绝对路径，可能是经链接写的仓库内文件：把所在目录展开后再判。
+    // 文件名本身不展开——链接本身照旧不收。
+    if (isAbsolute(raw) && (lexical.startsWith("..") || isAbsolute(lexical))) {
+      try {
+        abs = join(realpathSync.native(dirname(abs)), basename(abs));
+        lexical = relative(realRoot, abs);
+      } catch {
+        // 目录读不出：按原写法判越界。
+      }
+    }
     if (lexical === "" || lexical.startsWith("..") || isAbsolute(lexical)
       || lexical.split(sep)[0].toLowerCase() === ".git") {
       throw new DispatchInputsError("dispatch_input_outside_repo");
