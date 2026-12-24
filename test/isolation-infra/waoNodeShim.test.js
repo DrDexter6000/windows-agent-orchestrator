@@ -166,10 +166,12 @@ test("(b) WAO_NODE 未设、两个约定路径都不存在、PATH 无 node → e
 
 // ===== (b1) 没有 LOCALAPPDATA（Linux、macOS）→ 不查、也不建议约定目录 =====
 test("(b1) 没有 LOCALAPPDATA、PATH 无 node → exit 127，不查当前目录下的相对路径，也不建议约定目录", () => {
-  const r = runShim(minimalEnv(), ["x.js"]);
-  assert.equal(r.status, 127);
-  assert.doesNotMatch(r.stderr, /nodejs-v2|Programs/);
-  assert.match(r.stderr, /WAO_NODE/);
+  for (const env of [{}, { WAO_NODE: join(REPO_ROOT, "no-such-node") }, { WAO_NODE: SHIM }]) {
+    const r = runShim(minimalEnv(env), ["x.js"]);
+    assert.equal(r.status, 127);
+    assert.doesNotMatch(r.stderr, /nodejs-v2|Programs|约定目录/);
+    assert.match(r.stderr, /WAO_NODE/);
+  }
 });
 
 // ===== (b2) WAO_NODE 指向不存在的文件 → 补救只建议改指/清掉它，不建议往约定目录装 =====
