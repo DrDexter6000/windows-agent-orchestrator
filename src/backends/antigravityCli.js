@@ -627,9 +627,9 @@ function pathWithinWorkspace(candidate, workspace) {
   return candidate.startsWith(workspace.endsWith(sep) ? workspace : `${workspace}${sep}`);
 }
 
-/** icacls 的目录参数：Windows 上统一用反斜杠（git 可能回带正斜杠的绝对路径）。 */
+/** icacls（只在 Windows 上跑）的目录参数：统一用反斜杠（git 可能回带正斜杠的绝对路径）。 */
 function icaclsTargetPath(absolutePath) {
-  return process.platform === "win32" ? absolutePath.replace(/\//g, "\\") : absolutePath;
+  return absolutePath.replace(/\//g, "\\");
 }
 
 // `.agents` 比对：钩子文件很小，超过这个上限就当「无法核对」（拒绝启动，fail-closed），
@@ -863,6 +863,7 @@ export class AntigravityCliBackend extends ProcessBackend {
       lstatFn = lstatSync,
       realpathFn = realpathSync.native,
       skillsRenameFn = renameSync,
+      platform = process.platform,
       ...superOpts
     } = opts;
     super({
@@ -899,6 +900,7 @@ export class AntigravityCliBackend extends ProcessBackend {
       }),
       ...superOpts,
     });
+    this._platform = platform;
     // 沙箱 git 授权用的 execFile 注入缝（测试一律注入替身，绝不真改 ACL）。
     this._execFileFn = execFileFn;
     // 依赖目录 lstat / realpath 注入缝（测试验证重解析点与真实路径不符分支；缺省系统实现）。
@@ -1357,7 +1359,7 @@ export class AntigravityCliBackend extends ProcessBackend {
     return [];
   }
 
-  /** 对经过核对的目录执行 icacls 授权（拒绝启动时根本不会被调用）。 */
+  /** 对经过核对的目录执行 icacls 授权（拒绝启动时根本不会被调用）。*/
   async _grantSandboxRead(targetEntry) {
     const isDependency = typeof targetEntry === "object" && targetEntry !== null && targetEntry.kind === "dependency";
     const rawTarget = typeof targetEntry === "string" ? targetEntry : targetEntry.path;
@@ -1480,7 +1482,7 @@ export class AntigravityCliBackend extends ProcessBackend {
           if (step.done === true) return;
           const ev = step.value;
           if (ev?.kind !== "done" || ev.reason !== "completed") {
-            yield ev;
+            yield backend._withLoginHint(ev);
             continue;
           }
           // 零退出却没有 result：共享兜底只在进程 close 后产生——沿用原改判，不用等退出。
@@ -1521,6 +1523,16 @@ export class AntigravityCliBackend extends ProcessBackend {
   }
 
   /**
+   * 没有系统钥匙串时（WSL、无桌面的 Linux）agy 把登录存在主目录的文件里，worker 的主目录是 WAO 自己的，
+   * 用户在自己主目录登录过也看不到：报错里直接给出该跑的那条命令。Windows 与 macOS 的登录在系统凭据库、与主目录无关，不加。
+   */
+  _withLoginHint(ev) {
+    if (this._platform !== "linux" || ev?.kind !== "done" || !/authentication failed/i.test(String(ev.error ?? ""))) return ev;
+    const home = join(this._homeDirFn(), ANTIGRAVITY_RUNTIME_HOME_RELATIVE);
+    return { ...ev, error: `${ev.error} — agy workers run in WAO's own home directory; sign in there once: HOME="${home}" agy login` };
+  }
+
+  /**
    * 提示词整行编码后交给基类写 stdin（promptViaStdin 路径：写一行后 `end()` 关闭 stdin，
    * agy 跑完这一轮就退出）。已编码的提示词不能再让基类做续修重述——传给基类的 task
    * 去掉 roleContract（重述已在 antigravityPromptText 里做完，只做一次），sessionReuse
@@ -1550,8 +1562,12 @@ export class AntigravityCliBackend extends ProcessBackend {
       const details = summarizeFactTexts(gitFacts);
       throw new Error(details.length === 0 ? error.message : `${error.message} — git sandbox verification: ${details}`);
     }
-    const facts = [...agentsFacts, ...gitFacts];
-    for (const target of verified.grantTargets) facts.push(...(await this._grantSandboxRead(target)));
+    const facts = [...agentsFacts];
+    // AppContainer 只有 Windows 有：别处不授权，也不落授权事实。
+    if (this._platform === "win32") {
+      facts.push(...gitFacts);
+      for (const target of verified.grantTargets) facts.push(...(await this._grantSandboxRead(target)));
+    }
     const prepared = { ...task, prompt: antigravityUserLine(antigravityPromptText(task)) };
     delete prepared.roleContract;
     const handle = await super.spawn(effectiveAgent, prepared);

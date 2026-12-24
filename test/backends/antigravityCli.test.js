@@ -119,12 +119,14 @@ function makeBackend({
   homeDirFn = () => TEST_HOME_ROOT,
   lstatFn = undefined,
   realpathFn = undefined,
+  platform = "win32",
 } = {}) {
   // 树杀用注入桩：测试里绝不真起 taskkill；execFile 缺省替身 = 授权成功。
   return new AntigravityCliBackend({
     killSpawnFn: () => ({ on() {} }),
     execFileFn,
     homeDirFn,
+    platform,
     ...(exitWaitMs === undefined ? {} : { exitWaitMs }),
     ...(lstatFn === undefined ? {} : { lstatFn }),
     ...(realpathFn === undefined ? {} : { realpathFn }),
@@ -835,7 +837,7 @@ const minimalLinesFor = (cwd, conversation = "conv-sandbox-grant") => [
 ];
 
 const systemFacts = (events) => events.filter((ev) => ev.kind === "message" && ev.role === "system");
-const asIcaclsPath = (p) => (process.platform === "win32" ? p.replace(/\//g, "\\") : p);
+const asIcaclsPath = (p) => p.replace(/\//g, "\\");
 // 授权用的是公共目录的**真实路径**（realpath 后）：测试断言也按真实路径对齐，
 // 避免临时目录路径经 8.3/大小写规范化后与字面路径不同。
 const realIcaclsPath = (p) => asIcaclsPath(realpathSync.native(p));
@@ -885,6 +887,27 @@ test("沙箱 git 授权：正常链接工作树 → 反向核对通过后 icacls
   }
 });
 
+test("非 Windows：不跑 icacls、不落授权事实；登录失败时报错给出在 WAO 主目录登录的命令", async () => {
+  const layout = makeLinkedWorktree();
+  try {
+    for (const platform of ["linux", "win32"]) {
+      const execFileFn = fakeExecFile();
+      const { events } = await runStream(baseAgent({ cwd: layout.workspace }), { prompt: "x" }, [], {
+        backend: makeBackend({ execFileFn, platform }), endCode: 1, stderr: "Error: authentication failed or timed out\n",
+      });
+      const windows = platform === "win32";
+      assert.equal(execFileFn.calls.length, windows ? 1 : 0);
+      assert.equal(systemFacts(events).length, windows ? 1 : 0);
+      const done = events.at(-1);
+      assert.equal(done.reason, "failed");
+      assert.match(done.error, /authentication failed/);
+      assert.equal(done.error.includes(`HOME="${join(TEST_HOME_ROOT, ANTIGRAVITY_RUNTIME_HOME_RELATIVE)}" agy login`), !windows);
+    }
+  } finally {
+    layout.cleanup();
+  }
+});
+
 test("沙箱 git 授权：`.git` 指针是相对路径 → 按工作树解析后再核对/授权", async () => {
   const layout = makeLinkedWorktree({ relativePointer: true });
   try {
@@ -919,6 +942,9 @@ test("沙箱 git 授权：`.git` 是目录（普通仓库）→ 不授权也不�
     assert.deepEqual(execFileFn.calls, [], "目录形 .git 带 commondir 不授权");
     assert.equal(systemFacts(events).length, 1);
     assert.match(systemFacts(events)[0].parts[0].text, /carries a commondir file/);
+
+    const linux = await runStream(baseAgent({ cwd: odd.workspace }), { prompt: "x" }, minimalLinesFor(odd.workspace), { backend: makeBackend({ platform: "linux" }) });
+    assert.deepEqual(systemFacts(linux.events), [], "非 Windows 没有这层沙箱，不落授权事实");
   } finally {
     odd.cleanup();
   }

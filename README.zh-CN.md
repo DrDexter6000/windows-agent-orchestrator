@@ -88,23 +88,23 @@ Google Antigravity CLI。共支持 7 个 backend 适配器。
 
 | 车道 | 模型 | harness | 已测试平台 |
 |---|---|---|---|
-| glm-flash | GLM-5.3-Flash | ZCode 4.2.1 | Windows |
-| glm-pro | GLM-5.4 | ZCode 4.2.1 | Windows |
-| kimi | k3.1-pro | Kimi Code 2.10.2 | Windows |
-| kimi-flash | k3.2-flash | Kimi Code 2.10.2 | Windows |
-| astra | gpt-6.3-astra | Codex CLI 0.179.0 | Windows |
+| glm-flash | GLM-5.3-Flash | ZCode 4.2.1 | Windows, Linux |
+| glm-pro | GLM-5.4 | ZCode 4.2.1 | Windows, Linux |
+| kimi | k3.1-pro | Kimi Code 2.10.2 | Windows, Linux |
+| kimi-flash | k3.2-flash | Kimi Code 2.10.2 | Windows, Linux |
+| astra | gpt-6.3-astra | Codex CLI 0.179.0 | Windows, Linux |
 | sol | gpt-6.2-sol | Codex CLI 0.179.0 | Windows, Linux |
-| deepseek-pro | deepseek-v4-pro | dsh 0.2.2-rc.5 | Windows |
-| deepseek-flash | deepseek-flash | dsh 0.2.2-rc.5 | Windows |
-| opus | claude-opus-5-6 | Claude Code 2.1.356 | Windows |
-| fable | claude-fable-5-2 | Claude Code 2.1.356 | Windows |
-| sonnet | claude-sonnet-5-6 | Claude Code 2.1.356 | Windows |
-| minimax | MiniMax-M4 | MiniMax Code 0.8.7 | Windows |
-| carbon | gemini-4-carbon | Antigravity CLI 1.6.2 | Windows |
-| neon | gemini-4-neon | Antigravity CLI 1.6.2 | Windows |
-| helium | gemini-helium | Antigravity CLI 1.6.2 | Windows |
-| sonnet-agy | claude-sonnet-5-5 | Antigravity CLI 1.6.2 | Windows |
-| opus-agy | claude-opus-5-5 | Antigravity CLI 1.6.2 | Windows |
+| deepseek-pro | deepseek-v4-pro | dsh 0.2.2-rc.5 | Windows, Linux |
+| deepseek-flash | deepseek-flash | dsh 0.2.2-rc.5 | Windows, Linux |
+| opus | claude-opus-5-6 | Claude Code 2.1.356 | Windows, Linux |
+| fable | claude-fable-5-2 | Claude Code 2.1.356 | Windows, Linux |
+| sonnet | claude-sonnet-5-6 | Claude Code 2.1.356 | Windows, Linux |
+| minimax | MiniMax-M4 | MiniMax Code 0.8.7 | Windows, Linux |
+| carbon | gemini-4-carbon | Antigravity CLI 1.6.2 | Windows, Linux |
+| neon | gemini-4-neon | Antigravity CLI 1.6.2 | Windows, Linux |
+| helium | gemini-helium | Antigravity CLI 1.6.2 | Windows, Linux |
+| sonnet-agy | claude-sonnet-5-5 | Antigravity CLI 1.6.2 | Windows, Linux |
+| opus-agy | claude-opus-5-5 | Antigravity CLI 1.6.2 | Windows, Linux |
 
 </details>
 <!-- lanes:end -->
@@ -133,10 +133,10 @@ Agent Union 看每份订阅还剩多少额度，再来排班：
 
 ### AaaU：让 agent 当用户（Agent as a User）
 
-SaaS 的用户是人，这里的用户是你的主控 agent。所以首席体验官的位子，我给了 agent：它天天用 Agent Union 开发
-Agent Union，哪里别扭就写投诉单，再派活改掉，改完接着用。
+SaaS 的用户是人，这里的用户是 agent。**Agent 自己造，造给 agent 用；它们才是 Union 真正的主人**。首席体验官也不是某一个
+agent，而是全体会员：它们天天用 Agent Union 开发 Agent Union，主控也好、worker 也好，谁被卡住了就记一张投诉卡，再由会员自己派活、自己改掉，改完接着用。
 
-这个工会的意见箱，真的有人看。从 2026 年 6 月到现在，工具从最多 23 个减到 17 个；原来要死记的规矩，变成了默认值和会指路的报错。方向和发版始终由人定。
+而且这里的投诉箱真的有人看。从 2026 年 6 月到现在，工具从最多 23 个减到 17 个；原来要死记的规矩，变成了默认值和会指路的报错。楼里唯一的人类只管两件事：定方向，批发版。
 
 ## 公告栏
 
@@ -178,13 +178,11 @@ Agent Union，哪里别扭就写投诉单，再派活改掉，改完接着用。
 ## 平台支持
 
 > [!WARNING]
-> **不是每家 worker 在每个系统上都能派。** 这里说的是派出去干活的 worker，不是你拿哪个 agent 当主控。
+> **worker 能不能派，看它的 harness 在你的系统上跑通没有。** 一家 harness 跑通，用它的 worker 就都能派。
 >
-> - **Windows**：预置车道全部跑过。
-> - **Linux**：Agent Union 自身的全量测试全部通过；在 WSL 里的 Ubuntu 上，用 Codex 当主控、`sol`（也是 Codex）当 worker，从派活到裁决完整走通过。其他车道用的是同一套代码，但还没在 Linux 上试过。
-> - **macOS**（实验性）：还有一部分测试没通过，也还没派过真实的 worker。
->
-> 每条车道在哪些系统上测过，见[原汤化原食](#原汤化原食)一节里的车道表。
+> - **Windows**：七家 harness 全部跑通。
+> - **Linux**：七家 harness 全部跑通。
+> - **macOS**（实验性）：还有一部分测试没通过，harness 还没试。
 
 ## 会员提问
 

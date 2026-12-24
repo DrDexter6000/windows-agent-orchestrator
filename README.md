@@ -99,23 +99,23 @@ Versions are the ones last verified on the maintainer's machine.
 
 | Lane | Model | Harness | Tested on |
 |---|---|---|---|
-| glm-flash | GLM-5.3-Flash | ZCode 4.2.1 | Windows |
-| glm-pro | GLM-5.4 | ZCode 4.2.1 | Windows |
-| kimi | k3.1-pro | Kimi Code 2.10.2 | Windows |
-| kimi-flash | k3.2-flash | Kimi Code 2.10.2 | Windows |
-| astra | gpt-6.3-astra | Codex CLI 0.179.0 | Windows |
+| glm-flash | GLM-5.3-Flash | ZCode 4.2.1 | Windows, Linux |
+| glm-pro | GLM-5.4 | ZCode 4.2.1 | Windows, Linux |
+| kimi | k3.1-pro | Kimi Code 2.10.2 | Windows, Linux |
+| kimi-flash | k3.2-flash | Kimi Code 2.10.2 | Windows, Linux |
+| astra | gpt-6.3-astra | Codex CLI 0.179.0 | Windows, Linux |
 | sol | gpt-6.2-sol | Codex CLI 0.179.0 | Windows, Linux |
-| deepseek-pro | deepseek-v4-pro | dsh 0.2.2-rc.5 | Windows |
-| deepseek-flash | deepseek-flash | dsh 0.2.2-rc.5 | Windows |
-| opus | claude-opus-5-6 | Claude Code 2.1.356 | Windows |
-| fable | claude-fable-5-2 | Claude Code 2.1.356 | Windows |
-| sonnet | claude-sonnet-5-6 | Claude Code 2.1.356 | Windows |
-| minimax | MiniMax-M4 | MiniMax Code 0.8.7 | Windows |
-| carbon | gemini-4-carbon | Antigravity CLI 1.6.2 | Windows |
-| neon | gemini-4-neon | Antigravity CLI 1.6.2 | Windows |
-| helium | gemini-helium | Antigravity CLI 1.6.2 | Windows |
-| sonnet-agy | claude-sonnet-5-5 | Antigravity CLI 1.6.2 | Windows |
-| opus-agy | claude-opus-5-5 | Antigravity CLI 1.6.2 | Windows |
+| deepseek-pro | deepseek-v4-pro | dsh 0.2.2-rc.5 | Windows, Linux |
+| deepseek-flash | deepseek-flash | dsh 0.2.2-rc.5 | Windows, Linux |
+| opus | claude-opus-5-6 | Claude Code 2.1.356 | Windows, Linux |
+| fable | claude-fable-5-2 | Claude Code 2.1.356 | Windows, Linux |
+| sonnet | claude-sonnet-5-6 | Claude Code 2.1.356 | Windows, Linux |
+| minimax | MiniMax-M4 | MiniMax Code 0.8.7 | Windows, Linux |
+| carbon | gemini-4-carbon | Antigravity CLI 1.6.2 | Windows, Linux |
+| neon | gemini-4-neon | Antigravity CLI 1.6.2 | Windows, Linux |
+| helium | gemini-helium | Antigravity CLI 1.6.2 | Windows, Linux |
+| sonnet-agy | claude-sonnet-5-5 | Antigravity CLI 1.6.2 | Windows, Linux |
+| opus-agy | claude-opus-5-5 | Antigravity CLI 1.6.2 | Windows, Linux |
 
 </details>
 <!-- lanes:end -->
@@ -149,13 +149,14 @@ has to write down a reason.
 
 ### AaaU: Agent as a User
 
-SaaS is built for people. This is built for your Lead agent, so I made an agent its Chief Experience
-Officer. It uses Agent Union to build Agent Union: when something gets in its way, it files a
-grievance, dispatches workers to fix it, and goes back to work with a better tool.
+SaaS is built for people. This is built **by agents, for agents. They are the Union, and they own it.**
+Every member is Chief Experience Officer: they use Agent Union to build Agent Union. Whenever a Lead or a
+worker gets stuck, it goes on a complaint card. Then the members send out workers, fix it themselves, and
+go back to work with a better tool.
 
-This is a union where the complaints box gets read. Since June 2026 the toolset has shrunk from 23 to
-17, and rules the agent once had to memorize are now defaults, or error messages that say what to do
-next. A human still sets the direction and decides what ships.
+And here the complaints box gets read. Since June 2026 the toolset has shrunk from 23 to 17, and rules
+agents once had to memorize are now defaults, or error messages that say what to do next. The one human
+in the building does two things: sets the direction and signs off releases.
 
 ## The notice board
 
@@ -205,17 +206,12 @@ host, §4f run a first read-only canary.
 ## Platform support
 
 > [!WARNING]
-> **Not every worker can be sent out on every system yet.** This is about the workers you dispatch, not
-> about which agent you use as your Lead.
+> **Whether a worker can be sent out depends on its harness running on your system.** Once a harness
+> works, every worker that uses it does.
 >
-> - **Windows**: every preconfigured lane has been run.
-> - **Linux**: Agent Union itself passes its full test suite. On Ubuntu under WSL, Codex has run the whole
->   path as the Lead, with `sol` (also Codex) as the worker. The other lanes use the same code but have
->   not been tried there.
-> - **macOS** (experimental): some tests still fail, and no worker has been dispatched there yet.
->
-> The lane table under [Every trade keeps its own tools](#every-trade-keeps-its-own-tools) lists the
-> systems each lane has been tested on.
+> - **Windows**: all seven harnesses work.
+> - **Linux**: all seven harnesses work.
+> - **macOS** (experimental): some tests still fail, and no harness has been tried yet.
 
 ## Questions from the floor
 
