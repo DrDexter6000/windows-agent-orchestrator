@@ -411,6 +411,15 @@ test("readProcessName: Linux 读 comm，macOS 用 ps；查不到 → null", asyn
   assert.equal(await readProcessName(100, { platform: "darwin", execFileFn }), "kimi");
 });
 
+test("readProcessName: Linux 的 comm 是 Node 主线程占位名时改认可执行文件；读不到 exe 就照报", async () => {
+  const io = fakeProc(
+    { "/proc/200/comm": "MainThread\n", "/proc/201/comm": "MainThread\n" },
+    { links: { "/proc/200/exe": "/home/u/.kimi-code/bin/Kimi (deleted)" } },
+  );
+  assert.equal(await readProcessName(200, { platform: "linux", io }), "kimi");
+  assert.equal(await readProcessName(201, { platform: "linux", io }), "mainthread");
+});
+
 test("结束进程树的取表: Linux 读 /proc（不起 ps），进程组号照样认得出", () => {
   const noPs = () => assert.fail("Linux 不该起 ps");
   // 50 是本进程；100 是组长；102 的父进程已退出、被系统收养，只剩组号认得出。

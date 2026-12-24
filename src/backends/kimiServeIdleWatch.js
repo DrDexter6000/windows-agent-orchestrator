@@ -114,7 +114,7 @@ export async function watchServeIdle({
   let lastActiveAt = nowMs();
   let prevIds = null;
   for (;;) {
-    if (!childAliveFn(pid)) return "serve_gone";
+    if (!(await childAliveFn(pid))) return "serve_gone";
     const token = readToken();
     if (token === null) {
       tokenMisses += 1;
@@ -169,7 +169,7 @@ export async function watchServeIdle({
         continue;
       }
       // 关停按端口发出：先核对端口上的 serve 仍是被看护的那一个（pid 还活着、实例记录属于它）。
-      if (!childAliveFn(pid)) return "serve_gone";
+      if (!(await childAliveFn(pid))) return "serve_gone";
       if (!readInstancesFn({ kimiHome }).some((x) => x.port === port && x.pid === pid)) return "serve_replaced";
       const r = await shutdownFn({ baseUrl, token, fetchImpl, timeoutMs: requestTimeoutMs });
       if (r?.outcome !== "requested") return "shutdown_failed";

@@ -316,7 +316,15 @@ export async function readProcessName(pid, { platform = process.platform, execFi
     });
   }
   try {
-    if (platform === "linux") return io.readFile(`/proc/${pid}/comm`, "utf8").trim().toLowerCase() || null;
+    if (platform === "linux") {
+      let name = io.readFile(`/proc/${pid}/comm`, "utf8").trim();
+      // 新版 Node 给主线程起的占位名，不是程序名：改认可执行文件（同 linuxCommandList）。
+      if (name === "MainThread") {
+        const exe = readOrNull(() => io.readlink(`/proc/${pid}/exe`));
+        if (exe) name = basename(exe.replace(/ \(deleted\)$/, ""));
+      }
+      return name.toLowerCase() || null;
+    }
     if (platform !== "darwin") return null;
     return (await runPs(["-o", "ucomm=", "-p", String(pid)], execFileFn)).trim().toLowerCase() || null;
   } catch {

@@ -22,7 +22,7 @@ const SCAN_ROOTS = ["src", "scripts", "bin"];
 const PLATFORM_DIR = "src/platform/";
 
 const PLATFORM_READ = /\bprocess\.platform\b|(?<![.\w])(?:os\.)?platform\(\)/g;
-const COMMANDS = "taskkill|tasklist|icacls|where|powershell|pwsh|cmd|wmic|schtasks|ps|pkill|lsof|osascript|launchctl|systemctl|notify-send|which|reg|killall|pgrep";
+const COMMANDS = "taskkill|tasklist|icacls|where|powershell|pwsh|cmd|wmic|schtasks|ps|pkill|lsof|osascript|launchctl|systemctl|notify-send|which|reg|killall|pgrep|caffeinate|systemd-inhibit";
 const COMMAND_LITERAL = new RegExp(
   `\\bexec(?:Sync)?\\(\\s*["'\`](?:${COMMANDS})(?:\\.exe)?\\s`
   + `|(?!(?<=,\\s*)["'\`](?:ps|where|cmd)["'\`])(["'\`])(?:${COMMANDS})(?:\\.exe)?(?:\\1|\\s+(?=[-/$]))`,
@@ -90,6 +90,7 @@ function readSources() {
 // ── 登记表：文件 → [process.platform 读取数, 系统命令字面量数] ──
 // 只记现状。数字变小照改；变大先想能不能放进 src/platform/。
 // application/runAttention.js 与 backends/deepSeekAcp.js 的字面量里含按工具名分类的名单。
+// keepAwake.js：三个系统各一条防休眠命令，只有一处使用的外围功能，按约定不搬进 src/platform/。
 const REGISTERED = {
   "scripts/canonical-test.mjs": [5, 2],
   "scripts/install-smoke.mjs": [1, 0],
@@ -119,14 +120,14 @@ const REGISTERED = {
   "src/application/runnerLaunch.js": [1, 2],
   "src/application/runsMigrateProjects.js": [2, 0],
   "src/application/serveMaintenance.js": [1, 0],
-  "src/application/skillLink.js": [1, 0],
+  "src/application/skillLink.js": [2, 0],
   "src/application/workspaceBinding.js": [1, 0],
   "src/backends/antigravityCli.js": [1, 1],
   "src/backends/cliQuota.js": [2, 0],
   "src/backends/codex.js": [2, 3],
   "src/backends/codexQuota.js": [1, 0],
   "src/backends/deepSeekAcp.js": [1, 3],
-  "src/backends/kimiServeStart.js": [0, 1],
+  "src/backends/kimiServeStart.js": [1, 0],
   "src/backends/kimiWebPurity.js": [1, 0],
   "src/backends/parsers/antigravityCli.js": [3, 0],
   "src/backends/processActivity.js": [2, 1],
@@ -134,7 +135,7 @@ const REGISTERED = {
   "src/backends/processJob.js": [1, 1],
   "src/backends/zcode.js": [1, 0],
   "src/commands/dashboard.js": [1, 0],
-  "src/commands/doctor.js": [3, 4],
+  "src/commands/doctor.js": [4, 4],
   "src/commands/key.js": [1, 1],
   "src/commands/observe.js": [1, 0],
   "src/commands/onboarding.js": [1, 2],
@@ -146,9 +147,9 @@ const REGISTERED = {
   "src/hostAdapters/codexMcpConfig.js": [2, 0],
   "src/hostAdapters/hostRegistrationProbe.js": [3, 0],
   "src/isolation.js": [1, 0],
-  "src/keepAwake.js": [1, 1],
+  "src/keepAwake.js": [1, 3],
   "src/machineGatePaths.js": [1, 0],
-  "src/mcp/parentImage.js": [0, 1],
+  "src/mcp/parentImage.js": [1, 1],
   "src/projectIdentity.js": [4, 0],
   "src/registry.js": [1, 0],
   "src/run/isolationContainment.js": [4, 0],

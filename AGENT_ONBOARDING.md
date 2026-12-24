@@ -60,7 +60,7 @@ WAO 是**"装一次，开发多个项目"**的工具。有两件不同的事，�
 
 ### 4a. 装 WAO 本体（一次性）
 
-**一条命令（可选，等价自动执行下列步骤）**：`install.ps1` 是下面手动步骤的机械执行薄壳（不是第二套流程）——默认装到 `%USERPROFILE%\wao`、克隆最新 stable tag（仓库尚无 `vX.Y.Z` tag 时自动回退 `main` 并明示）、只检测不安装 Node 与 git、不改 PATH、不执行 npm link：
+**一条命令（可选，只用于 Windows，等价自动执行下列步骤）**：`install.ps1` 是下面手动步骤的机械执行薄壳（不是第二套流程）——默认装到 `%USERPROFILE%\wao`、克隆最新 stable tag（仓库尚无 `vX.Y.Z` tag 时自动回退 `main` 并明示）、只检测不安装 Node 与 git、不改 PATH、不执行 npm link：
 
 ```powershell
 powershell -ExecutionPolicy Bypass -c "irm https://raw.githubusercontent.com/DrDexter6000/windows-agent-orchestrator/main/install.ps1 | iex"
@@ -71,7 +71,7 @@ powershell -NoProfile -File install.ps1 -Uninstall   # runs/ .wao/ agents.json �
 
 `-Ref` 只在目标目录**尚不存在**（首次 clone）时决定检出；已存在的干净检出只做 `git pull --ff-only`、从不 checkout 到 `-Ref`，tag 检出（detached HEAD）连 pull 也跳过——已装检出要换 ref 走下面的「升级与回滚」。
 
-手动等价步骤：
+手动步骤（Linux、macOS 用这一条，命令相同；升级见下面的手工等价）：
 
 ```powershell
 git clone https://github.com/DrDexter6000/windows-agent-orchestrator.git <WAO目录>
@@ -88,7 +88,7 @@ npm link           # 可选，每台机器一次：暴露全局 `wao` 命令（�
 
 升级与回滚没有专门命令，就是 git 检出 + 注册表迁移 + `npm ci` + 自检。从仍带 `daemon` 的版本（v0.12.0 及以前）升级，不论下面走哪条路，都先在换代码之前用**旧版**命令收尾：`wao daemon supervisor stop`（停 supervisor，不杀 daemon），再 `wao daemon stop`——新版本里 `wao daemon` 已按未知命令报错。`install.ps1` 对已装检出先查本安装下还在跑的 WAO 进程（有就停下、不拉取），再按这个顺序做：
 
-- **升级（分支检出，如 `main`）**：重跑 `install.ps1`（对干净检出它做 `git pull --ff-only` → 注册表迁移 → `npm ci` → advisory `wao doctor`），或先停掉 WAO 进程再手工等价：
+- **升级（分支检出，如 `main`）**：Windows 上重跑 `install.ps1`（对干净检出它做 `git pull --ff-only` → 注册表迁移 → `npm ci` → advisory `wao doctor`），或先停掉 WAO 进程再手工等价：
   ```powershell
   git pull --ff-only
   node scripts/wao-node.cjs scripts/migration/registry-lane-overrides.mjs           # 预览
@@ -125,7 +125,7 @@ npm run cli -- skill link --host <host> --apply  # 创建 junction
 
 - 各宿主的槽位路径与核实证据的家是**宿主表**（`src/hostAdapters/hostDescriptors.js` 的 `skillSlot` 字段）——本文档不再逐个列路径，`--apply` 会建在核实过的槽位里；不读目录链接的宿主（如 antigravity）命令会给出要并入它技能配置的条目，其余没有核实槽位的宿主**按该宿主的文档安装**；WAO 不写宿主配置文件。
 - 共享槽位（如 codex、zcode 与 kimi-code 都读的用户级目录）只链接一次，读同一槽位的宿主同时受益——`wao doctor` 的逐槽位报告会列出每个槽位被哪些宿主读。
-- 摘链接用 `npm run cli -- skill unlink --host <host> --apply`：只删链接本身（非递归 rmdir），目标检出不动；物理拷贝（把整仓复制进槽位）是漂移源，`wao doctor` 会如实报告，收敛方式=改为链接或删除，**不维护拷贝同步**。
+- 摘链接用 `npm run cli -- skill unlink --host <host> --apply`：只删链接本身，目标检出不动；物理拷贝（把整仓复制进槽位）是漂移源，`wao doctor` 会如实报告，收敛方式=改为链接或删除，**不维护拷贝同步**。
 - "链接在"不等于"宿主已加载"：槽位读不读以宿主表的核实证据为准。
 
 **不要把 WAO skill 装到被开发项目目录**（如 `<目标项目>`）——那是目标项目，不是 runtime 目录。装错位置会污染项目。

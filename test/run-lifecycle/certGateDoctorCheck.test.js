@@ -23,6 +23,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 
 import { waoDoctorCommand } from "../../src/commands/doctor.js";
+import { shellEnvHint } from "../../src/commands/key.js";
 
 const GATE = "WAO_MCP_REQUIRE_CERTIFIED";
 
@@ -43,7 +44,7 @@ function captureConsole() {
   return [lines, () => { console.log = original; }];
 }
 
-async function doctorChecks(root, { userEnvReader, scopedEnvReader } = {}) {
+async function doctorChecks(root, { userEnvReader, scopedEnvReader, platform } = {}) {
   const [lines, restoreConsole] = captureConsole();
   const savedExitCode = process.exitCode;
   try {
@@ -51,6 +52,7 @@ async function doctorChecks(root, { userEnvReader, scopedEnvReader } = {}) {
       registry: join(root, "agents.json"),
       stateDir: join(root, "wao"),
       runDir: join(root, "runs"),
+      ...(platform ? { platform } : {}),
       ...(userEnvReader ? { userEnvReader } : {}),
       ...(scopedEnvReader ? { scopedEnvReader } : {}),
       // 本批注入缝的隔离 stub：doctor 测试不真探测宿主注册（不读真实主目录）。
@@ -246,10 +248,11 @@ test("TD-256 doctor：承重 env 未就绪时用 key set 指引，不提供带�
       }),
       "utf8",
     );
-    const checks = await doctorChecks(root, {
+    const readers = {
       userEnvReader: async () => undefined,
       scopedEnvReader: async () => ({ status: "absent" }),
-    });
+    };
+    const checks = await doctorChecks(root, { ...readers, platform: "win32" });
     const check = checks.find((c) => c.name === `env_lb_missing_${LB}`);
     assert.ok(check, "承重 env 未就绪条目在场");
     assert.equal(
@@ -257,6 +260,12 @@ test("TD-256 doctor：承重 env 未就绪时用 key set 指引，不提供带�
       `在注册表 env 块声明它，或在 WAO 目录运行 npm run cli -- wao key set ${LB}`,
     );
     assert.ok(!check.fix.includes("setx"));
+    // `wao key set` 只支持 Windows：别的系统不把人指过去。
+    for (const platform of ["linux", "darwin"]) {
+      const { fix } = (await doctorChecks(root, { ...readers, platform })).find((c) => c.name === `env_lb_missing_${LB}`);
+      assert.equal(fix, `在注册表 env 块声明它，或${shellEnvHint(LB)}`);
+      assert.ok(!fix.includes("wao key set"));
+    }
   } finally {
     if (previous === undefined) delete process.env[LB];
     else process.env[LB] = previous.value;

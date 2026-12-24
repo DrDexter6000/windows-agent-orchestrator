@@ -491,7 +491,7 @@ for await (const ev of handle.events):
 
 WAO 的两种进程形态（前台 CLI 与 detached runner）共用同一 RunManager/transcript 生命周期：
 
-**可重入单进程（CLI）**：每次 CLI 调用读 transcript 恢复状态；前台 `run` 存活期间持有活跃 run，Ctrl+C abort。后台 run（CLI `run --background`、MCP `run_dispatch`）由 detached runner（`src/backgroundRunner.js`）承载：分离子进程（经 WMI 启动桥脱离宿主作业；提示词经 stdin 交接）驱动 `waitForCompletion` 并写转录，派发进程退出不影响它。runner stderr 落 runDir 的 `.runner-<runId>.stderr`（退出码 0 且为空时删除）：只作诊断证据、不参与状态判定，原样落盘，展示时脱敏、限长。运行、交付验证与全量期间保持唤醒，持有期间按用户屏保设置代启屏保（`keepAwake.js`；`WAO_KEEP_AWAKE=0` 关闭）。
+**可重入单进程（CLI）**：每次 CLI 调用读 transcript 恢复状态；前台 `run` 存活期间持有活跃 run，Ctrl+C abort。后台 run（CLI `run --background`、MCP `run_dispatch`）由 detached runner（`src/backgroundRunner.js`）承载：分离子进程（经 WMI 启动桥脱离宿主作业；提示词经 stdin 交接）驱动 `waitForCompletion` 并写转录，派发进程退出不影响它。runner stderr 落 runDir 的 `.runner-<runId>.stderr`（退出码 0 且为空时删除）：只作诊断证据、不参与状态判定，原样落盘，展示时脱敏、限长。运行、交付验证与全量期间保持唤醒，Windows 上持有期间按用户屏保设置代启屏保（`keepAwake.js`；`WAO_KEEP_AWAKE=0` 关闭）。
 
 ### 4.6 Coder Delivery Contract v1
 

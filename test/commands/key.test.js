@@ -2,7 +2,7 @@ import { EventEmitter } from "node:events";
 import test from "node:test";
 import assert from "node:assert/strict";
 
-import { waoKeyCommand, KEY_USAGE_TEXT } from "../../src/commands/key.js";
+import { waoKeyCommand, shellEnvHint, KEY_USAGE_TEXT } from "../../src/commands/key.js";
 import { readWindowsUserEnvState } from "../../src/application/credentialReadiness.js";
 import { renderErrorText } from "../../src/safeText.js";
 
@@ -440,7 +440,11 @@ test("wao key set：写后回读本身失败单列无法确认，不冒充不一
 
 test("wao key set：非 Windows 拒绝", async () => {
   const f = fixture({ platform: "linux" });
-  await assert.rejects(run(f), /只支持 Windows，请用你的 shell 配置文件设置/);
+  await assert.rejects(run(f), (error) => {
+    assert.equal(error.message, `只支持 Windows。请${shellEnvHint(NAME)}。`);
+    assert.match(error.message, /shell 的启动文件里设置环境变量 WAO_TEST_KEY_SET_SENTINEL，重开终端并重启宿主后再跑 wao doctor/);
+    return true;
+  });
   assert.equal(f.calls.length, 0);
 });
 

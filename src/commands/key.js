@@ -21,6 +21,11 @@ const SYSTEM_NAMES = new Set([
   "APPDATA", "LOCALAPPDATA", "HOMEDRIVE", "HOMEPATH", "SYSTEMROOT", "WINDIR",
 ]);
 
+/** `wao key set` 只支持 Windows：Linux / macOS 缺 key 时的做法（本命令与 doctor 共用）。 */
+export function shellEnvHint(name) {
+  return `在 shell 的启动文件里设置环境变量 ${name}，重开终端并重启宿主后再跑 wao doctor（不要把值写进命令行或仓库）`;
+}
+
 class TerminalInputError extends Error {}
 
 function setRawMode(stdin, enabled) {
@@ -316,7 +321,7 @@ export async function waoKeyCommand(args, config = {}, deps = {}) {
   if (SYSTEM_NAMES.has(name.toUpperCase())) throw new Error(`${name} 是系统变量名，拒绝修改。`);
   const platform = deps.platform ?? process.platform;
   if (platform !== "win32") {
-    throw new Error("只支持 Windows，请用你的 shell 配置文件设置。");
+    throw new Error(`只支持 Windows。请${shellEnvHint(name)}。`);
   }
   const stdin = deps.stdin ?? process.stdin;
   if (stdin.isTTY !== true) {

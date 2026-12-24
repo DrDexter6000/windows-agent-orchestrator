@@ -38,8 +38,9 @@ const { join, delimiter: PATH_DELIMITER } = require("node:path");
 const { pathToFileURL } = require("node:url");
 
 const LOCALAPPDATA = process.env.LOCALAPPDATA || "";
-// 约定安装目录（v22 先于 v24——本机默认仍是 v22）。
-const CONVENTIONAL_DIRS = ["nodejs-v22", "nodejs-v24"];
+// 约定安装目录（v22 先于 v24——本机默认仍是 v22）。没有 LOCALAPPDATA（Linux、macOS）
+// 就没有约定目录，直接看 PATH。
+const CONVENTIONAL_DIRS = LOCALAPPDATA ? ["nodejs-v22", "nodejs-v24"] : [];
 const conventionalPath = (dir) => join(LOCALAPPDATA, "Programs", dir, "node.exe");
 
 // guard 模块绝对路径 → file URL（CJS dynamic import ESM 需要）。
@@ -90,9 +91,12 @@ function probeVersion(nodeExe) {
 // 只建议改指或清掉它；没设时列出约定目录。pathHint 是 PATH 那一步的补救。
 function remedyLines(pathHint) {
   if (process.env.WAO_NODE) {
-    return `\n请把 env WAO_NODE 改指向受支持的 node.exe，\n` +
-      `或清掉 WAO_NODE（清掉后才会查约定目录 nodejs-v22 / nodejs-v24），\n` +
+    return `\n请把 env WAO_NODE 改指向受支持的 node，\n` +
+      `或清掉 WAO_NODE${CONVENTIONAL_DIRS.length ? "（清掉后才会查约定目录 nodejs-v22 / nodejs-v24）" : ""}，\n` +
       `或${pathHint}。\n`;
+  }
+  if (CONVENTIONAL_DIRS.length === 0) {
+    return `\n请${pathHint}，\n或设 env WAO_NODE 指向受支持的 node。\n`;
   }
   return `\n请把受支持的 Node 装到 ${join(LOCALAPPDATA, "Programs", "nodejs-v22")}\n` +
     `或 ${join(LOCALAPPDATA, "Programs", "nodejs-v24")}，\n` +
@@ -118,8 +122,8 @@ function failRejectedExplicitNode(nodeExe, version, reason) {
     `WAO 拒绝使用 env WAO_NODE 指向的 node：\n` +
       `  - ${nodeExe} → ${version ?? "(无法探测版本)"}\n` +
       `  - ${reason}\n\n` +
-      `请把 WAO_NODE 指向受支持的 node.exe（区间见 package.json 的 engines.node），\n` +
-      `或清掉 WAO_NODE 改用约定目录 / PATH。\n`
+      `请把 WAO_NODE 指向受支持的 node（区间见 package.json 的 engines.node），\n` +
+      `或清掉 WAO_NODE 改用${CONVENTIONAL_DIRS.length ? "约定目录或" : ""} PATH 上的 node。\n`
   );
   process.exit(127);
 }
@@ -161,7 +165,7 @@ function runWithGuard(guard) {
   if (envNode) {
     // 设置了但文件不存在：旧行为——不回退约定目录，直接看 PATH。
     detailLines.push(`env WAO_NODE = ${envNode}（文件不存在）`);
-    detailLines.push("约定目录（已跳过：WAO_NODE 设置后不回退约定路径）");
+    if (CONVENTIONAL_DIRS.length) detailLines.push("约定目录（已跳过：WAO_NODE 设置后不回退约定路径）");
   } else {
     detailLines.push("env WAO_NODE = (未设置)");
     // 腿 2/3：约定目录（v22 → v24）。每个都要过守卫；被拒/探测失败就跳过。
