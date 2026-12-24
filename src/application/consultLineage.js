@@ -883,13 +883,32 @@ export async function collectRunPathUsages(runDir, readTranscriptFn = readTransc
  * @returns {Promise<{occupied:boolean, why?:string, runId?:string|null}>}
  */
 export async function consultCloneOccupancy(runDir, clonePath, readTranscriptFn = readTranscript, options = {}) {
-  const collected = await collectRunPathUsages(runDir, readTranscriptFn, options);
+  return judgeCloneOccupancy(await collectRunPathUsages(runDir, readTranscriptFn, options), clonePath);
+}
+
+/** 计划用的占用判定：运行库只在首次发问时收集一次，之后逐棵克隆判。 */
+function singleScanCloneOccupancy() {
+  let collected = null;
+  return async (runDir, clonePath, readTranscriptFn) => {
+    collected ??= await collectRunPathUsages(runDir, readTranscriptFn);
+    return judgeCloneOccupancy(collected, clonePath);
+  };
+}
+
+function judgeCloneOccupancy(collected, clonePath) {
   if (!collected.ok) return { occupied: true, why: collected.why };
   for (const usage of collected.usages) {
     if (usage.terminal && usage.stopVerified) continue;
     if (usage.paths.some((p) => pathInsideClone(p, clonePath) !== false)) return { occupied: true, why: "run_alive", runId: usage.runId };
   }
   return { occupied: false };
+}
+
+/** consultCloneOccupancy 的"占用"结果 → 清退理由。 */
+function occupancyHold({ why, runId }) {
+  return why === "run_alive"
+    ? { reason: "occupied_by_other_run", ...(runId ? { detail: runId } : {}) }
+    : { reason: "occupancy_unprovable" };
 }
 
 /**
@@ -912,7 +931,7 @@ export async function consultCloneOccupancy(runDir, clonePath, readTranscriptFn 
  */
 export async function planConsultLineageReclaim({
   runDir, now = Date.now, readTranscriptFn = readTranscript, execFn = gitExecAsync,
-  occupancyFn = consultCloneOccupancy, inspectCloneFn = null, store,
+  occupancyFn = singleScanCloneOccupancy(), inspectCloneFn = null, store,
   checkConcurrency = CONSULT_CLONE_CHECK_CONCURRENCY,
 }) {
   const limit = Math.max(1, Math.floor(Number.isFinite(checkConcurrency) ? checkConcurrency : CONSULT_CLONE_CHECK_CONCURRENCY));
@@ -1019,6 +1038,12 @@ export async function planConsultLineageReclaim({
       }));
       continue;
     }
+    // 上面只看了这一代自己的席位运行；别的未终态运行也可能以这棵克隆为工作目录。
+    const occ = await occupancyFn(runDir, req.clonePath, readTranscriptFn);
+    if (occ.occupied) {
+      setDecision(req.index, base({ ...req.common, lastUsedAt: req.lastUsedAt, ...occupancyHold(occ) }));
+      continue;
+    }
     setDecision(req.index, base({
       ...req.common, action: "reclaim", lastUsedAt: req.lastUsedAt, dirty: insp.needsBackup,
       reason: scopes[req.index].hit.gen.state === "retired" ? "retired" : "idle",
@@ -1113,6 +1138,13 @@ export async function applyConsultLineageReclaim({
       if (findTreeLinkHazard(proven.path)) return skip("tree_contains_link");
       const insp = await inspectClone(inspectCloneFn, proven.path, gen?.clone?.head ?? null);
       if (!insp.ok) return skip(insp.reason);
+      if (!orphan) { // 孤儿在上面已查过占用
+        const occ = await occupancyFn(runDir, proven.path, readTranscriptFn);
+        if (occ.occupied) {
+          const { reason, detail } = occupancyHold(occ);
+          return skip(reason, detail);
+        }
+      }
       if (insp.needsBackup) {
         if (typeof beforeDelete !== "function") return skip("dirty_not_backed_up");
         const saved = await beforeDelete({

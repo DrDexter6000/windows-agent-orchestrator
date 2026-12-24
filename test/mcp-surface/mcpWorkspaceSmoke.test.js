@@ -111,6 +111,7 @@ test("WSB-SMOKE: lead_preflight → run_dispatch(delivery) → completed → del
   let transport = null;
   let runId = null;
   let dispatchAttempted = false;
+  let observedRunnerPid = null;
   let terminal = null;
   let delivery = null;
   let primary = null;
@@ -137,6 +138,7 @@ test("WSB-SMOKE: lead_preflight → run_dispatch(delivery) → completed → del
     mkdirSync(waoDir, { recursive: true });
     mkdirSync(runDir, { recursive: true });
     const registryPath = join(waoDir, "agents.json");
+    const releaseFile = join(baseDir, "release-worker");
     writeFileSync(registryPath, JSON.stringify({
       agents: {
         fake_worker: {
@@ -149,6 +151,7 @@ test("WSB-SMOKE: lead_preflight → run_dispatch(delivery) → completed → del
           prependArgs: [FAKE_WORKER, "output.txt", EXPECTED_WORKER_OUTPUT.trim()],
           cwd: poisonCwd,
           args: [],
+          env: { WAO_FAKE_WORKER_RELEASE: releaseFile },
         },
       },
     }), "utf8");
@@ -228,6 +231,15 @@ test("WSB-SMOKE: lead_preflight → run_dispatch(delivery) → completed → del
     // missing delivery_created — but it could report a LATE delivery_created as
     // missing and mislabelled why we stopped waiting, so it is gone.
     const transcriptPath = resolveTranscriptPath(runDir, runId);
+
+    // The runner deletes its lease when it exits, and a fast run can finish
+    // before the first sample. The worker holds until its runner's pid is seen.
+    for (let i = 0; i < 100 && observedRunnerPid === null; i += 1) {
+      ({ runnerPid: observedRunnerPid } = await readSmokeSample({ transcriptPath, runDir, runId }));
+      if (observedRunnerPid === null) await new Promise((r) => setTimeout(r, 200));
+    }
+    assert.ok(observedRunnerPid, "the runner's lease was never seen");
+    writeFileSync(releaseFile, "");
 
     // Phase 1: bounded wait for a terminal state. A non-terminal exhaustion or
     // a read failure is an immediate, classified failure with a fixed
@@ -355,7 +367,7 @@ test("WSB-SMOKE: lead_preflight → run_dispatch(delivery) → completed → del
         runDir,
         runId: runId ?? null,
         workspaceDir,
-        runnerPid: delivery?.runnerPid ?? terminal?.runnerPid ?? null,
+        runnerPid: delivery?.runnerPid ?? terminal?.runnerPid ?? observedRunnerPid,
         terminalState: terminal?.state ?? null,
         authorizedWorkspaceRoot: workspaceDir,
         expectRunner: dispatchAttempted,

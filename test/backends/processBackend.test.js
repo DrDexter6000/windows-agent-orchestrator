@@ -4,7 +4,9 @@ import { EventEmitter } from "node:events";
 import { mkdtemp, writeFile, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { ProcessBackend, turnPrompt, RESUMED_INSTRUCTIONS_HEADER } from "../../src/backends/processBackend.js";
+import { ProcessBackend, turnPrompt, RESUMED_INSTRUCTIONS_HEADER, SAFE_INHERITED_ENV } from "../../src/backends/processBackend.js";
+import { platformChildEnvNames } from "../../src/platform/childEnvNames.js";
+import { isSecretEnvName } from "../../src/secretRedaction.js";
 import { ClaudeCodeBackend } from "../../src/backends/claudeCode.js";
 import { CodexBackend } from "../../src/backends/codex.js";
 import { ClaudeStreamParser } from "../../src/backends/parsers/claudeCode.js";
@@ -1425,6 +1427,41 @@ test("TD-246: 凭据解析路径剔除（注册表把凭据名配成豁免标记
 test("TD-246: 控制面 waoEnv 段仍是权威来源（控制面自持，不在拒收范围）", () => {
   const env = buildChildEnv([], {}, { WAO_ALLOW_NESTED_DISPATCH: "1" });
   assert.equal(env.WAO_ALLOW_NESTED_DISPATCH, "1", "waoEnv 段=控制面自持段，语义不变");
+});
+
+// ===== 继承名单随系统而异：Windows 一字不多，其余系统另放行 HOME 等 =====
+
+const WINDOWS_INHERITED_ENV = [
+  "ALL_PROXY", "APPDATA", "COLORTERM", "COMSPEC", "HOMEDRIVE", "HOMEPATH",
+  "HTTP_PROXY", "HTTPS_PROXY", "LANG", "LC_ALL", "LOCALAPPDATA", "NODE_EXTRA_CA_CERTS",
+  "NO_PROXY", "NUMBER_OF_PROCESSORS", "OS", "PATH", "PATHEXT", "PROCESSOR_ARCHITECTURE",
+  "PROGRAMDATA", "PROGRAMFILES", "PROGRAMFILES(X86)", "PROGRAMW6432", "SSL_CERT_DIR",
+  "SSL_CERT_FILE", "SYSTEMDRIVE", "SYSTEMROOT", "TEMP", "TERM", "TMP", "USERDOMAIN",
+  "USERNAME", "USERPROFILE", "WINDIR",
+];
+const POSIX_INHERITED_ENV = [
+  "HOME", "USER", "LOGNAME", "SHELL", "TMPDIR", "TZ", "LC_CTYPE", "XDG_CONFIG_HOME",
+  "XDG_CACHE_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS",
+];
+
+test("继承名单：Windows 与原名单完全相同；Linux、macOS 另放行 HOME 等，且没有凭据形状的名字", () => {
+  assert.deepEqual(platformChildEnvNames("win32"), []);
+  assert.deepEqual(platformChildEnvNames("linux"), POSIX_INHERITED_ENV);
+  assert.deepEqual(platformChildEnvNames("darwin"), POSIX_INHERITED_ENV);
+  const extra = process.platform === "win32" ? [] : POSIX_INHERITED_ENV;
+  assert.deepEqual([...SAFE_INHERITED_ENV].sort(), [...WINDOWS_INHERITED_ENV, ...extra].sort());
+  assert.deepEqual(POSIX_INHERITED_ENV.filter(isSecretEnvName), []);
+});
+
+test("buildChildEnv: HOME 只在非 Windows 从本进程继承", () => {
+  const saved = process.env.HOME;
+  process.env.HOME = "wao-test-home";
+  try {
+    assert.equal(buildChildEnv([], {}, {}).HOME, process.platform === "win32" ? undefined : "wao-test-home");
+  } finally {
+    if (saved === undefined) delete process.env.HOME;
+    else process.env.HOME = saved;
+  }
 });
 
 // ===== 决定 0070：进程式后端的静默期取样（只供观察，不收口） =====

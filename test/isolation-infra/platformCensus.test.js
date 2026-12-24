@@ -129,6 +129,7 @@ const REGISTERED = {
   "src/backends/deepSeekAcp.js": [1, 3],
   "src/backends/kimiServeStart.js": [1, 0],
   "src/backends/kimiWebPurity.js": [1, 0],
+  "src/backends/minimaxCode.js": [1, 0],
   "src/backends/parsers/antigravityCli.js": [3, 0],
   "src/backends/processActivity.js": [2, 1],
   "src/backends/processBackend.js": [3, 1],
