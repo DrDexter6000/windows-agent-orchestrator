@@ -25,7 +25,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmdirSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 
@@ -407,6 +407,36 @@ test("决定0107: unlink --apply 只删链接本身，目标检出文件原样�
   }
 });
 
+test("unlink 摘链接的调用按系统分：Windows 用 rmdir，Linux / macOS 用 unlink（符号链接 rmdir 报 ENOTDIR）", async () => {
+  const checkout = makeFixtureCheckout();
+  const home = makeHome(".claude");
+  const slot = join(home, ".claude", "skills", "wao-orchestrator");
+  try {
+    for (const [platform, expected, wording] of [
+      ["win32", "rmdirSync", "非递归 rmdir"], ["linux", "unlinkSync", "unlink"], ["darwin", "unlinkSync", "unlink"],
+    ]) {
+      await linkSkill({ host: "claude-code", homeDir: home, checkoutRoot: checkout, gitProbe: GIT_CLEAN_MAIN, apply: true });
+      const calls = [];
+      // 假 IO 记下调用，再真把链接摘掉（按测试所在系统），让删后确认走通。
+      const fake = (name) => (path) => {
+        calls.push([name, path]);
+        (process.platform === "win32" ? rmdirSync : unlinkSync)(path);
+      };
+      const options = { host: "claude-code", homeDir: home, checkoutRoot: checkout, platform, fsOps: { rmdirSync: fake("rmdirSync"), unlinkSync: fake("unlinkSync") } };
+      const preview = await unlinkSkill(options);
+      assert.ok(preview.slots[0].action.endsWith(`删除链接本身（${wording}）`), preview.slots[0].action);
+      assert.deepEqual(calls, [], "预览不删");
+      const result = await unlinkSkill({ ...options, apply: true });
+      assert.equal(result.removed, 1, platform);
+      assert.deepEqual(calls, [[expected, slot]], platform);
+      assert.equal(existsSync(join(checkout, "SKILL.md")), true);
+    }
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+    rmSync(checkout, { recursive: true, force: true });
+  }
+});
+
 test("决定0107: unlink --apply 对非 linked-current 状态不动、如实报告", async () => {
   const checkout = makeFixtureCheckout();
   const home = makeHome(".claude");
@@ -525,13 +555,21 @@ test("决定0107: doctor 按宿主表逐槽位报告（去重/状态/恒 INFO/�
       { dir: ".opencode/skills", slotPath: join(checkout, "fixture-unknown-slot"), hosts: ["opencode"], state: "unknown", target: null },
       { dir: ".shared/skills", slotPath: join(checkout, "fixture-shared-absent"), hosts: ["codex", "kimi-code"], state: "absent", target: null },
     ];
-    const parsed = await captureDoctorChecks({
+    const doctorConfig = {
       cwd,
       skillSlotInventory: () => slots,
       // 注册探测注入缝：固定"未注册"，槽位面维持恒 INFO（WARN 升级的钉在
       // doctorReadinessCoherence.test.js）；测试绝不读真实主目录。
       hostRegistrationProbe: async () => "not_registered",
-    });
+    };
+    // 摘链接的做法按系统分：Linux / macOS 的符号链接 rmdir 摘不掉。
+    const posix = await captureDoctorChecks({ ...doctorConfig, platform: "linux" });
+    for (const name of ["skill_slot_agents-skills", "skill_slot_kimi-code-skills"]) {
+      const { fix } = posix.checks.find((c) => c.name === name);
+      assert.match(fix, /用 unlink 摘掉/);
+      assert.doesNotMatch(fix, /rmdir|Remove-Item/);
+    }
+    const parsed = await captureDoctorChecks({ ...doctorConfig, platform: "win32" });
     const byName = (name) => parsed.checks.find((c) => c.name === name);
     const claude = byName("skill_slot_claude-skills");
     const agents = byName("skill_slot_agents-skills");

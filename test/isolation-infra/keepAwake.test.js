@@ -1,4 +1,4 @@
-// 决定 0093/0122 保持唤醒：引用计数、开关、子进程的参数与环境、代启屏保脚本（读用户
+// 决定 0093/0122 保持唤醒：引用计数、开关、三个系统各自子进程的参数与环境、代启屏保脚本（读用户
 // 屏保设置、空闲满超时代启、"没在跑"的 SPI 与扫进程检查在内层）、三处接线（运行驱动、
 // 验证命令、全量入口）。脚本形状用逐字行断言与位置断言钉住——两席变异实验里裸 match
 // 抓不住 if 内条件被去掉或整行挪位。全程注入假 spawn，不起真的保持子进程；两个真
@@ -6,6 +6,7 @@
 // 也不启动屏保）。
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { EventEmitter } from "node:events";
 import { readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { spawnSync } from "node:child_process";
@@ -40,10 +41,12 @@ function runPowerShell(command) {
 
 const winEnv = { SystemRoot: "C:\\Windows", TEMP: "C:\\T", PATH: "C:\\bin", ZZ_API_KEY: "secret-value", WAO_IN_WORKER: "1" };
 
-test("非 Windows 与 WAO_KEEP_AWAKE=0 时不起子进程", () => {
+test("未支持的系统与 WAO_KEEP_AWAKE=0 时不起子进程", () => {
   const { calls, spawnImpl } = fakeSpawn();
-  holdAwake({ platform: "linux", env: winEnv, spawnImpl }).release();
-  holdAwake({ platform: "win32", env: { ...winEnv, [KEEP_AWAKE_ENV]: "0" }, spawnImpl }).release();
+  holdAwake({ platform: "aix", env: winEnv, spawnImpl }).release();
+  for (const platform of ["win32", "linux", "darwin"]) {
+    holdAwake({ platform, env: { ...winEnv, [KEEP_AWAKE_ENV]: "0" }, spawnImpl }).release();
+  }
   assert.equal(calls.length, 0);
   assert.equal(keepAwakeDisabled({ [KEEP_AWAKE_ENV]: " 0 " }), true);
   assert.equal(keepAwakeDisabled({ [KEEP_AWAKE_ENV]: "1" }), false);
@@ -169,10 +172,66 @@ test("C#：Add-Type 编译通过，空闲毫秒函数返回非负整数（不调
   }
 });
 
+const posixEnv = {
+  PATH: "/usr/bin", HOME: "/home/u", DBUS_SESSION_BUS_ADDRESS: "unix:path=/run/u/bus",
+  XDG_RUNTIME_DIR: "/run/u", ZZ_API_KEY: "secret-value", WAO_IN_WORKER: "1",
+};
+const posixHelperEnv = {
+  PATH: "/usr/bin", HOME: "/home/u", DBUS_SESSION_BUS_ADDRESS: "unix:path=/run/u/bus", XDG_RUNTIME_DIR: "/run/u",
+};
+
+test("macOS：caffeinate 盯着父进程，只带必要环境；最后一个持有者释放时结束它", () => {
+  const { calls, spawnImpl } = fakeSpawn();
+  const a = holdAwake({ platform: "darwin", env: posixEnv, spawnImpl, parentPid: 4242 });
+  const b = holdAwake({ platform: "darwin", env: posixEnv, spawnImpl, parentPid: 4242 });
+  assert.equal(calls.length, 1);
+  const { exe, args, opts, child } = calls[0];
+  assert.equal(exe, "caffeinate");
+  assert.deepEqual(args, ["-i", "-w", "4242"]);
+  assert.deepEqual(opts, { cwd: "/", env: posixHelperEnv, stdio: "ignore" });
+  assert.equal(child.unrefed, 1);
+  a.release();
+  assert.equal(child.killed, 0);
+  b.release();
+  assert.equal(child.killed, 1);
+});
+
+test("Linux：systemd-inhibit 挂着 cat，放手只关 stdin（不杀进程）；管道错误不冒泡、不拖事件循环", () => {
+  const calls = [];
+  const spawnImpl = (exe, args, opts) => {
+    const stdin = Object.assign(new EventEmitter(), {
+      ended: 0, unrefed: 0, end() { this.ended += 1; }, unref() { this.unrefed += 1; },
+    });
+    const child = Object.assign(new EventEmitter(), {
+      stdin, killed: 0, unrefed: 0, kill() { this.killed += 1; }, unref() { this.unrefed += 1; },
+    });
+    calls.push({ exe, args, opts, child });
+    return child;
+  };
+  const a = holdAwake({ platform: "linux", env: posixEnv, spawnImpl });
+  const b = holdAwake({ platform: "linux", env: posixEnv, spawnImpl });
+  assert.equal(calls.length, 1);
+  const { exe, args, opts, child } = calls[0];
+  assert.equal(exe, "systemd-inhibit");
+  assert.deepEqual(args, ["--what=idle", "--mode=block", "--who=WAO", "--why=WAO is running agent work", "cat"]);
+  assert.deepEqual(opts, { cwd: "/", env: posixHelperEnv, stdio: ["pipe", "ignore", "ignore"] });
+  assert.deepEqual([child.unrefed, child.stdin.unrefed], [1, 1]);
+  // 命令不在（'error' 事件）与 EPIPE：都有监听者，不成为未捕获异常。
+  assert.doesNotThrow(() => child.emit("error", Object.assign(new Error("ENOENT"), { code: "ENOENT" })));
+  assert.doesNotThrow(() => child.stdin.emit("error", Object.assign(new Error("EPIPE"), { code: "EPIPE" })));
+  a.release();
+  assert.equal(child.stdin.ended, 0, "还有持有者时不放手");
+  b.release();
+  assert.equal(child.stdin.ended, 1);
+  assert.equal(child.killed, 0);
+});
+
 test("子进程起不来也不抛：返回的句柄照常可释放", () => {
   const spawnImpl = () => { throw new Error("ENOENT"); };
-  const h = holdAwake({ platform: "win32", env: winEnv, spawnImpl });
-  assert.doesNotThrow(() => h.release());
+  for (const platform of ["win32", "linux", "darwin"]) {
+    const h = holdAwake({ platform, env: winEnv, spawnImpl });
+    assert.doesNotThrow(() => h.release(), platform);
+  }
 });
 
 test("测试入口给测试子进程关掉保持唤醒", async () => {

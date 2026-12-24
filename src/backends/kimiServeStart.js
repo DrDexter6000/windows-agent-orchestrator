@@ -32,6 +32,7 @@ import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { ExclusiveLockTimeoutError, acquireExclusiveLock, exclusiveLockName } from "../exclusiveLock.js";
 import { NESTED_DISPATCH_BYPASS_ENV } from "../envPolicy.js";
+import { readProcessName } from "../platform/processInfo.js";
 import { isSecretEnvName } from "../secretRedaction.js";
 import { readServeInstances, serveRequest, shutdownServe } from "./kimiServeOps.js";
 
@@ -41,9 +42,12 @@ import { readServeInstances, serveRequest, shutdownServe } from "./kimiServeOps.
  * { refused: "kimi_exe_unresolvable", tried }。
  * 显式路径（含分隔符/.exe 后缀）= 指定执行器：existsSync 不过即拒，不降级（sol）；
  * 默认短名 "kimi" = 候选链降级：kimiHome/bin → PATH 扫描（.exe/.com，libuv 规则
- * 不认 .cmd——opus）→ homedir/.kimi-code/bin/kimi.exe。
+ * 不认 .cmd——opus）→ homedir/.kimi-code/bin/kimi.exe。非 Windows 次序相同，文件名是
+ * 无扩展名的 kimi，PATH 以 ":" 分隔。
  */
-export function resolveKimiExe({ kimiExe = "kimi", kimiHome = null, env = process.env, existsFn = existsSync, homeDirFn = homedir }) {
+export function resolveKimiExe({ kimiExe = "kimi", kimiHome = null, env = process.env, existsFn = existsSync, homeDirFn = homedir, platform = process.platform }) {
+  const windows = platform === "win32";
+  const exeName = windows ? "kimi.exe" : "kimi";
   const isExplicitPath = typeof kimiExe === "string" && (/[\\/]/.test(kimiExe) || kimiExe.toLowerCase().endsWith(".exe"));
   if (isExplicitPath) {
     if (existsFn(kimiExe)) return { exe: kimiExe, candidates: [kimiExe] };
@@ -52,21 +56,21 @@ export function resolveKimiExe({ kimiExe = "kimi", kimiHome = null, env = proces
   const tried = [];
   const candidates = [];
   if (typeof kimiHome === "string" && kimiHome.length > 0) {
-    const p = join(kimiHome, "bin", "kimi.exe");
+    const p = join(kimiHome, "bin", exeName);
     tried.push(p);
     if (existsFn(p)) candidates.push(p);
   }
-  const pathDirs = String(env?.PATH ?? "").split(";").filter(Boolean);
-  for (const ext of [".exe", ".com"]) {
+  const pathDirs = String(env?.PATH ?? "").split(windows ? ";" : ":").filter(Boolean);
+  for (const name of windows ? [exeName, "kimi.com"] : [exeName]) {
     for (const dir of pathDirs) {
-      const p = join(dir, `kimi${ext}`);
+      const p = join(dir, name);
       if (!tried.includes(p)) {
         tried.push(p);
         if (existsFn(p)) candidates.push(p);
       }
     }
   }
-  const fallback = join(homeDirFn(), ".kimi-code", "bin", "kimi.exe");
+  const fallback = join(homeDirFn(), ".kimi-code", "bin", exeName);
   tried.push(fallback);
   if (existsFn(fallback)) candidates.push(fallback);
   if (candidates.length > 0) return { exe: candidates[0], candidates };
@@ -203,13 +207,13 @@ export function serveStartLockName(port, lockDir = tmpdir()) {
 /**
  * 某个 pid 是否是一个还活着的 kimi 进程。pid 会被复用，所以核验镜像名（与 recycle 强杀前
  * 的核验同一做法）；查不出来按"不是"处理——宁可多拉一次，不让一个无关进程永久挡路。
+ * 异步：调用方必须 await（裸 Promise 永远为真）。
  */
-export function isKimiProcessAlive(pid, { execFileSyncFn = execFileSync } = {}) {
+export async function isKimiProcessAlive(pid, { readProcessNameFn = readProcessName } = {}) {
   if (!Number.isInteger(pid) || pid <= 0) return false;
   try { process.kill(pid, 0); } catch (error) { if (error?.code !== "EPERM") return false; }
   try {
-    const out = String(execFileSyncFn("tasklist", ["/FI", `PID eq ${pid}`, "/FO", "CSV", "/NH"], { timeout: 10_000, windowsHide: true, stdio: ["ignore", "pipe", "ignore"] }));
-    return (out.split(",")[0] ?? "").replace(/"/g, "").toLowerCase().includes("kimi");
+    return (await readProcessNameFn(pid))?.includes("kimi") === true;
   } catch { return false; }
 }
 
@@ -413,20 +417,23 @@ export async function ensureServeRunning({
   let waitingOn = "another_starter";
   let answeredNotOk = 0;
   let displaced = null;
-  const liveInstancePid = () => {
+  const liveInstancePid = async () => {
     const now = nowMs();
-    const live = readInstancesFn({ kimiHome })
-      .find((i) => i.port === port && Number.isFinite(i.heartbeatAt) && now - i.heartbeatAt <= INSTANCE_HEARTBEAT_FRESH_MS && childAliveFn(i.pid));
-    return live ? live.pid : null;
+    const fresh = readInstancesFn({ kimiHome })
+      .filter((i) => i.port === port && Number.isFinite(i.heartbeatAt) && now - i.heartbeatAt <= INSTANCE_HEARTBEAT_FRESH_MS);
+    for (const instance of fresh) {
+      if (await childAliveFn(instance.pid)) return instance.pid;
+    }
+    return null;
   };
   // 待就绪记录的收尾：本次拉起的孩子已经登记在目标端口（应答正常）、被挤到别的端口
   // （已请它退出）、或已经退出——都不该再挡住后来的派发；还活着但没就绪则保留记录。
   // 目标端口已经有 serve 在应答时，别人的待就绪记录也不再有意义（它不可能再绑这个端口）。
-  const clearPendingIfSettled = (displacedNow) => {
+  const clearPendingIfSettled = async (displacedNow) => {
     if (answer === "ok") { clearPendingServeChild({ port, lockDir }); return; }
     if (!started) return;
     const own = Number.isInteger(pid) ? readInstancesFn({ kimiHome }).find((i) => i.pid === pid) : null;
-    const childGone = !Number.isInteger(pid) || !childAliveFn(pid);
+    const childGone = !Number.isInteger(pid) || !(await childAliveFn(pid));
     if (displacedNow || childGone || (own && own.port === port)) {
       clearPendingServeChild({ port, lockDir });
     }
@@ -444,7 +451,7 @@ export async function ensureServeRunning({
       // 还没人应答、本进程也还没拉过：每一拍重新看能不能轮到自己（别人放了锁、旧进程退
       // 干净了，都可能发生在等待途中）。
       if (state === "refused" && !started) {
-        const instancePid = liveInstancePid();
+        const instancePid = await liveInstancePid();
         if (instancePid !== null) {
           waitingOn = `serve_alive_not_listening pid ${instancePid}`;
         } else {
@@ -458,7 +465,7 @@ export async function ensureServeRunning({
             //（kimi 在端口被占时会改绑下一个端口并一直运行）。等待期间不占锁：放掉，下一拍
             // 重新取锁再判（子进程退出后自然继续）。
             const pending = readPendingServeChild({ port, lockDir });
-            if (pending && !pending.damaged && childAliveFn(pending.childPid)) {
+            if (pending && !pending.damaged && await childAliveFn(pending.childPid)) {
               await releaseServeStartLock(lock);
               lock = { held: false };
               waitingOn = `earlier_start_still_running_without_answering pid ${pending.childPid}`;
@@ -491,7 +498,7 @@ export async function ensureServeRunning({
       if (nowMs() - startedAt > readyTimeoutMs) {
         if (!started) throw startError(`not_ready_in_time waiting on ${waitingOn}`);
         displaced = await settleOwnServeChild({ pid, port, token, kimiHome, readInstancesFn, shutdownFn, fetchImpl, sleepFn });
-        clearPendingIfSettled(displaced);
+        await clearPendingIfSettled(displaced);
         throw startError(displaced
           ? `not_ready_in_time started pid ${displaced.pid} landed on port ${displaced.port}, exit ${displaced.shutdown}`
           : `not_ready_in_time started pid ${pid ?? "unknown"}, left running`);
@@ -499,7 +506,7 @@ export async function ensureServeRunning({
       await sleepFn(READY_POLL_MS);
     }
     displaced = await settleOwnServeChild({ pid, port, token, kimiHome, readInstancesFn, shutdownFn, fetchImpl, sleepFn });
-    clearPendingIfSettled(displaced);
+    await clearPendingIfSettled(displaced);
   } finally {
     // 管道锁随持有进程走：任何出口都放掉自己的锁，不留下跨进程的锁记录。
     await releaseServeStartLock(lock);

@@ -216,6 +216,20 @@ test("idle watch: serve 的 pid 不在（不是同一个 kimi 进程）→ serve
   } finally { h.cleanup(); }
 });
 
+test("idle watch: 存活核验是异步的——每拍开头与关停前给出 false 的 Promise 都当 serve 不在", async () => {
+  for (const goneFrom of [1, 3]) {
+    const h = harness();
+    try {
+      let checks = 0;
+      const alive = async () => { checks += 1; return checks < goneFrom; };
+      // 阈值 50、空闲基线后第 2 拍进关停复核：第 3 次核验正是关停前那一次。
+      const r = await watchServeIdle(h.args({ childAliveFn: alive, idleThresholdMs: 50 }));
+      assert.equal(r, "serve_gone", `第 ${goneFrom} 次核验起为假`);
+      assert.equal(h.calls.shutdowns.length, 0);
+    } finally { h.cleanup(); }
+  }
+});
+
 test("idle watch: 会话列表连续 5 拍读不到 → unobservable，什么也不做", async () => {
   const h = harness();
   try {

@@ -61,6 +61,7 @@ import { gitChildEnv } from "../delivery.js";
 import { validateWaoDir, getWaoDir, getWaoStateDir } from "../waoDir.js";
 import { mainWorktreeRoot } from "../projectIdentity.js";
 import { parseOptions, resolveTargetCwd, lanesDocForCall } from "./shared.js";
+import { shellEnvHint } from "./key.js";
 // 0065：panel 行归一化门（与 onboarding 已配置面同口径——sol P1）。
 // 会审修复批（2026-10-28）：registry 条目校验复用 KNOWN_BACKENDS + normalizeAgent
 //（与派发 readRegistry().getAgent 同一实现——doctor 不得把派发会拒的条目判 HEALTHY）。
@@ -242,6 +243,8 @@ export async function waoDoctorCommand(args, config) {
   // 主目录注入缝（config.homeDir）：worker 纯净检查的默认主目录比较、槽位盘点的
   // 注册探测与 installer 根探测共用——测试给临时目录，绝不读真实主目录。
   const doctorHome = config?.homeDir ?? homedir();
+  // 缺 key 时的做法按系统分：`wao key set` 只支持 Windows（config.platform 是测试注入缝）。
+  const windows = (config?.platform ?? process.platform) === "win32";
 
   // 1. Node 版本（受支持区间只在 src/nodeVersionGuard.js 判定——此处不复制版本规则）
   const nodeVerdict = checkNodeVersion(process.version);
@@ -520,8 +523,12 @@ export async function waoDoctorCommand(args, config) {
         pushCheck(checks, {
           name: `key_${name}`,
           pass: false,
-          detail: `未设置（对应上游会 401）；run: 在 WAO 目录运行 npm run cli -- wao key set ${name}——交互输入不回显，值不进命令行；写入 Windows User 作用域后 WAO 派发经凭据桥直接读取，设置后重跑 doctor 即可确认，不必重启终端`,
-          fix: `在 WAO 目录运行 npm run cli -- wao key set ${name}（交互输入不回显，值不进命令行；写入 Windows User 作用域；WAO 派发经凭据桥直接读取，设置后重跑 doctor 即可确认，不必重启终端）`,
+          detail: `未设置（对应上游会 401）；run: ${windows
+            ? `在 WAO 目录运行 npm run cli -- wao key set ${name}——交互输入不回显，值不进命令行；写入 Windows User 作用域后 WAO 派发经凭据桥直接读取，设置后重跑 doctor 即可确认，不必重启终端`
+            : shellEnvHint(name)}`,
+          fix: windows
+            ? `在 WAO 目录运行 npm run cli -- wao key set ${name}（交互输入不回显，值不进命令行；写入 Windows User 作用域；WAO 派发经凭据桥直接读取，设置后重跑 doctor 即可确认，不必重启终端）`
+            : shellEnvHint(name),
         });
       }
     }
@@ -672,7 +679,7 @@ export async function waoDoctorCommand(args, config) {
         } else {
           pushCheck(checks, { name: label, pass: false, level: "warn",
             detail: `承重 env 未就绪（${declared.name}；子进程继承集合/条目 env 里解析不到真实文件——spawn 期可能即死）`,
-            fix: `在注册表 env 块声明它，或在 WAO 目录运行 npm run cli -- wao key set ${declared.name}` });
+            fix: `在注册表 env 块声明它，或${windows ? `在 WAO 目录运行 npm run cli -- wao key set ${declared.name}` : shellEnvHint(declared.name)}` });
         }
       }
     }
@@ -730,7 +737,9 @@ export async function waoDoctorCommand(args, config) {
           ? `claude-code native worker（${nativeClaudeWorkers.join(",")}）走凭据拷贝模式：与 OAuth 续期令牌轮换互斥——副本内续期会让 ~/.claude 原登录失效，建议迁移长期令牌`
           : `claude-code native worker（${nativeClaudeWorkers.join(",")}）走长期令牌模式（CLAUDE_CODE_OAUTH_TOKEN 已解析，来源 ${token.source === "user_env" ? "Windows 用户环境" : "进程环境"}；隔离目录保持空，不拷贝凭据）`,
         ...(token.source === "missing"
-          ? { fix: "claude setup-token 生成长期令牌，然后在 WAO 目录运行 npm run cli -- wao key set CLAUDE_CODE_OAUTH_TOKEN（值交互输入且不回显；详见 docs/troubleshooting.md §7.13）" }
+          ? { fix: `claude setup-token 生成长期令牌，然后${windows
+            ? "在 WAO 目录运行 npm run cli -- wao key set CLAUDE_CODE_OAUTH_TOKEN（值交互输入且不回显；详见 docs/troubleshooting.md §7.13）"
+            : `${shellEnvHint(CLAUDE_OAUTH_TOKEN_ENV)}（详见 docs/troubleshooting.md §7.13）`}` }
           : {}),
       });
     }
@@ -1139,9 +1148,14 @@ export async function waoDoctorCommand(args, config) {
         "broken-link": "链接存在但目标不可达——宿主发现不了 WAO skill",
         "unknown": "状态读不了（权限等）——如实报 unknown，不猜",
       }[slot.state] ?? `未知状态 ${slot.state}`;
+      // Linux / macOS 的符号链接 rmdir 摘不掉（ENOTDIR），用 unlink。
       const runText = {
-        "linked-other": "人工确认后用非递归 rmdir 摘掉这个链接（不要 Remove-Item -Recurse，会穿透删掉目标），再 skill link",
-        "broken-link": "用非递归 rmdir 摘掉这个断链，再 skill link",
+        "linked-other": windows
+          ? "人工确认后用非递归 rmdir 摘掉这个链接（不要 Remove-Item -Recurse，会穿透删掉目标），再 skill link"
+          : "人工确认后用 unlink 摘掉这个链接（路径末尾不带斜杠；不要用 rm -r，带斜杠时会穿透删掉目标），再 skill link",
+        "broken-link": windows
+          ? "用非递归 rmdir 摘掉这个断链，再 skill link"
+          : "用 unlink 摘掉这个断链（路径末尾不带斜杠），再 skill link",
         "not-a-link": "确认它是 WAO 的物理拷贝或无关文件后删掉（它不是链接，按普通文件或目录删），再 skill link",
         "unknown": "先查清读不了的原因（如权限），查明之前不要删；查明后按实际状态处理",
       }[slot.state] ?? "人工检查";
