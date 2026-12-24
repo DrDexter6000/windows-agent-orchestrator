@@ -15,23 +15,17 @@ import assert from "node:assert/strict";
 import { spawnSync, spawn } from "node:child_process";
 import { mkdtempSync, rmSync, writeFileSync, existsSync, mkdirSync, readdirSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { delimiter, join, resolve } from "node:path";
+import { join, resolve } from "node:path";
 import { parseOptions, loadPrompt, runAndWait, buildDashboard, runsDashboardCommand, statusCommand, resolveTargetCwd } from "../../src/cli.js";
 import { readTranscript, findLatestBound, findFirstBound } from "../../src/transcript.js";
 import { retryCommand } from "../../src/commands/lifecycle.js";
 import { rmrfRetry, sleepSync } from "../_rmrfHelper.mjs";
-import { captureLog, doctorSpawnEnv, makeDoctorPanelFixture, doctorPanelRun, makeRetryInheritFixture, parseRetryJson, writeRetrySource } from "./_cliTestHelpers.mjs";
+import { addHarnessCliStubs, captureLog, doctorSpawnEnv, makeDoctorPanelFixture, doctorPanelRun, makeRetryInheritFixture, parseRetryJson, writeRetrySource } from "./_cliTestHelpers.mjs";
 
 // sleepSync + rmrfRetry (bounded transient-rm retry, injectable rm/sleep) are the
 // shared test-only helpers (TD-107) — see test/_rmrfHelper.mjs + test/rmrfRetry.test.js.
 
-// 下面的 doctor 用例假定 claude/codex/dsh 在 PATH 上（doctor 只查找、不执行）。别的系统的
-// 机器不一定装了：PATH 末尾补同名空壳，装了真的仍先找到真的。
-if (process.platform !== "win32") {
-  const stubs = mkdtempSync(join(tmpdir(), "wao-cli-stubs-"));
-  for (const name of ["claude", "codex", "dsh"]) writeFileSync(join(stubs, name), "#!/bin/sh\nexit 1\n", { mode: 0o755 });
-  process.env.PATH = `${process.env.PATH}${delimiter}${stubs}`;
-}
+addHarnessCliStubs();
 
 test("rmrfRetry (Windows cwd-lock probe): retries EPERM while a child holds cwd; diagnostic if not reproduced", () => {
   if (process.platform !== "win32") return;

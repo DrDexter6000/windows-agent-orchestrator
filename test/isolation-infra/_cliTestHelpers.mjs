@@ -1,14 +1,15 @@
 // _cliTestHelpers.mjs
 //
 // cli.test.js 拆分（TD-138 全量提速批）共用的测试辅助。规则：只放被两个及以
-// 上 CLI 测试文件使用的辅助；单文件专用的辅助留在各自文件里。三个消费方：
-// test/isolation-infra/cli.test.js、cli-registry.test.js、cli-runs.test.js。
+// 上 CLI 测试文件使用的辅助；单文件专用的辅助留在各自文件里。消费方：
+// test/isolation-infra/cli.test.js、cli-registry.test.js、cli-runs.test.js，以及
+// test/run-lifecycle/doctorPanelHold.test.js。
 
 import assert from "node:assert/strict";
 import { spawnSync, execSync } from "node:child_process";
 import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { delimiter, join } from "node:path";
 
 /** 捕获 console.log 输出（用于测命令渲染）。返回拼接的字符串。 */
 export async function captureLog(fn) {
@@ -42,6 +43,17 @@ export function runCliOnPathNode(cmd) {
 // 宿主配置/车道主目录指回真实主目录的变量——doctor 的技能槽位盘点与注册探测
 // 从此只看见空 home（槽位全缺、全部未注册），测试不再随本机状态漂移。空目录
 // 不清理（每次一个空目录，量小；清理进程退出钩子会拖慢/复杂化测试）。
+/**
+ * doctor 的用例假定 claude/codex/dsh 在 PATH 上（只查找、不执行）。没装的机器在 PATH
+ * 末尾补同名空壳；装了真的仍先找到真的。
+ */
+export function addHarnessCliStubs() {
+  const stubs = mkdtempSync(join(tmpdir(), "wao-cli-stubs-"));
+  const [suffix, body] = process.platform === "win32" ? [".cmd", "@exit /b 1\r\n"] : ["", "#!/bin/sh\nexit 1\n"];
+  for (const name of ["claude", "codex", "dsh"]) writeFileSync(join(stubs, name + suffix), body, { mode: 0o755 });
+  process.env.PATH = `${process.env.PATH}${delimiter}${stubs}`;
+}
+
 export function doctorSpawnEnv() {
   const emptyHome = mkdtempSync(join(tmpdir(), "wao-doctor-empty-home-"));
   return {

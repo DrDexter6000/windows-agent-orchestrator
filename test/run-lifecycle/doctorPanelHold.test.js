@@ -6,20 +6,16 @@
 // 配对判定已删除）。
 import { mkdtempSync, writeFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { delimiter, join } from "node:path";
+import { join } from "node:path";
 import test from "node:test";
 import assert from "node:assert/strict";
 
 import { waoDoctorCommand } from "../../src/commands/doctor.js";
+import { addHarnessCliStubs } from "../isolation-infra/_cliTestHelpers.mjs";
 
 const HOLD = "调试中，暂勿派发";
 
-// 别的系统的机器不一定装了 dsh/codex/claude：PATH 末尾补同名空壳（只会被找到、不会被执行）。
-if (process.platform !== "win32") {
-  const stubs = mkdtempSync(join(tmpdir(), "wao-cli-stubs-"));
-  for (const name of ["claude", "codex", "dsh"]) writeFileSync(join(stubs, name), "#!/bin/sh\nexit 1\n", { mode: 0o755 });
-  process.env.PATH = `${process.env.PATH}${delimiter}${stubs}`;
-}
+addHarnessCliStubs();
 
 function makeRoot({ withHold = true } = {}) {
   const root = mkdtempSync(join(tmpdir(), "wao-doctor-panel-hold-"));

@@ -28,14 +28,14 @@
 
 ## 三个系统
 
-一份代码、一个版本号，Windows、Linux、macOS 跑同一条 `npm test`。能在本机跑的不上 GitHub；`.github/workflows/platforms.yml` 只跑 Linux 与本机跑不了的 macOS，发版时再加几项从零安装。
+一份代码、一个版本号，Windows、Linux、macOS 跑同一条 `npm test`。`.github/workflows/platforms.yml` 平时只跑 Linux 与 macOS，Windows 在本机跑；发版时三个系统的全量都在 GitHub 上跑。
 
 | 时机 | 跑什么 |
 |---|---|
 | 开发中 | Windows 定向测试；动到系统差异时，再在 WSL 里跑相关测试 |
 | 推送到 GitHub | 把本机 main 的最新提交推到 `candidate` 分支，Linux 绿了，再把**同一个提交**推到 main；没绿的提交 GitHub 不收。只改文档或画像数据时自动跳过 |
 | 改了 `src/platform/` 或 workflow | 同一次推送里加跑 macOS；红了要处理，但不拦推送 |
-| 发版 | 手动运行 platforms workflow 并勾选 release；门见 `docs/milestone-discipline.md` §9 |
+| 发版 | 对 `candidate` 手动运行 platforms workflow 并勾选 release；门见 `docs/milestone-discipline.md` §9 |
 
 - 每个任务两步，互不短路：`npm run install-smoke`（从零安装后真的派发、停止、抢锁）与 `npm test`。用 Node 22。
 - **待修清单** `test/platform-pending.json` 登记 Linux、macOS 上已知的红，细到单条测试和失败特征；从那个系统的全量报告用 `npm run platform-pending -- generate` 生成。install-smoke 按检查项登记（`kind:"smoke"`），手写。清单里的旧红不拦；清单外的红、同一条测试换了失败原因、超时、崩溃都拦。条目只许减不许加，由 workflow 与 main 上的清单比对；给原有条目换特征要在审查里说明原因。修好了就在同一批里删掉。

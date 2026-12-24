@@ -8,15 +8,16 @@ on:
   workflow_dispatch:
     inputs:
       release:
-        description: 发版检查（加跑 macOS 全量、Windows 从零安装、Node 24 短检查）
+        description: 发版检查（加跑 Windows 与 macOS 全量、Node 24 短检查）
         type: boolean
         default: false
 
 permissions:
   contents: read
 
+# main 的规则只认推送触发的那次 linux，手动触发的发版检查不能把它顶掉。
 concurrency:
-  group: platforms-${{ github.ref }}
+  group: platforms-${{ github.ref }}-${{ github.event_name }}
   cancel-in-progress: true
 
 defaults:
@@ -113,7 +114,44 @@ jobs:
             install-smoke.json
           retention-days: 7
 
-  # 发版才跑：Windows 从零安装（全量在本机跑过），以及 Node 24 的短检查。
+  # 发版才跑。平时 Windows 全量在本机跑。
+  windows:
+    name: windows
+    if: ${{ inputs.release }}
+    runs-on: windows-2025
+    timeout-minutes: 60
+    steps:
+      # 测试按 LF 比对文本；CRLF 检出由下面 release-install 的 Windows 一项覆盖。
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { fetch-depth: 0, persist-credentials: false }
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with: { node-version: 22 }
+      - name: 从零安装
+        run: |
+          # 测试会提交，开发机都有 git 身份，这里的机器没有。
+          git config --global user.name wao-ci
+          git config --global user.email wao-ci@example.invalid
+          npm ci
+          npm link
+          # mcpBind 用真 codex 测；装到 Windows 的缺省 npm 目录（这里的机器改过它）。
+          npm install -g --prefix "$APPDATA/npm" @openai/codex
+      - name: 真跑一遍
+        if: ${{ !cancelled() }}
+        run: npm run -s install-smoke -- --out install-smoke.json
+      - name: 全量测试
+        if: ${{ !cancelled() }}
+        run: npm test
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: failure()
+        with:
+          name: windows
+          path: |
+            test-results.json
+            install-smoke.json
+          retention-days: 7
+
+  # 发版才跑：Node 24 的短检查。
   release-install:
     name: release-install (${{ matrix.os }}, node ${{ matrix.node }})
     if: ${{ inputs.release }}
@@ -121,7 +159,6 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { os: windows-2025, node: 22 }
           - { os: windows-2025, node: ">=24.23.0 <25" }
           - { os: ubuntu-24.04, node: ">=24.23.0 <25" }
           - { os: macos-15, node: ">=24.23.0 <25" }
