@@ -395,9 +395,9 @@ test("ACP effort 接线 fail-closed：响应未确认请求值 / 缺选项 / JSO
     },
     {
       name: "data.details 里的密钥先脱敏再截断：跨截断点也不漏前半截",
-      mode: { error: { code: -32603, message: "Internal error", data: { details: `${"x".repeat(420)} ${"sk-"}${"a1B2".repeat(12)} ${"y".repeat(400)}` } } },
+      mode: { error: { code: -32603, message: "Internal error", data: { details: `${"x".repeat(430)} ${"sk-"}${"a1B2".repeat(12)} ${"y".repeat(400)}` } } },
       pattern: (error) => {
-        assert.match(error.message, /Internal error \(x{420}/);
+        assert.match(error.message, /Internal error \(x{430}/);
         assert.doesNotMatch(error.message, /a1B2/);
         assert.ok(error.message.length <= 500);
         return true;

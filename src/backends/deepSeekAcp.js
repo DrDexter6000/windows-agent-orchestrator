@@ -1044,7 +1044,7 @@ export class DeepSeekAcpBackend {
       }
     });
     child.stderr.on("data", (chunk) => {
-      stderrTail = trimTail(redactor.redactString(stderrTail + chunk.toString("utf8")));
+      stderrTail = trimTail(redactSecretShapes(redactor.redactString(stderrTail + chunk.toString("utf8"))));
     });
     child.on("close", (code, signal) => {
       // 诊断：握手期失败原先只报一句 "transport closed"，丢掉子进程的退出事实与 stderr——
