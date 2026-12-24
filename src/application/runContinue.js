@@ -1043,6 +1043,9 @@ async function proveReadOnlyLineageTree(tree) {
   });
 }
 
+/** 清掉本次建出的克隆：用建它时证明过的位置，不用记录里可能经链接的写法。 */
+const removeCreatedClone = (tree) => removeReadOnlyClone(join(tree.cloneRoot, tree.cloneName));
+
 /**
  * 续接前的树对准（变更段，先于子转录/fork）：记录路径上的克隆还在 → 按根记录
  * （expectedHead）证明后采用；已被 TD-251 释放 → 用同一套共享原语（TD-397 逐级
@@ -1073,7 +1076,7 @@ async function ensureReadOnlyLineageTree(tree, { createFn } = {}) {
   });
   const removeOwnClone = () => {
     if (created.created !== true) return;
-    try { removeReadOnlyClone(join(tree.cloneRoot, tree.cloneName)); } catch { /* best effort */ }
+    try { removeCreatedClone(tree); } catch { /* best effort */ }
   };
   if (created.ok !== true) {
     removeOwnClone();
@@ -2123,7 +2126,7 @@ async function performContinue({
       } catch {
         await releaseLineageContinuationTurn({ runDir: resolvedRunDir, claim });
         if (readOnlyTreeCreated) {
-          try { removeReadOnlyClone(readOnlyTree.path); } catch { /* best effort */ }
+          try { removeCreatedClone(readOnlyTree); } catch { /* best effort */ }
         }
         return refuse("inputs_unavailable");
       }
@@ -2232,7 +2235,7 @@ async function performContinue({
       await rm(`${transcriptPath}.seq.lock`, { force: true }).catch(() => {});
       await releaseLineageContinuationTurn({ runDir: resolvedRunDir, claim }).catch(() => {});
       if (readOnlyTreeCreated) {
-        try { removeReadOnlyClone(readOnlyTree.path); } catch { /* best effort */ }
+        try { removeCreatedClone(readOnlyTree); } catch { /* best effort */ }
       }
       throw error;
     }

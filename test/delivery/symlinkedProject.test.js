@@ -38,7 +38,7 @@ import { identifyProjectFromCwd } from "../../src/projectIdentity.js";
 import { worktreeOccupiedByOtherRuns } from "../../src/run/worktreeOccupancy.js";
 import { dispatchRun } from "../../src/application/runDispatch.js";
 import { continueRun } from "../../src/application/runContinue.js";
-import { consultLineageSourceRoot, deriveConsultLineageKeyHash, pathInsideClone } from "../../src/application/consultLineage.js";
+import { consultCloneOccupancy, consultLineageSourceRoot, deriveConsultLineageKeyHash, pathInsideClone } from "../../src/application/consultLineage.js";
 import { proveWorkspaceRoot } from "../../src/application/workspaceBinding.js";
 import { registryFromDoc } from "../../src/registry.js";
 import { loadLanesConfig } from "../../src/dispatchResolution.js";
@@ -212,6 +212,29 @@ test("复用克隆占用：运行记的子目录已删掉、写法又经链接�
   const fx = makeProject(t);
   assert.equal(pathInsideClone(join(fx.repo, "gone", "deep"), fx.realRepo), true);
   assert.equal(pathInsideClone(join(fx.root, "link", "repo-other", "gone"), fx.realRepo), false);
+});
+
+test("复用克隆占用：经克隆里的链接指到外面也算；展不开时，没收口的运行挡住，收口的不挡", async (t) => {
+  const fx = makeProject(t);
+  const outside = join(fx.root, "outside");
+  mkdirSync(outside);
+  symlinkSync(outside, join(fx.realRepo, "out"), "junction");
+  assert.equal(pathInsideClone(join(fx.realRepo, "out", "gone"), fx.realRepo), true);
+
+  const target = join(fx.root, "target");
+  const dangling = join(fx.root, "dangling");
+  mkdirSync(target);
+  symlinkSync(target, dangling, "junction");
+  rmSync(target, { recursive: true });
+  assert.equal(pathInsideClone(join(dangling, "sub"), fx.realRepo), null);
+  const runDir = join(fx.root, "runs");
+  mkdirSync(runDir);
+  const transcript = new JsonlTranscript(join(runDir, `${RUN_ID}.jsonl`), { runId: RUN_ID, agentId: "coder_hq" });
+  await transcript.append("run.started", { backend: "claude-code", cwd: join(dangling, "sub") });
+  assert.equal((await consultCloneOccupancy(runDir, fx.realRepo)).occupied, true);
+  await transcript.transitionState("pending", "completed", "done");
+  await transcript.append("run.stop_verified", { backend: "claude-code", path: "_runCleanup", outcome: "verified" });
+  assert.equal((await consultCloneOccupancy(runDir, fx.realRepo)).occupied, false);
 });
 
 test("批量清退：计划与执行用同一运行目录的两种写法，照常执行；别的目录仍拒", async (t) => {
@@ -610,6 +633,22 @@ test("只读续接：链接路径派发的运行，.wao-worktrees 在或已被�
     });
     assert.equal(proven.ok, true, JSON.stringify(proven));
   }
+
+  // 重建克隆之后 runner 没起来：只清自己建的那棵，哪怕链接这时已改指别处。
+  const own = await seed("run_linked0004");
+  const other = join(fx.root, "other", "repo", ".wao-worktrees", "run_linked0004");
+  mkdirSync(other, { recursive: true });
+  const link = join(fx.root, "link");
+  const failing = () => {
+    unlinkSync(link);
+    symlinkSync(join(fx.root, "other"), link, "junction");
+    throw new Error("spawn failed");
+  };
+  await assert.rejects(continueReadOnly(fx, { runDir, parentRunId: "run_linked0004", root: fx.repo, spawnFn: failing }));
+  assert.equal(existsSync(other), true, "别处的同名目录不动");
+  unlinkSync(link);
+  symlinkSync(join(fx.root, "real"), link, "junction");
+  assert.equal(existsSync(own.path), false, "自己建的已清掉");
 
   // 记录的树不在本仓的 .wao-worktrees 下：照旧拒。
   await seed("run_linked0003", join(fx.root, "link", ".wao-worktrees", "run_linked0003"));

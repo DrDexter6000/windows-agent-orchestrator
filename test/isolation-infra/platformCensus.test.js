@@ -108,7 +108,6 @@ const REGISTERED = {
   "scripts/run-component-check.mjs": [1, 0],
   "scripts/wao-node.cjs": [1, 0],
   "src/alerts.js": [1, 0],
-  "src/application/consultLineage.js": [1, 0],
   "src/application/credentialReadiness.js": [3, 3],
   "src/application/dashboardAcl.js": [1, 1],
   "src/application/dashboardPaths.js": [2, 0],
