@@ -140,7 +140,7 @@ left on each subscription and fills the shift:
 - **Tight**: moves back, and other vendors take the shift.
 - **Peak hours, held, exhausted**: skipped.
 
-If the whole route is tight or out, your fallback route takes over; failing that, whoever has the most quota left goes.
+If the whole route is tight or out, your fallback route steps in when it has someone better to send.
 
 `wao lanes` shows on one screen who to send right now, and why. Your Lead can overrule the roster, but
 has to write down a reason.
