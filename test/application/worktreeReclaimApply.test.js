@@ -21,7 +21,7 @@ import { worktreeCommand } from "../../src/commands/worktree.js";
 import {
   git, makeRepo, mkdtemp, makeWorktree, makeLinkedWorktree, makeRunTreeIn, commitIn, seedTranscript,
   cleanRunEvents, decidedRunEvents, memberRunEvents, cleanupDir, fixedNow, OLD_TS,
-  lineageRootRunEvents, lineageChildRunEvents, verifiedDeliveryRef, occupantRunEvents,
+  lineageRootRunEvents, lineageChildRunEvents, verifiedDeliveryRef, occupantRunEvents, submittedRunEvents,
 } from "../_worktreeReclaimHarness.mjs";
 
 const bases = [];
@@ -2841,6 +2841,30 @@ test("占用门（执行）：删前占用判断不了 → 跳过 occupancy_unpr
     ["skipped", "occupancy_unprovable", undefined],
   );
   assert.equal(existsSync(join(wt, "a.txt")), true);
+});
+
+test("占用门（执行）：别处的未启动运行不挡删除；每删一棵前重新收集", async () => {
+  const s = await scenario();
+  const trees = new Map(["run_occ_q_a", "run_occ_q_b"].map((runId) => [runId, s.wt(runId)]));
+  for (const [runId, wt] of trees) s.accepted(runId, wt);
+  s.seed("run_queued", submittedRunEvents({ cwd: s.repo }));
+  let first = null;
+  let second = null;
+  const { result } = await s.planAndApply({
+    removeTreeExec: async (item) => {
+      git(["worktree", "remove", "--force", item.treePath], s.repo);
+      first = item.runId;
+      second = [...trees.keys()].find((id) => id !== first);
+      // 第一棵删掉之后才出现：一个未启动续接，它根运行的位置在第二棵树里。
+      const root = "run_other_root";
+      s.seed(root, occupantRunEvents(join(trees.get(second), "sub"), { terminal: true }));
+      s.seed("run_late_cont", submittedRunEvents({ cwd: s.repo, continuation: true, parentRunId: root, rootRunId: root }));
+    },
+  });
+  assert.ok(first, "第一棵照常删掉");
+  assert.equal(outcomeOf(result, "remove_tree", first).outcome, "removed");
+  assert.deepEqual(skipOf(outcomeOf(result, "remove_tree", second)), ["skipped", "occupied_by_other_run", "run_late_cont"]);
+  assert.equal(existsSync(join(trees.get(second), "a.txt")), true);
 });
 
 test("占用门（执行）：计划之后新起的运行占着会审谱系克隆 → 跳过并带占用者，克隆与槽原样", async () => {

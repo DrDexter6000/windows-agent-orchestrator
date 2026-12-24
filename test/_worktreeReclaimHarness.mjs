@@ -301,6 +301,11 @@ export function lineageChildRunEvents({
   ];
 }
 
+/** 只提交、还没写 run.started 的运行（排队中 / 启动途中）。 */
+export function submittedRunEvents(fields) {
+  return [{ type: "run.background_submitted", background: true, ...fields }];
+}
+
 /** 另一个运行以 cwd 为工作目录的事件（占用门夹具）；terminal=false 即尚未终态。 */
 export function occupantRunEvents(cwd, { terminal = false } = {}) {
   return [

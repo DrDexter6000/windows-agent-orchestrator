@@ -65,7 +65,6 @@ import { isValidCanonicalAgentId } from "../canonicalAgentId.js";
 import { resolveCommonGitDir } from "../gitLocalExclude.js";
 import { createReadOnlyClone, removeReadOnlyClone, findTreeLinkHazard, pathPresent } from "../isolation.js";
 import { withTransientRetryAsync } from "../atomicWriteSync.js";
-import { reclaimOccupancyHold } from "../run/worktreeOccupancy.js";
 import {
   alignPrivateClone,
   ensureCloneRootDirectory,
@@ -893,6 +892,13 @@ export async function consultCloneOccupancy(runDir, clonePath, readTranscriptFn 
   return { occupied: false };
 }
 
+/** consultCloneOccupancy 的"占用"结果 → 清退理由。 */
+function occupancyHold({ why, runId }) {
+  return why === "run_alive"
+    ? { reason: "occupied_by_other_run", ...(runId ? { detail: runId } : {}) }
+    : { reason: "occupancy_unprovable" };
+}
+
 /**
  * 谱系克隆的回收计划：直接扫 `<runDir>/.consult-lineage/clones/`（覆盖所有源根，不依赖
  * 任何源仓）。槽里引用的克隆：逐个对上槽里对应的一代，身份证明不过或不在回收条件内的保留；
@@ -1021,9 +1027,9 @@ export async function planConsultLineageReclaim({
       continue;
     }
     // 上面只看了这一代自己的席位运行；别的未终态运行也可能以这棵克隆为工作目录。
-    const hold = await reclaimOccupancyHold(runDir, null, req.clonePath);
-    if (hold) {
-      setDecision(req.index, base({ ...req.common, lastUsedAt: req.lastUsedAt, ...hold }));
+    const occ = await occupancyFn(runDir, req.clonePath, readTranscriptFn);
+    if (occ.occupied) {
+      setDecision(req.index, base({ ...req.common, lastUsedAt: req.lastUsedAt, ...occupancyHold(occ) }));
       continue;
     }
     setDecision(req.index, base({
@@ -1121,8 +1127,11 @@ export async function applyConsultLineageReclaim({
       const insp = await inspectClone(inspectCloneFn, proven.path, gen?.clone?.head ?? null);
       if (!insp.ok) return skip(insp.reason);
       if (!orphan) { // 孤儿在上面已查过占用
-        const hold = await reclaimOccupancyHold(runDir, null, proven.path);
-        if (hold) return skip(hold.reason, hold.detail);
+        const occ = await occupancyFn(runDir, proven.path, readTranscriptFn);
+        if (occ.occupied) {
+          const { reason, detail } = occupancyHold(occ);
+          return skip(reason, detail);
+        }
       }
       if (insp.needsBackup) {
         if (typeof beforeDelete !== "function") return skip("dirty_not_backed_up");

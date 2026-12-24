@@ -21,12 +21,14 @@ import {
 import { indexInventoryUnreliable, splitIndexInventory } from "../../src/isolation.js";
 import { worktreeCommand } from "../../src/commands/worktree.js";
 import { closeRunLineage } from "../../src/application/lineageClose.js";
+import { createReclaimOccupancyGate } from "../../src/run/worktreeOccupancy.js";
 
 import {
   git, makeRepo, mkdtemp, makeWorktree, makeLinkedWorktree, makeRunTreeIn, commitIn, seedTranscript,
   cleanRunEvents, decidedRunEvents, memberRunEvents, cleanupDir, fixedNow, OLD_TS,
   lineageRootRunEvents, lineageChildRunEvents, packagedDeliveryEvents, verifiedDeliveryRef, acceptedDecisionEvent,
   occupantRunEvents,
+  submittedRunEvents,
 } from "../_worktreeReclaimHarness.mjs";
 
 const bases = [];
@@ -3283,6 +3285,77 @@ test("占用门（计划）：占用判断不了 → 保留，归无法判定", 
   const { plan } = await s.plan();
   assert.deepEqual(keptAs(plan, runId), [["keep", "undeterminable", "occupancy_unprovable", undefined]]);
   assert.equal(plan.counts.byCategory.undeterminable, 1);
+});
+
+test("占用门（计划）：只有提交记录的运行按目标判——在别处不挡，在树里保留并带 runId，没有 cwd 判断不了", async () => {
+  const s = await scenario();
+  const runId = "run_occ_queued";
+  const wt = s.wt(runId);
+  s.seed(runId, cleanRunEvents({ repo: s.repo, wt, branch: `wao/${runId}` }));
+  const planned = async (fields) => {
+    s.seed("run_queued", submittedRunEvents(fields));
+    return (await s.plan()).plan;
+  };
+  assert.deepEqual(actionsOf(await planned({ cwd: s.repo }), runId), ["remove_tree", "delete_branch"]);
+  assert.deepEqual(keptAs(await planned({ cwd: join(wt, "sub") }), runId),
+    [["keep", "running", "occupied_by_other_run", "run_queued"]]);
+  assert.deepEqual(keptAs(await planned({}), runId),
+    [["keep", "undeterminable", "occupancy_unprovable", undefined]]);
+});
+
+test("占用门（计划）：未启动的续接按根运行的位置判——根的位置在树里 → 保留，在别处 → 可删，根找不到 → 判断不了", async () => {
+  const s = await scenario();
+  const runId = "run_occ_cont";
+  const wt = s.wt(runId);
+  s.seed(runId, cleanRunEvents({ repo: s.repo, wt, branch: `wao/${runId}` }));
+  s.seed("run_other_root", occupantRunEvents(join(wt, "sub"), { terminal: true }));
+  s.seed("run_elsewhere", occupantRunEvents(join(s.repo, "elsewhere"), { terminal: true }));
+  const planned = async (rootRunId) => {
+    s.seed("run_queued", submittedRunEvents({ cwd: s.repo, continuation: true, parentRunId: rootRunId, rootRunId }));
+    return (await s.plan()).plan;
+  };
+  assert.deepEqual(keptAs(await planned("run_other_root"), runId),
+    [["keep", "running", "occupied_by_other_run", "run_queued"]]);
+  assert.deepEqual(actionsOf(await planned("run_elsewhere"), runId), ["remove_tree", "delete_branch"]);
+  s.seed("run_bare_root", [{ type: "run.state_change", from: null, to: "failed", reason: "seed" }]);
+  for (const root of ["run_gone", "run_bare_root"]) { // 根找不到 / 根没有位置
+    assert.deepEqual(keptAs(await planned(root), runId),
+      [["keep", "undeterminable", "occupancy_unprovable", undefined]], root);
+  }
+  // 根的树就是目标：计划里线系门先一步保留；占用门自己也判占用。
+  assert.deepEqual(actionsOf(await planned(runId), runId), ["keep"]);
+  assert.deepEqual(createReclaimOccupancyGate(s.runDir)(runId, wt),
+    { reason: "occupied_by_other_run", detail: "run_queued" });
+});
+
+test("占用门（计划）：整个运行库只收集一次，各树与空壳共用", async () => {
+  const s = await scenario();
+  for (const runId of ["run_occ_once_a", "run_occ_once_b"]) {
+    s.seed(runId, cleanRunEvents({ repo: s.repo, wt: s.wt(runId), branch: `wao/${runId}` }));
+  }
+  const husk = join(s.repo, ".wao-worktrees", "run_occ_once_husk");
+  mkdirSync(husk);
+  s.seed("run_occ_once_husk", cleanRunEvents({ repo: s.repo, wt: husk, branch: "wao/run_occ_once_husk" }));
+  const bystander = s.seed("run_bystander", occupantRunEvents(join(s.repo, "elsewhere")));
+  // 占用扫描对每份转录同步头读一次：数旁观者被打开的次数就是扫了几遍。
+  const fsCjs = require("node:fs");
+  const realOpen = fsCjs.openSync;
+  let opened = 0;
+  fsCjs.openSync = (p, ...rest) => {
+    if (resolve(String(p)) === resolve(bystander)) opened += 1;
+    return realOpen(p, ...rest);
+  };
+  syncBuiltinESMExports();
+  let plan;
+  try {
+    ({ plan } = await s.plan());
+  } finally {
+    fsCjs.openSync = realOpen;
+    syncBuiltinESMExports();
+  }
+  assert.equal(plan.items.filter((i) => i.action === "remove_tree" || i.action === "rmdir_husk").length, 3,
+    "夹具前提：三个目标都走到占用门");
+  assert.equal(opened, 1);
 });
 
 test("占用门（计划）：内层树被占用 → 外层按嵌套保护保留；被占用的空壳目录也保留", async () => {

@@ -45,9 +45,9 @@
 //                       未裁决且树完全干净 / 空壳目录（不在 git 登记里且为空）
 //
 // 占用门：其余门都放行的树/空壳，还要问有没有别的未终态运行以它（或其子目录）为
-// 工作目录（worktreeOccupancy 的同一扫描）。占用 → running/occupied_by_other_run
-//（明细 = 占用者 runId）；判断不了 → undeterminable/occupancy_unprovable。apply
-// 删每棵树前再问一次。
+// 工作目录（判法见 worktreeOccupancy 的 createReclaimOccupancyGate）。占用 →
+// running/occupied_by_other_run（明细 = 占用者 runId）；判断不了 → undeterminable/
+// occupancy_unprovable。计划整个运行库只收集一次；apply 删每棵树前重新收集再问。
 //
 // 安全模型：分支凡删必先进 bundle（完整历史；是否零独有只是信息字段，不是
 // 不保全的理由——两条待删分支可能互相覆盖同一个别处没有的提交）。指纹四件套
@@ -139,7 +139,7 @@ import {
   removeWorktreeAdminEntry, splitIndexInventory, TREE_CONTAINS_JUNCTION,
 } from "../isolation.js";
 import { fileNameKey, sameDirectory } from "../platform/sameDirectory.js";
-import { reclaimOccupancyHold } from "../run/worktreeOccupancy.js";
+import { createReclaimOccupancyGate, reclaimOccupancyHold } from "../run/worktreeOccupancy.js";
 
 /** 类别闭集（计划 items[].category 与计数键）。 */
 export const RECLAIM_CATEGORIES = Object.freeze([
@@ -2034,7 +2034,8 @@ export async function planWorktreeReclaim({
     if (!reclaimTreeReals.has(fileNameKey(real))) blockedPaths.push(real);
   }
   // 最深的树先判：内层因任何原因保留（含占用）都要挡住外层。占用门只问树属主、
-  // 只在嵌套保护也放行后问（一次扫整个运行存储）。
+  // 只在嵌套保护也放行后问；各树与空壳共用一次收集（首次发问时才扫）。
+  const occupancyHoldOf = createReclaimOccupancyGate(runDirAbs);
   const deepestFirst = [...facts]
     .filter(([, f]) => f.treeRealPath && !f.isHusk && !f.isLooseSymlink)
     .sort(([, a], [, b]) => b.treeRealPath.split(sep).length - a.treeRealPath.split(sep).length);
@@ -2045,7 +2046,7 @@ export async function planWorktreeReclaim({
       continue;
     }
     if (!f.treePath || basename(f.treePath) !== runId) continue;
-    const hold = await reclaimOccupancyHold(runDirAbs, runId, f.treePath);
+    const hold = occupancyHoldOf(runId, f.treePath);
     if (!hold) continue;
     blockedPaths.push(f.treeRealPath);
     keepTreeGroup(fileNameKey(f.treeRealPath), occupancyKeep(hold));
@@ -2060,7 +2061,7 @@ export async function planWorktreeReclaim({
       classifications.set(h.name, { category: "tree_protection", reason: "husk_not_empty" });
       continue;
     }
-    const hold = await reclaimOccupancyHold(runDirAbs, h.name, h.path);
+    const hold = occupancyHoldOf(h.name, h.path);
     if (hold) classifications.set(h.name, occupancyKeep(hold));
   }
 

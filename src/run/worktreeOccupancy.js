@@ -31,7 +31,8 @@ import { realPathAllowingMissingTail } from "../platform/sameDirectory.js";
 // 派发位置只认 run.started：每个 run 只有一条，由 runner 开跑时按它实际使用的
 // cwd 写下（启动失败时补一条不带 cwd 的占位）。run.background_submitted 的 cwd
 // 是提交时的取值，不显式传 --cwd 时 runner 开跑会重读注册表，两者可能不同——
-// 它只能作"落在本树"的正面证据，不能证明一个 run 不在本树。
+// 它只能作"落在本树"的正面证据，不能证明一个 run 不在本树（批量清退另有口径，
+// 见 createReclaimOccupancyGate）。
 //
 // 每个文件先做一次有界头读：绑定的 run.started 完整可读、cwd 与 worktreePath
 // 都在树外 → 排除，不再打开。其余（命中本树，或头读下不了结论：run.started
@@ -109,57 +110,100 @@ function pathCoversFold(ancestor, child) {
   return c.startsWith(a.endsWith(sep) ? a : a + sep);
 }
 
+/** 整读一份转录，收成占用判定要的几样事实。 */
+function readRunFacts(filePath, runId) {
+  const bound = readBoundEventsSkippingBadLines(filePath, runId);
+  return {
+    empty: bound.length === 0,
+    terminal: TERMINAL_STATES.includes(findState(bound)),
+    location: dispatchLocation(bound.find((e) => e.type === "run.started")),
+    submitted: bound.filter((e) => e.type === "run.background_submitted")
+      .map(({ cwd, rootRunId }) => ({ cwd, rootRunId })),
+  };
+}
+
 /**
- * "不在使用中"门判定：除 selfRunId 外，有没有尚未终态的 run 把工作目录
- * （或派发树）落在本树上。确有占用 → inUse:true（带占用者 runId）；任何读
- * 不出/判不定（任一环节抛错也算）→ unprovable:true。两者调用方都保留树。
- * 本函数不抛错。
- *
- * @param {string} runsRoot 中心运行存储根（runs/）
- * @param {string|null} selfRunId 本 run（自身转录按文件名 runId 排除；null = 不排除）
- * @param {string} treePath 本树路径（verdict 已证真实路径与它一致）
- * @returns {Promise<{inUse: boolean, byRunId?: string, unprovable?: boolean}>}
+ * 运行存储的一次收集：枚举一次；每份转录的头读、整读和每个路径的展开都在首次
+ * 用到时做一次并记住。要新鲜事实就重新收集。读不出直接抛出。
  */
-export async function worktreeOccupiedByOtherRuns(runsRoot, selfRunId, treePath) {
+function collectRunStore(runsRoot) {
+  const entries = listTranscriptsDeep(runsRoot, { strict: true })
+    .filter((e) => e.name.startsWith("run_"))
+    .map((e) => ({ path: e.path, runId: e.name.slice(0, -".jsonl".length) })); // 转录的属主：文件名即 runId
+  const once = (read) => {
+    const seen = new Map();
+    return (key, ...args) => {
+      if (!seen.has(key)) seen.set(key, read(key, ...args));
+      return seen.get(key);
+    };
+  };
+  const head = once(readDispatchLocationFromHead);
+  const facts = once(readRunFacts);
+  return {
+    entries,
+    headOf: (e) => head(e.path, e.runId),
+    factsOf: (e) => facts(e.path, e.runId),
+    realOf: once((p) => realPathAllowingMissingTail(p)),
+  };
+}
+
+const locationPaths = (loc) => [loc.cwd, loc.worktreePath].filter((p) => typeof p === "string");
+
+/**
+ * 没有可用 run.started 的运行可能落脚的位置：提交时的 cwd，续接再加根运行
+ * run.started 的位置。true = 有一处在树内；false = 全部确证在树外；null = 证不全。
+ */
+function submissionCovers(store, submitted, anyCovers) {
+  const places = [];
+  let complete = submitted.length > 0;
+  for (const { cwd, rootRunId } of submitted) {
+    if (typeof cwd === "string" && cwd.length > 0) places.push(cwd);
+    else complete = false;
+    if (rootRunId == null) continue;
+    const roots = store.entries.filter((e) => e.runId === rootRunId)
+      .map((e) => store.headOf(e) ?? store.factsOf(e).location);
+    if (roots.length === 0 || roots.includes(null)) complete = false;
+    places.push(...roots.filter(Boolean).flatMap(locationPaths));
+  }
+  const covered = anyCovers(places);
+  return covered === true || complete ? covered : null;
+}
+
+/** 一个目标是否被占用。collect() 给出 collectRunStore 的结果；本函数不抛错。 */
+function judgeOccupancy(collect, selfRunId, treePath, { bySubmission }) {
   const unprovable = { inUse: false, unprovable: true };
   try {
     const treeRealPath = realpathSync(treePath);
     const treeSpellings = [resolve(treePath), treeRealPath];
+    const store = collect();
     // true = 在本树内；false = 确证在树外；null = 展不开，判断不了。
     const covers = (p) => {
       const spelled = resolve(p);
       if (treeSpellings.some((tree) => pathCoversFold(tree, spelled))) return true;
-      const real = realPathAllowingMissingTail(spelled);
+      const real = store.realOf(spelled);
       return real === null ? null : pathCoversFold(treeRealPath, real);
     };
-    const locationCovers = (loc) => {
-      const results = [loc.cwd, loc.worktreePath].filter((p) => typeof p === "string").map(covers);
+    const anyCovers = (paths) => {
+      const results = paths.map(covers);
       if (results.includes(true)) return true;
       return results.includes(null) ? null : false;
     };
-    const files = listTranscriptsDeep(runsRoot, { strict: true }).filter((e) => e.name.startsWith("run_"));
-    for (const entry of files) {
-      const runId = entry.name.slice(0, -".jsonl".length); // 转录的属主：文件名即 runId
-      if (runId === selfRunId) continue;
-      const head = readDispatchLocationFromHead(entry.path, runId);
-      if (head !== null && locationCovers(head) === false) continue; // 头读确证在树外
+    for (const entry of store.entries) {
+      if (entry.runId === selfRunId) continue;
+      const head = store.headOf(entry);
+      if (head !== null && anyCovers(locationPaths(head)) === false) continue; // 头读确证在树外
       // 命中本树，或头读下不了结论：整读，按绑定事件判。拼接或混写进来的别的
       // run 的事件不能替它作证。
-      const bound = readBoundEventsSkippingBadLines(entry.path, runId);
-      if (bound.length === 0) return unprovable;
-      if (TERMINAL_STATES.includes(findState(bound))) continue; // 终态 run 不占用
-      const location = dispatchLocation(bound.find((e) => e.type === "run.started"));
-      if (location !== null) {
-        const covered = locationCovers(location);
-        if (covered === true) return { inUse: true, byRunId: runId };
-        if (covered === null) return unprovable;
-        continue;
-      }
+      const facts = store.factsOf(entry);
+      if (facts.empty) return unprovable;
+      if (facts.terminal) continue; // 终态 run 不占用
+      let covered;
+      if (facts.location !== null) covered = anyCovers(locationPaths(facts.location));
+      else if (bySubmission) covered = submissionCovers(store, facts.submitted, anyCovers);
       // 尚未终态、没有可用的 run.started：提交时的 cwd 只作正面证据
-      const submittedHere = bound.some((e) => e.type === "run.background_submitted"
-        && typeof e.cwd === "string" && e.cwd.length > 0 && covers(e.cwd) === true);
-      if (submittedHere) return { inUse: true, byRunId: runId };
-      return unprovable;
+      else covered = facts.submitted.some(({ cwd }) => typeof cwd === "string" && cwd.length > 0 && covers(cwd) === true) || null;
+      if (covered === true) return { inUse: true, byRunId: entry.runId };
+      if (covered === null) return unprovable;
     }
     return { inUse: false };
   } catch {
@@ -168,13 +212,44 @@ export async function worktreeOccupiedByOtherRuns(runsRoot, selfRunId, treePath)
 }
 
 /**
- * 批量清退（`wao worktree reclaim`）的占用门：同一判定换成清退的原因名。放行 → null。
- * @returns {Promise<null|{reason:"occupied_by_other_run", detail:string}|{reason:"occupancy_unprovable"}>}
+ * "不在使用中"门判定：除 selfRunId 外，有没有尚未终态的 run 把工作目录
+ * （或派发树）落在本树上。确有占用 → inUse:true（带占用者 runId）；任何读
+ * 不出/判不定（任一环节抛错也算）→ unprovable:true。两者调用方都保留树。
+ * 本函数不抛错。
+ *
+ * @param {string} runsRoot 中心运行存储根（runs/）
+ * @param {string} selfRunId 本 run（自身转录按文件名 runId 排除）
+ * @param {string} treePath 本树路径（verdict 已证真实路径与它一致）
+ * @returns {Promise<{inUse: boolean, byRunId?: string, unprovable?: boolean}>}
  */
+export async function worktreeOccupiedByOtherRuns(runsRoot, selfRunId, treePath) {
+  return judgeOccupancy(() => collectRunStore(runsRoot), selfRunId, treePath, { bySubmission: false });
+}
+
+/**
+ * 批量清退（`wao worktree reclaim`）的占用门。一个门只收集一次运行存储（首次发问
+ * 时），之后逐个目标问；要新鲜事实就另建一个。问的结果：放行 → null。
+ *
+ * 与 worktreeOccupiedByOtherRuns 只差在还没写 run.started 的运行：这里按提交记录
+ * 判（确证在别处就不挡），那边只认正面证据——自动释放没人看，批量清退先出计划
+ * 给 Lead 审。
+ *
+ * @returns {(selfRunId: string, treePath: string) =>
+ *   null|{reason:"occupied_by_other_run", detail:string}|{reason:"occupancy_unprovable"}}
+ */
+export function createReclaimOccupancyGate(runsRoot) {
+  let store = null;
+  const collect = () => (store ??= collectRunStore(runsRoot));
+  return (selfRunId, treePath) => {
+    const occupancy = judgeOccupancy(collect, selfRunId, treePath, { bySubmission: true });
+    if (occupancy.inUse) return { reason: "occupied_by_other_run", detail: occupancy.byRunId };
+    return occupancy.unprovable ? { reason: "occupancy_unprovable" } : null;
+  };
+}
+
+/** 删除前的一问：现收集现判。 */
 export async function reclaimOccupancyHold(runsRoot, selfRunId, treePath) {
-  const occupancy = await worktreeOccupiedByOtherRuns(runsRoot, selfRunId, treePath);
-  if (occupancy.inUse) return { reason: "occupied_by_other_run", detail: occupancy.byRunId };
-  return occupancy.unprovable ? { reason: "occupancy_unprovable" } : null;
+  return createReclaimOccupancyGate(runsRoot)(selfRunId, treePath);
 }
 
 /**
