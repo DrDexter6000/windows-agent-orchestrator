@@ -2190,9 +2190,11 @@ export function buildCanonicalChildEnv(baseEnv, { gateHeld }) {
  * 兜底。canonical 全量（main）与定向入口（scripts/test-one.mjs）共用本函数——
  * TD-223 的保护不因入口不同而缺席（opus P1 会审必改项）。
  * 必须在任何 childEnv 派生之前调用（childEnv 从 process.env 展开）。
+ * 根目录取真实路径：测试按 tmpdir() 拼期望值，产品报真实路径；系统临时目录是链接时
+ * （macOS 天生如此）两者写法不同。软链接下的行为由 symlinkedProject.test.js 专测。
  */
 export function isolateSuiteTemp() {
-  const realTmp = tmpdir(); // 捕获真实值——重定向后再调 tmpdir() 会拿到套件目录
+  const realTmp = realpathSync.native(tmpdir()); // 捕获真实值——重定向后再调 tmpdir() 会拿到套件目录
   const suiteTempRoot = mkdtempSync(join(realTmp, "wao-canonical-temp-"));
   for (const name of ["TMP", "TEMP", "TMPDIR"]) process.env[name] = suiteTempRoot;
   process.on("exit", () => {
