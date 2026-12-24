@@ -2047,7 +2047,7 @@ test("V8 Deliverable, a code delivery drawn (real body): commit, source, files, 
   assert.deepEqual(textsOf(root, "sb-h"), ["Commit cccccccc", "Verification", "Delivery review consult_order"]);
   const panel = byClass(root, "sb-panel")[0];
   const text = panel.textContent;
-  assert.ok(text.includes("checked by WAO"), "the source of the commit and of the verification is said (WAO saw it itself)");
+  assert.ok(text.includes("checked by Agent Union"), "the source of the commit and of the verification is said (WAO saw it itself)");
   assert.deepEqual(textsOf(root, "file-path"), FILES);
   assert.deepEqual(textsOf(root, "file-stats"), ["+10 −0", "+11 −1", "+12 −2"]);
   assert.ok(text.includes("3 files · +33 −3"));
@@ -2080,7 +2080,7 @@ test("V8 Deliverable, a code delivery drawn (real body): commit, source, files, 
   // Chinese: same panel, interface words only.
   const zh = panelRoot(vm, "zh").root;
   assert.deepEqual(textsOf(zh, "sb-h"), ["提交 cccccccc", "验证", "交付会审 consult_order"]);
-  assert.ok(byClass(zh, "sb-panel")[0].textContent.includes("WAO 核对过"));
+  assert.ok(byClass(zh, "sb-panel")[0].textContent.includes("Agent Union 核对过"));
   assert.deepEqual(textsOf(zh, "file-path"), FILES, "paths are data");
   assert.deepEqual(find(zh, (n) => n.className === "seg-btn").map((n) => n.textContent), ["01 任务书", "02 动态", "03 交付"]);
 });
