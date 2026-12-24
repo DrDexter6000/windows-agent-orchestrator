@@ -2159,7 +2159,7 @@ test("glue【集成 dry】: stop 按执行形态分车道——serve 与进程�
     assert.match(proc.argv, /stop run_stub_proc --observed-seq 3 --reason component drill: process stop --run-dir /,
       "进程形经 `wao stop` 进程树击杀路由（携带 status 给出的 observedSeq 与固定 reason）");
     assert.doesNotMatch(proc.argv, /daemon/, "进程形不进 daemon 车道（daemon 已退役）");
-    assert.equal(procBy.get("stopAcknowledged").pass, true, procBy.get("stopAcknowledged").detail);
+    assert.equal(procBy.get("stopAcknowledged").pass, true);
     assert.equal(procBy.get("stopStateAborted").pass, true);
     assert.equal(procBy.get("stopSeqMonotonic").pass, true);
     assert.match(procBy.get("stopAcknowledged").detail, /abortedFact=true/, "判定消费进程形事实（途中 aborted fact）");
