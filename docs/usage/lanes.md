@@ -136,7 +136,7 @@ minimax 车道驱动 MiniMax 官方 CLI「MiniMax Code」（npm 包 `@minimax-ai
    $env:MINIMAX_API_KEY = [Environment]::GetEnvironmentVariable('MINIMAX_API_KEY','User')
    & (Get-Command node).Source "$(npm root -g)\@minimax-ai\code\cli.js" provider set-minimax-key --api-key-env MINIMAX_API_KEY
    ```
-   之后 WAO 只查 `MINIMAX_API_KEY` 有没有值（`wao doctor` 的 `key_*` 检查），不打印、不复制、不传给子进程，`config.yaml` 只由 `wao doctor` 读第 6 步那三项技能开关，其余内容不读出、不回显。派发只在 npm 的标准全局目录里找 `cli.js`；自定义了 npm 前缀时，在 `laneOverrides.minimax` 写 `prependArgs` = `["<cli.js 的绝对路径>"]`，否则就绪检查通过也可能派发失败。
+   之后 WAO 只查 `MINIMAX_API_KEY` 有没有值（`wao doctor` 的 `key_*` 检查），不打印、不复制、不传给子进程，`config.yaml` 只由 `wao doctor` 读第 6 步那三项技能开关，其余内容不读出、不回显。派发在 npm 标准全局目录（Linux、macOS 看 PATH 上的 `mcode`）里找 `cli.js`；自定义了 npm 前缀时，在 `laneOverrides.minimax` 写 `prependArgs` = `["<cli.js 的绝对路径>"]`，否则就绪检查通过也可能派发失败。
 5. 在 `laneOverrides.minimax` 写本机值（`env` 是整键替换）；派发时 PATH 上的 `node` 与第 1 步不是同一个版本时，再写 `binary` = 那个 node 的绝对路径：
    ```jsonc
    "minimax": {
