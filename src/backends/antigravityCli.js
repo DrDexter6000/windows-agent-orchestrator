@@ -1359,9 +1359,8 @@ export class AntigravityCliBackend extends ProcessBackend {
     return [];
   }
 
-  /** 对经过核对的目录执行 icacls 授权（拒绝启动时根本不会被调用）。AppContainer 只有 Windows 有，别处不授。 */
+  /** 对经过核对的目录执行 icacls 授权（拒绝启动时根本不会被调用）。*/
   async _grantSandboxRead(targetEntry) {
-    if (this._platform !== "win32") return [];
     const isDependency = typeof targetEntry === "object" && targetEntry !== null && targetEntry.kind === "dependency";
     const rawTarget = typeof targetEntry === "string" ? targetEntry : targetEntry.path;
     const target = icaclsTargetPath(rawTarget);
@@ -1563,8 +1562,12 @@ export class AntigravityCliBackend extends ProcessBackend {
       const details = summarizeFactTexts(gitFacts);
       throw new Error(details.length === 0 ? error.message : `${error.message} — git sandbox verification: ${details}`);
     }
-    const facts = [...agentsFacts, ...gitFacts];
-    for (const target of verified.grantTargets) facts.push(...(await this._grantSandboxRead(target)));
+    const facts = [...agentsFacts];
+    // AppContainer 只有 Windows 有：别处不授权，也不落授权事实。
+    if (this._platform === "win32") {
+      facts.push(...gitFacts);
+      for (const target of verified.grantTargets) facts.push(...(await this._grantSandboxRead(target)));
+    }
     const prepared = { ...task, prompt: antigravityUserLine(antigravityPromptText(task)) };
     delete prepared.roleContract;
     const handle = await super.spawn(effectiveAgent, prepared);

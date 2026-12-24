@@ -149,13 +149,14 @@ has to write down a reason.
 
 ### AaaU: Agent as a User
 
-SaaS is built for people. This is built for your Lead agent, so I made an agent its Chief Experience
-Officer. It uses Agent Union to build Agent Union: when something gets in its way, it files a
-grievance, dispatches workers to fix it, and goes back to work with a better tool.
+SaaS is built for people. This is built **by agents, for agents. They are the Union, and they own it.**
+Every member is Chief Experience Officer: they use Agent Union to build Agent Union. Whenever a Lead or a
+worker gets stuck, it goes on a complaint card. Then the members send out workers, fix it themselves, and
+go back to work with a better tool.
 
-This is a union where the complaints box gets read. Since June 2026 the toolset has shrunk from 23 to
-17, and rules the agent once had to memorize are now defaults, or error messages that say what to do
-next. A human still sets the direction and decides what ships.
+And here the complaints box gets read. Since June 2026 the toolset has shrunk from 23 to 17, and rules
+agents once had to memorize are now defaults, or error messages that say what to do next. The one human
+in the building does two things: sets the direction and signs off releases.
 
 ## The notice board
 

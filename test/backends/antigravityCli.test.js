@@ -942,6 +942,9 @@ test("沙箱 git 授权：`.git` 是目录（普通仓库）→ 不授权也不�
     assert.deepEqual(execFileFn.calls, [], "目录形 .git 带 commondir 不授权");
     assert.equal(systemFacts(events).length, 1);
     assert.match(systemFacts(events)[0].parts[0].text, /carries a commondir file/);
+
+    const linux = await runStream(baseAgent({ cwd: odd.workspace }), { prompt: "x" }, minimalLinesFor(odd.workspace), { backend: makeBackend({ platform: "linux" }) });
+    assert.deepEqual(systemFacts(linux.events), [], "非 Windows 没有这层沙箱，不落授权事实");
   } finally {
     odd.cleanup();
   }

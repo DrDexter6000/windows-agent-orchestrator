@@ -235,6 +235,7 @@ const HANDSHAKE_TIMEOUT_MS = 60000;
 const STDERR_TAIL_LIMIT = 4000;
 const ANOMALY_LIMIT = 64;
 const BOUNDED_TEXT_LIMIT = 120;
+const ERROR_TEXT_LIMIT = 500;
 
 class EventQueue {
   constructor() {
@@ -586,6 +587,9 @@ export class DeepSeekAcpBackend {
       { ...process.env, ...resolvedCredentials },
       inheritedNames,
     );
+
+    // 上游报错原文：先脱敏再截断（反过来会把跨截断点的密钥切成认不出来的前半截）。
+    const errorText = (value) => redactSecretShapes(redactor.redactString(String(value ?? "missing"))).slice(0, ERROR_TEXT_LIMIT);
 
     // per-dispatch 角色合同 patch：OS temp 下独占目录；启动时 best-effort 清扫孤儿。
     await this._sweepOrphanPatchDirs();
@@ -1010,10 +1014,11 @@ export class DeepSeekAcpBackend {
         if (!waiter) return;
         pending.delete(frame.id);
         if (frame.error) {
-          waiter.reject(new Error("deepseek-acp JSON-RPC error " + (frame.error.code ?? "unknown")
+          // dsh 的 message 常只有 "Internal error"，真正的原因在 data.details。
+          const details = frame.error.data?.details;
+          waiter.reject(new Error(errorText("deepseek-acp JSON-RPC error " + (frame.error.code ?? "unknown")
             + (frame.error.message ? ": " + frame.error.message : "")
-            // dsh 的 message 常只有 "Internal error"，真正的原因在 data.details。
-            + (typeof frame.error.data?.details === "string" ? ` (${bounded(frame.error.data.details)})` : "")));
+            + (typeof details === "string" && details.trim() ? ` (${details})` : ""))));
         } else {
           waiter.resolve(frame.result);
         }
@@ -1381,7 +1386,7 @@ export class DeepSeekAcpBackend {
       }).catch((error) => {
         stopUsageRequestPolling();
         if (terminalQueued) return;
-        queueTerminal(doneEvent("failed", "deepseek-acp session/prompt failed: " + bounded(error?.message)));
+        queueTerminal(doneEvent("failed", "deepseek-acp session/prompt failed: " + errorText(error?.message)));
       });
     } catch (error) {
       this._kill(child);
