@@ -1077,8 +1077,10 @@ export function firstRoundFailureDetail(report, rel, childInfo = {}) {
       childExitCode: typeof childInfo.childExitCode === "number" ? childInfo.childExitCode : null,
       childSignal: childInfo.childSignal ?? null,
     });
-    // 只撞了单文件时间上限：文件级超时，且没有任何失败子测（超时前已失败的子测照常单独上报）。
-    const timedOutOnly = rawFileFailure?.failureType === "testTimeoutFailure" && allFailing.length === 0;
+    // 只撞了单文件时间上限：文件级超时，没有任何失败子测（超时前已失败的子测照常单独上报），
+    // 也没有未归属的迟到错误（只进 diagnostic）。缺字段按不是处理。
+    const timedOutOnly = rawFileFailure?.failureType === "testTimeoutFailure" && allFailing.length === 0
+      && suite.fileDiagnostics === 0;
     let kept = rawTests.length;
     let dropped = Math.max(0, allFailing.length - FAILURE_DETAIL_TEST_CAP);
     let cap = FAILURE_DETAIL_TEXT_CAP;
@@ -1522,9 +1524,9 @@ export async function runWave({ name, files, concurrency, reporterArg, runChild,
 // Adapters are injectable for deterministic causal tests. The verdict is derived
 // ONLY from first-round results (isolation alone never washes green; the closed
 // exceptions are TD-248/0054 registry adjudication, files that only hit the
-// time limit (slowFiles) and, off win32, the platform-pending list); any groupError also forces non-green. Each wave spec
-// carries its pooled categories so the bounded report can attribute every file
-// to category + wave.
+// time limit (slowFiles) and, off win32, the platform-pending list); any
+// groupError also forces non-green. Each wave spec carries its pooled categories
+// so the bounded report can attribute every file to category + wave.
 // TD-165 R2.4: the ONE no-early-abort exception — when a wave dies to the
 // watchdog and cleanup is UNCONFIRMED (possible residue), later waves are NOT
 // started and isolation reruns are skipped; the verdict is fail either way.

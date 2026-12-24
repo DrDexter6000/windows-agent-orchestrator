@@ -6,7 +6,7 @@ export default class TestReporter extends Transform {
   constructor({ platform = process.platform } = {}) {
     super({ writableObjectMode: true, readableObjectMode: true });
     // Off win32 only (for test/platform-pending.json): every failing test of a
-    // file, including a same-named one that suite.tests folds away.
+    // file, with its failureType.
     this._allFailures = platform === "win32" ? null : new Map();
     this._suites = new Map();
     this._failErrors = new Map();
@@ -102,11 +102,11 @@ export default class TestReporter extends Transform {
         this._allFailures.set(file, list);
       }
 
-      const dedupKey = `${file}:${name}`;
-      if (this._processed.has(dedupKey)) return callback(null);
-      this._processed.add(dedupKey);
-
       const status = details?.passed ? "pass" : details?.skip ? "skip" : "fail";
+      // Same-named tests fold into one entry, but a failure is never folded away.
+      const dedupKey = `${file}:${name}`;
+      if (this._processed.has(dedupKey) && status !== "fail") return callback(null);
+      this._processed.add(dedupKey);
 
       const suiteName = this._relPath(file);
       if (!this._suites.has(file)) {
@@ -120,7 +120,7 @@ export default class TestReporter extends Transform {
         duration: details?.duration_ms ?? 0,
       };
       if (status === "fail") {
-        const stored = this._failErrors.get(dedupKey) || this._extractError(event);
+        const stored = this._extractError(event) || this._failErrors.get(dedupKey);
         if (stored) entry.error = stored;
         suite.status = "fail";
       }

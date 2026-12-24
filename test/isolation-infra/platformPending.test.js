@@ -353,7 +353,7 @@ test("reporter: off win32 every failing test is listed, including a same-named o
     };
     const linux = await report("linux");
     assert.deepEqual(linux.allFailures.map((f) => [f.name, f.operator, f.stack.split("\n")[0], f.failureType]), [["same", "fail", "Error: second", "testCodeFailure"]]);
-    assert.equal(linux.tests.length, 1, "suite.tests keeps its folding");
+    assert.equal(linux.tests.length, 2, "suite.tests keeps the failure too");
     assert.equal("allFailures" in await report("win32"), false);
   } finally {
     process.cwd = originalCwd;

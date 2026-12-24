@@ -166,6 +166,29 @@ test("reporter deduplicates same test", async () => {
   });
 });
 
+test("reporter: a same-named failure is kept whatever ran before it, with its own error", async () => {
+  await withTempDir(async (dir) => {
+    const { default: TestReporter } = await import("../../test/reporter.mjs");
+    const failure = (stack) => ({ actual: "1", expected: "2", operator: "strictEqual", stack });
+    for (const [label, order, stacks] of [
+      ["pass then fail", [null, "first"], ["first"]],
+      ["fail then pass", ["first", null], ["first"]],
+      ["two failures", ["first", "second"], ["first", "second"]],
+    ]) {
+      const reporter = new TestReporter();
+      const filePath = join(dir, "test", "a.test.js");
+      for (const stack of order) {
+        reporter.write(makeCompleteEvent("same", filePath, stack === null, 1, stack === null ? undefined : failure(stack)));
+        if (stack !== null) reporter.write(makeFailEvent("same", filePath, failure(stack)));
+      }
+      await new Promise((resolve, reject) => { reporter.on("finish", resolve); reporter.on("error", reject); reporter.end(); });
+      const data = JSON.parse(await readFile(join(dir, "test-results.json"), "utf8"));
+      assert.equal(data.suites[0].status, "fail", label);
+      assert.deepEqual(data.suites[0].tests.filter((t) => t.status === "fail").map((t) => t.error.stack), stacks, label);
+    }
+  });
+});
+
 test("reporter handles empty test run", async () => {
   await withTempDir(async (dir) => {
     const { default: TestReporter } = await import("../../test/reporter.mjs");

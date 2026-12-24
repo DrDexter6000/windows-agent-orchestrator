@@ -346,6 +346,15 @@ function adaptForRender(data) {
       })),
     });
   }
+  const slowFiles = Array.isArray(data.slowFiles) ? data.slowFiles : [];
+  if (slowFiles.length > 0) {
+    suites.push({
+      name: "canonical/slow（首轮撞时间上限，单跑通过——不算失败）",
+      status: "pass",
+      duration: 0,
+      tests: slowFiles.map((file) => ({ name: `SLOW：${file}`, status: "pass", duration: 0 })),
+    });
+  }
   return {
     canonical: true,
     canonicalVerdict: (typeof data.finalVerdict === "string" && data.finalVerdict) || "missing",

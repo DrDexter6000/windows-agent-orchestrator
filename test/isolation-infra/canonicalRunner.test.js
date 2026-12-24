@@ -3380,7 +3380,7 @@ test("TD-248 集成: worker 上下文——matched 也恒 fail，advisory 溯源
 test("慢不算失败：只撞时间上限且单跑通过 ⇒ pass 并列名；其余每种形态都仍是 fail", async () => {
   const timedOut = (over = {}) => ({ suites: [{
     name: "test/flake.test.js", status: "fail", tests: [],
-    fileFailure: { message: "test timed out after 1200000ms", stack: "s", code: "ERR_TEST_FAILURE", failureType: "testTimeoutFailure" }, ...over,
+    fileFailure: { message: "test timed out after 1200000ms", stack: "s", code: "ERR_TEST_FAILURE", failureType: "testTimeoutFailure" }, fileDiagnostics: 0, ...over,
   }] });
   const run = (report, { alone = { status: "pass", exitCode: 0, tail: "" }, workerContext = false } = {}) => runCanonical({
     ...flakeWaveSpec(), reporterArg: "R", runChild: async () => ({ exitCode: 1, stdout: "", stderr: "" }),
@@ -3398,6 +3398,7 @@ test("慢不算失败：只撞时间上限且单跑通过 ⇒ pass 并列名；�
     ["超时前已有失败子测", await run(timedOut({ tests: failing }))],
     ["文件级失败不是超时", await run(timedOut({ fileFailure: { message: "test failed", stack: "s", code: "ERR_TEST_FAILURE", failureType: "testCodeFailure" } }))],
     ["只有文案像超时、没有类型", await run(timedOut({ fileFailure: { message: "test timed out after 1200000ms", stack: "s" } }))],
+    ["另有未归属的迟到错误", await run(timedOut({ fileDiagnostics: 1 }))],
     ["单跑也超时", await run(timedOut(), { alone: { status: "fail", exitCode: 1, tail: "" } })],
     ["单跑被看门狗结束", await run(timedOut(), { alone: { status: "crash", crashReason: "watchdog_timeout", exitCode: null, tail: "" } })],
     ["worker 上下文", await run(timedOut(), { workerContext: true })],
@@ -3420,6 +3421,17 @@ test("慢不算失败·端到端：真实 node --test 超时的文件单跑通�
     "",
   ].join("\n");
   const report = await runTd255RegistryCase({ fixtureSource: src, fixtureRel: "slow.test.js", testTimeoutMs: 3000 });
+  const hidden = await runTd255RegistryCase({
+    fixtureRel: "hidden.test.js", testTimeoutMs: 3000,
+    fixtureSource: src.replace('test("slow', [
+      'test("same name", () => {});',
+      'test("same name", () => { if (readFileSync(join(process.cwd(), "td255-phase.txt"), "utf8") === "first") throw new Error("real failure"); });',
+      'test("slow',
+    ].join("\n")),
+  });
+  assert.equal(hidden.isolation[0].classification, "isolation_pass");
+  assert.equal(hidden.finalVerdict, "fail", "同名子测先过后败，再撞时间上限：真实失败不得被当成慢");
+  assert.deepEqual(hidden.slowFiles, []);
   const fileLevel = Number(process.versions.node.split(".")[0]) < 24;
   assert.equal(report.isolation[0].classification, "isolation_pass");
   assert.equal(report.firstRound.verdict, "fail");
