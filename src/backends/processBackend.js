@@ -7,6 +7,7 @@ import {
 } from "./processActivity.js";
 import { createSecretRedactor, isSecretEnvName } from "../secretRedaction.js";
 import { startKillProcessTree } from "../platform/processTree.js";
+import { platformChildEnvNames } from "../platform/childEnvNames.js";
 import { NESTED_DISPATCH_BYPASS_ENV } from "../envPolicy.js";
 import { RESUMED_INSTRUCTIONS_HEADER } from "../application/roleContract.js";
 
@@ -17,6 +18,7 @@ export const SAFE_INHERITED_ENV = new Set([
   "PROGRAMDATA", "PROGRAMFILES", "PROGRAMFILES(X86)", "PROGRAMW6432", "SSL_CERT_DIR",
   "SSL_CERT_FILE", "SYSTEMDRIVE", "SYSTEMROOT", "TEMP", "TERM", "TMP", "USERDOMAIN",
   "USERNAME", "USERPROFILE", "WINDIR",
+  ...platformChildEnvNames(),
 ]);
 
 // TD188（2026-09-27）：本类 spawn 时刻写出的 backendSessionId 占位形状。纯粹的

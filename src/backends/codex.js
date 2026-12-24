@@ -354,6 +354,11 @@ export class CodexBackend extends ProcessBackend {
     return handle;
   }
 
+  /** Windows 目录里找不到 codex.js 时（含 Linux、macOS），按 PATH 上的 `codex` 起（命令名同品牌名）。 */
+  defaultBinary() {
+    return this.brandOf();
+  }
+
   async resolveBinary(agent) {
     // 优先直接找 codex.js（绕过 .cmd），退路走通用 resolveBinary
     const jsPath = findCodexJs();
@@ -579,12 +584,9 @@ function resolvePowerShellPath() {
  * 探测 codex.js 的真实路径。npm 全局包通常在 %APPDATA%\npm\node_modules。
  */
 function findCodexJs() {
-  const candidates = [
-    `${process.env.APPDATA}/npm/node_modules/@openai/codex/bin/codex.js`,
-    `${process.env.LOCALAPPDATA}/npm/node_modules/@openai/codex/bin/codex.js`,
-  ];
-  for (const p of candidates) {
-    if (p && existsSync(p)) return p;
-  }
-  return null;
+  // 变量没设就不查：拼出来的 `undefined/...` 是相对 cwd 的路径。
+  const candidates = [process.env.APPDATA, process.env.LOCALAPPDATA]
+    .filter(Boolean)
+    .map((root) => `${root}/npm/node_modules/@openai/codex/bin/codex.js`);
+  return candidates.find((p) => existsSync(p)) ?? null;
 }

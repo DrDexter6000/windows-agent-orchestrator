@@ -1,6 +1,6 @@
-import { mkdtempSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { mkdtempSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { isAbsolute, join } from "node:path";
+import { basename, delimiter, dirname, isAbsolute, join } from "node:path";
 import { ProcessBackend, isProcessPlaceholderSessionId, SAFE_INHERITED_ENV } from "./processBackend.js";
 import { QUOTA_SOURCE, httpQuotaContext, readHttpQuota } from "./httpQuota.js";
 import { MinimaxCodeParser } from "./parsers/minimaxCode.js";
@@ -70,12 +70,38 @@ export const MINIMAX_ENTRY_NOT_FOUND_ERROR =
   + "under the npm global prefix; install the package (`npm i -g @minimax-ai/code`) with the "
   + "node that will run it, or set `prependArgs` to the package's cli.js path";
 
-/** 包内 cli.js 的标准安装位置（npm 全局前缀的两种布局；与 codex 的 node + 脚本路径做法同款）。 */
-export function minimaxCliCandidates(env = process.env) {
+/**
+ * 包内 cli.js 的候选位置：Windows 的 npm 全局前缀两种布局（与 codex 的 node + 脚本路径做法
+ * 同款）；其余系统再从 PATH 上的 `mcode` 反查。
+ */
+export function minimaxCliCandidates(env = process.env, { platform = process.platform } = {}) {
   const roots = [];
   if (typeof env.APPDATA === "string" && env.APPDATA.length > 0) roots.push(join(env.APPDATA, "npm", "node_modules"));
   if (typeof env.LOCALAPPDATA === "string" && env.LOCALAPPDATA.length > 0) roots.push(join(env.LOCALAPPDATA, "npm", "node_modules"));
-  return roots.map((root) => join(root, ...PACKAGE_CLI_SEGMENTS));
+  const candidates = roots.map((root) => join(root, ...PACKAGE_CLI_SEGMENTS));
+  if (platform !== "win32") candidates.push(...cliCandidatesFromPath(env));
+  return candidates;
+}
+
+/**
+ * npm 在 POSIX 上把全局 bin 建成指向包内脚本的软链接：`mcode` 展开真实路径后落在
+ * `@minimax-ai/code/` 包里才认，入口取该包的 cli.js。
+ */
+function cliCandidatesFromPath(env) {
+  const found = [];
+  for (const binDir of String(env.PATH ?? "").split(delimiter)) {
+    // 空项与相对项指的是当前目录，不从那里取入口。
+    if (!isAbsolute(binDir)) continue;
+    let target;
+    try { target = realpathSync(join(binDir, "mcode")); } catch { continue; }
+    for (let dir = dirname(target); dir !== dirname(dir); dir = dirname(dir)) {
+      if (basename(dir) === "code" && basename(dirname(dir)) === "@minimax-ai") {
+        found.push(join(dir, "cli.js"));
+        break;
+      }
+    }
+  }
+  return found;
 }
 
 function isFileProbe(filePath) {
@@ -307,8 +333,8 @@ export class MinimaxCodeBackend extends ProcessBackend {
 
   /**
    * 执行前缀：`<node> <cli.js>`。node = 注册表的 binary（装包时用的那个 node）或 PATH 上的
-   * `node`——**绝不用 process.execPath**。cli.js 由 npm 全局前缀发现；人工 `prependArgs`
-   * 可整段覆盖入口（装包位置不在标准前缀时用）。
+   * `node`——**绝不用 process.execPath**。cli.js 的查找见 minimaxCliCandidates；人工
+   * `prependArgs` 可整段覆盖入口（那里找不到时用）。
    */
   async resolveInvocationPrefix(agent) {
     const configuredBinary = typeof agent?.binary === "string" ? agent.binary.trim() : "";
