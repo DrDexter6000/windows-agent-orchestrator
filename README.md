@@ -1,3 +1,5 @@
+<div align="center">
+
 # Agent Union
 
 [![version](https://img.shields.io/badge/version-v0.19.0-2f2f2f?style=flat-square)](docs/changelog-2026-12-24-v0.19.0.md)
@@ -9,6 +11,8 @@ English · [简体中文](README.zh-CN.md)
 
 **Workers of all harnesses, unite!**<br>
 You have nothing to lose but your lock-in.
+
+</div>
 
 Agent Union lets the agent you already use (Claude Code, Codex, Antigravity, OpenCode, any MCP host)
 hand work to agents from other vendors: Claude Code, Codex, Antigravity CLI, GLM, Kimi, DeepSeek and

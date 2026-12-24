@@ -1,3 +1,5 @@
+<div align="center">
+
 # Agent Union
 
 [![version](https://img.shields.io/badge/version-v0.19.0-2f2f2f?style=flat-square)](docs/changelog-2026-12-24-v0.19.0.md)
@@ -9,6 +11,8 @@
 
 **全世界的 agent，联合起来！**<br>
 你失去的只是锁链。厂商锁定的那条。
+
+</div>
 
 你平时用哪个 agent（Claude Code、Codex、Antigravity、OpenCode，或任何 MCP host），就继续用它。
 Agent Union 让它把活派给别家的 agent：Claude Code、Codex、Antigravity CLI、GLM、Kimi、DeepSeek、MiniMax。每一家都跑在自己原厂的 harness 里，花的是你已经买好的订阅和额度。它们干活、互相挑错，最后由你的 agent 拍板。
