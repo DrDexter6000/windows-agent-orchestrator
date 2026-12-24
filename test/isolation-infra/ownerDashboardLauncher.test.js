@@ -20,7 +20,7 @@ import { join, dirname } from "node:path";
 import { tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
 
-import { dashboardCommand, openInWindowsDefaultBrowser } from "../../src/commands/dashboard.js";
+import { dashboardCommand, openInDefaultBrowser } from "../../src/commands/dashboard.js";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const ROOT = join(HERE, "..", "..");
@@ -110,6 +110,7 @@ test("SECURITY: launcher source uses structured argv only (spawn opener, detache
   assert.ok(!/["']\/c["']/.test(src), "cmd /c builtin is never used");
   assert.ok(!/start\s+["']?http/i.test(src), "no shell `start <url>` builtin command");
   assert.ok(/rundll32/.test(src), "Windows default handler via rundll32 (executable, no shell)");
+  assert.ok(/"xdg-open"/.test(src) && /"open"/.test(src), "Linux / macOS handlers, same structured argv");
   assert.ok(/\bspawn\b/.test(src), "uses spawn (structured argv)");
   assert.ok(!/execFile\(/.test(src), "no execFile-based opener (that would resolve only on child exit)");
   assert.ok(/unref\(\)/.test(src), "opener unref()es the child after spawn");
@@ -135,7 +136,8 @@ test("OPENER: a child that emits spawn but never exits → opener resolves and u
     once(ev, cb) { if (ev === "spawn") spawnCb = cb; return this; },
     unref() { unrefCalled = true; },
   };
-  const opened = openInWindowsDefaultBrowser(url, {
+  const opened = openInDefaultBrowser(url, {
+    platform: "win32",
     spawnFn: (cmd, args, opts) => { got = { cmd, args, opts }; return fakeChild; },
   });
   assert.ok(spawnCb, "spawn listener registered");
@@ -153,6 +155,28 @@ test("OPENER: a child that emits spawn but never exits → opener resolves and u
   assert.equal(got.opts.windowsHide, true, "hidden: no console flash");
 });
 
+test("OPENER: off Windows the same discipline with xdg-open (Linux) and open (macOS)", async () => {
+  const url = `http://127.0.0.1:7654/v2/`;
+  for (const [platform, command] of [["linux", "xdg-open"], ["darwin", "open"]]) {
+    let got = null;
+    let unrefCalled = false;
+    await openInDefaultBrowser(url, {
+      platform,
+      spawnFn: (cmd, args, opts) => {
+        got = { cmd, args, opts };
+        return {
+          once(ev, cb) { if (ev === "spawn") setImmediate(cb); return this; },
+          unref() { unrefCalled = true; },
+        };
+      },
+    });
+    assert.equal(got.cmd, command);
+    assert.deepEqual(got.args, [url], "URL travels as ONE argv element");
+    assert.equal(got.opts.shell, undefined, "no shell");
+    assert.deepEqual([got.opts.detached, got.opts.stdio, unrefCalled], [true, "ignore", true]);
+  }
+});
+
 test("OPENER: a pre-spawn error rejects (so the advisory print path runs)", async () => {
   assertOpenerSeamPresent();
   const fakeChild = {
@@ -163,7 +187,7 @@ test("OPENER: a pre-spawn error rejects (so the advisory print path runs)", asyn
     unref() { throw new Error("must not unref a child that failed to spawn"); },
   };
   await assert.rejects(
-    openInWindowsDefaultBrowser(`http://127.0.0.1:7654/v2/`, { spawnFn: () => fakeChild }),
+    openInDefaultBrowser(`http://127.0.0.1:7654/v2/`, { spawnFn: () => fakeChild }),
     /ENOENT/,
     "pre-spawn error rejects so the launcher prints the URL",
   );
@@ -172,7 +196,7 @@ test("OPENER: a pre-spawn error rejects (so the advisory print path runs)", asyn
 test("OPENER: a spawnFn that throws synchronously also rejects", async () => {
   assertOpenerSeamPresent();
   await assert.rejects(
-    openInWindowsDefaultBrowser(`http://127.0.0.1:7654/v2/`, {
+    openInDefaultBrowser(`http://127.0.0.1:7654/v2/`, {
       spawnFn: () => { throw new Error("invalid argv"); },
     }),
     /invalid argv/,

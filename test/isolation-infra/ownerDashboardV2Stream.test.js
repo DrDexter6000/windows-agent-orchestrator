@@ -1465,7 +1465,13 @@ test("E10 连接总数到上限：多出来的流回 503，固定错误体；断
   assert.equal(refused.headers["cache-control"], "no-store");
   taps[0].close();
   await withTimeout(taps[0].waitFor(() => taps[0].ended, 3000), 3000, "the first stream closes");
-  const again = await openStream(w, { runId: "run_cap", afterSeq: 2 });
+  // 服务端可能比客户端晚一点看到断开、收回名额：有界重试（最多 2 秒左右）。
+  let again = await openStream(w, { runId: "run_cap", afterSeq: 2 });
+  for (let tries = 0; again.status === 503 && tries < 80; tries += 1) {
+    again.close();
+    await sleep(25);
+    again = await openStream(w, { runId: "run_cap", afterSeq: 2 });
+  }
   assert.equal(again.status, 200);
   again.close();
   // 别的接口照常。

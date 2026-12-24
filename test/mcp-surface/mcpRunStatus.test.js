@@ -932,16 +932,19 @@ test("M9-3B-07: real stdio run_dispatch(pending) then run_status polls to failed
     const { Client } = await import("@modelcontextprotocol/sdk/client");
     const { StdioClientTransport } = await import("@modelcontextprotocol/sdk/client/stdio.js");
     client = new Client({ name: "wao-m93b-07", version: "0.0.1" }, { capabilities: {} });
+    const advisoryState = join(tmpdir(), "wao-mcp-advisory-state");
     const transport = new StdioClientTransport({
       command: process.execPath,
       args: [SHIM, STDIO_ENTRY, "--registry", registryPath, "--run-dir", runDir, "--workspace-root", dir],
       // 第 147 批修正一：stdio 入口接真实分支帽提示——子进程走临时状态目录
-      // （套件的 TEMP 已隔离）；LOCALAPPDATA 改写后用 WAO_NODE 钉住本进程的 v22。
+      // （套件的 TEMP 已隔离；Windows 按 LOCALAPPDATA 定位，别处按 HOME）；
+      // LOCALAPPDATA 改写后用 WAO_NODE 钉住本进程的 v22。
       env: {
         ...process.env,
         WAO_SKIP_VERSION_GUARD: "1",
         WAO_NODE: process.execPath,
-        LOCALAPPDATA: join(tmpdir(), "wao-mcp-advisory-state"),
+        LOCALAPPDATA: advisoryState,
+        ...(process.platform === "win32" ? {} : { HOME: advisoryState }),
       },
     });
     await client.connect(transport);

@@ -25,6 +25,9 @@ import {
   listProcessCommandLines,
   readProcessName,
   countChildProcesses,
+  readProcessStartMarker,
+  startMarkerToMs,
+  readListenerPids,
 } from "../../src/platform/processInfo.js";
 import { snapshotDescendants } from "../../src/backends/processActivity.js";
 import { defaultRunnerScan } from "../../src/application/runSettle.js";
@@ -269,6 +272,84 @@ test("macOS 启动时间: etime 反推，LC_ALL=C；ps 失败 → null", async (
   assert.deepEqual(seen, ["ps", ["-o", "etime=", "-p", "42"], "C"]);
   const broken = (cmd, args, options, callback) => callback(new Error("exit 1"));
   assert.equal(await readProcessStartTimeMs(42, { platform: "darwin", execFileFn: broken }), null);
+});
+
+test("进程身份值: Linux 给启动节拍，系统对时让 btime 跳了也不变；换成时刻时才用 btime", async () => {
+  const procAt = (btime) => fakeProc({
+    "/proc/stat": `btime ${btime}\n`,
+    "/proc/100/stat": statLine(100, "node", "S", 1, 0, 500),
+  });
+  for (const btime of [1_700_000_000, 1_700_000_003]) {
+    const io = procAt(btime);
+    assert.equal(await readProcessStartMarker(100, { platform: "linux", io }), 500);
+    assert.equal(startMarkerToMs(500, { platform: "linux", io }), (btime + 5) * 1000);
+  }
+  assert.equal(await readProcessStartMarker(555, { platform: "linux", io: PROC }), null);
+  assert.equal(await readProcessStartMarker(100, { platform: "aix", io: PROC }), null);
+  assert.ok(Number.isNaN(startMarkerToMs(500, { platform: "linux", io: fakeProc({}) })), "读不到 btime 不编时间");
+  assert.equal(startMarkerToMs(1_700_000_000_000, { platform: "darwin" }), 1_700_000_000_000);
+});
+
+test("进程身份值: macOS 用 ps lstart（固定 C 与 UTC），读不到 → null", async () => {
+  let seen;
+  const printing = (stdout) => (cmd, args, options, callback) => {
+    seen = [cmd, args, options.env.LC_ALL, options.env.TZ];
+    callback(null, stdout);
+  };
+  assert.equal(
+    await readProcessStartMarker(42, { platform: "darwin", execFileFn: printing("Thu Dec  3 04:05:06 2026    \n") }),
+    Date.UTC(2026, 11, 3, 4, 5, 6),
+  );
+  assert.deepEqual(seen, ["ps", ["-o", "lstart=", "-p", "42"], "C", "UTC"]);
+  for (const execFileFn of [printing(""), printing("garbage\n"), (cmd, args, options, callback) => callback(new Error("exit 1"))]) {
+    assert.equal(await readProcessStartMarker(42, { platform: "darwin", execFileFn }), null);
+  }
+});
+
+test("端口归属: Linux 查 /proc/net/tcp 与各进程的 fd；有人监听但认不出持有者是 null，不是 []", async () => {
+  const row = (local, state, inode) => `   0: ${local} 00000000:0000 ${state} 00000000:00000000 00:00000000 00000000  1000        0 ${inode} 1`;
+  const tcp = [
+    "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode",
+    row("0100007F:1F90", "0A", 111), // 8080
+    row("0100007F:1F91", "0A", 222), // 8081：持有者的 fd 读不了
+    row("00000000:1F92", "0A", 333), // 8082：不是 127.0.0.1
+    row("0100007F:1F93", "01", 444), // 8083：已连接，不是监听
+  ].join("\n");
+  // pid → fd 表；null = 别的账户的进程，fd 目录读不了。
+  const fds = { 100: { 0: "/dev/null", 3: "socket:[111]" }, 200: null, 300: { 4: "socket:[333]", 5: "socket:[444]" } };
+  const io = {
+    readFile: (path) => { if (path === "/proc/net/tcp") return tcp; throw fail("ENOENT"); },
+    readdir: (path) => {
+      if (path === "/proc") return ["net", ...Object.keys(fds)];
+      const entries = fds[path.split("/")[2]];
+      if (entries === null) throw fail("EACCES");
+      return Object.keys(entries);
+    },
+    readlink: (path) => { const [, , pid, , fd] = path.split("/"); return fds[pid][fd]; },
+  };
+  const owners = (port, over = io) => readListenerPids(port, { platform: "linux", io: over });
+  assert.deepEqual(await owners(8080), [100]);
+  assert.equal(await owners(8081), null);
+  for (const port of [8082, 8083, 9999]) assert.deepEqual(await owners(port), [], `${port}`);
+  assert.equal(await owners(8080, fakeProc({})), null, "/proc/net/tcp 读不到");
+  assert.equal(await readListenerPids(8080, { platform: "aix", io }), null);
+});
+
+test("端口归属: macOS 调 lsof；只有查无结果是 []", async () => {
+  let seen;
+  const answering = (error, stdout = "", stderr = "") => (cmd, args, options, callback) => {
+    seen = [cmd, args];
+    callback(error, stdout, stderr);
+  };
+  const owners = (execFileFn) => readListenerPids(8080, { platform: "darwin", execFileFn });
+  assert.deepEqual(await owners(answering(null, "p41\nf7\np42\n")), [41, 42]);
+  assert.deepEqual(seen, ["/usr/sbin/lsof", ["-nP", "-iTCP:8080", "-sTCP:LISTEN", "-Fp"]]);
+  const exit = (code) => Object.assign(new Error("lsof"), { code });
+  assert.deepEqual(await owners(answering(exit(1))), []);
+  for (const failed of [answering(exit(1), "", "lsof: no pwd entry"), answering(exit(2)), answering(exit("ENOENT")), answering(null, "")]) {
+    assert.equal(await owners(failed), null);
+  }
+  assert.equal(await owners(() => { throw new Error("spawn failed"); }), null);
 });
 
 test("Linux 进程表: 读不到的进程跳过、僵尸不算、I/O 读不到记 0", async () => {

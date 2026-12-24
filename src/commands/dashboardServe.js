@@ -1,7 +1,7 @@
 // src/commands/dashboardServe.js
 //
 // 第 145b 批（决定 0131 第 2 条；修正一 #8/#11、修正二 #4/#5/#7 改定）：常驻看板实例进程
-// （`wao dashboard serve`——内部入口，由 `wao dashboard` 经 WMI 创建层拉起）。
+// （`wao dashboard serve`——内部入口，由 `wao dashboard` 拉起）。
 //
 // 第 272 批（Owner 12-12 决定）：看板**没有口令**；状态目录两层核对（根/实例目录）通过后直接
 // 监听，本机任何浏览器打开 http://127.0.0.1:<port>/ 都看到数据。旧版本留下的 link.key 启动时

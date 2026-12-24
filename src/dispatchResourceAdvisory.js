@@ -33,7 +33,7 @@
 // isGitRepo：execSync 命令串 + {cwd, encoding:"utf8", windowsHide:true}），
 // 仅追加 timeout 作为 fail-open 的有界等待。产品代码不 import scripts/。
 //
-// 形状：顶层命名函数、零相对出边（node 内置 only）——machineGatePaths 同款
+// 形状：顶层命名函数、相对出边只有同层的 machineGatePaths（缺省状态目录）——
 // core 顶层模块（layering 守卫 CORE_TOP 已登记）。子进程执行器与状态目录可
 // 注入（exec / stateDir，runDispatch spawnFn 先例），供纯单元测试注入 fake
 // 与临时目录。
@@ -43,6 +43,8 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
+
+import { waoMachineStateDir } from "./machineGatePaths.js";
 
 /**
  * 单次 git 子进程的等待上限（ms）：慢/挂死的 git 不得拖住派发启动。
@@ -147,7 +149,8 @@ function writeLastState(stateDir, root, counts) {
  * @param {string} cwd — 采样目录（git 事实 repo 级一致）
  * @param {{exec?: Function, stateDir?: string, branchCap?: number}} [opts]
  *   · exec — 可注入子进程执行器（默认 node execSync）；
- *   · stateDir — 上次计数状态目录（默认 %LOCALAPPDATA%\wao；测试注入 temp）；
+ *   · stateDir — 上次计数状态目录（默认机器状态目录：Windows 上 %LOCALAPPDATA%\wao，
+ *     其它系统 ~/.wao-machine；测试注入 temp）；
  *   · branchCap — 分支帽（默认本模块 BRANCH_CAP）。
  * @returns {{line: string, state: {stateDir: string, root: string, counts: {worktrees: number, waoRunBranches: number}}|null}|null}
  *   应弹行时返回 {line, state}（state 非空表示计数有变化、需要在展示后写入；
@@ -167,7 +170,7 @@ export function sampleDispatchResourceAdvisory(cwd, { exec = execSync, stateDir,
     // 不加失败码、不阻塞派发。
     return null;
   }
-  const dir = stateDir ?? join(process.env.LOCALAPPDATA ?? tmpdir(), "wao");
+  const dir = stateDir ?? waoMachineStateDir({ windowsFallback: tmpdir() });
   const prev = readLastState(dir, root);
   const changed = prev === null
     || prev.worktrees !== worktrees

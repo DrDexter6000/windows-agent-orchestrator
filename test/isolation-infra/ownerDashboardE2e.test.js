@@ -1,8 +1,8 @@
 // test/isolation-infra/ownerDashboardE2e.test.js
 //
-// 第 145b 批（决定 0131 第 2 条）：常驻看板的本机端到端——真实 WMI 子进程、
-// 临时状态根（--state-root 显式传给子进程链，绝不碰真实 %LOCALAPPDATA%）、临时
-// 运行目录。WMI 用例不跳过；跳过不算通过。
+// 第 145b 批（决定 0131 第 2 条）：常驻看板的本机端到端——真实的常驻子进程
+// （Windows 经 WMI，别处独立后台进程）、临时状态根（--state-root 显式传给子进程链，
+// 绝不碰真实用户目录）、临时运行目录。这些用例不跳过；跳过不算通过。
 // 第 272 批：看板没有口令，启动器打开并打印的是 `http://127.0.0.1:<port>/v2/`。
 //
 //   1. `wao dashboard --no-open` 经 WMI 拉起实例；启动它的命令进程退出后实例仍在服务；
@@ -21,7 +21,7 @@ process.env.WAO_ALLOW_NESTED_DISPATCH = "1";
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { spawn, spawnSync } from "node:child_process";
+import { spawn } from "node:child_process";
 import { mkdtempSync, mkdirSync, rmSync, readFileSync, writeFileSync, existsSync, readdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, dirname, resolve } from "node:path";
@@ -35,6 +35,7 @@ import {
   DASHBOARD_STOP_BUDGET_MS,
 } from "../../src/application/dashboardPaths.js";
 import { probeProcessIdentity } from "../../src/application/dashboardWinFacts.js";
+import { killProcessTree } from "../../src/platform/processTree.js";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const ROOT = join(HERE, "..", "..");
@@ -138,7 +139,7 @@ async function stopEverything(stateDir, stateRootLabel) {
   const stubborn = await stillAliveAfterGrace([...startedPids]);
   for (const pid of stubborn) {
     // 只按记录里取得的具体 pid 结束（本测试自己经命令链起起来的进程）。
-    spawnSync("taskkill", ["/pid", String(pid), "/T", "/F"], { windowsHide: true, timeout: 15_000 });
+    killProcessTree(pid);
   }
   assert.deepEqual(
     stubborn,

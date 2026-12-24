@@ -8,15 +8,16 @@
 //     不存在的目录固定报错（不猜、不创建）。
 //   - stateDirFor：身份串 sha256 前 16 位的十六进制目录名，同一身份稳定、不同身份不同。
 //   - lastPortFileOf：状态目录里"上次端口"的固定名字（纯路径算术）。
-//   - defaultDashboardStateRoot：LOCALAPPDATA 缺失/非绝对时固定报错（fail-closed）。
+//   - defaultDashboardStateRoot：Windows 上 LOCALAPPDATA 缺失/非绝对时固定报错
+//     （fail-closed）；别处在机器状态目录下。
 //
 // 纯确定性：真实临时目录（mkdir/junction），无网络、无子进程、无注册表。
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { mkdtempSync, mkdirSync, symlinkSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { homedir, tmpdir } from "node:os";
+import { join, win32 } from "node:path";
 import { createHash } from "node:crypto";
 
 import {
@@ -55,27 +56,32 @@ test("normalizeRunDir: the same directory under four spellings folds to one iden
     const dir = join(base, "Runs");
     mkdirSync(dir);
     const a = normalizeRunDir(dir);
-    // 尾分隔符（两种写法）不影响身份。
+    // 尾分隔符不影响身份。
     assert.equal(normalizeRunDir(`${dir}/`), a);
-    assert.equal(normalizeRunDir(`${dir}\\`), a);
     // 相对形式先绝对化（按进程 cwd）再比较：绝对化结果与直接给绝对路径一致。
     assert.equal(normalizeRunDir(join(base, ".", "Runs")), a);
     // 分隔符统一为 /。
     assert.ok(!a.includes("\\"), "separators are forward slashes");
     assert.ok(!a.endsWith("/"), "no trailing separator");
+    // 只有 Windows 折叠大小写。
+    assert.ok(normalizeRunDir(dir, { platform: "linux" }).endsWith("/Runs"), "case is kept off Windows");
+    assert.ok(normalizeRunDir(dir, { platform: "win32" }).endsWith("/runs"), "case is folded on Windows");
     if (IS_WIN) {
-      // Windows 大小写统一：只有大小写不同的写法是同一身份。
+      // Windows：反斜杠尾分隔符、只有大小写不同的写法都是同一身份。
+      assert.equal(normalizeRunDir(`${dir}\\`), a);
       assert.equal(normalizeRunDir(join(base, "runs")), a);
       assert.equal(normalizeRunDir(join(base, "RUNS")), a);
       assert.ok(a === a.toLowerCase(), "identity is case-folded on Windows");
+    } else {
+      // 别处反斜杠是普通的文件名字符：这是另一个（不存在的）路径。
+      assert.throws(() => normalizeRunDir(`${dir}\\`), /运行目录/);
     }
   } finally {
     rmSync(base, { recursive: true, force: true });
   }
 });
 
-test("normalizeRunDir: a junction is resolved to its target's identity (realpath)", () => {
-  if (!IS_WIN) return; // junction 是 Windows 概念；posix 走 symlink 的同一 realpath 语义
+test("normalizeRunDir: a junction (elsewhere: a symlink) is resolved to its target's identity (realpath)", () => {
   const base = mkdtempSync(join(tmpdir(), "wao-dash-junc-"));
   try {
     const target = join(base, "real", "runs");
@@ -119,8 +125,22 @@ test("stateDirFor: sha256-first-16 directory name, stable per identity and disti
   assert.match(stateDirFor(idB, root), /^[A-Za-z]:\/[^/]+\/[0-9a-f]{16}$/, "16 lowercase hex components only");
 });
 
-test("defaultDashboardStateRoot: LOCALAPPDATA anchor, fail-closed when absent or relative", () => {
-  assert.equal(defaultDashboardStateRoot({ LOCALAPPDATA: "C:/Users/u/AppData/Local" }), join("C:/Users/u/AppData/Local", "wao", "dashboard"));
-  assert.throws(() => defaultDashboardStateRoot({}), /LOCALAPPDATA/, "missing anchor fails closed");
-  assert.throws(() => defaultDashboardStateRoot({ LOCALAPPDATA: "relative/path" }), /LOCALAPPDATA/, "relative anchor fails closed");
+test("defaultDashboardStateRoot: on Windows the LOCALAPPDATA anchor, fail-closed when absent or relative", () => {
+  const onWindows = { platform: "win32" };
+  assert.equal(
+    defaultDashboardStateRoot({ LOCALAPPDATA: "C:/Users/u/AppData/Local" }, onWindows),
+    win32.join("C:/Users/u/AppData/Local", "wao", "dashboard"),
+  );
+  assert.throws(() => defaultDashboardStateRoot({}, onWindows), /LOCALAPPDATA/, "missing anchor fails closed");
+  assert.throws(() => defaultDashboardStateRoot({ LOCALAPPDATA: "relative/path" }, onWindows), /LOCALAPPDATA/, "relative anchor fails closed");
+});
+
+test("defaultDashboardStateRoot: elsewhere it sits under the machine state dir and LOCALAPPDATA is ignored", () => {
+  for (const platform of ["linux", "darwin"]) {
+    assert.equal(
+      defaultDashboardStateRoot({ LOCALAPPDATA: "relative/path" }, { platform }),
+      join(homedir(), ".wao-machine", "dashboard"),
+      platform,
+    );
+  }
 });

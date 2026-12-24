@@ -102,6 +102,19 @@ test("F2③: LOCALAPPDATA 缺失时回落 ~/.wao-machine", () => {
   });
 });
 
+test("F2③b: 注入 platform / env——windowsFallback 只在 Windows 缺 LOCALAPPDATA 时用", () => {
+  const home = join(homedir(), ".wao-machine");
+  const windowsFallback = join(tmpdir(), "wao-f2-fallback");
+  const env = { LOCALAPPDATA: join(tmpdir(), "wao-f2-la") };
+  assert.equal(waoMachineStateDir({ platform: "win32", env, windowsFallback }), join(env.LOCALAPPDATA, "wao"));
+  assert.equal(waoMachineStateDir({ platform: "win32", env: {}, windowsFallback }), join(windowsFallback, "wao"));
+  assert.equal(waoMachineStateDir({ platform: "win32", env: {} }), home);
+  for (const platform of ["linux", "darwin"]) {
+    assert.equal(waoMachineStateDir({ platform, env, windowsFallback }), home, platform);
+    assert.equal(waoMachineStateDir({ platform, env: {}, windowsFallback }), home, platform);
+  }
+});
+
 // =====================================================================
 // F2②(续)：路径解析是纯的；建目录只留在认领 / 写日志的路径上
 // =====================================================================

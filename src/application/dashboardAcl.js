@@ -25,8 +25,11 @@
 // 已知局限（一句话一条）：目录创建与设 ACL 之间有一个极短的半保护窗口（本机单用户
 // 威胁模型接受；同账户本就能读这个用户的一切）。
 //
-// 架构契约：不 import src/commands/*、src/mcp/*、MCP SDK 或 zod；非 Windows 平台
-// 只做存在性/符号链接核对（本产品 Windows 原生）。
+// Linux / macOS 同一口径，手段换成权限位：逐层先核对后使用；不存在才以 0700 创建；
+// 已存在的只核对、不改写——是真目录、不是符号链接、属主是当前用户、组和其他人没有
+// 任何权限位。
+//
+// 架构契约：不 import src/commands/*、src/mcp/*、MCP SDK 或 zod。
 
 import { execFile } from "node:child_process";
 import { mkdirSync, lstatSync, existsSync } from "node:fs";
@@ -154,12 +157,12 @@ async function evaluateReports(combined, paths) {
 /**
  * 逐层建立并核对（修正一 #10：先核对、后使用）。顺序固定为 stateRoot → instanceDir；
  * 每一层：已存在 → 只核对（不过即拒绝，绝不改写、不自动修复）；不存在 →
- * 创建 + 设 ACL（关继承、属主与唯一 ACE 都是当前用户、完全控制）再读回报对。任何
- * 一层拒绝时，后面的层不动。
+ * 创建 + 保护（Windows 设 ACL：关继承、属主与唯一 ACE 都是当前用户、完全控制；其它
+ * 系统 0700）再读回报对。任何一层拒绝时，后面的层不动。
  *
  * @param {string} stateRoot — 状态根（绝对路径）
  * @param {string} instanceDir — 实例目录（绝对路径）
- * @param {object} [deps] — { execFileFn, platform }
+ * @param {object} [deps] — { execFileFn, platform, io: { lstat, mkdir }, getuid }
  * @returns {Promise<{ok: true}|{ok: false, reason: "reparse_point"|"acl_rejected"|"create_failed"}>}
  */
 export async function ensureDashboardStateDir(stateRoot, instanceDir, deps = {}) {
@@ -174,22 +177,44 @@ export async function verifyDashboardStateDir(stateRoot, instanceDir, deps = {})
   return layeredEnsureOrVerify({ stateRoot, instanceDir, create: false, deps });
 }
 
+/** Linux / macOS 的逐层核对；核对不过的一层之后什么都不动。 */
+function layeredPosix(paths, create, { io = {}, getuid = process.getuid }) {
+  const lstat = io.lstat ?? lstatSync;
+  const mkdir = io.mkdir ?? mkdirSync;
+  for (const [index, dir] of paths.entries()) {
+    let stat = null;
+    try {
+      stat = lstat(dir);
+    } catch (error) {
+      if (error?.code !== "ENOENT") return { ok: false, reason: "acl_rejected" };
+    }
+    if (stat === null) {
+      if (!create) return { ok: false, reason: "acl_rejected" };
+      try {
+        // 只有根允许补父链；子层的父目录此刻刚核对过。
+        mkdir(dir, { recursive: index === 0, mode: 0o700 });
+      } catch (error) {
+        // 两个启动器同时建同一层：后到者撞 EEXIST，照样往下核对。
+        if (error?.code !== "EEXIST") return { ok: false, reason: "create_failed" };
+      }
+      try {
+        stat = lstat(dir);
+      } catch {
+        return { ok: false, reason: "create_failed" };
+      }
+    }
+    if (stat.isSymbolicLink()) return { ok: false, reason: "reparse_point" };
+    if (!stat.isDirectory() || stat.uid !== getuid() || (stat.mode & 0o077) !== 0) {
+      return { ok: false, reason: "acl_rejected" };
+    }
+  }
+  return { ok: true };
+}
+
 async function layeredEnsureOrVerify({ stateRoot, instanceDir, create, deps = {} }) {
   const platform = deps.platform ?? process.platform;
   const paths = [stateRoot, instanceDir];
-  if (platform !== "win32") {
-    // 非 Windows：只保证目录存在且不是符号链接（ACL 是 Windows 概念）。
-    try {
-      for (const dir of paths) {
-        if (create) mkdirSync(dir, { recursive: true });
-        if (!existsSync(dir)) return { ok: false, reason: "acl_rejected" };
-        if (lstatSync(dir).isSymbolicLink()) return { ok: false, reason: "reparse_point" };
-      }
-      return { ok: true };
-    } catch {
-      return { ok: false, reason: "create_failed" };
-    }
-  }
+  if (platform !== "win32") return layeredPosix(paths, create, deps);
   const me = await runPowerShell(ME_SCRIPT, deps);
   if (me.ok !== true) return { ok: false, reason: "acl_rejected" };
   // 冷启动争锁（E2E 实测）：两个启动器同时建同一层目录，后到者 existsSync 时目录"已在"
