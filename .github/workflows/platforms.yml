@@ -122,9 +122,9 @@ jobs:
       matrix:
         include:
           - { os: windows-2025, node: 22 }
-          - { os: windows-2025, node: 24 }
-          - { os: ubuntu-24.04, node: 24 }
-          - { os: macos-15, node: 24 }
+          - { os: windows-2025, node: ">=24.23.0 <25" }
+          - { os: ubuntu-24.04, node: ">=24.23.0 <25" }
+          - { os: macos-15, node: ">=24.23.0 <25" }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     steps:

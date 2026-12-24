@@ -181,7 +181,8 @@ async function dispatchStop({ dir, env, deadline }) {
     const stopped = await wao("stop", runId, "--observed-seq", String(running.observedSeq),
       "--reason", "install smoke check", "--run-dir", runs, "--registry", registry);
     if (stopped.terminalState !== "aborted" || stopped.verified !== true) {
-      throw new Error(`stop 结果 terminalState=${stopped.terminalState} verified=${stopped.verified}`);
+      const { terminalState, verified, outcome, taskkillCalled, taskkillExitCode } = stopped;
+      throw new Error(`stop 结果 ${JSON.stringify({ terminalState, verified, outcome, taskkillCalled, taskkillExitCode })}`);
     }
     await until(deadline, "stop 之后假 worker 或孙进程还在", () => !fakes.some((pid) => isPidAlive(pid)));
     const { state } = await wao("status", runId, "--run-dir", runs);
