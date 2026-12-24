@@ -26,7 +26,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
   mkdtempSync, rmSync, writeFileSync, mkdirSync, existsSync,
-  readFileSync, readdirSync,
+  readFileSync, readdirSync, chmodSync,
 } from "node:fs";
 import { createHash } from "node:crypto";
 import { join } from "node:path";
@@ -838,9 +838,10 @@ test("TD-240 反例：outcome 审计写失败——抛错+只剩 started=合法�
 
 // ===== 反例：清理失败 =====
 
-test("TD-240 反例：清理失败——结果照记+cleanup:failed+整体非零退出", withLeadExemptionEnv(async () => {
+test("TD-240 反例：清理失败——结果照记+cleanup:failed+整体非零退出", { skip: process.getuid?.() === 0 && "root 不受目录权限限制，造不出删除失败" }, withLeadExemptionEnv(async () => {
   const scratch = makeScratch("vc-cleanupfail-");
   let holder = null;
+  let undeletable = null;
   try {
     const repo = makeRepo(join(scratch, "repo"));
     const runDir = join(scratch, "runs");
@@ -865,13 +866,20 @@ test("TD-240 反例：清理失败——结果照记+cleanup:failed+整体非零
       await sleep(50);
     }
     assert.ok(existsSync(join(wtPath, "README.md")), "worktree must be checked out during the command window");
-    holder = spawn(process.execPath, ["-e", "setTimeout(() => {}, 30000)"], {
-      cwd: wtPath,
-      detached: true,
-      stdio: "ignore",
-      windowsHide: true,
-    });
-    holder.unref();
+    if (process.platform === "win32") {
+      holder = spawn(process.execPath, ["-e", "setTimeout(() => {}, 30000)"], {
+        cwd: wtPath,
+        detached: true,
+        stdio: "ignore",
+        windowsHide: true,
+      });
+      holder.unref();
+    } else {
+      // 别的系统删得掉进程的当前目录，改用不可写的非空子目录阻断（未跟踪，不影响内容复证）。
+      undeletable = join(wtPath, "undeletable");
+      mkdirSync(join(undeletable, "inner"), { recursive: true });
+      chmodSync(undeletable, 0o500);
+    }
     const result = await svcPromise;
     assert.equal(result.status, "passed", "命令本身绿色——结果照记");
     assert.equal(result.cleanup, "failed");
@@ -885,6 +893,7 @@ test("TD-240 反例：清理失败——结果照记+cleanup:failed+整体非零
         execFileSync("taskkill", ["/PID", String(holder.pid), "/T", "/F"], { stdio: "ignore" });
       } catch { /* best effort */ }
     }
+    if (undeletable !== null && existsSync(undeletable)) chmodSync(undeletable, 0o700);
     cleanupDir(scratch);
   }
 }));

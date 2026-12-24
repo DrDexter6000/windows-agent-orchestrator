@@ -175,7 +175,7 @@ test("TD-190 D0: listTranscriptFiles 只过滤 .jsonl 并保持目录原序", ()
 });
 
 test("TD-190 D0: transcriptPathFor 形状钉（与既有惯用法字节兼容）", () => {
-  assert.equal(transcriptPathFor("D:/x/runs", "run_abc"), "D:\\x\\runs\\run_abc.jsonl");
+  assert.equal(transcriptPathFor("D:/x/runs", "run_abc"), process.platform === "win32" ? "D:\\x\\runs\\run_abc.jsonl" : "D:/x/runs/run_abc.jsonl");
   assert.equal(
     transcriptPathFor("runs", "run_1"),
     join("runs", "run_1.jsonl"),

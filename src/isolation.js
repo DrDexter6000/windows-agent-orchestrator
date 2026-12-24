@@ -1,8 +1,9 @@
 import { execFileSync } from "node:child_process";
-import { dirname, isAbsolute, join, resolve, sep } from "node:path";
+import { basename, dirname, isAbsolute, join, resolve, sep } from "node:path";
 import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmdirSync, rmSync, statSync } from "node:fs";
 import { isValidRunId, gitChildEnv, gitProbeEnv, isCanonicalCommitId } from "./delivery.js";
 import { ensureWaoWorktreeExclude } from "./gitLocalExclude.js";
+import { fileNameKey, sameDirectory } from "./platform/sameDirectory.js";
 
 /**
  * Worktree 隔离能力层（M3-1）。
@@ -262,8 +263,13 @@ export function findWorktreeAdminEntry(gitCommonDir, wtPath) {
     } catch {
       return null;
     }
-    const norm = (p) => String(p).replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase();
+    const norm = (p) => fileNameKey(String(p).replace(/\\/g, "/").replace(/\/+$/, ""));
     const want = norm(`${path}${sep}.git`);
+    // 登记里是真实路径，wtPath 可能经链接到达。树目录这时多半已删、展不开，改比它的上一级。
+    const pointsAtTree = (gitFile) => norm(gitFile) === want
+      || (norm(basename(gitFile)) === ".git"
+        && norm(basename(dirname(gitFile))) === norm(basename(path))
+        && sameDirectory(dirname(dirname(gitFile)), dirname(path)));
     for (const name of names) {
       if (name.startsWith(".")) continue;
       const entryDir = join(adminRoot, name);
@@ -281,7 +287,7 @@ export function findWorktreeAdminEntry(gitCommonDir, wtPath) {
         continue;
       }
       const absolute = isAbsolute(content) ? content : resolve(entryDir, content);
-      if (norm(absolute) === want) return entryDir;
+      if (pointsAtTree(absolute)) return entryDir;
     }
   } catch {
     /* 读不出：当作没找到 */
@@ -478,12 +484,12 @@ export function removeWorktree(wtPath) {
  * wtPath 在 git 登记里对应的链接工作树条目：在它里面问 `git worktree list`，它必须是主工作树
  * 之后的某个条目。主检出、独立仓库、--separate-git-dir 仓库、子模块、复制出来或伪造 .git
  * 指针的目录、工作树的子目录都不在其列。路径经 realpathSync.native（展开 junction 与 8.3
- * 短名）后按 win32 语义大小写折叠比较；不是或 git 读不出一律 null。
+ * 短名）后比较，大小写只在 Windows 折叠；不是或 git 读不出一律 null。
  * @param {string} wtPath
  * @returns {{path: string, head?: string, branch?: string, locked?: true} | null}
  */
 export function linkedWorktreeEntry(wtPath) {
-  const real = (p) => realpathSync.native(p).toLowerCase();
+  const real = (p) => fileNameKey(realpathSync.native(p));
   try {
     const target = real(resolve(wtPath));
     const out = execFileSync("git", ["worktree", "list", "--porcelain"], {
@@ -579,9 +585,9 @@ const defaultTerminalGit = (cwd, args) => execFileSync("git", ["--no-optional-lo
   timeout: 30_000,
 }).toString();
 
-/** 大小写折叠路径比较（win32 身份语义，与 worktreeReclaim 的 samePath 同型）。 */
+/** 路径比较，大小写只在 Windows 折叠（与 worktreeReclaim 的 samePath 同型）。 */
 function samePathFold(a, b) {
-  return typeof a === "string" && typeof b === "string" && a.toLowerCase() === b.toLowerCase();
+  return typeof a === "string" && typeof b === "string" && fileNameKey(a) === fileNameKey(b);
 }
 
 /** child 是否严格位于 ancestor 之下一级以上（段边界，非前缀字符串）。 */
@@ -652,15 +658,24 @@ export function terminalWorktreeVerdict({
     return "unproven_path";
   }
   if (!st?.isDirectory() || st.isSymbolicLink()) return "unproven_path";
-  // 路径链无链接：realpath 解析 reparse 目标，与词法 resolve 不一致即链上有
-  // symlink/junction/短名（比较按大小写折叠——盘符与目录大小写形态不构成不一致）。
+  // 树目录自己（上面 lstat）与 .wao-worktrees 不许是链接：realpath 解析 reparse 目标，与词法
+  // resolve 不一致即链上有链接（比较按大小写折叠——盘符与目录大小写形态不构成不一致）。链接
+  // 只在 .wao-worktrees 以上（项目放在软链接下）时仍可证：展开那段祖先后应得到同一路径。
   let wtReal;
   try {
     wtReal = io.realpathSync(worktreePath);
   } catch {
     return "unproven_path";
   }
-  if (!samePathFold(wtReal, resolve(worktreePath))) return "unproven_path";
+  if (!samePathFold(wtReal, resolve(worktreePath))) {
+    let aboveReal;
+    try {
+      aboveReal = io.realpathSync(dirname(dirname(resolve(worktreePath))));
+    } catch {
+      return "unproven_path";
+    }
+    if (!samePathFold(wtReal, joinSep(joinSep(aboveReal, ".wao-worktrees"), runId))) return "unproven_path";
+  }
   // git 登记 + 源工作树 + 主检出形状 + 同仓锚。
   let entries;
   try {
@@ -751,10 +766,12 @@ export function terminalWorktreeVerdict({
   // ── 结构：无嵌套在册树、无未登记有内容的子目录、不共享 ──
   // 在册嵌套树按登记 raw 路径与真实路径双匹配：子树目录已从盘上消失的悬空
   // 登记（prunable）realpath 失效，但登记仍在册——照字面条件保留（git 对该
-  // 形状的父树不加 force 也能删，靠这里挡）。
+  // 形状的父树不加 force 也能删，靠这里挡）。登记里的 raw 是 git 展开过链接的
+  // 写法，所以 raw 也要对树的真实路径比。
   const selfRaw = resolve(worktreePath);
   if (registered.some((e) => !samePathFold(e.raw, selfRaw)
-    && ((e.real != null && isBelowPath(e.real, wtReal)) || isBelowPath(e.raw, selfRaw)))) {
+    && ((e.real != null && isBelowPath(e.real, wtReal))
+      || isBelowPath(e.raw, selfRaw) || isBelowPath(e.raw, wtReal)))) {
     return "nested_tree_present";
   }
   const nestedRoot = joinSep(wtReal, ".wao-worktrees");

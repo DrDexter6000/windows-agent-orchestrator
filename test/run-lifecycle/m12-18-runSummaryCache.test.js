@@ -558,11 +558,13 @@ test("M12-18-E09: cached facts vs uncached events outputs deep-equal for activeO
 test("M12-18-E10: M12-5 zero per-run Git proof remains true with the cache active", async () => {
   const ownership = await import("../../src/application/runWorkspaceOwnership.js");
   const runDir = mkdtempSync(join(tmpdir(), "wao-m1218-e10-"));
-  const AUTHORIZED = "C:\\Target\\Repo";
-  const ALIAS_CWDS = [
-    "C:\\Target\\Repo", "C:\\TARGET\\REPO", "C:\\target\\repo",
-    "C:/Target/Repo", "C:/TARGET/REPO/", "C:\\Target\\Repo\\",
-  ];
+  // The spellings must be absolute on the running OS (the verifier rejects
+  // relative cwds before canonicalizing).
+  const ALIAS_CWDS = process.platform === "win32"
+    ? ["C:\\Target\\Repo", "C:\\TARGET\\REPO", "C:\\target\\repo", "C:/Target/Repo", "C:/TARGET/REPO/", "C:\\Target\\Repo\\"]
+    : ["/Target/Repo", "/TARGET/REPO", "/target/repo", "/Target/Repo/", "/TARGET/REPO/", "/Target/Repo//"];
+  const [AUTHORIZED] = ALIAS_CWDS;
+  const canonicalOf = (p) => p.replace(/[\\/]+$/, "").replace(/\\/g, "/");
   const runIds = Array.from({ length: 24 }, (_, i) => `run_2026080100000${String(30 + i).padStart(3, "0")}git`);
   try {
     const { cache, reads } = m18Fixture(
@@ -582,13 +584,12 @@ test("M12-18-E10: M12-5 zero per-run Git proof remains true with the cache activ
       createWorkspaceVerifierFn: (root) => ownership.createRunWorkspaceVerifier(root, {
         proveWorkspaceFn: (p) => {
           proofCalls.push(p);
-          if (p === AUTHORIZED) return { root: "C:/Target/Repo", gitHead: "a".repeat(40), dirty: false };
+          if (p === AUTHORIZED) return { root: canonicalOf(AUTHORIZED), gitHead: "a".repeat(40), dirty: false };
           throw new Error("probe sentinel: per-run Git proof must not happen");
         },
         canonicalizeWorkspacePathFn: (p) => {
           canonicalCalls.push(p);
-          const norm = p.replace(/[\\/]+$/, "").replace(/\\/g, "/").toLowerCase();
-          if (norm === "c:/target/repo") return "C:/Target/Repo";
+          if (canonicalOf(p).toLowerCase() === canonicalOf(AUTHORIZED).toLowerCase()) return canonicalOf(AUTHORIZED);
           throw new Error("unrealpathable probe sentinel");
         },
       }),

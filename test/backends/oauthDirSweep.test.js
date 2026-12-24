@@ -13,7 +13,7 @@
 // fixture 全部建在测试自建临时根（mkdtemp 于 os.tmpdir()——Windows 纪律：显式
 // 绝对路径）；isPidAlive 注入假判定，绝不探测真实进程；不触碰真实凭据。
 
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync, utimesSync, existsSync } from "node:fs";
+import { mkdtempSync, mkdirSync, writeFileSync, rmSync, utimesSync, existsSync, chmodSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { spawn } from "node:child_process";
@@ -259,25 +259,36 @@ test("0114 sweep: 判定可删后标记被续修刷新 → 删除前复读发现
   }
 });
 
-test("TD-223 sweep: 单目录删除失败（被占为子进程 CWD）→ skip error 继续其余，永不抛", { timeout: 30_000 }, async () => {
+test("TD-223 sweep: 单目录删除失败（被占为子进程 CWD）→ skip error 继续其余，永不抛", {
+  timeout: 30_000,
+  skip: process.getuid?.() === 0 && "root 不受目录权限限制，造不出删除失败",
+}, async () => {
   const root = mkdtempSync(join(tmpdir(), "wao-sweep-resilience-"));
   // Windows 实测（2026-10-07）：目录作为子进程 CWD 时 rmSync 确定性 EPERM——
   // open 句柄/只读属性都会被 libuv force 重试绕过，唯 CWD 占用拦得住。
+  // 别的系统上 CWD 占用拦不住删除，改用去掉写权限的子目录造同一个失败。
   let child;
+  let locked = null;
   try {
     const held = makeOauthDir(root, `${OAUTH_DIR_PREFIX}held`, { marker: { pid: 999999 }, ageMs: 0 });
     const deletable = makeOauthDir(root, `${OAUTH_DIR_PREFIX}free`, { marker: { pid: 999998 }, ageMs: 0 });
-    child = spawn(
-      process.execPath,
-      ["--eval", "process.chdir(process.argv[1]); process.stdout.write('READY'); setInterval(()=>{},1000);", held],
-      { stdio: ["ignore", "pipe", "ignore"] },
-    );
-    await new Promise((resolve, reject) => {
-      let buf = "";
-      child.stdout.on("data", (c) => { buf += c; if (buf.includes("READY")) resolve(); });
-      child.once("error", reject);
-      setTimeout(resolve, 10_000);
-    });
+    if (process.platform === "win32") {
+      child = spawn(
+        process.execPath,
+        ["--eval", "process.chdir(process.argv[1]); process.stdout.write('READY'); setInterval(()=>{},1000);", held],
+        { stdio: ["ignore", "pipe", "ignore"] },
+      );
+      await new Promise((resolve, reject) => {
+        let buf = "";
+        child.stdout.on("data", (c) => { buf += c; if (buf.includes("READY")) resolve(); });
+        child.once("error", reject);
+        setTimeout(resolve, 10_000);
+      });
+    } else {
+      locked = join(held, "locked");
+      mkdirSync(join(locked, "inner"), { recursive: true });
+      chmodSync(locked, 0o500);
+    }
     assert.ok(existsSync(held), "前置：held 目录存在");
 
     const res = sweepClaudeOauthDirs({ baseDir: root, isPidAlive: () => false, apply: true });
@@ -289,6 +300,7 @@ test("TD-223 sweep: 单目录删除失败（被占为子进程 CWD）→ skip er
   } finally {
     if (child) { try { child.kill("SIGKILL"); } catch { /* 已退出 */ } }
     await new Promise((r) => setTimeout(r, 200)); // Windows 释放 CWD 占用需要一瞬间
+    if (locked) chmodSync(locked, 0o700);
     rmSync(root, { recursive: true, force: true });
   }
 });

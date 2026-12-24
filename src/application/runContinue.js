@@ -1022,7 +1022,9 @@ function readOnlyTreeFromRootStarted(rootStarted, rootRunId) {
     return null;
   }
   const cloneRoot = join(sourceRoot, WORKTREES_DIR);
-  if (!sameRealPathIdentity(dirname(path), cloneRoot)) return null;
+  // 比到仓库根那一级：`.wao-worktrees` 可能已被删掉，删掉后链接写法与真实路径就对不上了。
+  const recordedRoot = dirname(path);
+  if (basename(recordedRoot) !== WORKTREES_DIR || !sameRealPathIdentity(dirname(recordedRoot), sourceRoot)) return null;
   return { path, branch, baseCommit, sourceRoot, cloneRoot, cloneName: rootRunId };
 }
 
@@ -1040,6 +1042,9 @@ async function proveReadOnlyLineageTree(tree) {
     expectedHead: tree.baseCommit,
   });
 }
+
+/** 清掉本次建出的克隆：用建它时证明过的位置，不用记录里可能经链接的写法。 */
+const removeCreatedClone = (tree) => removeReadOnlyClone(join(tree.cloneRoot, tree.cloneName));
 
 /**
  * 续接前的树对准（变更段，先于子转录/fork）：记录路径上的克隆还在 → 按根记录
@@ -1071,7 +1076,7 @@ async function ensureReadOnlyLineageTree(tree, { createFn } = {}) {
   });
   const removeOwnClone = () => {
     if (created.created !== true) return;
-    try { removeReadOnlyClone(tree.path); } catch { /* best effort */ }
+    try { removeCreatedClone(tree); } catch { /* best effort */ }
   };
   if (created.ok !== true) {
     removeOwnClone();
@@ -2121,7 +2126,7 @@ async function performContinue({
       } catch {
         await releaseLineageContinuationTurn({ runDir: resolvedRunDir, claim });
         if (readOnlyTreeCreated) {
-          try { removeReadOnlyClone(readOnlyTree.path); } catch { /* best effort */ }
+          try { removeCreatedClone(readOnlyTree); } catch { /* best effort */ }
         }
         return refuse("inputs_unavailable");
       }
@@ -2230,7 +2235,7 @@ async function performContinue({
       await rm(`${transcriptPath}.seq.lock`, { force: true }).catch(() => {});
       await releaseLineageContinuationTurn({ runDir: resolvedRunDir, claim }).catch(() => {});
       if (readOnlyTreeCreated) {
-        try { removeReadOnlyClone(readOnlyTree.path); } catch { /* best effort */ }
+        try { removeCreatedClone(readOnlyTree); } catch { /* best effort */ }
       }
       throw error;
     }

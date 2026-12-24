@@ -977,7 +977,8 @@ function providerSignalTextOf(event) {
 }
 
 /**
- * 两个可执行文件路径是否同一个（Windows 路径语义、大小写不敏感）。
+ * 两个可执行文件路径是否同一个。`/` 开头的按 POSIX 规则（区分大小写），其余按
+ * Windows 规则（大小写不敏感）；两边种类不同就不是同一个。
  * @param {unknown} candidatePath
  * @param {unknown} ownExecPath
  * @returns {boolean}
@@ -985,11 +986,13 @@ function providerSignalTextOf(event) {
 function isSameExecutable(candidatePath, ownExecPath) {
   if (typeof candidatePath !== "string" || candidatePath.trim().length === 0) return false;
   if (typeof ownExecPath !== "string" || ownExecPath.trim().length === 0) return false;
-  const a = _comparisonAbsolutePath(candidatePath.trim(), null);
-  const b = _comparisonAbsolutePath(ownExecPath.trim(), null);
-  if (a === null || b === null) return false;
+  const a = _comparisonAbsolutePath(candidatePath.trim(), null, { posixPaths: true });
+  const b = _comparisonAbsolutePath(ownExecPath.trim(), null, { posixPaths: true });
+  if (a === null || b === null || a.startsWith("/") !== b.startsWith("/")) return false;
   try {
-    return win32.resolve(a).toLowerCase() === win32.resolve(b).toLowerCase();
+    return a.startsWith("/")
+      ? posix.resolve(a) === posix.resolve(b)
+      : win32.resolve(a).toLowerCase() === win32.resolve(b).toLowerCase();
   } catch {
     return false;
   }

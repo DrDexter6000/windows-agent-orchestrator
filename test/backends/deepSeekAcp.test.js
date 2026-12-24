@@ -1785,7 +1785,19 @@ test("ACP §3.6 R4：无 sessionReuse 的派发（含 delivery）一律 session/
 
 // ===== §3.6 链路：resume 信封 → runManager 从前任何转录取回 id → backend =====
 
-test("ACP §3.6 链路：runBackground(runManager.start) 按 priorRunId 绑定读取器取回 provider session id 并 in-process 送达 backend（不进 argv）", async () => {
+// 下面两条走真 RunManager，它的凭据就绪检查读进程环境（Windows 上还读用户级环境）。
+// 给个假值，结果不靠这台机器配没配真凭据。
+function useDummyCredential(t) {
+  const saved = process.env.DEEPSEEK_API_KEY;
+  process.env.DEEPSEEK_API_KEY = "wao-test-dummy";
+  t.after(() => {
+    if (saved === undefined) delete process.env.DEEPSEEK_API_KEY;
+    else process.env.DEEPSEEK_API_KEY = saved;
+  });
+}
+
+test("ACP §3.6 链路：runBackground(runManager.start) 按 priorRunId 绑定读取器取回 provider session id 并 in-process 送达 backend（不进 argv）", async (t) => {
+  useDummyCredential(t);
   const dir = mkdtempSync(join(tmpdir(), "wao-acp-resume-chain-"));
   try {
     const containmentPath = join(dir, "wao-contain.patch.yml");
@@ -1853,7 +1865,8 @@ test("ACP §3.6 链路：runBackground(runManager.start) 按 priorRunId 绑定�
 // B92：deepseek-acp 会话 id 是上游原生 UUID、不含 pid——spawn 句柄照 zcode 同款
 // 带 hostPid（承载会话的本机进程），RunManager 据此把它写进 session.created；
 // settle 门 5 与 run_stop 的停止目标解析靠这个字段锚定本机进程。
-test("ACP hostPid：fresh 派发的 session.created 落盘承载会话的本机进程 pid", async () => {
+test("ACP hostPid：fresh 派发的 session.created 落盘承载会话的本机进程 pid", async (t) => {
+  useDummyCredential(t);
   const dir = mkdtempSync(join(tmpdir(), "wao-acp-hostpid-"));
   try {
     const containmentPath = join(dir, "wao-contain.patch.yml");

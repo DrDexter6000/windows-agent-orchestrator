@@ -3,7 +3,8 @@
 // M10 P0-1 Reframe: Codex-owned config adapter tests.
 //
 // Tests use fake Codex adapter hooks for deterministic unit testing,
-// plus a real Codex CLI integration test (no skip allowed per CTO).
+// plus a real Codex CLI integration test (no skip allowed per CTO; off Windows it is
+// skipped only when no codex CLI is installed).
 //
 // Architectural contract:
 //   - mcpWorkspaceActivation.js does NOT import commands/mcp/SDK/zod
@@ -1062,9 +1063,12 @@ test("ARCH-03: no 'node ...wao-cli.cmd' in docs or generated content", async () 
   assert.ok(!/node\s+.*wao-cli\.cmd/.test(src));
 });
 
-// ── Real Codex CLI integration (NO SKIP per CTO) ─────────────────────────────
+// ── Real Codex CLI integration (NO SKIP on Windows per CTO) ──────────────────
 
-test("CODEX-INTEGRATION: real Codex CLI bind → status → unbind", async () => {
+const NO_CODEX = process.platform !== "win32"
+  && spawnSync("codex", ["--version"]).error?.code === "ENOENT" && "本机没装 codex CLI";
+
+test("CODEX-INTEGRATION: real Codex CLI bind → status → unbind", { skip: NO_CODEX }, async () => {
   const dir = mkdtempSync(join(tmpdir(), "wao-codex-int-"));
   try {
     makeGitRepo(dir);
@@ -1124,7 +1128,7 @@ test("CODEX-INTEGRATION: real Codex CLI bind → status → unbind", async () =>
   }
 });
 
-test("P0-1R-INTEGRATION: fresh project with spaces and ampersand binds without a shell", async () => {
+test("P0-1R-INTEGRATION: fresh project with spaces and ampersand binds without a shell", { skip: NO_CODEX }, async () => {
   const dir = mkdtempSync(join(tmpdir(), "wao fresh & safe "));
   try {
     makeGitRepo(dir);
@@ -2030,7 +2034,7 @@ function parseBindJson(stdout) {
   return JSON.parse(stdout.slice(stdout.indexOf("{"), stdout.lastIndexOf("}") + 1));
 }
 
-test("本批: CLI mcp bind 末行=nextStep 全文（snippet 路）；codex 真绑定与幂等提前返回同断言", async () => {
+test("本批: CLI mcp bind 末行=nextStep 全文（snippet 路）；codex 真绑定与幂等提前返回同断言", async (t) => {
   const dir = mkdtempSync(join(tmpdir(), "wao-bind-cli-next-"));
   makeGitRepo(dir);
   const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..");
@@ -2047,7 +2051,8 @@ test("本批: CLI mcp bind 末行=nextStep 全文（snippet 路）；codex 真�
     assert.match(agyParsed.nextStep, /skill link --host antigravity/);
     assert.equal(lastNonEmptyLine(agy.stdout), agyParsed.nextStep, "snippet 路末行=nextStep 全文");
 
-    // codex 真绑定路：真 codex CLI（CODEX-INTEGRATION 同环境）。
+    // codex 真绑定路：真 codex CLI（CODEX-INTEGRATION 同环境）。上面的 snippet 路不需要它，照测。
+    if (NO_CODEX) return t.skip(NO_CODEX);
     const first = run(["mcp", "bind", "--host", "codex", "--cwd", dir]);
     assert.equal(first.status, 0, `exit=${first.status} stderr=${first.stderr}`);
     const firstParsed = parseBindJson(first.stdout);

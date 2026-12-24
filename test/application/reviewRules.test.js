@@ -82,12 +82,13 @@ test("R344-EX6: 等价路径判定——./前缀、反斜杠、绝对路径都�
   }];
   const waoRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..");
   assert.equal(reviewAdoptionAdvisoryForEvents(eventsWithPin("./config/roles/auditor.md"), "run_pin"), ADOPT_TEXT, "./ 前缀命中");
-  assert.equal(reviewAdoptionAdvisoryForEvents(eventsWithPin("config\\roles\\auditor.md"), "run_pin"), ADOPT_TEXT, "反斜杠写法命中");
   assert.equal(reviewAdoptionAdvisoryForEvents(eventsWithPin(resolve(waoRoot, "config", "roles", "auditor.md")), "run_pin"), ADOPT_TEXT, "绝对路径命中");
   const abs = resolve(waoRoot, "config", "roles", "auditor.md");
   assert.equal(reviewAdoptionAdvisoryForEvents(eventsWithPin(abs.split("\\").join("/")), "run_pin"), ADOPT_TEXT, "正斜杠绝对路径命中");
-  assert.equal(reviewAdoptionAdvisoryForEvents(eventsWithPin(resolve(waoRoot, "config", "roles", ".", "auditor.md").replace("auditor.md", ".\\auditor.md")), "run_pin"), ADOPT_TEXT, "带 .\\ 的绝对路径命中");
+  // 反斜杠只在 Windows 上是分隔符，大小写不同也只在那里指同一个文件。
   if (process.platform === "win32") {
+    assert.equal(reviewAdoptionAdvisoryForEvents(eventsWithPin("config\\roles\\auditor.md"), "run_pin"), ADOPT_TEXT, "反斜杠写法命中");
+    assert.equal(reviewAdoptionAdvisoryForEvents(eventsWithPin(resolve(waoRoot, "config", "roles", ".", "auditor.md").replace("auditor.md", ".\\auditor.md")), "run_pin"), ADOPT_TEXT, "带 .\\ 的绝对路径命中");
     assert.equal(reviewAdoptionAdvisoryForEvents(eventsWithPin(abs.toUpperCase()), "run_pin"), ADOPT_TEXT, "Windows 上大小写不同的绝对路径命中");
   }
   assert.equal(reviewAdoptionAdvisoryForEvents(eventsWithPin("config/roles/researcher.md"), "run_pin"), null, "别的角色文件不命中");

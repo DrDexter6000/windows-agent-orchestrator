@@ -440,9 +440,9 @@ test("0102: 只认对象在不在源仓——挂在远程跟踪引用下的新�
 test("0102: 克隆已建出而检出失败 → 抛错且删掉半建目录", async () => {
   const repo = await makeTempRepo();
   try {
-    // 树里放一个 Git for Windows 拒绝检出的路径（core.protectNTFS）：clone 成功、checkout 失败。
+    // 树里放一个 git 在任何系统上都拒绝检出的路径（.git）：clone 成功、checkout 失败。
     const blob = execSync("git hash-object -w --stdin", { cwd: repo, input: "x\n", encoding: "utf8" }).trim();
-    const tree = execSync("git mktree", { cwd: repo, input: `100644 blob ${blob}\tcon\n`, encoding: "utf8" }).trim();
+    const tree = execSync("git mktree", { cwd: repo, input: `100644 blob ${blob}\t.git\n`, encoding: "utf8" }).trim();
     const bad = execSync(`git commit-tree ${tree} -p HEAD -m bad`, { cwd: repo, encoding: "utf8" }).trim();
     await assert.rejects(() => createReadOnlyClone(repo, "run_iso_cofail", { commitish: bad }));
     assert.ok(!existsSync(join(repo, ".wao-worktrees", "run_iso_cofail")), "半建目录已删");

@@ -133,6 +133,7 @@ import {
   findTreeLinkHazard, indexInventoryUnreliable, leadWorkspaceCloneRootPath, removeWorktree,
   removeWorktreeAdminEntry, splitIndexInventory, TREE_CONTAINS_JUNCTION,
 } from "../isolation.js";
+import { fileNameKey, sameDirectory } from "../platform/sameDirectory.js";
 
 /** 类别闭集（计划 items[].category 与计数键）。 */
 export const RECLAIM_CATEGORIES = Object.freeze([
@@ -353,7 +354,7 @@ function isBelow(child, ancestor) {
 }
 
 function samePath(a, b) {
-  return typeof a === "string" && typeof b === "string" && a.toLowerCase() === b.toLowerCase();
+  return typeof a === "string" && typeof b === "string" && fileNameKey(a) === fileNameKey(b);
 }
 
 /** 解析 `git worktree list --porcelain`（含 detached 行）。 */
@@ -423,9 +424,9 @@ function dirtyFlagsFromStatus(records) {
  */
 export function untrackedIgnoredManifest(treePath, records, nestedExcluded = [], io = { readdirSync, lstatSync }) {
   const lines = [];
-  const excludedLower = new Set(nestedExcluded.map((p) => p.toLowerCase()));
+  const excludedLower = new Set(nestedExcluded.map((p) => fileNameKey(p)));
   const isExcluded = (rel) => {
-    const lower = rel.toLowerCase();
+    const lower = fileNameKey(rel);
     if (excludedLower.has(lower)) return true;
     // 防御：record 落在嵌套树内部时按祖先前缀排除。
     let prefix = lower;
@@ -638,7 +639,7 @@ function writeReclaimFactsCache(runDirAbs, entries) {
  *   byRun         runId → { files, twin, declared/declaredReal(孪生须全票一致) }
  *   byRoot        rootRunId → 候选文件集（自身 + 绑定该 root 的成员文件；喂给
  *                 enumerateLineageMembers 预筛，成员判据与全量一致）
- *   byDeclaredReal 声明工作树 realpath（小写）→ runId 集（apply 按树找全部成员）
+ *   byDeclaredReal 声明工作树 realpath（Windows 上小写）→ runId 集（apply 按树找全部成员）
  *   fileStamps    path → {size, mtimeMs}（apply 删树前增量刷新的比对基准）
  *   fileFacts     path → per-file 事实（声明绑定、线系归属、终态/活动时刻/裁决/
  *                 打包/闭态等精简事实；刷新时未变的文件直接沿用）
@@ -898,7 +899,7 @@ function aggregateFileFacts(files, fileFacts) {
     if (unanimous) {
       const real = fileFacts.get(fs[0].path).declaredReal;
       if (real != null) {
-        const key = real.toLowerCase();
+        const key = fileNameKey(real);
         if (!byDeclaredReal.has(key)) byDeclaredReal.set(key, []);
         byDeclaredReal.get(key).push(runId);
       }
@@ -1953,7 +1954,7 @@ export async function planWorktreeReclaim({
   const treeGroups = new Map();
   for (const [runId, f] of facts) {
     if (f.treeRealPath && classifications.get(runId)?.category !== "out_of_scope") {
-      const key = f.treeRealPath.toLowerCase();
+      const key = fileNameKey(f.treeRealPath);
       if (!treeGroups.has(key)) treeGroups.set(key, []);
       treeGroups.get(key).push(runId);
     }
@@ -1980,7 +1981,7 @@ export async function planWorktreeReclaim({
     if (classifications.get(runId)?.category !== "reclaim_candidate") continue;
     if (!f.treeRealPath || f.isHusk || f.isLooseSymlink) continue;
     if (!f.treePath || basename(f.treePath) !== runId) continue; // 只对树属主求值
-    const treeKey = f.treeRealPath.toLowerCase();
+    const treeKey = fileNameKey(f.treeRealPath);
     const memberIds = new Set([runId]);
     for (const m of transcripts.byDeclaredReal.get(treeKey) ?? []) memberIds.add(m);
     const gate = await treeMemberGate(memberIds);
@@ -1991,7 +1992,7 @@ export async function planWorktreeReclaim({
         detail: `tree member ${gate.blockedBy}`,
       };
       for (const [otherRunId, otherFacts] of facts) {
-        if (otherFacts.treeRealPath?.toLowerCase() !== treeKey) continue;
+        if (!otherFacts.treeRealPath || fileNameKey(otherFacts.treeRealPath) !== treeKey) continue;
         if (classifications.get(otherRunId)?.category !== "reclaim_candidate") continue;
         classifications.set(otherRunId, { ...keepReason });
       }
@@ -2004,17 +2005,17 @@ export async function planWorktreeReclaim({
   const reclaimTreeReals = new Set(
     [...facts.entries()]
       .filter(([r, f]) => classifications.get(r)?.category === "reclaim_candidate" && f.treeRealPath && !f.isHusk && !f.isLooseSymlink)
-      .map(([, f]) => f.treeRealPath.toLowerCase()),
+      .map(([, f]) => fileNameKey(f.treeRealPath)),
   );
   const blockedPaths = [];
   for (const [, f] of facts) {
-    if (f.treeRealPath && !reclaimTreeReals.has(f.treeRealPath.toLowerCase())) blockedPaths.push(f.treeRealPath);
+    if (f.treeRealPath && !reclaimTreeReals.has(fileNameKey(f.treeRealPath))) blockedPaths.push(f.treeRealPath);
     // 没有可用真实路径的保留项（歧义候选、未登记的链接）按路径本身挡住外层树。
     for (const p of f.protectPaths ?? []) blockedPaths.push(p);
     if (f.isLooseSymlink && f.treePath) blockedPaths.push(f.treePath);
   }
   for (const real of registeredReals) {
-    if (!reclaimTreeReals.has(real.toLowerCase())) blockedPaths.push(real);
+    if (!reclaimTreeReals.has(fileNameKey(real))) blockedPaths.push(real);
   }
   for (const [runId, f] of facts) {
     if (classifications.get(runId)?.category !== "reclaim_candidate" || !f.treeRealPath || f.isHusk || f.isLooseSymlink) continue;
@@ -2133,7 +2134,7 @@ export async function planWorktreeReclaim({
       // 名单会在成员转录消失时漏掉它（树被整棵误删），计划名单是批准时点的
       // 成员快照。
       const memberIds = new Set([runId]);
-      for (const m of transcripts.byDeclaredReal.get(f.treeRealPath?.toLowerCase() ?? "") ?? []) memberIds.add(m);
+      for (const m of transcripts.byDeclaredReal.get(fileNameKey(f.treeRealPath ?? "")) ?? []) memberIds.add(m);
       // 第 120 批续修（C1）：这棵树里"只靠派生被取代才可回收"的成员（成员门
       // 在分类阶段算过，K2）；apply 只重证这些成员，其余成员在执行时按通用门
       // （G2）复核。
@@ -2715,7 +2716,7 @@ async function reverifyTreeBeforeRemoval(item, ctx) {
     return { skip: "content_changed" };
   }
   for (const wt of reg.reals) {
-    if (isBelow(wt, item.treeRealPath) && !ctx.reclaimTreeReals.has(wt.toLowerCase())) {
+    if (isBelow(wt, item.treeRealPath) && !ctx.reclaimTreeReals.has(fileNameKey(wt))) {
       return { skip: "kept_descendant_now", detail: wt };
     }
   }
@@ -2733,8 +2734,8 @@ async function reverifyTreeBeforeRemoval(item, ctx) {
   const memberIds = new Set([
     item.runId,
     ...planMembers,
-    ...(ctx.transcripts.byDeclaredReal.get(item.treeRealPath.toLowerCase()) ?? []),
-    ...(gateView.byDeclaredReal.get(item.treeRealPath.toLowerCase()) ?? []),
+    ...(ctx.transcripts.byDeclaredReal.get(fileNameKey(item.treeRealPath)) ?? []),
+    ...(gateView.byDeclaredReal.get(fileNameKey(item.treeRealPath)) ?? []),
   ]);
   for (const memberRunId of memberIds) {
     const a = await stillActiveFromDisk(memberRunId, filesByRun, factsView, ctx.runDirAbs, ctx.now);
@@ -3043,10 +3044,10 @@ export async function applyWorktreeReclaim({
   // apply 一律用计划里的 runDir（生成与执行必须是同一个转录库）；调用方另传
   // 了不同的目录就整体拒绝——换库复核会把"找不到转录"误判成"不在跑"。
   const planRunDir = resolve(String(plan.runDir ?? ""));
-  const runDirAbs = resolve(runDir ?? plan.runDir);
-  if (runDir != null && !samePath(runDirAbs, planRunDir)) {
-    return { refused: "run_dir_mismatch", detail: `${runDirAbs} != 计划 ${planRunDir}` };
+  if (runDir != null && !samePath(resolve(runDir), planRunDir) && !sameDirectory(runDir, planRunDir)) {
+    return { refused: "run_dir_mismatch", detail: `${resolve(runDir)} != 计划 ${planRunDir}` };
   }
+  const runDirAbs = planRunDir;
   const treeItems = plan.items.filter((i) => i.action === "remove_tree");
   const branchItems = plan.items.filter((i) => i.action === "delete_branch");
   const huskItems = plan.items.filter((i) => i.action === "rmdir_husk");
@@ -3100,7 +3101,10 @@ export async function applyWorktreeReclaim({
   })();
   if (!firstFree) throw new Error(`worktree reclaim: 保全目录命名空间耗尽（${preserveBase}）`);
   if (preserveInsideTarget(firstFree)) return { refused: "preserve_dir_inside_target" };
-  if (targets.some((t) => isBelow(runDirAbs, t))) return { refused: "run_dir_inside_target" };
+  // targets 是 `git worktree list` 的写法（展开过链接），runDir 是原写法：两种写法都查。
+  let runDirReal = runDirAbs;
+  try { runDirReal = realpathSync(runDirAbs); } catch { /* 还不在盘上：只有原写法可查 */ }
+  if (targets.some((t) => isBelow(runDirAbs, t) || isBelow(runDirReal, t))) return { refused: "run_dir_inside_target" };
   // 保全目录的落点（第 150 批 TD-374 e）：词法上不在目标里还不够——归档祖先是链接时，递归
   // mkdir 与文件创建会沿着它走到别处（实测归档根预先是 junction，补丁与副本物理上落进了
   // 另一个目录）。受信锚 = run-dir 所在目录真实路径下的 runs-archive；零写盘拒绝。
@@ -3123,7 +3127,7 @@ export async function applyWorktreeReclaim({
         // 落点复核（TD-374 e）：刚建出来的保全目录，真实路径必须在受信归档根之下、不在任何
         // 待删的树里（上面的预检之后、mkdir 之前，祖先仍可能被换成链接）。
         const real = realpathSync(cand);
-        if (!isBelow(real.toLowerCase(), trustedArchiveRoot.toLowerCase())
+        if (!isBelow(fileNameKey(real), fileNameKey(trustedArchiveRoot))
           || targetReals.some((t) => samePath(real, t) || isBelow(real, t))) {
           try { rmdirSync(cand); } catch { /* 刚建的空目录，尽力清 */ }
           throw new Error(`worktree reclaim: 保全目录落点不在受信归档根下（${cand} → ${real}）`);
@@ -3206,7 +3210,7 @@ export async function applyWorktreeReclaim({
   // reclaimTreeReals 是"将被删除"的活集：子树被跳过或删除失败后必须从中拿掉，
   // 否则父树复核会把它当成"本来就要删"的后代而忽略，强删父树把仍在册的子树
   // 一起带走。
-  const reclaimTreeReals = new Set(treeItems.map((i) => (i.treeRealPath ?? i.treePath).toLowerCase()));
+  const reclaimTreeReals = new Set(treeItems.map((i) => fileNameKey(i.treeRealPath ?? i.treePath)));
   // 目录缺失的在册登记（realpath 失败）：不是活的检出，不清（本命令不做仓库
   // 级 prune），累计上报让 CLI 以非零退出码提示操作者走通用清扫。
   const staleRegistrations = new Set();
@@ -3306,7 +3310,7 @@ export async function applyWorktreeReclaim({
         results.push({ runId: item.runId, action: "remove_tree", outcome: "skipped", reason: check.skip, ...(check.detail ? { detail: check.detail } : {}) });
         if (check.skip === "tree_missing") missingTreePaths.set(item.runId, item.treePath);
         if (item.branch && check.skip !== "tree_missing") failedBranches.add(item.branch);
-        reclaimTreeReals.delete((item.treeRealPath ?? item.treePath).toLowerCase());
+        reclaimTreeReals.delete(fileNameKey(item.treeRealPath ?? item.treePath));
         continue;
       }
       // 第 150 批（TD-374 c）：脏状态以删前复核这一次算出的新鲜状态为准（与计划时不一致
@@ -3322,7 +3326,7 @@ export async function applyWorktreeReclaim({
             ...(detail ? { detail } : {}), branch: item.branch ?? null,
           });
           if (item.branch) failedBranches.add(item.branch);
-          reclaimTreeReals.delete((item.treeRealPath ?? item.treePath).toLowerCase());
+          reclaimTreeReals.delete(fileNameKey(item.treeRealPath ?? item.treePath));
         };
         const runKey = item.runId.replace(/[^A-Za-z0-9._-]/g, "_");
         // 脏树快照（SOP 要求）：记丢了哪些路径，不是内容；内容见下面的备份。
@@ -3381,7 +3385,7 @@ export async function applyWorktreeReclaim({
       if (existsSync(item.treePath)) {
         results.push({ runId: item.runId, action: "remove_tree", outcome: "failed_still_present", branch: item.branch ?? null });
         if (item.branch) failedBranches.add(item.branch);
-        reclaimTreeReals.delete((item.treeRealPath ?? item.treePath).toLowerCase());
+        reclaimTreeReals.delete(fileNameKey(item.treeRealPath ?? item.treePath));
       } else {
         results.push({ runId: item.runId, action: "remove_tree", outcome: "removed", branch: item.branch ?? null });
         removedTrees.push(item);

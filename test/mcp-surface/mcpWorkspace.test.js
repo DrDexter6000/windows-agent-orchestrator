@@ -324,9 +324,11 @@ test("WSB-01: removed binding tools absent; lead_preflight input is strict (targ
 
 test("WSB-11: parseMcpArgs parses valid --workspace-root and rejects malformed", async () => {
   const { parseMcpArgs } = await import("../../src/mcp/stdio.js");
+  const absolute = (path) => (process.platform === "win32" ? `D:${path}` : path);
+
   // Valid absolute path (with spaces)
-  const r1 = parseMcpArgs(["--workspace-root", "D:/some path/repo"]);
-  assert.equal(r1.workspaceRoot, "D:/some path/repo", "valid absolute path with spaces");
+  const r1 = parseMcpArgs(["--workspace-root", absolute("/some path/repo")]);
+  assert.equal(r1.workspaceRoot, absolute("/some path/repo"), "valid absolute path with spaces");
 
   // Missing value — must throw
   assert.throws(() => parseMcpArgs(["--workspace-root"]), /workspace-root/, "missing value throws");
@@ -341,7 +343,7 @@ test("WSB-11: parseMcpArgs parses valid --workspace-root and rejects malformed",
   assert.throws(() => parseMcpArgs(["--workspace-root", "relative/path"]), /workspace-root/, "relative path throws");
 
   // Duplicate — must throw
-  assert.throws(() => parseMcpArgs(["--workspace-root", "D:/a", "--workspace-root", "D:/b"]),
+  assert.throws(() => parseMcpArgs(["--workspace-root", absolute("/a"), "--workspace-root", absolute("/b")]),
     /workspace-root/, "duplicate throws");
 
   // No --workspace-root — undefined (valid, uses roots fallback)

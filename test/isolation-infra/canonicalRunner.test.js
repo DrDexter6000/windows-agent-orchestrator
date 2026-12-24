@@ -2382,6 +2382,18 @@ test("TD-181(a) 次级观测：采集失败/未接线 ⇒ 各自 unknown；观�
   assert.ok(/sample unsupported/.test(outNoCount.waves[0].observation.nodeProcessCount.reason));
 });
 
+// 采样只在 win32 做、且没有 platform 注入口；这些用例全用假 spawn，所以在调用那一刻
+// 冒充 win32（平台判定是同步做的），三个系统上都测得到解析与超时。
+function sampleAsWin32(options) {
+  const original = Object.getOwnPropertyDescriptor(process, "platform");
+  Object.defineProperty(process, "platform", { ...original, value: "win32" });
+  try {
+    return defaultCountNodeProcesses(options);
+  } finally {
+    Object.defineProperty(process, "platform", original);
+  }
+}
+
 test("TD-181(a) 真实观测适配器（注入 fs/gate/count seam，零真实进程表）：marker 三态 + gate status 三态 + tasklist 计数/超时", async () => {
   // marker：none / present（可解析）/ present（撕裂）。
   let markerText = null;
@@ -2437,7 +2449,7 @@ test("TD-181(a) 真实观测适配器（注入 fs/gate/count seam，零真实进
     queueMicrotask(() => { child.stdout.emit("data", csv); child.emit("close", 0); });
     return child;
   };
-  const counted = await defaultCountNodeProcesses({ timeoutMs: 2000, spawnImpl: fakeSpawnOk });
+  const counted = await sampleAsWin32({ timeoutMs: 2000, spawnImpl: fakeSpawnOk });
   assert.equal(counted.count, 2, 'CSV 行按完整行形状（"node.exe" + 引号字段）计数');
   assert.ok(!Number.isNaN(Date.parse(counted.sampledAt)), "带采样时间");
   const fakeSpawnHang = () => {
@@ -2450,7 +2462,7 @@ test("TD-181(a) 真实观测适配器（注入 fs/gate/count seam，零真实进
   const keepAlive = setInterval(() => {}, 200);
   let timed;
   try {
-    timed = await defaultCountNodeProcesses({ timeoutMs: 60, spawnImpl: fakeSpawnHang });
+    timed = await sampleAsWin32({ timeoutMs: 60, spawnImpl: fakeSpawnHang });
   } finally { clearInterval(keepAlive); }
   assert.equal(timed.count, null, "采样超时 ⇒ count=null");
   assert.ok(/timed out after 60ms/.test(timed.reason));
@@ -2591,7 +2603,7 @@ test("TD-181(b) ③ node 进程观测：非零退出/信号/不可解析 ⇒ unk
     queueMicrotask(() => { child.stdout.emit("data", output); child.emit("close", code, signal); });
     return child;
   };
-  const sample = (output, code, signal) => defaultCountNodeProcesses({ timeoutMs: 2000, spawnImpl: fakeSpawn(output, code, signal) });
+  const sample = (output, code, signal) => sampleAsWin32({ timeoutMs: 2000, spawnImpl: fakeSpawn(output, code, signal) });
 
   // 正常：完整形状的 node.exe CSV 行按行计数；正常空输出（无可非难残留）⇒ 0。
   assert.equal((await sample(csv)).count, 2, "正常样本按完整 CSV 行计数");
@@ -2652,7 +2664,7 @@ test("TD-181(b) ③ node 进程观测：采样超时 ⇒ unknown 且不留活句
   const keepAlive = setInterval(() => {}, 200);
   let timed;
   try {
-    timed = await defaultCountNodeProcesses({ timeoutMs: 60, spawnImpl: fakeSpawnHang });
+    timed = await sampleAsWin32({ timeoutMs: 60, spawnImpl: fakeSpawnHang });
   } finally { clearInterval(keepAlive); }
   assert.equal(timed.count, null, "超时 ⇒ unknown");
   assert.match(timed.reason, /timed out after 60ms/);
@@ -2678,7 +2690,7 @@ test("TD-181(b) tasklist output overflow is unknown even at complete-row boundar
   const row = prefix + "K".repeat(64 - prefix.length - suffix.length) + suffix;
   const atCap = row.repeat(512);
   assert.equal(atCap.length, 32768);
-  const sample = (chunks) => defaultCountNodeProcesses({
+  const sample = (chunks) => sampleAsWin32({
     timeoutMs: 2000,
     spawnImpl: () => {
       const child = new EventEmitter();
@@ -3379,22 +3391,25 @@ test("TD-248 集成: 条目过期——衰减回 fail，advisory 提示重新裁
 
 // 决定 0066：套件子进程环境剔除宿主识别标记与安装根提示——套件结果不随启动它的
 // agent harness 或启动方式变化。
-test("buildCanonicalChildEnv: 宿主识别标记与安装根提示被剔除，其余变量原样，入参不被改动", async () => {
+test("buildCanonicalChildEnv: 宿主识别标记、安装根提示与 Claude 长期令牌被剔除，其余变量原样，入参不被改动", async () => {
   const { buildCanonicalChildEnv } = await import("../../scripts/canonical-test.mjs");
   const { HOST_DESCRIPTORS } = await import("../../src/hostAdapters/hostDescriptors.js");
   const { INSTALL_ROOT_ENV } = await import("../../src/installRoot.js");
+  const { CLAUDE_OAUTH_TOKEN_ENV } = await import("../../src/envPolicy.js");
   const markers = HOST_DESCRIPTORS.flatMap((d) => d.detectEnv ?? []);
   assert.ok(markers.length >= 1, "描述符表至少登记一个识别标记");
   const base = {
     KEEP_ME: "x",
     WAO_IN_WORKER: "1",
     [INSTALL_ROOT_ENV]: "D:\\wao",
+    [CLAUDE_OAUTH_TOKEN_ENV]: "placeholder",
     ...Object.fromEntries(markers.map((m) => [m, "1"])),
   };
   const frozen = JSON.stringify(base);
   const env = buildCanonicalChildEnv(base, { gateHeld: false });
   for (const m of markers) assert.equal(m in env, false, `${m} 必须被剔除`);
   assert.equal(INSTALL_ROOT_ENV in env, false, "安装根提示必须被剔除");
+  assert.equal(CLAUDE_OAUTH_TOKEN_ENV in env, false, "Claude 长期令牌必须被剔除（它决定派发是否默认可续接）");
   assert.equal(env.KEEP_ME, "x");
   assert.equal(env.WAO_IN_WORKER, "1", "worker 禁派发标记不在剔除之列");
   assert.equal(JSON.stringify(base), frozen, "不修改传入的环境对象");

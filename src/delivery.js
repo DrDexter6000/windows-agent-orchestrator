@@ -1,8 +1,9 @@
 import { execFileSync } from "node:child_process";
 import { existsSync, lstatSync, unlinkSync } from "node:fs";
-import { resolve, isAbsolute, join, dirname, normalize as posixNormalize } from "node:path";
+import { resolve, isAbsolute, join, dirname, basename, normalize as posixNormalize } from "node:path";
 import { posix } from "node:path";
 import { createPrivateIndexCopy, splitIndexOffEnv } from "./gitPrivateIndex.js";
+import { sameDirectory } from "./platform/sameDirectory.js";
 
 /**
  * Coder Delivery Contract v1 — deterministic Git delivery packager (Phase 2).
@@ -270,6 +271,29 @@ export function isValidRepoRelativePath(p) {
 /** Normalize absolute OS path for comparison (resolve + fwd-slash). */
 function normAbs(p) {
   return toFwd(resolve(p));
+}
+
+/** lstat 读得出且不是符号链接 / junction。 */
+function isUnlinked(p) {
+  try {
+    return !lstatSync(p).isSymbolicLink();
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * git 报的顶层是展开过链接的真实路径，worktreePath 是原写法。写法不同时只接受
+ * `.wao-worktrees` 以上的祖先带链接：树目录自己或 `.wao-worktrees` 是链接一律不认。
+ */
+function isWorktreeToplevel(toplevel, worktreePath) {
+  const tree = resolve(worktreePath);
+  if (toplevel === normAbs(tree)) return true;
+  const parent = dirname(tree);
+  if (!isUnlinked(tree) || (basename(parent).toLowerCase() === ".wao-worktrees" && !isUnlinked(parent))) {
+    return false;
+  }
+  return sameDirectory(toplevel, tree);
 }
 
 // ===== Input validation =====
@@ -609,13 +633,14 @@ const TOPOLOGY_REV_PARSE_ARGS = Object.freeze([
  *     失败点：问 toplevel，git 以非零退出答复（确定回答）→ 返回
  *     {toplevel: null}（调用方抛它自己的"不是仓库"类别）；读不出（spawn 失败/
  *     信号终止，第 249 批）→ 抛 DeliveryReadError（step topology）；
- *     toplevel 不等于 normAbs(cwd) → 返回 {toplevel}，不再问后两项（调用方抛
- *     它自己的路径不符类别）；toplevel 相符 → 依次 git() 问 `--absolute-git-dir`、
- *     `--git-common-dir`，失败照旧抛 git() 原始错误；两问都成功也绝不放行，
- *     抛合并调用的原始错误。
+ *     toplevel 不是 cwd 这棵树（isWorktreeToplevel）→ 返回 {toplevel}，不再问
+ *     后两项（调用方抛它自己的路径不符类别）；toplevel 相符 → 依次 git() 问
+ *     `--absolute-git-dir`、`--git-common-dir`，失败照旧抛 git() 原始错误；两问
+ *     都成功也绝不放行，抛合并调用的原始错误。
  *
- * 三个字段沿用 trim、normAbs 与相对 commonDir 的 resolve(cwd, …) 处理，不用
- * realpath 或另一套身份算法。
+ * 三个字段沿用 trim、normAbs 与相对 commonDir 的 resolve(cwd, …) 处理。项目在
+ * 软链接下时它们的写法可能不一致（gitDir 是真实路径、commonDir 按 cwd 拼），
+ * 所以调用方比对用 isWorktreeToplevel / sameDirectory，不按字符串比。
  *
  * @param {string} cwd — 被证明的 worktree/仓库路径（与调用方比对 toplevel
  *   所用的路径同一个）
@@ -671,7 +696,7 @@ function readWorktreeTopology(cwd, shapeErrorCode) {
     return { toplevel: null };
   }
   const toplevel = normAbs(String(toplevelProbe.value).trim());
-  if (toplevel !== normAbs(cwd)) return { toplevel };
+  if (!isWorktreeToplevel(toplevel, cwd)) return { toplevel };
   git(["rev-parse", "--absolute-git-dir"], { cwd }); // 失败照旧抛 git() 原始错误
   git(["rev-parse", "--git-common-dir"], { cwd }); // 同上
   // 后两问都成功——绝不放行，抛合并调用自己的原始错误。
@@ -707,14 +732,14 @@ export function proveLinkedWorktree(input) {
       `worktreePath is not a git repository: ${worktreePath}`,
     );
   }
-  if (topology.toplevel !== normAbs(worktreePath)) {
+  if (!isWorktreeToplevel(topology.toplevel, worktreePath)) {
     throw new DeliveryError(
       "worktree_path_mismatch",
       `git toplevel (${topology.toplevel}) does not match worktreePath (${normAbs(worktreePath)})`,
     );
   }
   const { gitDir, commonDir } = topology;
-  if (gitDir === commonDir) {
+  if (sameDirectory(gitDir, commonDir)) {
     throw new DeliveryError(
       "primary_checkout",
       `worktreePath is the primary checkout, not an isolated linked worktree: ${worktreePath}`,
@@ -1018,10 +1043,10 @@ export function assertCommittedDeliveryRef(deliveryRef) {
     }
     throw artifactMismatch("topology", "worktreePath is not a git repository");
   }
-  if (topology.toplevel !== normAbs(cwd)) {
+  if (!isWorktreeToplevel(topology.toplevel, cwd)) {
     throw artifactMismatch("topology", "git toplevel does not match worktreePath");
   }
-  if (topology.gitDir === topology.commonDir) {
+  if (sameDirectory(topology.gitDir, topology.commonDir)) {
     throw artifactMismatch("topology", "worktree is primary checkout, not linked");
   }
 
@@ -1889,10 +1914,10 @@ export function proveContinuationWorktree(cwd, { baseCommit, deliveryCommit }) {
   if (topology.toplevel === null) {
     throw new DeliveryError("not_a_git_repo", `worktreePath is not a git repository: ${cwd}`);
   }
-  if (topology.toplevel !== normAbs(cwd)) {
+  if (!isWorktreeToplevel(topology.toplevel, cwd)) {
     throw new DeliveryError("worktree_path_mismatch", `git toplevel does not match worktreePath: ${cwd}`);
   }
-  if (topology.gitDir === topology.commonDir) {
+  if (sameDirectory(topology.gitDir, topology.commonDir)) {
     throw new DeliveryError("primary_checkout", `worktreePath is the primary checkout, not an isolated linked worktree: ${cwd}`);
   }
 
@@ -2641,10 +2666,10 @@ function recoverDeliveryCommit(input) {
   if (topology.toplevel === null) {
     throw new DeliveryError("artifact_mismatch", "worktreePath is not a git repository");
   }
-  if (topology.toplevel !== normAbs(cwd)) {
+  if (!isWorktreeToplevel(topology.toplevel, cwd)) {
     throw new DeliveryError("artifact_mismatch", "git toplevel does not match worktreePath");
   }
-  if (topology.gitDir === topology.commonDir) {
+  if (sameDirectory(topology.gitDir, topology.commonDir)) {
     throw new DeliveryError("artifact_mismatch", "worktree is primary checkout, not linked");
   }
   const branchRaw = gitSafe(["symbolic-ref", "--short", "HEAD"], { cwd });

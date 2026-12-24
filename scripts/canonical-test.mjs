@@ -217,6 +217,7 @@ import { PROJECTS_DIRNAME } from "../src/projectBuckets.js";
 import { HOST_DESCRIPTORS } from "../src/hostAdapters/hostDescriptors.js";
 import { INSTALL_ROOT_ENV } from "../src/installRoot.js";
 import { KEEP_AWAKE_ENV, holdAwake } from "../src/keepAwake.js";
+import { CLAUDE_OAUTH_TOKEN_ENV } from "../src/envPolicy.js";
 import { processTreeTargets, readProcessGroupTable } from "../src/platform/processTree.js";
 
 // R23-F/B Round B (TD-130): the machine-level verification lease gate. main()
@@ -2174,6 +2175,8 @@ export function buildCanonicalChildEnv(baseEnv, { gateHeld }) {
   // 派发的运行会把它一路带进交付验证，起 CLI 子进程的测试便去读主检出的配置；
   // 套件测的是它所在的检出，同样去掉。
   delete env[INSTALL_ROOT_ENV];
+  // 机器上有没有 Claude 长期令牌决定派发是否默认可续接；要令牌的测试自己设。
+  delete env[CLAUDE_OAUTH_TOKEN_ENV];
   return env;
 }
 
@@ -2187,9 +2190,11 @@ export function buildCanonicalChildEnv(baseEnv, { gateHeld }) {
  * 兜底。canonical 全量（main）与定向入口（scripts/test-one.mjs）共用本函数——
  * TD-223 的保护不因入口不同而缺席（opus P1 会审必改项）。
  * 必须在任何 childEnv 派生之前调用（childEnv 从 process.env 展开）。
+ * 根目录取真实路径：测试按 tmpdir() 拼期望值，产品报真实路径；系统临时目录是链接时
+ * （macOS 天生如此）两者写法不同。软链接下的行为由 symlinkedProject.test.js 专测。
  */
 export function isolateSuiteTemp() {
-  const realTmp = tmpdir(); // 捕获真实值——重定向后再调 tmpdir() 会拿到套件目录
+  const realTmp = realpathSync.native(tmpdir()); // 捕获真实值——重定向后再调 tmpdir() 会拿到套件目录
   const suiteTempRoot = mkdtempSync(join(realTmp, "wao-canonical-temp-"));
   for (const name of ["TMP", "TEMP", "TMPDIR"]) process.env[name] = suiteTempRoot;
   process.on("exit", () => {

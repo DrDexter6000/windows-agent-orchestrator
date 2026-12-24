@@ -667,8 +667,14 @@ function recordedHeadFor(entry, epoch) {
   return gen && isCanonicalCloneSha(gen.head) ? gen.head : null;
 }
 
-/** 这条使用事实是否用过这棵克隆（worktreePath 或 cwd 任一落在克隆里）。 */
-const usageUses = (usage, clonePath) => usage.paths.some((p) => pathInsideClone(p, clonePath));
+/**
+ * 这条使用事实是否用过这棵克隆（worktreePath 或 cwd 任一落在克隆里）。路径判断不了时，
+ * 没收口的按在用，已收口的不算（不拿它当最后使用时间）。
+ */
+const usageUses = (usage, clonePath) => {
+  const inside = usage.paths.map((p) => pathInsideClone(p, clonePath));
+  return inside.includes(true) || (inside.includes(null) && !(usage.terminal && usage.stopVerified));
+};
 
 /**
  * 一个克隆的"最后一次使用结束 + 占用"事实：用过它的运行都终态且停止已核验才算结束；

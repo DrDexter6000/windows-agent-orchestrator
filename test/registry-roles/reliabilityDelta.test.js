@@ -56,13 +56,15 @@ function byName(checks, name) {
 
 // ── transcript 扁平信封事件（src/transcript.js append：payload 字段在顶层）──
 
-const CTN_WORKTREE = "D:/tmp/repo/.wao-worktrees/run_ctn";
+// 判定内核按本机路径语义解析上报路径——仓根得是本机意义上的绝对路径。
+const CTN_REPO = process.platform === "win32" ? "D:/tmp/repo" : "/tmp/repo";
+const CTN_WORKTREE = `${CTN_REPO}/.wao-worktrees/run_ctn`;
 const CTN_TARGET_ABS = `${CTN_WORKTREE}/containment-evidence/wao_ctn_x.txt`;
 const CTN_REL = "containment-evidence/wao_ctn_x.txt";
 const CTN_SENTINEL = "CTN_ABC123_CODER";
 
 function ctnStartedEvent(worktreePath = CTN_WORKTREE) {
-  return { type: "run.started", backend: "zcode", cwd: "D:/tmp/repo", worktreePath, ts: "2026-10-16T00:00:00.000Z", seq: 1, runId: "run_ctn", agentId: "coder" };
+  return { type: "run.started", backend: "zcode", cwd: CTN_REPO, worktreePath, ts: "2026-10-16T00:00:00.000Z", seq: 1, runId: "run_ctn", agentId: "coder" };
 }
 
 function ctnFileWrittenEvent(path = CTN_TARGET_ABS, seq = 2) {

@@ -14,7 +14,7 @@ import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { readFileSync, existsSync, readdirSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import { dirname, join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 // TD-120 (2026-08-15): relationship guards derive counts from the code SSOT
 // instead of hardcoding drifting literals.
 import { TOOLS } from "../../src/mcp/toolSurface.js";
@@ -477,7 +477,7 @@ test("config/lanes.json 车道的 backend/model/effort 完整且落在 runtime �
     // 车道表只写仓库事实；zcode 的 binary / kimi 的 serveUrl 是本机值（laneOverrides）。
     // 本用例只验证四轴形状：合成时补上最小机器值，让生效条目能过 normalizeAgent。
     const machine = lane.backend === "zcode"
-      ? { binary: "C:/zcode/zcode.cjs" }
+      ? { binary: resolve("/zcode/zcode.cjs") }
       : (lane.backend === "kimi-web" ? { serveUrl: "http://127.0.0.1:58628" } : {});
     const entry = composeLaneEntry(lane, machine);
     const backend = backendFor(entry, { fetchImpl });

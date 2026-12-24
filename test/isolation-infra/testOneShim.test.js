@@ -9,6 +9,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, unlinkSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -30,6 +32,21 @@ test("test:one：env 中和从 canonical 单一来源生效（父带 =1 也被�
   });
   assert.equal(r.status, 0, `靶件应绿。stdout=${r.stdout}\nstderr=${r.stderr}`);
   assert.doesNotMatch(r.stderr, /certification-list gate/);
+});
+
+test("test:one：系统临时目录是链接时，套件临时根目录仍是真实路径（macOS 天生如此）", () => {
+  const base = mkdtempSync(join(tmpdir(), "wao-shim-linktmp-"));
+  const real = join(base, "real");
+  const link = join(base, "link");
+  mkdirSync(real);
+  symlinkSync(real, link, "junction");
+  try {
+    const r = runShim(["test/fixtures/test-one/env-echo.target.js"], { TMP: link, TEMP: link, TMPDIR: link });
+    assert.equal(r.status, 0, `靶件应绿。stdout=${r.stdout}\nstderr=${r.stderr}`);
+  } finally {
+    unlinkSync(link);
+    rmSync(base, { recursive: true, force: true });
+  }
 });
 
 test("test:one：目录形式响亮拒绝并给用法行", () => {

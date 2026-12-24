@@ -226,7 +226,7 @@ test("RO-D3: readOnly × delivery → typed ReadOnlyDeliveryConflictError, zero 
       },
     );
     assert.equal(calls.length, 0, "no fork on the contradictory declaration");
-    const files = existsSync(runDir) ? execSync("cmd /c dir /b", { cwd: runDir, stdio: "pipe" }).toString() : "";
+    const files = existsSync(runDir) ? readdirSync(runDir).join("\n") : "";
     assert.equal(files.trim(), "", "zero transcript written (no orphaned pending run)");
   } finally {
     cleanupDir(dir);
@@ -437,7 +437,7 @@ test("RO-R2: worktree creation failure × readOnly → typed fail-closed refusal
     // no declaration, no pending transition — the degrade path is plugged.
     const runFiles = existsSync(join(dir, "runs")) ? join(dir, "runs") : null;
     if (runFiles) {
-      const jsonl = execSync("cmd /c dir /b", { cwd: runFiles, stdio: "pipe" }).toString().split(/\r?\n/).filter((f) => f.endsWith(".jsonl"));
+      const jsonl = readdirSync(runFiles).filter((f) => f.endsWith(".jsonl"));
       assert.deepEqual(jsonl, [], "no transcript file written");
     }
   } finally {
@@ -702,7 +702,7 @@ test("RO-R4: RunManager.start refuses readOnly × delivery (defense-in-depth at 
     );
     const runDir = join(dir, "runs");
     if (existsSync(runDir)) {
-      const jsonl = execSync("cmd /c dir /b", { cwd: runDir, stdio: "pipe" }).toString().split(/\r?\n/).filter((f) => f.endsWith(".jsonl"));
+      const jsonl = readdirSync(runDir).filter((f) => f.endsWith(".jsonl"));
       assert.deepEqual(jsonl, [], "zero transcript on the refusal");
     }
   } finally {
@@ -1163,7 +1163,7 @@ test("RO-RC4: start × readOnly × 后端不声明 supportsRoleContract → 按�
     assert.equal(spawns.length, 0, "零 spawn");
     const runDir = join(dir, "runs");
     if (existsSync(runDir)) {
-      const jsonl = execSync("cmd /c dir /b", { cwd: runDir, stdio: "pipe" }).toString().split(/\r?\n/).filter((f) => f.endsWith(".jsonl"));
+      const jsonl = readdirSync(runDir).filter((f) => f.endsWith(".jsonl"));
       assert.deepEqual(jsonl, [], "零转录写入（拒绝先于一切副作用）");
     }
   } finally {

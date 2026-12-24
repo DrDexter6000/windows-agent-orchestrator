@@ -102,6 +102,12 @@ function cleanupDir(dir) {
   try { rmSync(dir, { recursive: true, force: true }); } catch { /* best effort */ }
 }
 
+/** 目录在转录 project 事实里的 key 形状（同 projectIdentity：只有 win32 折叠大小写）。 */
+function projectKeyOf(path) {
+  const key = path.replace(/\\/g, "/");
+  return process.platform === "win32" ? key.toLowerCase() : key;
+}
+
 const MERGE_Q1 = ["PASS", "PASS_WITH_NOTES", "FIX_FIRST"];
 
 function record(consultId, createdAt, seats, q1 = MERGE_Q1) {
@@ -511,7 +517,7 @@ test("discoverProjectConsultDirs + collectConsults：从转录 project 事实发
   const dir = mkdtempSync(join(tmpdir(), "wao-lrs-disc-"));
   try {
     const projDir = join(dir, "proj-repo");
-    const projKey = projDir.replace(/\\/g, "/").toLowerCase();
+    const projKey = projectKeyOf(projDir);
     const consultsDir = join(projDir, ".wao", "runs", "consults");
     mkdirSync(consultsDir, { recursive: true });
     writeFileSync(join(consultsDir, "consult_x.json"), JSON.stringify(record("consult_x", "2026-11-02T08:00:00.000Z", [{ agentId: "sol", runId: "run_px" }])));
@@ -545,11 +551,11 @@ test("discoverProjectConsultDirs：坏路径逐个跳过，整条命令不炸", 
     const runDir = join(dir, "runs");
     // 好项目：目录存在。
     const goodProj = join(dir, "good");
-    const goodKey = goodProj.replace(/\\/g, "/").toLowerCase();
+    const goodKey = projectKeyOf(goodProj);
     mkdirSync(join(goodProj, ".wao", "runs", "consults"), { recursive: true });
     // 坏项目 1：consults 是普通文件（不是目录）。
     const fileProj = join(dir, "fileproj");
-    const fileKey = fileProj.replace(/\\/g, "/").toLowerCase();
+    const fileKey = projectKeyOf(fileProj);
     mkdirSync(join(fileProj, ".wao", "runs"), { recursive: true });
     writeFileSync(join(fileProj, ".wao", "runs", "consults"), "not a dir");
     // 坏项目 2：key 无盘符（\foo 形态）。
@@ -775,7 +781,7 @@ test("CLI：--json 钉住 standaloneReviews 与 withTwoPlusRatedSeats；位置�
   try {
     // 夹具：一个项目（会审记录 + 两席转录）+ 一个独立会审运行。
     const projDir = join(dir, "proj");
-    const projKey = projDir.replace(/\\/g, "/").toLowerCase();
+    const projKey = projectKeyOf(projDir);
     const consultsDir = join(projDir, ".wao", "runs", "consults");
     mkdirSync(consultsDir, { recursive: true });
     const runDir = join(dir, "runs");
@@ -806,7 +812,7 @@ test("CLI：--json 钉住 standaloneReviews 与 withTwoPlusRatedSeats；位置�
     ])));
     // 第二个项目：只有通过发现才能读到的另一条会审（钉"位置参数时不做发现"）。
     const projDir2 = join(dir, "proj2");
-    const projKey2 = projDir2.replace(/\\/g, "/").toLowerCase();
+    const projKey2 = projectKeyOf(projDir2);
     mkdirSync(join(projDir2, ".wao", "runs", "consults"), { recursive: true });
     writeFileSync(join(projDir2, ".wao", "runs", "consults", "consult_disc.json"),
       JSON.stringify(record("consult_disc", t, [{ agentId: "opus", runId: "run_cli5" }])));

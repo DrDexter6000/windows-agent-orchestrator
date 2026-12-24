@@ -39,7 +39,7 @@ import assert from "node:assert/strict";
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { mkdtemp, rm, writeFile, mkdir } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { execFileSync } from "node:child_process";
 
 import { JsonlTranscript } from "../../src/transcript.js";
@@ -55,6 +55,14 @@ import {
 } from "../../src/application/runWorkspaceOwnership.js";
 
 // ── helpers ──────────────────────────────────────────────────────────────────
+
+// 假路径要在本系统上算绝对路径（归属判定先过 isAbsolute）；不落盘，只由注入的替身认。
+const TARGET = resolve("/Target/Repo");
+const TARGET_ALIAS = resolve("/TARGET/REPO");
+const OTHER = resolve("/Other/Repo");
+const MISSING = resolve("/Missing/Repo");
+const MISSING_DEEP = resolve("/Definitely/Missing/Dir");
+const canonicalOf = (path) => path.replaceAll("\\", "/");
 
 function makeGitRepo(dir) {
   execFileSync("git", ["init", "-q"], { cwd: dir });
@@ -336,11 +344,11 @@ test("M12-14-FG-OWN-06: duplicate foreground started facts reject before any Git
   const proofCalls = [];
   const verifier = createVerifierWithSpy(proofCalls);
   const events = [
-    simpleEvent("run.started", "run_fgown_06", { cwd: "C:\\Target\\Repo" }),
-    { type: "run.started", runId: "run_fgown_06", cwd: "C:\\Target\\Repo", ts: "2026-01-01T00:00:01Z", seq: 2 },
+    simpleEvent("run.started", "run_fgown_06", { cwd: TARGET }),
+    { type: "run.started", runId: "run_fgown_06", cwd: TARGET, ts: "2026-01-01T00:00:01Z", seq: 2 },
   ];
   assert.throws(() => verifier(events, "run_fgown_06"), /ambiguous/);
-  assert.deepEqual(proofCalls, ["C:\\Target\\Repo"], "duplicate rejection must precede any ownership proof (Git)");
+  assert.deepEqual(proofCalls, [TARGET], "duplicate rejection must precede any ownership proof (Git)");
 });
 
 // ── FG-OWN-07: cross-run started fact does not authorize ─────────────────────
@@ -353,11 +361,11 @@ test("M12-14-FG-OWN-07a: a foreign ownership event appearing FIRST cannot author
   const proofCalls = [];
   const verifier = createVerifierWithSpy(proofCalls);
   const events = [
-    { type: "run.started", runId: "run_other", cwd: "C:\\Target\\Repo", ts: "2026-01-01T00:00:00Z", seq: 1 },
+    { type: "run.started", runId: "run_other", cwd: TARGET, ts: "2026-01-01T00:00:00Z", seq: 1 },
     { type: "run.state_change", runId: "run_fgown_07", ts: "2026-01-01T00:00:01Z", seq: 2, from: "running", to: "completed" },
   ];
   assert.throws(() => verifier(events, "run_fgown_07"), /missing ownership/);
-  assert.deepEqual(proofCalls, ["C:\\Target\\Repo"], "the foreign cwd must never reach the Git proof");
+  assert.deepEqual(proofCalls, [TARGET], "the foreign cwd must never reach the Git proof");
 });
 
 test("M12-14-FG-OWN-07c: foreign envelope on a NON-ownership event does not break binding", () => {
@@ -369,21 +377,21 @@ test("M12-14-FG-OWN-07c: foreign envelope on a NON-ownership event does not brea
   const proofCalls = [];
   const verifier = createVerifierWithSpy(proofCalls);
   const events = [
-    { type: "run.started", runId: "run_fgown_07c", cwd: "C:\\Target\\Repo", ts: "2026-01-01T00:00:00Z", seq: 1 },
+    { type: "run.started", runId: "run_fgown_07c", cwd: TARGET, ts: "2026-01-01T00:00:00Z", seq: 1 },
     { type: "run.state_change", runId: "run_fgown_07c", ts: "2026-01-01T00:00:01Z", seq: 2, from: "running", to: "completed" },
     { type: "run.delivery_reverification_requested", runId: "run_foreign", ts: "2026-01-01T00:00:02Z", seq: 3 },
   ];
   const result = verifier(events, "run_fgown_07c");
   assert.equal(result.authorized, true);
-  assert.equal(result.ownershipCwd, "C:\\Target\\Repo");
+  assert.equal(result.ownershipCwd, TARGET);
 });
 
 test("M12-14-FG-OWN-07b: explicit requested runId binding rejects a foreign started fact", () => {
   const proofCalls = [];
   const verifier = createVerifierWithSpy(proofCalls);
-  const events = [simpleEvent("run.started", "run_other", { cwd: "C:\\Target\\Repo" })];
+  const events = [simpleEvent("run.started", "run_other", { cwd: TARGET })];
   assert.throws(() => verifier(events, "run_fgown_07b"), /missing ownership/);
-  assert.deepEqual(proofCalls, ["C:\\Target\\Repo"], "the foreign cwd must never reach the Git proof");
+  assert.deepEqual(proofCalls, [TARGET], "the foreign cwd must never reach the Git proof");
 });
 
 // ── FG-OWN-08: background/started disagreement rejects before Git ────────────
@@ -399,7 +407,7 @@ test("M12-14-FG-OWN-08a: background/started cwd disagreement (two real dirs) rej
       { type: "run.started", runId: "run_fgown_08", cwd: dirB, ts: "2026-01-01T00:00:01Z", seq: 2 },
     ];
     assert.throws(() => verifier(events, "run_fgown_08"), /conflicting/);
-    assert.deepEqual(proofCalls, ["C:\\Target\\Repo"], "conflict rejection must precede any ownership proof (Git)");
+    assert.deepEqual(proofCalls, [TARGET], "conflict rejection must precede any ownership proof (Git)");
   } finally {
     rmSync(dirA, { recursive: true, force: true });
     rmSync(dirB, { recursive: true, force: true });
@@ -410,11 +418,11 @@ test("M12-14-FG-OWN-08b: started cwd that cannot agree (nonexistent path) reject
   const proofCalls = [];
   const verifier = createVerifierWithSpy(proofCalls);
   const events = [
-    { type: "run.background_submitted", runId: "run_fgown_08", cwd: "C:\\Target\\Repo", ts: "2026-01-01T00:00:00Z", seq: 1 },
-    { type: "run.started", runId: "run_fgown_08", cwd: "C:\\Definitely\\Missing\\Dir", ts: "2026-01-01T00:00:01Z", seq: 2 },
+    { type: "run.background_submitted", runId: "run_fgown_08", cwd: TARGET, ts: "2026-01-01T00:00:00Z", seq: 1 },
+    { type: "run.started", runId: "run_fgown_08", cwd: MISSING_DEEP, ts: "2026-01-01T00:00:01Z", seq: 2 },
   ];
   assert.throws(() => verifier(events, "run_fgown_08"), /conflicting/);
-  assert.deepEqual(proofCalls, ["C:\\Target\\Repo"]);
+  assert.deepEqual(proofCalls, [TARGET]);
 });
 
 // ── FG-OWN-09: cross-workspace foreground rejects ────────────────────────────
@@ -453,23 +461,23 @@ test("M12-14-FG-OWN-10: fail-closed errors are fixed and never leak paths", () =
     {
       name: "ambiguous background",
       events: [
-        simpleEvent("run.background_submitted", "run_fgown_10", { cwd: "C:\\Target\\Repo" }),
-        { type: "run.background_submitted", runId: "run_fgown_10", cwd: "C:\\Target\\Repo", ts: "2026-01-01T00:00:01Z", seq: 2 },
+        simpleEvent("run.background_submitted", "run_fgown_10", { cwd: TARGET }),
+        { type: "run.background_submitted", runId: "run_fgown_10", cwd: TARGET, ts: "2026-01-01T00:00:01Z", seq: 2 },
       ],
       pattern: /ambiguous/,
     },
     {
       name: "duplicate foreground started",
       events: [
-        simpleEvent("run.started", "run_fgown_10", { cwd: "C:\\Target\\Repo" }),
-        { type: "run.started", runId: "run_fgown_10", cwd: "C:\\Target\\Repo", ts: "2026-01-01T00:00:01Z", seq: 2 },
+        simpleEvent("run.started", "run_fgown_10", { cwd: TARGET }),
+        { type: "run.started", runId: "run_fgown_10", cwd: TARGET, ts: "2026-01-01T00:00:01Z", seq: 2 },
       ],
       pattern: /ambiguous/,
     },
     {
       name: "foreign-only started (cross-run)",
       events: [
-        { type: "run.started", runId: "run_other", cwd: "C:\\Target\\Repo", ts: "2026-01-01T00:00:00Z", seq: 1 },
+        { type: "run.started", runId: "run_other", cwd: TARGET, ts: "2026-01-01T00:00:00Z", seq: 1 },
         { type: "run.state_change", runId: "run_fgown_10", ts: "2026-01-01T00:00:01Z", seq: 2, from: "running", to: "completed" },
       ],
       pattern: /missing ownership/,
@@ -477,19 +485,19 @@ test("M12-14-FG-OWN-10: fail-closed errors are fixed and never leak paths", () =
     {
       name: "conflicting background-vs-started",
       events: [
-        { type: "run.background_submitted", runId: "run_fgown_10", cwd: "C:\\Target\\Repo", ts: "2026-01-01T00:00:00Z", seq: 1 },
-        { type: "run.started", runId: "run_fgown_10", cwd: "D:\\Other\\Repo", ts: "2026-01-01T00:00:01Z", seq: 2 },
+        { type: "run.background_submitted", runId: "run_fgown_10", cwd: TARGET, ts: "2026-01-01T00:00:00Z", seq: 1 },
+        { type: "run.started", runId: "run_fgown_10", cwd: OTHER, ts: "2026-01-01T00:00:01Z", seq: 2 },
       ],
       pattern: /conflicting/,
     },
     {
       name: "unprovable ownership",
-      events: [simpleEvent("run.started", "run_fgown_10", { cwd: "C:\\Missing\\Repo" })],
+      events: [simpleEvent("run.started", "run_fgown_10", { cwd: MISSING })],
       pattern: /unprovable ownership workspace/,
     },
     {
       name: "cross-workspace",
-      events: [simpleEvent("run.started", "run_fgown_10", { cwd: "D:\\Other\\Repo" })],
+      events: [simpleEvent("run.started", "run_fgown_10", { cwd: OTHER })],
       pattern: /workspace mismatch/,
     },
   ];
@@ -499,7 +507,7 @@ test("M12-14-FG-OWN-10: fail-closed errors are fixed and never leak paths", () =
     assert.ok(message !== null, `case '${c.name}' must throw`);
     assert.match(message, c.pattern, `case '${c.name}' must use a fixed message`);
     assert.ok(!message.includes(tmpLeakProbe), `case '${c.name}' must not leak the probe path`);
-    assert.ok(!message.includes("Target\\Repo") && !message.includes("Other\\Repo"),
+    assert.ok(!message.includes(join("Target", "Repo")) && !message.includes(join("Other", "Repo")),
       `case '${c.name}' must not leak any ownership path`);
   }
 });
@@ -614,14 +622,14 @@ test("M12-14-FG-OWN-14: mixed foreign ownership events do not poison a valid req
   const proofCalls = [];
   const verifier = createVerifierWithSpy(proofCalls);
   const events = [
-    { type: "run.background_submitted", runId: "run_other", cwd: "D:\\Other\\Repo", ts: "2026-01-01T00:00:00Z", seq: 1 },
-    { type: "run.started", runId: "run_fgown_14", cwd: "C:\\Target\\Repo", ts: "2026-01-01T00:00:01Z", seq: 2 },
+    { type: "run.background_submitted", runId: "run_other", cwd: OTHER, ts: "2026-01-01T00:00:00Z", seq: 1 },
+    { type: "run.started", runId: "run_fgown_14", cwd: TARGET, ts: "2026-01-01T00:00:01Z", seq: 2 },
     { type: "run.state_change", runId: "run_fgown_14", ts: "2026-01-01T00:00:02Z", seq: 3, from: "running", to: "completed" },
   ];
   const result = verifier(events, "run_fgown_14");
   assert.equal(result.authorized, true);
-  assert.equal(result.ownershipCwd, "C:\\Target\\Repo");
-  assert.deepEqual(proofCalls, ["C:\\Target\\Repo"], "the foreign cwd must never reach the Git proof");
+  assert.equal(result.ownershipCwd, TARGET);
+  assert.deepEqual(proofCalls, [TARGET], "the foreign cwd must never reach the Git proof");
 });
 
 test("M12-14-FG-OWN-15: missing requested-run ownership fails closed", () => {
@@ -635,7 +643,7 @@ test("M12-14-FG-OWN-15: missing requested-run ownership fails closed", () => {
     { type: "run.state_change", runId: "run_fgown_15", ts: "2026-01-01T00:00:01Z", seq: 2, from: "pending", to: "running" },
   ];
   assert.throws(() => verifier(events, "run_fgown_15"), /missing ownership/);
-  assert.deepEqual(proofCalls, ["C:\\Target\\Repo"]);
+  assert.deepEqual(proofCalls, [TARGET]);
 });
 
 // ── FG-OWN-16/17: legacy runId-less tolerance is bounded ─────────────────────
@@ -648,12 +656,12 @@ test("M12-14-FG-OWN-16: runId-less ownership events are attributed when the file
   const proofCalls = [];
   const verifier = createVerifierWithSpy(proofCalls);
   const events = [
-    { type: "run.background_submitted", cwd: "C:\\Target\\Repo", ts: "2026-01-01T00:00:00Z", seq: 1 },
+    { type: "run.background_submitted", cwd: TARGET, ts: "2026-01-01T00:00:00Z", seq: 1 },
     { type: "run.state_change", runId: "run_fgown_16", ts: "2026-01-01T00:00:01Z", seq: 2, from: "pending", to: "running" },
   ];
   const result = verifier(events, "run_fgown_16");
   assert.equal(result.authorized, true);
-  assert.equal(result.ownershipCwd, "C:\\Target\\Repo");
+  assert.equal(result.ownershipCwd, TARGET);
 });
 
 test("M12-14-FG-OWN-17: mixed bound+unbound ownership facts fail closed as missing", () => {
@@ -663,11 +671,11 @@ test("M12-14-FG-OWN-17: mixed bound+unbound ownership facts fail closed as missi
   const proofCalls = [];
   const verifier = createVerifierWithSpy(proofCalls);
   const events = [
-    { type: "run.background_submitted", cwd: "C:\\Target\\Repo", ts: "2026-01-01T00:00:00Z", seq: 1 },
-    { type: "run.background_submitted", runId: "run_other", cwd: "D:\\Other\\Repo", ts: "2026-01-01T00:00:01Z", seq: 2 },
+    { type: "run.background_submitted", cwd: TARGET, ts: "2026-01-01T00:00:00Z", seq: 1 },
+    { type: "run.background_submitted", runId: "run_other", cwd: OTHER, ts: "2026-01-01T00:00:01Z", seq: 2 },
   ];
   assert.throws(() => verifier(events, "run_fgown_17"), /missing ownership/);
-  assert.deepEqual(proofCalls, ["C:\\Target\\Repo"], "neither cwd may reach the Git proof");
+  assert.deepEqual(proofCalls, [TARGET], "neither cwd may reach the Git proof");
 });
 
 test("M12-14-FG-OWN-18: a valid bound fact for the requested run uses ONLY the bound fact; an unbound runId-less fact is not a candidate", () => {
@@ -682,29 +690,29 @@ test("M12-14-FG-OWN-18: a valid bound fact for the requested run uses ONLY the b
   // (a) unbound background (DIFFERENT cwd) + bound background for the requested run.
   {
     const events = [
-      { type: "run.background_submitted", cwd: "D:\\Other\\Repo", ts: "2026-01-01T00:00:00Z", seq: 1 },
-      { type: "run.background_submitted", runId: "run_fgown_18", cwd: "C:\\Target\\Repo", ts: "2026-01-01T00:00:01Z", seq: 2 },
+      { type: "run.background_submitted", cwd: OTHER, ts: "2026-01-01T00:00:00Z", seq: 1 },
+      { type: "run.background_submitted", runId: "run_fgown_18", cwd: TARGET, ts: "2026-01-01T00:00:01Z", seq: 2 },
     ];
     const result = verifier(events, "run_fgown_18");
     assert.equal(result.authorized, true);
-    assert.equal(result.ownershipCwd, "C:\\Target\\Repo", "the bound fact is the only fact used");
-    assert.deepEqual(proofCalls, ["C:\\Target\\Repo"], "the unbound cwd must never reach the Git proof");
+    assert.equal(result.ownershipCwd, TARGET, "the bound fact is the only fact used");
+    assert.deepEqual(proofCalls, [TARGET], "the unbound cwd must never reach the Git proof");
   }
   // (b) unbound background with a DISAGREEING cwd + bound foreground started:
   // the unbound fact cannot conflict with the bound fact either. The verifier
   // cache already holds the bound cwd's proof from construction, so the spy is
   // called only for NEW paths — the causal invariant is that the unbound cwd
-  // (D:\Other\Repo) never appears among them.
+  // (OTHER) never appears among them.
   {
     proofCalls.length = 0;
     const events = [
-      { type: "run.background_submitted", cwd: "D:\\Other\\Repo", ts: "2026-01-01T00:00:00Z", seq: 1 },
-      { type: "run.started", runId: "run_fgown_18", cwd: "C:\\Target\\Repo", ts: "2026-01-01T00:00:01Z", seq: 2 },
+      { type: "run.background_submitted", cwd: OTHER, ts: "2026-01-01T00:00:00Z", seq: 1 },
+      { type: "run.started", runId: "run_fgown_18", cwd: TARGET, ts: "2026-01-01T00:00:01Z", seq: 2 },
     ];
     const result = verifier(events, "run_fgown_18");
     assert.equal(result.authorized, true);
-    assert.equal(result.ownershipCwd, "C:\\Target\\Repo", "the bound fact is the only fact used");
-    assert.ok(!proofCalls.includes("D:\\Other\\Repo"), "the unbound cwd must never reach the Git proof");
+    assert.equal(result.ownershipCwd, TARGET, "the bound fact is the only fact used");
+    assert.ok(!proofCalls.includes(OTHER), "the unbound cwd must never reach the Git proof");
   }
 });
 
@@ -715,29 +723,29 @@ test("M12-14-FG-OWN-18: a valid bound fact for the requested run uses ONLY the b
 //
 // M12-16: ownership identity is established by canonical path equality, not
 // per-run Git. The injectable canonicalizeWorkspacePathFn double mirrors
-// realpathSync for the fake C:\... fixtures (realpath would throw — the
+// realpathSync for the fake fixtures (realpath would throw — the
 // fail-closed fixture paths below rely on THIS throw).
 
 function createVerifierWithSpy(proofCalls) {
   const proveWorkspaceFn = (path) => {
     proofCalls.push(path);
-    if (path === "C:\\Target\\Repo" || path === "C:\\TARGET\\REPO") {
-      return { root: "C:/Target/Repo", gitHead: "a".repeat(40), dirty: false };
+    if (path === TARGET || path === TARGET_ALIAS) {
+      return { root: canonicalOf(TARGET), gitHead: "a".repeat(40), dirty: false };
     }
-    if (path === "D:\\Other\\Repo") {
-      return { root: "D:/Other/Repo", gitHead: "b".repeat(40), dirty: false };
+    if (path === OTHER) {
+      return { root: canonicalOf(OTHER), gitHead: "b".repeat(40), dirty: false };
     }
-    if (path === "C:\\Missing\\Repo" || path === "C:\\Definitely\\Missing\\Dir") {
+    if (path === MISSING || path === MISSING_DEEP) {
       throw new Error("unprovable probe sentinel must not escape");
     }
     throw new Error("probe sentinel: unexpected ownership path reached Git");
   };
   const canonicalizeWorkspacePathFn = (path) => {
-    if (path === "C:\\Target\\Repo" || path === "C:\\TARGET\\REPO") return "C:/Target/Repo";
-    if (path === "D:\\Other\\Repo") return "D:/Other/Repo";
+    if (path === TARGET || path === TARGET_ALIAS) return canonicalOf(TARGET);
+    if (path === OTHER) return canonicalOf(OTHER);
     throw new Error("unrealpathable probe sentinel must not escape");
   };
-  return createRunWorkspaceVerifier("C:\\Target\\Repo", { proveWorkspaceFn, canonicalizeWorkspacePathFn });
+  return createRunWorkspaceVerifier(TARGET, { proveWorkspaceFn, canonicalizeWorkspacePathFn });
 }
 
 // ── M12-16: causal Git-proof removal — identity via canonical path, no per-run Git ──
@@ -753,18 +761,18 @@ function createVerifierWithSpy(proofCalls) {
 function createM1216Verifier(proofCalls, canonicalCalls) {
   const proveWorkspaceFn = (path) => {
     proofCalls.push(path);
-    if (path === "C:\\Target\\Repo") {
-      return { root: "C:/Target/Repo", gitHead: "a".repeat(40), dirty: false };
+    if (path === TARGET) {
+      return { root: canonicalOf(TARGET), gitHead: "a".repeat(40), dirty: false };
     }
     throw new Error("probe sentinel: unexpected ownership path reached Git");
   };
   const canonicalizeWorkspacePathFn = (path) => {
     canonicalCalls.push(path);
-    if (path === "C:\\Target\\Repo" || path === "C:\\TARGET\\REPO") return "C:/Target/Repo";
-    if (path === "D:\\Other\\Repo") return "D:/Other\\Repo";
+    if (path === TARGET || path === TARGET_ALIAS) return canonicalOf(TARGET);
+    if (path === OTHER) return canonicalOf(OTHER);
     throw new Error("unrealpathable probe sentinel must not escape");
   };
-  return createRunWorkspaceVerifier("C:\\Target\\Repo", { proveWorkspaceFn, canonicalizeWorkspacePathFn });
+  return createRunWorkspaceVerifier(TARGET, { proveWorkspaceFn, canonicalizeWorkspacePathFn });
 }
 
 test("M12-16-01: authorized root proved exactly once; a same-root alias is accepted with zero extra Git proof", () => {
@@ -772,12 +780,12 @@ test("M12-16-01: authorized root proved exactly once; a same-root alias is accep
   const canonicalCalls = [];
   const verifier = createM1216Verifier(proofCalls, canonicalCalls);
   // Alias raw cwd: different casing of the SAME canonical directory.
-  const events = [simpleEvent("run.started", "run_m1216_01", { cwd: "C:\\TARGET\\REPO" })];
+  const events = [simpleEvent("run.started", "run_m1216_01", { cwd: TARGET_ALIAS })];
   const result = verifier(events, "run_m1216_01");
   assert.equal(result.authorized, true);
-  assert.equal(result.ownershipCwd, "C:\\TARGET\\REPO");
-  assert.deepEqual(proofCalls, ["C:\\Target\\Repo"], "the ONLY Git proof is the authorized root at construction");
-  assert.deepEqual(canonicalCalls, ["C:\\TARGET\\REPO"], "the alias is canonicalized once, not per run");
+  assert.equal(result.ownershipCwd, TARGET_ALIAS);
+  assert.deepEqual(proofCalls, [TARGET], "the ONLY Git proof is the authorized root at construction");
+  assert.deepEqual(canonicalCalls, [TARGET_ALIAS], "the alias is canonicalized once, not per run");
 });
 
 test("M12-16-02: relative ownership cwd is rejected fail-closed before canonicalization or Git", () => {
@@ -786,7 +794,7 @@ test("M12-16-02: relative ownership cwd is rejected fail-closed before canonical
   const verifier = createM1216Verifier(proofCalls, canonicalCalls);
   const events = [simpleEvent("run.background_submitted", "run_m1216_02", { cwd: "." })];
   assert.throws(() => verifier(events, "run_m1216_02"), /unprovable ownership workspace/);
-  assert.deepEqual(proofCalls, ["C:\\Target\\Repo"], "a relative cwd must never reach the Git proof");
+  assert.deepEqual(proofCalls, [TARGET], "a relative cwd must never reach the Git proof");
   assert.deepEqual(canonicalCalls, [], "a relative cwd must be rejected before any canonicalization");
 });
 
@@ -795,15 +803,15 @@ test("M12-16-03: unrealpathable and different canonical identities stay fail-clo
   const canonicalCalls = [];
   const verifier = createM1216Verifier(proofCalls, canonicalCalls);
   assert.throws(
-    () => verifier([simpleEvent("run.started", "run_m1216_03", { cwd: "C:\\Missing\\Repo" })], "run_m1216_03"),
+    () => verifier([simpleEvent("run.started", "run_m1216_03", { cwd: MISSING })], "run_m1216_03"),
     /unprovable ownership workspace/,
   );
   assert.throws(
-    () => verifier([simpleEvent("run.started", "run_m1216_03", { cwd: "D:\\Other\\Repo" })], "run_m1216_03"),
+    () => verifier([simpleEvent("run.started", "run_m1216_03", { cwd: OTHER })], "run_m1216_03"),
     /workspace mismatch/,
   );
-  assert.deepEqual(proofCalls, ["C:\\Target\\Repo"], "no ownership cwd ever reaches the Git proof");
-  assert.deepEqual(canonicalCalls, ["C:\\Missing\\Repo", "D:\\Other\\Repo"], "each distinct cwd canonicalized once");
+  assert.deepEqual(proofCalls, [TARGET], "no ownership cwd ever reaches the Git proof");
+  assert.deepEqual(canonicalCalls, [MISSING, OTHER], "each distinct cwd canonicalized once");
 });
 
 test("M12-16-04: duplicate, conflicting, and cross-run ownership facts still fail closed (fixed messages)", () => {
@@ -814,29 +822,29 @@ test("M12-16-04: duplicate, conflicting, and cross-run ownership facts still fai
     {
       name: "duplicate foreground started",
       events: [
-        simpleEvent("run.started", "run_m1216_04", { cwd: "C:\\Target\\Repo" }),
-        { type: "run.started", runId: "run_m1216_04", cwd: "C:\\Target\\Repo", ts: "2026-01-01T00:00:01Z", seq: 2 },
+        simpleEvent("run.started", "run_m1216_04", { cwd: TARGET }),
+        { type: "run.started", runId: "run_m1216_04", cwd: TARGET, ts: "2026-01-01T00:00:01Z", seq: 2 },
       ],
       pattern: /ambiguous/,
     },
     {
       name: "conflicting background-vs-started",
       events: [
-        { type: "run.background_submitted", runId: "run_m1216_04", cwd: "C:\\Target\\Repo", ts: "2026-01-01T00:00:00Z", seq: 1 },
-        { type: "run.started", runId: "run_m1216_04", cwd: "D:\\Other\\Repo", ts: "2026-01-01T00:00:01Z", seq: 2 },
+        { type: "run.background_submitted", runId: "run_m1216_04", cwd: TARGET, ts: "2026-01-01T00:00:00Z", seq: 1 },
+        { type: "run.started", runId: "run_m1216_04", cwd: OTHER, ts: "2026-01-01T00:00:01Z", seq: 2 },
       ],
       pattern: /conflicting/,
     },
     {
       name: "cross-run only",
-      events: [simpleEvent("run.started", "run_other", { cwd: "C:\\Target\\Repo" })],
+      events: [simpleEvent("run.started", "run_other", { cwd: TARGET })],
       pattern: /missing ownership/,
     },
   ];
   for (const c of cases) {
     assert.throws(() => verifier(c.events, "run_m1216_04"), c.pattern, `case '${c.name}'`);
   }
-  assert.deepEqual(proofCalls, ["C:\\Target\\Repo"], "rejection precedes any ownership cwd reaching Git");
+  assert.deepEqual(proofCalls, [TARGET], "rejection precedes any ownership cwd reaching Git");
   assert.deepEqual(canonicalCalls, [], "rejected facts never reach canonicalization");
 });
 
@@ -844,10 +852,10 @@ test("M12-16-05: repeated raw ownership cwd is canonicalized once and cached for
   const proofCalls = [];
   const canonicalCalls = [];
   const verifier = createM1216Verifier(proofCalls, canonicalCalls);
-  const events = [simpleEvent("run.started", "run_m1216_05", { cwd: "C:\\Target\\Repo" })];
+  const events = [simpleEvent("run.started", "run_m1216_05", { cwd: TARGET })];
   assert.equal(verifier(events, "run_m1216_05").authorized, true);
   assert.equal(verifier(events, "run_m1216_05").authorized, true);
   assert.equal(verifier(events, "run_m1216_05").authorized, true);
-  assert.deepEqual(proofCalls, ["C:\\Target\\Repo"], "no per-run Git proof on repeats");
-  assert.deepEqual(canonicalCalls, ["C:\\Target\\Repo"], "the repeated raw cwd is canonicalized exactly once");
+  assert.deepEqual(proofCalls, [TARGET], "no per-run Git proof on repeats");
+  assert.deepEqual(canonicalCalls, [TARGET], "the repeated raw cwd is canonicalized exactly once");
 });

@@ -57,6 +57,7 @@ import { readdirSync, realpathSync } from "node:fs";
 import { mkdir, readFile, rename, unlink, readdir, writeFile } from "node:fs/promises";
 import { basename, dirname, join, resolve } from "node:path";
 
+import { fileNameKey, realPathAllowingMissingTail } from "../platform/sameDirectory.js";
 import { gitProbeEnv } from "../delivery.js";
 import { TERMINAL_STATES, readTranscript, findState } from "../transcript.js";
 import { resolveTranscriptPath, listTranscriptsDeep } from "../projectBuckets.js";
@@ -789,33 +790,36 @@ async function inspectClone(inspectCloneFn, clonePath, recordedHead) {
   return { ok: true, dirty, headDrift, needsBackup: Boolean(dirty.staged || dirty.unstaged || dirty.untracked) || headDrift };
 }
 
-/**
- * 路径身份（真实路径 + Windows 不区分大小写 + 统一分隔符）。realpath 读不出（目录已
- * 删除等）时退回 resolve 的词法路径——只用于"是否在克隆内"的边界比较。
- */
-function foldPathIdentity(p) {
-  let real;
+/** 真实路径；末尾几段已删除时展开最近的存在的上级。展不开 → null。 */
+function expandedPath(p) {
   try {
-    real = realpathSync.native(resolve(p));
+    return realPathAllowingMissingTail(p, realpathSync.native);
   } catch {
-    real = resolve(p);
+    return null;
   }
-  const slashed = real.replace(/\\/g, "/").replace(/\/+$/, "");
-  return process.platform === "win32" ? slashed.toLowerCase() : slashed;
+}
+
+/** child 是否等于 parent 或在其下（按 "/" 分段；大小写只在 Windows 折叠）。 */
+function atOrBelow(child, parent) {
+  const [value, target] = [child, parent].map((p) => fileNameKey(p.replace(/\\/g, "/").replace(/\/+$/, "")));
+  return value === target || value.startsWith(`${target}/`);
 }
 
 /**
- * 一个运行路径是否落在克隆内（按 "/" 分段边界；真实路径比较，Windows 不区分大小写）。
+ * 一个运行路径是否落在克隆内：原写法或真实路径任一命中即 true；都没命中而有一边展不开，
+ * 是 null（判断不了，占用判定按在用处理）；否则 false。
  * 回收/占用判定都用它：运行既可能以克隆为 worktreePath，也可能直接以克隆为 cwd
  * （无隔离派发），两种都算"在用这棵克隆"。
  */
 export function pathInsideClone(candidate, clonePath) {
   if (typeof candidate !== "string" || candidate.length === 0) return false;
-  const target = foldPathIdentity(clonePath);
-  const value = foldPathIdentity(candidate);
-  if (value === target) return true;
-  const prefix = target.endsWith("/") ? target : `${target}/`;
-  return value.startsWith(prefix);
+  const target = resolve(clonePath);
+  const value = resolve(candidate);
+  if (atOrBelow(value, target)) return true;
+  const targetReal = expandedPath(target);
+  const valueReal = expandedPath(value);
+  if (targetReal === null || valueReal === null) return null;
+  return atOrBelow(value, targetReal) || atOrBelow(valueReal, targetReal);
 }
 
 /**
@@ -882,8 +886,8 @@ export async function consultCloneOccupancy(runDir, clonePath, readTranscriptFn 
   const collected = await collectRunPathUsages(runDir, readTranscriptFn, options);
   if (!collected.ok) return { occupied: true, why: collected.why };
   for (const usage of collected.usages) {
-    if (!usage.paths.some((p) => pathInsideClone(p, clonePath))) continue;
-    if (!usage.terminal || !usage.stopVerified) return { occupied: true, why: "run_alive", runId: usage.runId };
+    if (usage.terminal && usage.stopVerified) continue;
+    if (usage.paths.some((p) => pathInsideClone(p, clonePath) !== false)) return { occupied: true, why: "run_alive", runId: usage.runId };
   }
   return { occupied: false };
 }

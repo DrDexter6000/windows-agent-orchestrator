@@ -14,7 +14,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { mkdtempSync, rmSync, writeFileSync, mkdirSync, existsSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, dirname } from "node:path";
+import { join, dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { lanesCommand } from "../../src/commands/lanes.js";
@@ -60,7 +60,7 @@ function makeEnv({ mode = "ok", wired = ["sol", "astra"], laneEnv = () => ({}), 
       env: { FAKE_APP_SERVER_MODE: mode, FAKE_APP_SERVER_LOG: logPath, ...laneEnv(id, dir) },
     };
   }
-  laneOverrides.other = { binary: "C:/wao-test-zcode/zcode.cjs", cwd: dir };
+  laneOverrides.other = { binary: resolve("/wao-test-zcode/zcode.cjs"), cwd: dir }; // 本机形状的绝对路径
   writeFileSync(join(dir, "agents.json"), JSON.stringify({
     laneOverrides,
     ...(privateAgent ? {

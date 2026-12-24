@@ -7,7 +7,7 @@
 
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, mkdirSync, rmSync, existsSync, readFileSync, writeFileSync, readdirSync } from "node:fs";
+import { mkdtempSync, mkdirSync, rmSync, existsSync, readFileSync, writeFileSync, readdirSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { execSync, execFileSync } from "node:child_process";
@@ -217,7 +217,7 @@ test("TD-251 W1b: worktreeReleaseVerdict 闭集（no_worktree/gone/unproven/not_
     assert.equal(worktreeReleaseVerdict({ worktreePath: foreign, runId: "run_x", deliveryCommit: C }), "unproven_path");
     // 符号链接/junction（lstat 报 isSymbolicLink——rmSync 兜底会穿透目标，sol）
     const link = join(tmp, "link-wt");
-    execSync(`cmd /c mklink /J "${link}" "${wt}"`, { stdio: "ignore" });
+    symlinkSync(wt, link, "junction");
     assert.equal(worktreeReleaseVerdict({ worktreePath: link, runId: "run_x", deliveryCommit: C, gitRev: gitOk }), "unproven_path");
     // tip 门三分支：分支不匹配 / HEAD 不匹配 / git 抛错 → not_tip
     assert.equal(worktreeReleaseVerdict({
