@@ -65,6 +65,7 @@ import { isValidCanonicalAgentId } from "../canonicalAgentId.js";
 import { resolveCommonGitDir } from "../gitLocalExclude.js";
 import { createReadOnlyClone, removeReadOnlyClone, findTreeLinkHazard, pathPresent } from "../isolation.js";
 import { withTransientRetryAsync } from "../atomicWriteSync.js";
+import { reclaimOccupancyHold } from "../run/worktreeOccupancy.js";
 import {
   alignPrivateClone,
   ensureCloneRootDirectory,
@@ -1019,6 +1020,12 @@ export async function planConsultLineageReclaim({
       }));
       continue;
     }
+    // 上面只看了这一代自己的席位运行；别的未终态运行也可能以这棵克隆为工作目录。
+    const hold = await reclaimOccupancyHold(runDir, null, req.clonePath);
+    if (hold) {
+      setDecision(req.index, base({ ...req.common, lastUsedAt: req.lastUsedAt, ...hold }));
+      continue;
+    }
     setDecision(req.index, base({
       ...req.common, action: "reclaim", lastUsedAt: req.lastUsedAt, dirty: insp.needsBackup,
       reason: scopes[req.index].hit.gen.state === "retired" ? "retired" : "idle",
@@ -1113,6 +1120,10 @@ export async function applyConsultLineageReclaim({
       if (findTreeLinkHazard(proven.path)) return skip("tree_contains_link");
       const insp = await inspectClone(inspectCloneFn, proven.path, gen?.clone?.head ?? null);
       if (!insp.ok) return skip(insp.reason);
+      if (!orphan) { // 孤儿在上面已查过占用
+        const hold = await reclaimOccupancyHold(runDir, null, proven.path);
+        if (hold) return skip(hold.reason, hold.detail);
+      }
       if (insp.needsBackup) {
         if (typeof beforeDelete !== "function") return skip("dirty_not_backed_up");
         const saved = await beforeDelete({

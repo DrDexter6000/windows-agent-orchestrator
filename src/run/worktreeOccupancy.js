@@ -116,7 +116,7 @@ function pathCoversFold(ancestor, child) {
  * 本函数不抛错。
  *
  * @param {string} runsRoot 中心运行存储根（runs/）
- * @param {string} selfRunId 本 run（自身转录按文件名 runId 排除）
+ * @param {string|null} selfRunId 本 run（自身转录按文件名 runId 排除；null = 不排除）
  * @param {string} treePath 本树路径（verdict 已证真实路径与它一致）
  * @returns {Promise<{inUse: boolean, byRunId?: string, unprovable?: boolean}>}
  */
@@ -165,6 +165,16 @@ export async function worktreeOccupiedByOtherRuns(runsRoot, selfRunId, treePath)
   } catch {
     return unprovable; // 枚举、头读、整读任一环节读不出
   }
+}
+
+/**
+ * 批量清退（`wao worktree reclaim`）的占用门：同一判定换成清退的原因名。放行 → null。
+ * @returns {Promise<null|{reason:"occupied_by_other_run", detail:string}|{reason:"occupancy_unprovable"}>}
+ */
+export async function reclaimOccupancyHold(runsRoot, selfRunId, treePath) {
+  const occupancy = await worktreeOccupiedByOtherRuns(runsRoot, selfRunId, treePath);
+  if (occupancy.inUse) return { reason: "occupied_by_other_run", detail: occupancy.byRunId };
+  return occupancy.unprovable ? { reason: "occupancy_unprovable" } : null;
 }
 
 /**
