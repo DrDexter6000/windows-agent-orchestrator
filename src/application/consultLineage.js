@@ -883,7 +883,19 @@ export async function collectRunPathUsages(runDir, readTranscriptFn = readTransc
  * @returns {Promise<{occupied:boolean, why?:string, runId?:string|null}>}
  */
 export async function consultCloneOccupancy(runDir, clonePath, readTranscriptFn = readTranscript, options = {}) {
-  const collected = await collectRunPathUsages(runDir, readTranscriptFn, options);
+  return judgeCloneOccupancy(await collectRunPathUsages(runDir, readTranscriptFn, options), clonePath);
+}
+
+/** 计划用的占用判定：运行库只在首次发问时收集一次，之后逐棵克隆判。 */
+function singleScanCloneOccupancy() {
+  let collected = null;
+  return async (runDir, clonePath, readTranscriptFn) => {
+    collected ??= await collectRunPathUsages(runDir, readTranscriptFn);
+    return judgeCloneOccupancy(collected, clonePath);
+  };
+}
+
+function judgeCloneOccupancy(collected, clonePath) {
   if (!collected.ok) return { occupied: true, why: collected.why };
   for (const usage of collected.usages) {
     if (usage.terminal && usage.stopVerified) continue;
@@ -919,7 +931,7 @@ function occupancyHold({ why, runId }) {
  */
 export async function planConsultLineageReclaim({
   runDir, now = Date.now, readTranscriptFn = readTranscript, execFn = gitExecAsync,
-  occupancyFn = consultCloneOccupancy, inspectCloneFn = null, store,
+  occupancyFn = singleScanCloneOccupancy(), inspectCloneFn = null, store,
   checkConcurrency = CONSULT_CLONE_CHECK_CONCURRENCY,
 }) {
   const limit = Math.max(1, Math.floor(Number.isFinite(checkConcurrency) ? checkConcurrency : CONSULT_CLONE_CHECK_CONCURRENCY));

@@ -899,7 +899,15 @@ test("CL-16b: 源根是链接工作树也能看到它的克隆；换代后的旧
     });
     assert.equal(orphanCreated.ok, true);
     await releaseConsultSeatClaim({ runDir: s.runDir, claim: fresh.claim });
-    const withOrphan = await planOf(s);
+    writeFileSync(join(s.runDir, "run_bystander.jsonl"), "");
+    let scans = 0;
+    const withOrphan = await planOf(s, {
+      readTranscriptFn: async (path) => {
+        if (path.endsWith("run_bystander.jsonl")) scans += 1;
+        return s.readTranscriptFn(path);
+      },
+    });
+    assert.deepEqual([withOrphan.reclaim, scans], [2, 1], "两棵克隆都要问占用，运行库只读一遍");
     const orphan = withOrphan.items.find((i) => i.branch === 2);
     assert.deepEqual([orphan.orphan, orphan.action, orphan.reason], [true, "reclaim", "unreferenced"]);
     // 有活着的运行在用它 → 保留。
