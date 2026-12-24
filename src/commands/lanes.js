@@ -48,6 +48,7 @@ import { buildLanesView, peakNowAt, beijingNowLabel } from "../application/lanes
 import { collectLaneQuota } from "../application/laneQuota.js";
 import { computeLanePlan, quotaReadingFor } from "../application/lanePlan.js";
 import { consultSeatRules, CONSULT_ROUTE_PURPOSES } from "../application/routeCheck.js";
+import { tightWordOf } from "../application/quotaState.js";
 import { defaultRouteStatePath } from "../application/routeState.js";
 import { QUOTA_BRAND_LABELS } from "../application/quotaBoard.js";
 import { quotaBrandFor } from "../backends/factory.js";
@@ -214,15 +215,15 @@ function headerLine(nowMs, quotaById) {
 
 /** 会审两用途：一屏行在首选之后列多席候选（按 routePlan 的轮换候选序，
  *  资格判据与会审席位核对共用 consultSeatRules——fallback 借来的别用途车道、
- *  被暂停的席位不列；escalate 里的席位另标"加码，疑难时用"——会审席位用加码
- *  车道本来就不要理由。） */
+ *  被暂停的席位不列；紧张席位标"紧张，剩 X%"，escalate 里的席位标"加码，疑难时
+ *  用"（两样都有合一个括号）——会审席位用加码车道本来就不要理由。） */
 const MULTI_SEAT_PURPOSES = new Set(CONSULT_ROUTE_PURPOSES);
 
 /** 派工路线块的文本（每个用途一行；理由与"多席依次"/"加码（要理由）"同一行）。
  *  车道列只写选中的车道；"同组备用 …"（取 routePlan 算出的实际采纳格
  *  adoptedCells——fallback 借来的格也照实列）放理由段的开头（不撑宽车道列）。
  *  行太长时按本屏的显示宽折行（续行同样缩进两格），不把一屏撑出终端宽度。 */
-function routePlanBlock(lanePlan, routesResult, width = 120, holdOf = null) {
+function routePlanBlock(lanePlan, routesResult, width = 120, holdOf = null, quotaStates = {}) {
   const names = Object.keys(lanePlan.purposes);
   if (names.length === 0) {
     // 整表降级（或表里没有任何合法用途）：一行说明 + issues。
@@ -264,7 +265,10 @@ function routePlanBlock(lanePlan, routesResult, width = 120, holdOf = null) {
       for (const seat of seats) {
         const eligibility = seatRules.check(seat, holdOf);
         if (!eligibility.accepted) continue;
-        eligible.push(eligibility.requiresWhy ? `${seat}（加码，疑难时用）` : seat);
+        const marks = [];
+        if (quotaStates[seat]?.state === "tight") marks.push(tightWordOf(quotaStates[seat]));
+        if (eligibility.requiresWhy) marks.push("加码，疑难时用");
+        eligible.push(marks.length > 0 ? `${seat}（${marks.join("，")}）` : seat);
       }
       if (eligible.length > 0) parts.push(`多席依次：${eligible.join("、")}`);
     }
@@ -713,7 +717,7 @@ export async function lanesCommand(args, config) {
       const holdOf = (laneId) => {
         try { return laneDispatchHold(laneHandle, laneId); } catch { return null; }
       };
-      out.push(...routePlanBlock(lanePlanView, routesResult, width, holdOf));
+      out.push(...routePlanBlock(lanePlanView, routesResult, width, holdOf, quotaStates));
       if (Object.keys(lanePlanView.purposes).length > 0) {
         // Owner 写给 Lead 的准则与路线表的解析提示（比如去掉了不认识的车道）。
         if (Array.isArray(lanePlanView.notes) && lanePlanView.notes.length > 0) {

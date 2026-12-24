@@ -34,6 +34,8 @@
 // brief 用判定时用的同一个窗口（短档写"N 小时额度剩 X%"，其余写"剩 X%"）；
 // `windowIndex` 是该窗口在主额度项窗口列表里的原下标，`low` 只在紧张由 5% 或
 // 20% 底线判出（比值没有低于 0.8；短档一律）时为 true，其余一律 false。
+// `leftPct` 是主额度各个可判窗口里剩得最少的百分比（紧张车道之间按它排，也是
+// "紧张，剩 X%"的 X），不一定是 brief 用的那个窗口。
 
 /** 状态闭集（注册表/路线计算/看板页面共用同一份词表）。 */
 export const QUOTA_STATE_VALUES = Object.freeze([
@@ -148,14 +150,32 @@ export function stoppedBalanceFlags(reading, config = null) {
     .map((balance) => balanceBelowStopLine(balance, rules));
 }
 
+/** 订阅类可判的窗口：长度与重置时刻都已知（是否已过重置另看 activeAt）。 */
+const timed = (entry) => Number.isFinite(entry.w?.windowMins) && entry.w.windowMins > 0
+  && Number.isFinite(entry.w?.resetsAt);
+const activeAt = (entry, nowMs) => entry.w.resetsAt * 1000 > nowMs;
+
+/** 最短的板：可判窗口里剩得最少的百分比（两位小数，与展示同一个数）；订阅类只认
+ *  长度已知、重置未到的窗口。没有这样的窗口（余额类、无数据源、数据坏）=null。 */
+function leftPctOf(windows, nowMs) {
+  const counted = windows.some((entry) => entry.w?.resetsAt != null)
+    ? windows.filter((entry) => timed(entry) && activeAt(entry, nowMs))
+    : windows;
+  return counted.length === 0
+    ? null
+    : Number(trimNum(Math.min(...counted.map((entry) => clampLeft(entry.w.usedPercent)))));
+}
+
+/** "紧张，剩 X%"（读不出百分比只写"紧张"）——一屏席位标记与派发额度提醒共用。 */
+export const tightWordOf = (quota) => (Number.isFinite(quota?.leftPct) ? `紧张，剩 ${trimNum(quota.leftPct)}%` : "紧张");
+
 /** 订阅类（窗口带重置时刻）：长档比值/5% 底线与短档 20% 底线判紧张，最长长档比值判富余。 */
 function subscriptionState(windows, nowMs) {
-  const known = windows.filter((entry) => Number.isFinite(entry.w?.windowMins) && entry.w.windowMins > 0
-    && Number.isFinite(entry.w?.resetsAt));
+  const known = windows.filter(timed);
   if (known.length === 0) {
     return { state: "normal", tight: null, low: false, reason: "窗口长度未知，按正常算", winIndex: null };
   }
-  const active = (entry) => entry.w.resetsAt * 1000 > nowMs;
+  const active = (entry) => activeAt(entry, nowMs);
   const byLength = (a, b) => b.w.windowMins - a.w.windowMins;
   const longs = known.filter((entry) => entry.w.windowMins >= LONG_WINDOW_MINS).sort(byLength);
   const shorts = known.filter((entry) => entry.w.windowMins < LONG_WINDOW_MINS).sort(byLength);
@@ -259,25 +279,26 @@ function briefOf(state, win, reading) {
  * 的解析结果（可空=全按缺省）；priorTight 是这份额度上一次的紧张标记（只有滚动
  * 恢复类消费它；没有传 null）。
  * @returns {{state: string, reason: string, brief: string, tight: boolean|null, low: boolean,
- *   rolling: boolean, windowIndex: number|null}}
+ *   rolling: boolean, windowIndex: number|null, leftPct: number|null}}
  *   tight=新的紧张标记（只对滚动恢复类有意义，其余类恒 null）；low=紧张是否由
  *   5%/20% 底线判出（看板标 low 而非 behind）；rolling=是否按滚动恢复类判定
  *   （调用方只对这类读写紧张标记）；windowIndex=判定时用的窗口在主额度项窗口
- *   列表里的下标（没有判定窗口时为 null）。
+ *   列表里的下标（没有判定窗口时为 null）；leftPct=主额度可判窗口里剩得最少的
+ *   百分比（没有可判窗口为 null）。
  */
 export function computeQuotaState(reading, config = null, nowMs = Date.now(), priorTight = null) {
   if (!reading || typeof reading !== "object") {
-    return { state: "unknown", reason: "没有读数，状态未知", brief: "无法判定", tight: null, low: false, rolling: false, windowIndex: null };
+    return { state: "unknown", reason: "没有读数，状态未知", brief: "无法判定", tight: null, low: false, rolling: false, windowIndex: null, leftPct: null };
   }
   if (reading.status === "no_source") {
-    return { state: "untracked", reason: "没有额度来源，当正常用", brief: "无数据源", tight: null, low: false, rolling: false, windowIndex: null };
+    return { state: "untracked", reason: "没有额度来源，当正常用", brief: "无数据源", tight: null, low: false, rolling: false, windowIndex: null, leftPct: null };
   }
   if (reading.status !== "ok") {
     // snapshot_miss（借读路径）：快照里没有新鲜读数——没发生过真读，不写成"读取失败"。
     if (reading.reasonCode === "snapshot_miss") {
-      return { state: "unknown", reason: "快照里没有新鲜读数（未真读），状态未知", brief: "无法判定", tight: null, low: false, rolling: false, windowIndex: null };
+      return { state: "unknown", reason: "快照里没有新鲜读数（未真读），状态未知", brief: "无法判定", tight: null, low: false, rolling: false, windowIndex: null, leftPct: null };
     }
-    return { state: "unknown", reason: `额度读取失败（${reading.reasonCode ?? "unknown"}），状态未知`, brief: "无法判定", tight: null, low: false, rolling: false, windowIndex: null };
+    return { state: "unknown", reason: `额度读取失败（${reading.reasonCode ?? "unknown"}），状态未知`, brief: "无法判定", tight: null, low: false, rolling: false, windowIndex: null, leftPct: null };
   }
   const rules = rulesOf(config);
   const exhausted = exhaustedReasonOf(reading, rules);
@@ -309,5 +330,6 @@ export function computeQuotaState(reading, config = null, nowMs = Date.now(), pr
     low: result.low === true,
     rolling: result.rolling,
     windowIndex: result.winIndex ?? null,
+    leftPct: leftPctOf(windows, nowMs),
   };
 }

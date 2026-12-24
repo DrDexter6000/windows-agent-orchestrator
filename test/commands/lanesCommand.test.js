@@ -1615,6 +1615,34 @@ test("351：一屏多席依次认实际采纳链——首格暂停 + fallback �
   } finally { cleanupDir(env.dir); }
 });
 
+test("一屏多席依次：紧张席位标「紧张，剩 X%」（与加码合成一个括号），不紧张的不标；都紧张的路线取剩得多的", async () => {
+  const env = makeRoutesEnv({
+    "plan-review": { order: ["sol", "other"], mode: "rotate", escalate: ["sol"] },
+    "delivery-review": { order: ["sol", "other"], mode: "rotate", escalate: [] },
+    image: { order: ["sol", "astra"], mode: "first" },
+  });
+  // sol 剩 0.8%、astra 剩 31%（各读各的）；other 没有读取器 → 不紧张。
+  const readers = fakeQuotaReaders((agent) => qOkReading({
+    limits: [{ limitId: "codex", limitName: "Codex", windows: [
+      { windowMins: 10080, usedPercent: agent.id === "sol" ? 99.2 : 69, resetsAt: Q_RESETS[1], nextRegen: null },
+    ] }],
+  }), (agent) => `home-${agent.id}`);
+  try {
+    const run = await runLanes(env.dir, env.traitsResult, [], {
+      laneQuota: readers.laneQuota,
+      routeStatePath: env.routeStatePath,
+    });
+    const rows = routeRowsOf(run.lines);
+    const planLine = rows.find((r) => r.startsWith("方案会审 plan-review"));
+    assert.ok(planLine.includes("多席依次：other、sol（紧张，剩 0.8%，加码，疑难时用）；"), `紧张与加码合一个括号：${planLine}`);
+    const deliveryLine = rows.find((r) => r.startsWith("交付审查 delivery-review"));
+    assert.ok(deliveryLine.includes("多席依次：other、sol（紧张，剩 0.8%）；"), `紧张席位带标记、不紧张的不带：${deliveryLine}`);
+    const imageLine = rows.find((r) => r.startsWith("生图 image"));
+    assert.match(imageLine, /→ astra/, "两条都紧张 → 取剩得多的");
+    assert.ok(imageLine.includes("候选都紧张，取剩得最多的：astra 剩 31%"), imageLine);
+  } finally { cleanupDir(env.dir); }
+});
+
 test("351 修：一屏「同组备用」取实际采纳格（fallback 借来的格也照实列）", async () => {
   const env = makeRoutesEnv({
     "plan-review": { order: [["sol"]], mode: "rotate", fallback: "worker" },
@@ -2038,7 +2066,7 @@ test("本批 wao lanes 缺省 + routes：沿用路线状态文件里的紧张标
       laneQuota: readers30.laneQuota,
       routeStatePath: env.routeStatePath,
     });
-    assert.match(run30.text, /候选都紧张，取第一条能用的：sol 剩 35%/, "沿用落盘的紧张标记（否则理由会是 normal 的轮换句）");
+    assert.match(run30.text, /候选都紧张，取剩得最多的：sol 剩 35%/, "沿用落盘的紧张标记（否则理由会是 normal 的轮换句）");
     assert.deepEqual(
       JSON.parse(readFileSync(env.routeStatePath, "utf8")),
       { version: 1, rotation: {}, regenTight: { [cacheKey]: true } },

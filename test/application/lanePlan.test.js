@@ -134,7 +134,7 @@ test("computeLanePlan：写了路线表 → 完整计算；persist=true 落盘�
       ...base,
       quotaById: new Map([["sol", rollingReading(81)], ["astra", rollingReading(81)]]),
     });
-    assert.equal(tight.plan.purposes.worker.pick, "sol", "都紧张时取第一条能用的");
+    assert.equal(tight.plan.purposes.worker.pick, "sol", "都紧张且剩得一样多 → 原顺序");
     assert.equal(tight.plan.purposes.worker.firm, true, "读数已知 → firm");
     assert.equal(tight.quotaStates.sol.state, "tight", "剩 19% ≤ 20 → 紧张");
     assert.deepEqual(
@@ -156,6 +156,26 @@ test("computeLanePlan：写了路线表 → 完整计算；persist=true 落盘�
       assert.equal(noWrite.quotaStates.sol.state, "tight", "状态照算");
       assert.equal(existsSync(routeStatePath2), false, "persist=false：不写盘");
     } finally { cleanupDir(other); }
+  } finally { cleanupDir(dir); }
+});
+
+test("computeLanePlan：内部调用（includeAdoptedCells）的产物另带本次算好的额度状态；公共调用不带", async () => {
+  const { dir, routeStatePath } = tmpEnv();
+  const registryPath = join(dir, "agents.json");
+  writeFileSync(registryPath, JSON.stringify({
+    laneOverrides: { sol: {} },
+    routes: { worker: { order: ["sol"], mode: "first" } },
+  }), "utf8");
+  try {
+    const base = {
+      laneHandle: makeLaneFactsHandle(LANES_DOC, { registryPath }), view: fakeView(),
+      quotaById: new Map([["sol", okReading()]]), quotaCacheKeys: new Map(),
+      quotaObservedAt: "2026-12-22T08:00:00.000Z", nowMs: NOW, routeStatePath, persist: false,
+    };
+    const pub = await computeLanePlan(base);
+    assert.deepEqual(Object.keys(pub.plan).sort(), ["issues", "notes", "purposes"]);
+    const internal = await computeLanePlan({ ...base, includeAdoptedCells: true });
+    assert.equal(internal.plan.quotaStates, internal.quotaStates);
   } finally { cleanupDir(dir); }
 });
 

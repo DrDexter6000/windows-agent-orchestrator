@@ -26,6 +26,7 @@ import { join } from "node:path";
 import { readRegistry, readRegistryAttempt } from "../../src/registry.js";
 import { runConsult, rerenderConsultFromRecord } from "../../src/application/consultService.js";
 import { LANE_OFF_ROUTE_CODE } from "../../src/application/routeCheck.js";
+import { quotaReadingOk, quotaWindow } from "../../src/backends/quotaRead.js";
 
 // ── 夹具 ─────────────────────────────────────────────────────────────────────
 
@@ -164,6 +165,28 @@ test("routeWhy（--why）：偏离照派 off_route_why，理由（脱敏后）�
     assert.equal(result.record.route.verdict, "off_route_why");
     assert.equal(h.calls[1].routeFact.verdict, "off_route_why");
     assert.equal(h.calls[1].routeFact.why, "用户指定");
+  } finally { h.cleanup(); }
+});
+
+test("席位紧张：advisorySink 与结果 routeNotes 带一行额度提醒，照派、route 仍 \"ok\"", async () => {
+  const advisoryLines = [];
+  const h = await makeHarness({ advisoryLines });
+  // 服务用真实时钟核对，重置时刻按此刻算。
+  const laneQuotaPeekFn = async () => ({
+    readings: new Map([["rev-2", quotaReadingOk(
+      { limits: [{ limitId: null, limitName: null, windows: [quotaWindow(10080, 90, Date.now() + 5 * 86_400_000)] }], balances: [] },
+      new Date().toISOString(),
+      "fake-source",
+    )]]),
+    cacheKeys: new Map([["rev-2", "K-rev-2"]]),
+  });
+  try {
+    const result = await runConsult({ ...h.base, laneQuotaPeekFn });
+    const reminder = "额度提醒：rev-2 紧张，剩 10%";
+    assert.ok(advisoryLines.includes(reminder), `advisorySink：${advisoryLines.join(" | ")}`);
+    assert.ok(result.routeNotes.includes(reminder));
+    assert.equal(result.route, "ok");
+    assert.equal(h.calls.length, 2, "只告知不拦");
   } finally { h.cleanup(); }
 });
 
