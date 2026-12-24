@@ -3391,22 +3391,25 @@ test("TD-248 集成: 条目过期——衰减回 fail，advisory 提示重新裁
 
 // 决定 0066：套件子进程环境剔除宿主识别标记与安装根提示——套件结果不随启动它的
 // agent harness 或启动方式变化。
-test("buildCanonicalChildEnv: 宿主识别标记与安装根提示被剔除，其余变量原样，入参不被改动", async () => {
+test("buildCanonicalChildEnv: 宿主识别标记、安装根提示与 Claude 长期令牌被剔除，其余变量原样，入参不被改动", async () => {
   const { buildCanonicalChildEnv } = await import("../../scripts/canonical-test.mjs");
   const { HOST_DESCRIPTORS } = await import("../../src/hostAdapters/hostDescriptors.js");
   const { INSTALL_ROOT_ENV } = await import("../../src/installRoot.js");
+  const { CLAUDE_OAUTH_TOKEN_ENV } = await import("../../src/envPolicy.js");
   const markers = HOST_DESCRIPTORS.flatMap((d) => d.detectEnv ?? []);
   assert.ok(markers.length >= 1, "描述符表至少登记一个识别标记");
   const base = {
     KEEP_ME: "x",
     WAO_IN_WORKER: "1",
     [INSTALL_ROOT_ENV]: "D:\\wao",
+    [CLAUDE_OAUTH_TOKEN_ENV]: "placeholder",
     ...Object.fromEntries(markers.map((m) => [m, "1"])),
   };
   const frozen = JSON.stringify(base);
   const env = buildCanonicalChildEnv(base, { gateHeld: false });
   for (const m of markers) assert.equal(m in env, false, `${m} 必须被剔除`);
   assert.equal(INSTALL_ROOT_ENV in env, false, "安装根提示必须被剔除");
+  assert.equal(CLAUDE_OAUTH_TOKEN_ENV in env, false, "Claude 长期令牌必须被剔除（它决定派发是否默认可续接）");
   assert.equal(env.KEEP_ME, "x");
   assert.equal(env.WAO_IN_WORKER, "1", "worker 禁派发标记不在剔除之列");
   assert.equal(JSON.stringify(base), frozen, "不修改传入的环境对象");
