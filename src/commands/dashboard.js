@@ -58,16 +58,18 @@ import {
  * travels as a single argv element).
  *
  * Lifecycle (M12-8F risk correction): the child is spawned detached with ignored
- * stdio and a hidden console; the promise resolves on the child's SPAWN event,
- * NOT on exit. A lingering default-handler process can therefore never hold the
- * launcher open — after spawn the child is unref()ed. A pre-spawn failure
- * (ENOENT/EACCES/invalid argv) rejects so the advisory print-URL path runs.
+ * stdio and a hidden console; on Windows the promise resolves on the child's SPAWN
+ * event, NOT on exit. xdg-open / open report "no browser here" by exiting non-zero
+ * after they start, so elsewhere the child gets up to `settleMs` to do that. A
+ * lingering default-handler process never holds the launcher open — after spawn the
+ * child is unref()ed. A failure (ENOENT/EACCES/invalid argv, that early non-zero
+ * exit) rejects so the advisory print-URL path runs.
  *
  * @param {string} url — the printed dashboard URL
- * @param {{spawnFn?: Function, platform?: string}} [opts] — injection seams (tests)
- * @returns {Promise<void>} resolves on spawn success, rejects on pre-spawn failure
+ * @param {{spawnFn?: Function, platform?: string, settleMs?: number}} [opts] — injection seams (tests)
+ * @returns {Promise<void>} rejects when the browser could not be opened
  */
-export function openInDefaultBrowser(url, { spawnFn, platform = process.platform } = {}) {
+export function openInDefaultBrowser(url, { spawnFn, platform = process.platform, settleMs = 2000 } = {}) {
   const [command, args] = platform === "win32"
     ? ["rundll32", ["url.dll,FileProtocolHandler", url]]
     : [platform === "darwin" ? "open" : "xdg-open", [url]];
@@ -86,11 +88,19 @@ export function openInDefaultBrowser(url, { spawnFn, platform = process.platform
     }
     child.once("spawn", () => {
       child.unref(); // after spawn the child cannot hold the launcher open
-      resolveOpen();
+      if (platform === "win32") {
+        resolveOpen();
+        return;
+      }
+      const timer = setTimeout(resolveOpen, settleMs);
+      child.once("exit", (code) => {
+        clearTimeout(timer);
+        if (code === 0) resolveOpen();
+        else rejectOpen(new Error(`${command} exited with ${code}`));
+      });
     });
     // Pre-spawn failures (e.g. ENOENT) reject → the advisory print path runs.
-    // Errors after spawn are ignored: the promise already settled and the URL
-    // was printed.
+    // Errors after the promise settled are ignored.
     child.once("error", (error) => rejectOpen(error));
   });
 }

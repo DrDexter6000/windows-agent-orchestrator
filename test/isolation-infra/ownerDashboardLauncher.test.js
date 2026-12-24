@@ -15,7 +15,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync, existsSync, mkdtempSync, rmSync } from "node:fs";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { join, dirname } from "node:path";
 import { tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
@@ -162,6 +162,7 @@ test("OPENER: off Windows the same discipline with xdg-open (Linux) and open (ma
     let unrefCalled = false;
     await openInDefaultBrowser(url, {
       platform,
+      settleMs: 20,
       spawnFn: (cmd, args, opts) => {
         got = { cmd, args, opts };
         return {
@@ -175,6 +176,16 @@ test("OPENER: off Windows the same discipline with xdg-open (Linux) and open (ma
     assert.equal(got.opts.shell, undefined, "no shell");
     assert.deepEqual([got.opts.detached, got.opts.stdio, unrefCalled], [true, "ignore", true]);
   }
+});
+
+test("OPENER: off Windows an early non-zero exit rejects (no browser: the address gets printed); exit 0 resolves", async () => {
+  const exitingWith = (code) => openInDefaultBrowser("http://127.0.0.1:7654/v2/", {
+    platform: "linux",
+    settleMs: 30_000,
+    spawnFn: (cmd, args, opts) => spawn(process.execPath, ["-e", `process.exit(${code})`], opts),
+  });
+  await assert.rejects(exitingWith(3), /xdg-open exited with 3/);
+  await exitingWith(0);
 });
 
 test("OPENER: a pre-spawn error rejects (so the advisory print path runs)", async () => {

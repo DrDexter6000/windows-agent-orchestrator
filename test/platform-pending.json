@@ -3,62 +3,6 @@
   "entries": [
     {
       "platform": "linux",
-      "file": "application/dashboardAcl.test.js",
-      "subtest": "every powershell child env drops PSModulePath (unit, injected execFileFn)",
-      "operator": "==",
-      "signature": "AssertionError [ERR_ASSERTION]: The expression evaluated to a falsy value:"
-    },
-    {
-      "platform": "linux",
-      "file": "application/dashboardControl.test.js",
-      "subtest": "defaultControlIo (<n>b-fix): the serve child is quoted and its cwd is the INSTALL ROOT (src/'s parent)",
-      "operator": "match",
-      "signature": "AssertionError [ERR_ASSERTION]: node and the CLI travel as quoted argv"
-    },
-    {
-      "platform": "linux",
-      "file": "application/dashboardPaths.test.js",
-      "subtest": "defaultDashboardStateRoot: LOCALAPPDATA anchor, fail-closed when absent or relative",
-      "operator": "fail",
-      "signature": "Error: 无法定位看板状态目录：环境里没有可用的 LOCALAPPDATA；测试与内部调用可用 --state-root 显式指定。"
-    },
-    {
-      "platform": "linux",
-      "file": "application/dashboardPaths.test.js",
-      "subtest": "normalizeRunDir: the same directory under four spellings folds to one identity",
-      "operator": "fail",
-      "signature": "Error: 运行目录不存在或不可读：<tmp>/Runs\\"
-    },
-    {
-      "platform": "linux",
-      "file": "application/dashboardWinFacts.test.js",
-      "subtest": "listener probe wrapper (real PowerShell): ONLY a real 'no such listener' is an empty table — a missing command, a module that will not load or any other error is unknown",
-      "operator": "deepStrictEqual",
-      "signature": "AssertionError [ERR_ASSERTION]: Get-NetTCPConnection finding nothing is a truly empty table"
-    },
-    {
-      "platform": "linux",
-      "file": "application/dashboardWinFacts.test.js",
-      "subtest": "listenerPidsOfPort: a port this test listens on is owned by this pid; a free port is empty",
-      "operator": "notStrictEqual",
-      "signature": "AssertionError [ERR_ASSERTION]: the probe itself succeeded"
-    },
-    {
-      "platform": "linux",
-      "file": "application/dashboardWinFacts.test.js",
-      "subtest": "probeProcessIdentity: same / gone / unknown closed set",
-      "operator": "notStrictEqual",
-      "signature": "AssertionError [ERR_ASSERTION]: Expected \"actual\" to be strictly unequal to: null"
-    },
-    {
-      "platform": "linux",
-      "file": "application/dashboardWinFacts.test.js",
-      "subtest": "readProcessCreatedAt: two reads of THIS live process are strictly equal and plausible",
-      "operator": "notStrictEqual",
-      "signature": "AssertionError [ERR_ASSERTION]: the read succeeds for a live process"
-    },
-    {
-      "platform": "linux",
       "file": "application/dispatchInputs.test.js",
       "subtest": "派发服务：参考文件有问题就在 fork 之前拒绝（零转录、零 fork）；没问题把规范化路径经 --inputs-json 交给 runner",
       "operator": "fail",
@@ -84,20 +28,6 @@
       "subtest": "LWS-<n>-<n>: 只改大小写的克隆目录/转录文件名不被漏看——克隆还在槽就保留；常规读取判冲突就保留（win<n>）",
       "operator": "strictEqual",
       "signature": "AssertionError [ERR_ASSERTION]: 小写推导路径在 Windows 上仍命中大写目录（同一棵克隆）"
-    },
-    {
-      "platform": "linux",
-      "file": "application/ownerWorkerActivity.test.js",
-      "subtest": "写文件：工作树内给相对路径（大小写不敏感、段边界），工作树外或判不清给 [path_withheld]；增删行未知",
-      "operator": "strictEqual",
-      "signature": "AssertionError [ERR_ASSERTION]: Windows 绝对路径按大小写折叠判包含"
-    },
-    {
-      "platform": "linux",
-      "file": "application/ownerWorkerDetail.test.js",
-      "subtest": "隔离违规·混合序列（先越界、后被删，TD-<n>）：physicalLanding 是主显示的落点，树内回退的 resolvedPath 不出接口",
-      "operator": "==",
-      "signature": "AssertionError [ERR_ASSERTION]: 响应泄漏了 <tmp>/alpha-repo"
     },
     {
       "platform": "linux",
@@ -539,181 +469,6 @@
       "subtest": "<n> S<n>：--apply 写回后 laneOverrides[glm-flash] 恰为 { binary: foundPath }",
       "operator": "strictEqual",
       "signature": "AssertionError [ERR_ASSERTION]: registry validate 同口径校验未过：glm-flash；详细原因用 npm run cli -- registry validate --registry \"<tmp>/agents.json\" 查看"
-    },
-    {
-      "platform": "linux",
-      "file": "isolation-infra/ownerDashboardCli.test.js",
-      "subtest": "LAUNCH (<n>): a failed port record is reported; the dashboard still starts",
-      "operator": "fail",
-      "signature": "Error: 无法定位看板状态目录：环境里没有可用的 LOCALAPPDATA；测试与内部调用可用 --state-root 显式指定。"
-    },
-    {
-      "platform": "linux",
-      "file": "isolation-infra/ownerDashboardCli.test.js",
-      "subtest": "LAUNCH (<n>): a port change is reported as 'the port changed, use the new address'",
-      "operator": "fail",
-      "signature": "Error: 无法定位看板状态目录：环境里没有可用的 LOCALAPPDATA；测试与内部调用可用 --state-root 显式指定。"
-    },
-    {
-      "platform": "linux",
-      "file": "isolation-infra/ownerDashboardCli.test.js",
-      "subtest": "LAUNCH (<n>): an explicit --port that cannot listen prints the --port <n> escape",
-      "operator": "rejects",
-      "signature": "AssertionError [ERR_ASSERTION]: The input did not match the regular expression /--port <n>/. Input:"
-    },
-    {
-      "platform": "linux",
-      "file": "isolation-infra/ownerDashboardCli.test.js",
-      "subtest": "LAUNCH (<n>): the retired --rotate-link is an unknown option — it is ignored and the launcher proceeds normally",
-      "operator": "fail",
-      "signature": "Error: 无法定位看板状态目录：环境里没有可用的 LOCALAPPDATA；测试与内部调用可用 --state-root 显式指定。"
-    },
-    {
-      "platform": "linux",
-      "file": "isolation-infra/ownerDashboardCli.test.js",
-      "subtest": "LAUNCH/STOP/RESTART (<n>b-fix<n>): a LIVE pid with a malformed record is reported as 'pid N unresponsive, close it first' — never a restart hint, never a stop request",
-      "operator": "match",
-      "signature": "AssertionError [ERR_ASSERTION]: The input did not match the regular expression /pid <n> 的看板实例无响应，请先关掉它/. Input:"
-    },
-    {
-      "platform": "linux",
-      "file": "isolation-infra/ownerDashboardCli.test.js",
-      "subtest": "LAUNCH: --no-open prints the URL exactly once to stdout; reuse prints the build drift lines",
-      "operator": "fail",
-      "signature": "Error: 无法定位看板状态目录：环境里没有可用的 LOCALAPPDATA；测试与内部调用可用 --state-root 显式指定。"
-    },
-    {
-      "platform": "linux",
-      "file": "isolation-infra/ownerDashboardCli.test.js",
-      "subtest": "LAUNCH: a failing opener prints the URL once (stdout) and still completes",
-      "operator": "fail",
-      "signature": "Error: 无法定位看板状态目录：环境里没有可用的 LOCALAPPDATA；测试与内部调用可用 --state-root 显式指定。"
-    },
-    {
-      "platform": "linux",
-      "file": "isolation-infra/ownerDashboardCli.test.js",
-      "subtest": "LAUNCH: a protocol-incompatible (old) record refuses to start (restart hint)",
-      "operator": "rejects",
-      "signature": "AssertionError [ERR_ASSERTION]: The input did not match the regular expression /restart/. Input:"
-    },
-    {
-      "platform": "linux",
-      "file": "isolation-infra/ownerDashboardCli.test.js",
-      "subtest": "LAUNCH: fresh instance — the opener gets http://<n>.<n>.<n>.<n>:<port>/v<n>/ once, nothing printed",
-      "operator": "fail",
-      "signature": "Error: 无法定位看板状态目录：环境里没有可用的 LOCALAPPDATA；测试与内部调用可用 --state-root 显式指定。"
-    },
-    {
-      "platform": "linux",
-      "file": "isolation-infra/ownerDashboardCli.test.js",
-      "subtest": "LAUNCH: restart opens the same fragment-free URL; the old filter injection is gone from the command",
-      "operator": "fail",
-      "signature": "Error: 无法定位看板状态目录：环境里没有可用的 LOCALAPPDATA；测试与内部调用可用 --state-root 显式指定。"
-    },
-    {
-      "platform": "linux",
-      "file": "isolation-infra/ownerDashboardCli.test.js",
-      "subtest": "LAUNCH: the opened URL never carries a page fragment — --cwd inside a known project no longer adds #workers?project=…, the page lands on Now",
-      "operator": "fail",
-      "signature": "Error: 无法定位看板状态目录：环境里没有可用的 LOCALAPPDATA；测试与内部调用可用 --state-root 显式指定。"
-    },
-    {
-      "platform": "linux",
-      "file": "isolation-infra/ownerDashboardCli.test.js",
-      "subtest": "RESTART (round <n> / opus 可选 <n>): an unknown build says the restart hint exactly once",
-      "operator": "fail",
-      "signature": "Error: 无法定位看板状态目录：环境里没有可用的 LOCALAPPDATA；测试与内部调用可用 --state-root 显式指定。"
-    },
-    {
-      "platform": "linux",
-      "file": "isolation-infra/ownerDashboardCli.test.js",
-      "subtest": "RESTART: aborted when stop fails — no spawn, the fixed stop-failed text",
-      "operator": "rejects",
-      "signature": "AssertionError [ERR_ASSERTION]: The input did not match the regular expression /没有按时退出|中止/. Input:"
-    },
-    {
-      "platform": "linux",
-      "file": "isolation-infra/ownerDashboardCli.test.js",
-      "subtest": "STATUS (<n>b-fix): prints the reuse-check verdict and names WHICH check failed",
-      "operator": "fail",
-      "signature": "Error: 无法定位看板状态目录：环境里没有可用的 LOCALAPPDATA；测试与内部调用可用 --state-root 显式指定。"
-    },
-    {
-      "platform": "linux",
-      "file": "isolation-infra/ownerDashboardCli.test.js",
-      "subtest": "STATUS (<n>b-fix<n>): a live pid with a malformed record says to close it first — not 'restart'",
-      "operator": "fail",
-      "signature": "Error: 无法定位看板状态目录：环境里没有可用的 LOCALAPPDATA；测试与内部调用可用 --state-root 显式指定。"
-    },
-    {
-      "platform": "linux",
-      "file": "isolation-infra/ownerDashboardCli.test.js",
-      "subtest": "STOP: timeout reports honestly (no kill, no record deletion) with the fixed lines",
-      "operator": "rejects",
-      "signature": "AssertionError [ERR_ASSERTION]: The input did not match the regular expression /没有按时退出/. Input:"
-    },
-    {
-      "platform": "linux",
-      "file": "isolation-infra/ownerDashboardE2e.test.js",
-      "subtest": "E<n>E-<n> (<n>) 端口变了（上次端口被占）：照常起在随机端口，并明说端口变了、请用新地址",
-      "operator": "strictEqual",
-      "signature": "AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:"
-    },
-    {
-      "platform": "linux",
-      "file": "isolation-infra/ownerDashboardE2e.test.js",
-      "subtest": "E<n>E-<n> (<n>b-fix + sol 可选 <n>) 旧协议实例：拒绝启动；status 照常；记录仍是旧协议时直接 restart 能迁过来",
-      "operator": "strictEqual",
-      "signature": "AssertionError [ERR_ASSERTION]: instance up"
-    },
-    {
-      "platform": "linux",
-      "file": "isolation-infra/ownerDashboardE2e.test.js",
-      "subtest": "E<n>E-<n> (<n>b-fix) 冷启动争锁：空状态目录并行两个 wao dashboard，最后只有一个实例",
-      "operator": "==",
-      "signature": "AssertionError [ERR_ASSERTION]: both callers succeed (codes: <n>,<n>, out:  | err: WMI 起不了看板实例进程；请检查 PowerShell/WMI 可用性后重试。"
-    },
-    {
-      "platform": "linux",
-      "file": "isolation-infra/ownerDashboardE2e.test.js",
-      "subtest": "E<n>E-<n> WMI 拉起 + 命令进程退出后仍在服务；E<n>E-<n> 复用同一实例（没有任何凭据）",
-      "operator": "strictEqual",
-      "signature": "AssertionError [ERR_ASSERTION]: launcher exits <n> (stdout: "
-    },
-    {
-      "platform": "linux",
-      "file": "isolation-infra/ownerDashboardE2e.test.js",
-      "subtest": "E<n>E-<n> restart 换新的 pid 与 nonce",
-      "operator": "strictEqual",
-      "signature": "AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:"
-    },
-    {
-      "platform": "linux",
-      "file": "isolation-infra/ownerDashboardE2e.test.js",
-      "subtest": "E<n>E-<n> status 如实；stop 优雅退出且 instance.json 被删，上次端口留着（下次还用）",
-      "operator": "notStrictEqual",
-      "signature": "AssertionError [ERR_ASSERTION]: Expected \"actual\" to be strictly unequal to: null"
-    },
-    {
-      "platform": "linux",
-      "file": "isolation-infra/ownerDashboardE2e.test.js",
-      "subtest": "E<n>E-<n> 固定端口被占：立即报 port_in_use，不动占用者",
-      "operator": "==",
-      "signature": "AssertionError [ERR_ASSERTION]: the fixed port_in_use text is printed (stdout: "
-    },
-    {
-      "platform": "linux",
-      "file": "isolation-infra/ownerDashboardLauncher.test.js",
-      "subtest": "LAUNCHER: the command completes though the fake browser child never exits",
-      "operator": "fail",
-      "signature": "Error: 无法定位看板状态目录：环境里没有可用的 LOCALAPPDATA；测试与内部调用可用 --state-root 显式指定。"
-    },
-    {
-      "platform": "linux",
-      "file": "isolation-infra/ownerDashboardV2Stream.test.js",
-      "subtest": "E<n> 连接总数到上限：多出来的流回 <n>，固定错误体；断开一条之后又能接",
-      "operator": "strictEqual",
-      "signature": "AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:"
     },
     {
       "platform": "linux",
@@ -1190,13 +945,6 @@
       "subtest": "terminalWorktreeVerdict: 身份不可证形态 → unproven_path",
       "operator": "fail",
       "signature": "Error: Command failed: cmd /c mklink /J \"<tmp>/wt-link\" \"<tmp>/.wao-worktrees/run_twr_v<n>\""
-    },
-    {
-      "platform": "linux",
-      "file": "transcript/diagnosis.test.js",
-      "subtest": "TD-<n>c: 显示形式路径（~\\...、\\\\?\\ 前缀）也能识别树内回退；\\foo 等证明不了就照旧输出",
-      "operator": "strictEqual",
-      "signature": "AssertionError [ERR_ASSERTION]: ~\\... 落点展开后仍能识别树内回退"
     },
     {
       "platform": "linux",

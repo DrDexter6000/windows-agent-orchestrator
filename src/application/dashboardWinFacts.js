@@ -141,12 +141,13 @@ export async function listenerPidsOfPort(port, deps = {}) {
 
 /**
  * 复用检查的进程身份：三值闭集 same | gone | unknown。
- *   gone  — signal-0 查无此 pid，或创建时间读得出但与记录不相等（pid 被复用）；
+ *   gone  — signal-0 查无此 pid（读创建时间时刚好退出也算），或创建时间读得出但与记录
+ *           不相等（pid 被复用）；
  *   same  — 活着且创建时间与记录严格相等；
  *   unknown — 活着但创建时间读不出（宁可不复用也不猜）。
  *
  * @param {number} pid
- * @param {number} processCreatedAt — instance.json 记录的创建时间（epoch ms）
+ * @param {number} processCreatedAt — instance.json 记录的身份值（见文件头）
  * @param {object} [deps] — { isAliveFn, readCreatedAtFn, execFileFn }
  * @returns {Promise<"same"|"gone"|"unknown">}
  */
@@ -154,12 +155,10 @@ export async function probeProcessIdentity(pid, processCreatedAt, deps = {}) {
   if (!Number.isInteger(pid) || pid <= 0) return "unknown";
   if (typeof processCreatedAt !== "number" || !Number.isFinite(processCreatedAt)) return "unknown";
   const isAliveFn = typeof deps.isAliveFn === "function" ? deps.isAliveFn : isPidAlive;
-  let alive;
-  try {
-    alive = isAliveFn(pid);
-  } catch {
-    return "unknown";
-  }
+  const aliveNow = () => {
+    try { return isAliveFn(pid); } catch { return null; }
+  };
+  const alive = aliveNow();
   if (alive !== true && alive !== false) return "unknown";
   if (!alive) return "gone";
   const readCreatedAtFn = typeof deps.readCreatedAtFn === "function"
@@ -171,6 +170,6 @@ export async function probeProcessIdentity(pid, processCreatedAt, deps = {}) {
   } catch {
     return "unknown";
   }
-  if (typeof createdAt !== "number" || !Number.isFinite(createdAt)) return "unknown";
+  if (typeof createdAt !== "number" || !Number.isFinite(createdAt)) return aliveNow() === false ? "gone" : "unknown";
   return createdAt === processCreatedAt ? "same" : "gone";
 }

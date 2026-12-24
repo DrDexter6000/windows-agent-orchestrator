@@ -469,8 +469,11 @@ test("真进程: defaultRunnerScan 认得出带 --run-id 的 node，它结束后
   const exited = once(child, "exit");
   // 本机别的 node 正在退出时命令行读不到，扫描如实答"查不清"（failed）：等它过去再查。
   const scan = async () => {
-    let result = { failed: true };
-    for (let i = 0; i < 15 && result.failed; i += 1) result = await defaultRunnerScan(runId, undefined, notBeforeMs);
+    let result = await defaultRunnerScan(runId, undefined, notBeforeMs);
+    for (let i = 0; i < 15 && result.failed; i += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 200));
+      result = await defaultRunnerScan(runId, undefined, notBeforeMs);
+    }
     return result;
   };
   try {

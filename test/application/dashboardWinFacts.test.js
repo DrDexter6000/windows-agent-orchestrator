@@ -151,6 +151,12 @@ test("probeProcessIdentity: same / gone / unknown closed set", async () => {
     "unknown",
     "alive but creation time unreadable -> unknown (refuse to reuse, refuse to conclude)",
   );
+  // 注入缝：读创建时间时进程刚好退出 -> gone。
+  const aliveThenDead = [true, false];
+  assert.equal(
+    await probeProcessIdentity(process.pid, createdAt, { isAliveFn: () => aliveThenDead.shift(), readCreatedAtFn: async () => null }),
+    "gone",
+  );
   // 注入缝：probe 抛错 -> unknown。
   assert.equal(
     await probeProcessIdentity(process.pid, createdAt, { isAliveFn: () => { throw new Error("probe failed"); } }),

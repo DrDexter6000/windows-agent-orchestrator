@@ -1681,6 +1681,8 @@ function makeGitFixtureRepo(dir) {
   // （个别用例另外把 diff.renameLimit 设成 1，钉住精确改名配对不受本机上限影响。）
   git("config", "core.quotePath", "true");
   git("config", "diff.renames", "true");
+  // 提交后的后台维护会在 objects/ 里短暂留锁文件，搅乱对象清单的前后比对。
+  git("config", "maintenance.auto", "false");
   git("commit", "-q", "--allow-empty", "-m", "base");
   return { repo, git };
 }
