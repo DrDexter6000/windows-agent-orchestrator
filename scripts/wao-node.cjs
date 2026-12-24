@@ -38,8 +38,9 @@ const { join, delimiter: PATH_DELIMITER } = require("node:path");
 const { pathToFileURL } = require("node:url");
 
 const LOCALAPPDATA = process.env.LOCALAPPDATA || "";
-// 约定安装目录（v22 先于 v24——本机默认仍是 v22）。
-const CONVENTIONAL_DIRS = ["nodejs-v22", "nodejs-v24"];
+// 约定安装目录（v22 先于 v24——本机默认仍是 v22）。没有 LOCALAPPDATA（Linux、macOS）
+// 就没有约定目录，直接看 PATH。
+const CONVENTIONAL_DIRS = LOCALAPPDATA ? ["nodejs-v22", "nodejs-v24"] : [];
 const conventionalPath = (dir) => join(LOCALAPPDATA, "Programs", dir, "node.exe");
 
 // guard 模块绝对路径 → file URL（CJS dynamic import ESM 需要）。
@@ -93,6 +94,9 @@ function remedyLines(pathHint) {
     return `\n请把 env WAO_NODE 改指向受支持的 node.exe，\n` +
       `或清掉 WAO_NODE（清掉后才会查约定目录 nodejs-v22 / nodejs-v24），\n` +
       `或${pathHint}。\n`;
+  }
+  if (CONVENTIONAL_DIRS.length === 0) {
+    return `\n请${pathHint}，\n或设 env WAO_NODE 指向受支持的 node。\n`;
   }
   return `\n请把受支持的 Node 装到 ${join(LOCALAPPDATA, "Programs", "nodejs-v22")}\n` +
     `或 ${join(LOCALAPPDATA, "Programs", "nodejs-v24")}，\n` +

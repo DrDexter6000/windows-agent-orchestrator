@@ -11,7 +11,7 @@ read_when: 部署参考：Node 版本、可选 runtime 安装、凭据 env 判�
 
 | 要做的事 | 最常用的写法 | 细节在 |
 |---|---|---|
-| 第一次装 WAO | 按 `AGENT_ONBOARDING.md` §4a：clone、`npm ci`、可选 `npm link`（或 `install.ps1` 一条命令）；本页只讲装好之后的约束 | 「安装本工具」 |
+| 第一次装 WAO | 按 `AGENT_ONBOARDING.md` §4a：clone、`npm ci`、可选 `npm link`（Windows 上也可用 `install.ps1` 一条命令）；本页只讲装好之后的约束 | 「安装本工具」 |
 | 报 Node 版本不对 | WAO 支持 Node 22 与 Node 24（≥24.23.0）；npm 脚本经启动器自动选（先看 `WAO_NODE`，再找共享安装，最后才看 PATH） | 「Node 版本」 |
 | 某条车道缺运行时 | 只装你要用的车道对应的运行时，不装也能用其它车道 | 「可选的 agent runtime（按需装，不装也能用其它 backend）」 |
 | 车道报缺凭据 | deepseek-acp 车道从 `credentialEnv` 声明的环境变量读 key；kimi-web 车道配了 `kimiHome` 时只读该主目录下的 `server.token`，不回退到环境变量，而且启用前要先拉起 serve（见 `wao manual lanes`） | 「凭据 env（credentialEnv / tokenEnv 车道需要）」 |
@@ -29,7 +29,7 @@ read_when: 部署参考：Node 版本、可选 runtime 安装、凭据 env 判�
 
 WAO 支持 Node 22 与 Node 24（≥24.23.0），`.nvmrc` 钉的默认是 22。进程式 backend 的"进程死即会话死"隔离依赖 Node 内置的 Windows Job Object：父进程退出，OS 杀掉整个子进程树。cli / background-runner 入口启动时拒绝其余版本（`help` / `version` 例外）。
 
-- `npm test`、`npm run cli` 等 npm scripts 经 `scripts/wao-node.cjs` 启动器选 Node：先看 env `WAO_NODE`，再找共享安装 `%LOCALAPPDATA%\Programs\nodejs-v22\node.exe`、`nodejs-v24\node.exe`，最后探测 PATH 上的 node 并经守卫判定。开发 WAO 时怎么跑测试见 `docs/testing.md`。
+- `npm test`、`npm run cli` 等 npm scripts 经 `scripts/wao-node.cjs` 启动器选 Node：先看 env `WAO_NODE`，再找共享安装 `%LOCALAPPDATA%\Programs\nodejs-v22\node.exe`、`nodejs-v24\node.exe`（只在 Windows），最后探测 PATH 上的 node 并经守卫判定。开发 WAO 时怎么跑测试见 `docs/testing.md`。
 
 用任意版本管理器（nvm-windows、fnm）或直接装 LTS 都行，装法见这些工具自己的文档。
 
@@ -65,7 +65,7 @@ clone、`npm ci`、可选 `npm link` 的操作步骤（含 `install.ps1` 一条�
 
 1. worker registry（`config/agents.json`）的配置步骤——用 `wao onboarding --agent <车道> --apply` 在本机启用一条你能认证的车道——见 `AGENT_ONBOARDING.md` §4c。派发选择怎么用认证结果，见 `docs/certification-runbook.md` §认证结果用于派发选择的边界。
 2. （可选）编辑 `config/default.json` 覆盖全局默认值（键集、语义与缺省值见 `docs/02-architecture.md` §8；`waitTimeout` 设值须在 1000..600000）。
-3. 运行、交付验证与全量期间 WAO 会申请让电脑保持唤醒，并按你的屏保设置代启屏保（细节见 `docs/02-architecture.md`）；不要就设 `WAO_KEEP_AWAKE=0`。
+3. 运行、交付验证与全量期间 WAO 会申请让电脑保持唤醒，Windows 上并按你的屏保设置代启屏保（Linux、macOS 只防闲置休眠；细节见 `docs/02-architecture.md`）；不要就设 `WAO_KEEP_AWAKE=0`。
 
 ## 验证安装
 

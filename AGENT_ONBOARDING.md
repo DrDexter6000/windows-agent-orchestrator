@@ -60,7 +60,7 @@ WAO 是**"装一次，开发多个项目"**的工具。有两件不同的事，�
 
 ### 4a. 装 WAO 本体（一次性）
 
-**一条命令（可选，等价自动执行下列步骤）**：`install.ps1` 是下面手动步骤的机械执行薄壳（不是第二套流程）——默认装到 `%USERPROFILE%\wao`、克隆最新 stable tag（仓库尚无 `vX.Y.Z` tag 时自动回退 `main` 并明示）、只检测不安装 Node 与 git、不改 PATH、不执行 npm link：
+**一条命令（可选，只用于 Windows，等价自动执行下列步骤）**：`install.ps1` 是下面手动步骤的机械执行薄壳（不是第二套流程）——默认装到 `%USERPROFILE%\wao`、克隆最新 stable tag（仓库尚无 `vX.Y.Z` tag 时自动回退 `main` 并明示）、只检测不安装 Node 与 git、不改 PATH、不执行 npm link：
 
 ```powershell
 powershell -ExecutionPolicy Bypass -c "irm https://raw.githubusercontent.com/DrDexter6000/windows-agent-orchestrator/main/install.ps1 | iex"
@@ -71,7 +71,7 @@ powershell -NoProfile -File install.ps1 -Uninstall   # runs/ .wao/ agents.json �
 
 `-Ref` 只在目标目录**尚不存在**（首次 clone）时决定检出；已存在的干净检出只做 `git pull --ff-only`、从不 checkout 到 `-Ref`，tag 检出（detached HEAD）连 pull 也跳过——已装检出要换 ref 走下面的「升级与回滚」。
 
-手动等价步骤：
+手动步骤（Linux、macOS 用这一条，命令相同；升级见下面的手工等价）：
 
 ```powershell
 git clone https://github.com/DrDexter6000/windows-agent-orchestrator.git <WAO目录>
