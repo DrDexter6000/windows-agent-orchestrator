@@ -7,7 +7,7 @@
 // 行为不变）；runManager.js 经 import 使用，导出面不变。
 
 import { lstatSync, realpathSync, statSync } from "node:fs";
-import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { dirname, isAbsolute, join, parse, relative, resolve, sep } from "node:path";
 import { homedir, tmpdir } from "node:os";
 import { listWorktreePaths } from "../isolation.js";
 import { redactSecretShapes } from "../secretRedaction.js";
@@ -110,9 +110,100 @@ function physicalContainmentOutcome(lexical, physicalBase, physicalTarget) {
   };
 }
 
+// TD-492: paths with `..` are resolved by the writer segment by segment, so a
+// lexical resolve() would fold `j/..` or `dangling/..` before any link is
+// expanded. Walk from the physical base (or filesystem root for absolute
+// reports), realpath-expanding each existing segment BEFORE applying `..`.
+// A segment that lstat()s as existing but fails realpath() is a dangling link —
+// fail closed immediately, never fold through it. `..` after a genuinely
+// missing segment cannot be physically proven either (fail closed). Split on
+// the host's separator only: POSIX filenames may legally contain `\`.
+function classifyParentTraversalOnce(lexical, candidate, physicalBase, { realpath, lstat, stat = statSync }, forIntent) {
+  const segmentSplitRe = sep === "\\" ? /[\\/]+/ : /\/+/;
+  let physical;
+  let segments;
+  if (isAbsolute(candidate)) {
+    const root = parse(candidate).root;
+    try {
+      physical = realpath(root);
+    } catch (error) {
+      return physicalUnresolved(lexical, error?.code, "base");
+    }
+    segments = candidate.slice(root.length).split(segmentSplitRe);
+  } else {
+    physical = physicalBase;
+    segments = candidate.split(segmentSplitRe);
+  }
+  let missingFrom = -1;
+  for (let index = 0; index < segments.length; index += 1) {
+    const segment = segments[index];
+    if (segment === "" || segment === ".") continue;
+    if (segment === "..") {
+      if (missingFrom !== -1) {
+        return physicalUnresolved(lexical, "ENOENT", "ancestor");
+      }
+      physical = dirname(physical);
+      continue;
+    }
+    if (missingFrom !== -1) continue;
+    const next = join(physical, segment);
+    try {
+      lstat(next);
+    } catch (error) {
+      if (error?.code !== "ENOENT") {
+        return physicalUnresolved(lexical, error?.code, "ancestor");
+      }
+      missingFrom = index;
+      continue;
+    }
+    try {
+      physical = realpath(next);
+    } catch (error) {
+      return physicalUnresolved(lexical, error?.code, "ancestor");
+    }
+    if (segments.slice(index + 1).some((rest) => rest !== "")) {
+      // An intermediate segment must be a real directory: a regular file
+      // followed by `..` (or a child segment) is not traversable.
+      try {
+        if (stat(physical)?.isDirectory() !== true) {
+          return physicalUnresolved(lexical, "ENOTDIR", "ancestor");
+        }
+      } catch (error) {
+        return physicalUnresolved(lexical, error?.code ?? "ENOTDIR", "ancestor");
+      }
+    }
+  }
+  if (missingFrom !== -1 && !forIntent) {
+    return physicalUnresolved(lexical, "ENOENT", "target");
+  }
+  // When the tail is missing (no later `..`), its physical location is the
+  // deepest existing physical directory plus that tail, so inside/outside is
+  // decided by that directory; physicalLanding records that ancestor.
+  return physicalContainmentOutcome(lexical, physicalBase, physical);
+}
+
+// Both writer semantics are possible (POSIX expands links before `..`, Windows
+// writers may fold `..` lexically first). Only inside when BOTH pass; any
+// physical_outside wins with its landing; otherwise fail closed unresolved.
+function _mergeDualPhysicalOutcomes(walked, lexicalOutcome) {
+  if (walked.verdict === "inside" && lexicalOutcome.verdict === "inside") return { verdict: "inside" };
+  if (walked.verdict === "physical_outside") return walked;
+  if (lexicalOutcome.verdict === "physical_outside") return lexicalOutcome;
+  return walked.verdict === "physical_unresolved" ? walked : lexicalOutcome;
+}
+
+function _classifyLexicalWriteOnce(lexical, physicalBase, { realpath }) {
+  try {
+    const physicalTarget = realpath(lexical.target);
+    return physicalContainmentOutcome(lexical, physicalBase, physicalTarget);
+  } catch (error) {
+    return physicalUnresolved(lexical, error?.code, "target");
+  }
+}
+
 // file_written is post-write evidence, so inability to prove the target's
 // physical location fails closed for delivery runs (physical_unresolved).
-function classifyReportedWriteContainmentOnce(rawPath, effectiveCwd, { realpath }) {
+function classifyReportedWriteContainmentOnce(rawPath, effectiveCwd, { realpath, lstat, stat }) {
   const lexical = resolveLexicallyContainedWrite(rawPath, effectiveCwd, realpath);
   if (!lexical) return { verdict: "lexical_outside" };
   let physicalBase;
@@ -124,15 +215,16 @@ function classifyReportedWriteContainmentOnce(rawPath, effectiveCwd, { realpath 
   } catch (error) {
     return physicalUnresolved(lexical, error?.code, "base");
   }
-  try {
-    const physicalTarget = realpath(lexical.target);
-    return physicalContainmentOutcome(lexical, physicalBase, physicalTarget);
-  } catch (error) {
-    return physicalUnresolved(lexical, error?.code, "target");
+  const lexicalOutcome = _classifyLexicalWriteOnce(lexical, physicalBase, { realpath });
+  const candidate = normalizeMsysDrivePath(rawPath);
+  if (_hasParentTraversalSegment(candidate)) {
+    const walked = classifyParentTraversalOnce(lexical, candidate, physicalBase, { realpath, lstat, stat }, false);
+    return _mergeDualPhysicalOutcomes(walked, lexicalOutcome);
   }
+  return lexicalOutcome;
 }
 
-function classifyReportedWriteIntentContainmentOnce(rawPath, effectiveCwd, { realpath, lstat }) {
+function classifyReportedWriteIntentContainmentOnce(rawPath, effectiveCwd, { realpath, lstat, stat }) {
   const lexical = resolveLexicallyContainedWrite(rawPath, effectiveCwd, realpath);
   if (!lexical) return { verdict: "lexical_outside" };
   let physicalBase;
@@ -141,6 +233,16 @@ function classifyReportedWriteIntentContainmentOnce(rawPath, effectiveCwd, { rea
   } catch (error) {
     return physicalUnresolved(lexical, error?.code, "base");
   }
+  const lexicalOutcome = classifyLexicalIntentOnce(lexical, physicalBase, { realpath, lstat });
+  const candidate = normalizeMsysDrivePath(rawPath);
+  if (_hasParentTraversalSegment(candidate)) {
+    const walked = classifyParentTraversalOnce(lexical, candidate, physicalBase, { realpath, lstat, stat }, true);
+    return _mergeDualPhysicalOutcomes(walked, lexicalOutcome);
+  }
+  return lexicalOutcome;
+}
+
+function classifyLexicalIntentOnce(lexical, physicalBase, { realpath, lstat }) {
   try {
     // lstat distinguishes a genuinely missing target from a dangling link.
     // Only a genuine ENOENT may use nearest-existing-ancestor validation.
@@ -155,10 +257,19 @@ function classifyReportedWriteIntentContainmentOnce(rawPath, effectiveCwd, { rea
         const physicalAncestor = realpath(ancestor);
         return physicalContainmentOutcome(lexical, physicalBase, physicalAncestor);
       } catch (ancestorError) {
-        // An ENOENT while climbing is the normal "not created yet" shape, not
-        // a failed call: keep climbing. Any other code fails closed.
         if (ancestorError?.code !== "ENOENT") {
           return physicalUnresolved(lexical, ancestorError?.code, "ancestor");
+        }
+        // TD-492: realpath ENOENT alone does not prove "not created yet" — a
+        // dangling symlink also fails realpath with ENOENT. Only an lstat
+        // ENOENT is a genuinely missing directory to climb past.
+        try {
+          lstat(ancestor);
+          return physicalUnresolved(lexical, ancestorError?.code, "ancestor");
+        } catch (lstatError) {
+          if (lstatError?.code !== "ENOENT") {
+            return physicalUnresolved(lexical, lstatError?.code ?? ancestorError?.code, "ancestor");
+          }
         }
         const parent = dirname(ancestor);
         // Every ancestor reported ENOENT up to the filesystem root: still
@@ -289,11 +400,11 @@ async function classifyWithPhysicalRetry(classifyOnce, sleep, onRecheckPassed) {
  * Containment verdict for post-write evidence.
  * @param {string} rawPath reported write path
  * @param {string} effectiveCwd authorized workspace
- * @param {{realpath?: Function, lstat?: Function, sleep?: Function,
+ * @param {{realpath?: Function, lstat?: Function, stat?: Function, sleep?: Function,
  *   onRecheckPassed?: Function}} [deps]
- *   lstat is accepted for signature parity with the intent classifier below;
- *   a post-write verdict resolves the reported target only. `onRecheckPassed`
- *   is the advisory observer for a redo-assisted inside verdict (TD-399).
+ *   lstat and stat verify segment existence and directory type for `..` reports
+ *   and are otherwise unused by the post-write verdict. `onRecheckPassed` is
+ *   the advisory observer for a redo-assisted inside verdict (TD-399).
  * @returns {Promise<{verdict: string, errorCode?: string, path?: string,
  *   observedErrorCode?: string, unresolvedAt?: string, physicalLanding?: string}>}
  *   verdict ∈ inside | lexical_outside | physical_outside | physical_unresolved.
@@ -313,12 +424,13 @@ export async function classifyReportedWriteContainment(
   {
     realpath = realpathSync.native,
     lstat = lstatSync,
+    stat = statSync,
     sleep = sleepMs,
     onRecheckPassed = null,
   } = {},
 ) {
   return classifyWithPhysicalRetry(
-    () => classifyReportedWriteContainmentOnce(rawPath, effectiveCwd, { realpath, lstat }),
+    () => classifyReportedWriteContainmentOnce(rawPath, effectiveCwd, { realpath, lstat, stat }),
     sleep,
     onRecheckPassed,
   );
@@ -340,12 +452,13 @@ export async function classifyReportedWriteIntentContainment(
   {
     realpath = realpathSync.native,
     lstat = lstatSync,
+    stat = statSync,
     sleep = sleepMs,
     onRecheckPassed = null,
   } = {},
 ) {
   return classifyWithPhysicalRetry(
-    () => classifyReportedWriteIntentContainmentOnce(rawPath, effectiveCwd, { realpath, lstat }),
+    () => classifyReportedWriteIntentContainmentOnce(rawPath, effectiveCwd, { realpath, lstat, stat }),
     sleep,
     onRecheckPassed,
   );

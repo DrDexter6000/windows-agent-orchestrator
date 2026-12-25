@@ -1,5 +1,5 @@
 import { realpathSync } from "node:fs";
-import { basename, dirname, isAbsolute, join, resolve, sep } from "node:path";
+import { basename, dirname, isAbsolute, join, parse, resolve, sep } from "node:path";
 
 import { sameDirectory } from "../../platform/sameDirectory.js";
 import { LineStreamParser } from "./lineStream.js";
@@ -147,15 +147,11 @@ function stripTrailingDotsPerSegment(value) {
   return value.replace(/(?<=[^\\/. ])[. ]+(?=[\\/]|$)/g, "");
 }
 
-/**
- * 一个路径的两种写法（给 `.agents` 判断用，大小写不敏感）：原样的，和展开链接后的。目标
- * 可能还不存在（正要被写），所以展开的是最深的现存祖先，再接上余下的段。
- */
-function pathSpellings(candidate) {
-  const plain = stripTrailingDotsPerSegment(stripDosDevicePrefix(candidate));
-  let head = plain;
+/** 展开最深的现存祖先（含符号链接）再接上余下的段；失败时退回传入路径本身。 */
+function expandDeepestExisting(candidate) {
+  let head = candidate;
   const tail = [];
-  let real = plain;
+  let real = candidate;
   for (;;) {
     try {
       real = join(realpathSync.native(head), ...tail);
@@ -167,9 +163,65 @@ function pathSpellings(candidate) {
       head = parent;
     }
   }
-  return [plain, stripTrailingDotsPerSegment(stripDosDevicePrefix(real))]
-    .map(normalizeWorkspacePath)
-    .filter((spelling) => spelling !== null);
+  return real;
+}
+
+/**
+ * 含 `..` 的路径按物理段序逐段展开（先展开链接再应用 `..`），不做词法折叠——
+ * 否则指向 `.agents/sub` 的链接 `lnk` 在 `lnk/../hooks.json` 里会被折成 `hooks.json`。
+ * 遇到尚不存在的段后再遇到 `..` 时物理位置无法确定，返回 null（其余写法仍会检查）。
+ */
+function expandPhysicalSegments(candidate) {
+  try {
+    const segmentSplitRe = sep === "\\" ? /[\\/]+/ : /\/+/;
+    const root = parse(candidate).root;
+    let current = realpathSync.native(root);
+    const segments = candidate.slice(root.length).split(segmentSplitRe);
+    const tail = [];
+    let missing = false;
+    for (const segment of segments) {
+      if (segment === "" || segment === ".") continue;
+      if (segment === "..") {
+        if (missing) return null;
+        current = dirname(current);
+        continue;
+      }
+      if (missing) {
+        tail.push(segment);
+        continue;
+      }
+      try {
+        current = realpathSync.native(join(current, segment));
+      } catch {
+        missing = true;
+        tail.push(segment);
+      }
+    }
+    return tail.length > 0 ? join(current, ...tail) : current;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * 一个路径给 `.agents` 判断用的全部写法（normalizeWorkspacePath 后去重）：
+ *   - 剥过尾点/尾空格的写法（覆盖 Windows 的 `.agents.\`、`.agents `）；
+ *   - 未剥尾点/尾空格的原始写法（POSIX 上字面叫 `foo.` 的链接不会被剥名漏掉）；
+ *   - 各自展开链接后的真实路径，以及含 `..` 时逐段物理展开后的路径。
+ */
+function pathSpellings(candidate) {
+  const strippedInput = stripDosDevicePrefix(candidate);
+  const plain = stripTrailingDotsPerSegment(strippedInput);
+  const rawCandidates = [plain, strippedInput];
+  const expanded = [...rawCandidates.map(expandDeepestExisting)];
+  const walked = expandPhysicalSegments(strippedInput);
+  if (walked !== null) expanded.push(walked);
+  const out = new Set();
+  for (const value of [...rawCandidates, ...expanded]) {
+    const normalized = normalizeWorkspacePath(value);
+    if (normalized !== null) out.add(normalized);
+  }
+  return [...out];
 }
 
 
@@ -202,8 +254,18 @@ export function normalizeWorkspacePath(value) {
  */
 function isWorkspaceAgentsPath(rawPath, workspace, workspaceRoots) {
   if (!isNonBlankString(rawPath) || !isNonBlankString(workspace)) return false;
-  const absolute = isAbsolute(rawPath) ? rawPath : resolve(workspace, rawPath);
-  return pathSpellings(absolute).some((target) => workspaceRoots.some((root) => {
+  // 不 trim：前导/尾随空格可能是真实目录名（如指向 .agents 的 " alias" 链接）。
+  const cleaned = stripDosDevicePrefix(rawPath);
+  // 候选并集：
+  //   1. 词法 resolve 结果（含 DOS 前缀剥除后）：覆盖盘符相对路径（如 C:.agents\hooks.json）与折叠后路径；
+  //   2. 未折叠 `..` 的绝对串：交给 pathSpellings 逐段物理展开，覆盖 lnk/../hooks.json。
+  // 排除 Windows 盘符相对路径（^[A-Za-z]:）拼接，避免拼出 `C:\ws\C:.agents`；
+  // POSIX 下冒号是合法目录名字符（如 `a:lnk/../hooks.json`），必须保留未折叠候选。
+  const candidates = [resolve(workspace, rawPath), resolve(workspace, cleaned)];
+  if (isAbsolute(cleaned)) candidates.push(cleaned);
+  else if (!(sep === "\\" && /^[A-Za-z]:/.test(cleaned))) candidates.push(`${resolve(workspace)}${sep}${cleaned}`);
+  const spellings = new Set(candidates.flatMap((candidate) => pathSpellings(candidate)));
+  return [...spellings].some((target) => workspaceRoots.some((root) => {
     const agentsRoot = join(root, WORKSPACE_AGENTS_DIR);
     return target === agentsRoot || target.startsWith(`${agentsRoot}${sep}`);
   }));

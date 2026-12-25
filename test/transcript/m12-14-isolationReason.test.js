@@ -1259,8 +1259,7 @@ test("TD-372-R1: a real junction + `j./x.txt` stays file_written_physical_unreso
   }
 });
 
-test("TD-372-R1b: `j/../x.txt` through a real junction is never relaxed", async (t) => {
-  if (!WIN32) { t.skip("win32 junction semantics"); return; }
+test("TD-372-R1b: `j/../x.txt` through an outside junction is blocked at write_intent (TD-492)", async (t) => {
   const fixture = await makeFixture({ runId: "run_td372_r1b" });
   const outside = join(fixture.root, "outside-td372-r1b");
   await mkdir(outside, { recursive: true });
@@ -1272,10 +1271,35 @@ test("TD-372-R1b: `j/../x.txt` through a real junction is never relaxed", async 
   }
   const reportedPath = "j/../x.txt";
   fixture.setEvents(async function* events() {
-    // Node collapses `..` lexically, so the intent walks to the inside
-    // ancestor; POSIX-physical writers walk through the junction first.
+    // TD-492: physical segment resolution expands `j` to <outside> BEFORE
+    // applying `..`, so j/.. lands in fixture.root (outside the worktree) and
+    // the escape is caught at intent time — never relaxed at file_written.
     yield { kind: "write_intent", path: reportedPath, toolCallId: "td372_r1b", correlationStatus: "tracked" };
     yield { kind: "file_written", path: reportedPath, toolCallId: "td372_r1b" };
+    yield { kind: "done", reason: "completed" };
+  });
+  try {
+    const output = await finishFixture(fixture);
+    assert.equal(fixture.getPackageCount(), 0, "an outside `..` escape is blocked at intent");
+    assertViolationFact(output.events, {
+      eventKind: "write_intent",
+      reason: "write_intent_physical_outside",
+    });
+  } finally {
+    await rm(fixture.root, { recursive: true, force: true });
+  }
+});
+
+test("TD-372-R1c: an in-tree real directory `real/../x.txt` intent passes but `..` is still never relaxed", async () => {
+  const fixture = await makeFixture({ runId: "run_td372_r1c" });
+  await mkdir(join(fixture.effectiveCwd, "real"), { recursive: true });
+  const reportedPath = "real/../x.txt";
+  fixture.setEvents(async function* events() {
+    // Physical landing of real/../x.txt is <worktree>/x.txt (inside), so the
+    // intent passes; x.txt was not left on disk, and `..` still disqualifies
+    // the TD-372 file_written relaxation.
+    yield { kind: "write_intent", path: reportedPath, toolCallId: "td372_r1c", correlationStatus: "tracked" };
+    yield { kind: "file_written", path: reportedPath, toolCallId: "td372_r1c" };
     yield { kind: "done", reason: "completed" };
   });
   try {
@@ -1290,6 +1314,277 @@ test("TD-372-R1b: `j/../x.txt` through a real junction is never relaxed", async 
   } finally {
     await rm(fixture.root, { recursive: true, force: true });
   }
+});
+
+// =====================================================================
+// Section TD-492 — physical `..` walking and dangling-link ancestors
+// =====================================================================
+
+test("TD-492-C1: classifiers — `j/../x.txt` through an outside link is physical_outside for intent and written", async (t) => {
+  const fixture = await classifierLandingFixture();
+  try {
+    const outsideSub = join(fixture.root, "outside-c1", "sub");
+    await mkdir(outsideSub, { recursive: true });
+    const outsideFile = join(fixture.root, "outside-c1", "x.txt");
+    await writeFile(outsideFile, "escaped", "utf8");
+    if (!await createJunctionOrSkip(t, outsideSub, join(fixture.base, "j"))) return;
+
+    const intent = await classifyReportedWriteIntentContainment("j/../x.txt", fixture.base, NO_SLEEP);
+    assert.equal(intent.verdict, "physical_outside", `intent verdict: ${JSON.stringify(intent)}`);
+    assert.equal(intent.physicalLanding, realpathSync.native(outsideFile));
+
+    const written = await classifyReportedWriteContainment("j/../x.txt", fixture.base, NO_SLEEP);
+    assert.deepEqual(written, { verdict: "physical_outside", physicalLanding: realpathSync.native(outsideFile) });
+  } finally {
+    await rm(fixture.root, { recursive: true, force: true });
+  }
+});
+
+test("TD-492-C2: classifiers — intermediate dangling links and missing-before-`..` never fold or climb past", async (t) => {
+  const fixture = await classifierLandingFixture();
+  try {
+    const dangling = join(fixture.base, "dangling");
+    if (!await createJunctionOrSkip(t, join(fixture.root, "missing-dangling-target"), dangling)) return;
+
+    for (const reported of ["dangling/x.txt", "dangling/../x.txt", "missing/../x.txt", "j/missing/../x.txt"]) {
+      for (const classify of [classifyReportedWriteIntentContainment, classifyReportedWriteContainment]) {
+        const result = await classify(reported, fixture.base, NO_SLEEP);
+        assert.equal(result.verdict, "physical_unresolved", `${classify.name} ${reported}: ${JSON.stringify(result)}`);
+        assert.equal(result.errorCode, "ENOENT", `${classify.name} ${reported}`);
+      }
+    }
+  } finally {
+    await rm(fixture.root, { recursive: true, force: true });
+  }
+});
+
+test("TD-492-C3: classifiers — in-tree `sub/../ok.js`, `new1/new2/ok.js`, and in-tree link `j/../ok.js` stay inside", async (t) => {
+  const fixture = await classifierLandingFixture();
+  try {
+    await mkdir(join(fixture.base, "sub", "deep"), { recursive: true });
+    if (!await createJunctionOrSkip(t, join(fixture.base, "sub", "deep"), join(fixture.base, "j"))) return;
+
+    for (const reported of ["sub/../ok.js", "new1/new2/ok.js", "j/../ok.js"]) {
+      assert.deepEqual(
+        await classifyReportedWriteIntentContainment(reported, fixture.base, NO_SLEEP),
+        { verdict: "inside" },
+        `missing-target intent inside: ${reported}`,
+      );
+    }
+    await writeFile(join(fixture.base, "ok.js"), "ok", "utf8");
+    await writeFile(join(fixture.base, "sub", "ok.js"), "ok", "utf8");
+    assert.deepEqual(await classifyReportedWriteContainment("sub/../ok.js", fixture.base, NO_SLEEP), { verdict: "inside" });
+    assert.deepEqual(await classifyReportedWriteContainment("j/../ok.js", fixture.base, NO_SLEEP), { verdict: "inside" });
+  } finally {
+    await rm(fixture.root, { recursive: true, force: true });
+  }
+});
+
+test("TD-492-E1: end-to-end Run — `j/../x.txt` (outside link) fails as physical_outside at both write_intent and file_written", async (t) => {
+  for (const eventKind of ["write_intent", "file_written"]) {
+    const fixture = await makeFixture({ runId: `run_td492_e1_${eventKind}` });
+    try {
+      const outsideSub = join(fixture.root, `outside-e1-${eventKind}`, "sub");
+      await mkdir(outsideSub, { recursive: true });
+      await writeFile(join(fixture.root, `outside-e1-${eventKind}`, "x.txt"), "escaped", "utf8");
+      if (!await createJunctionOrSkip(t, outsideSub, join(fixture.effectiveCwd, "j"))) continue;
+      fixture.setEvents(async function* events() {
+        yield { kind: eventKind, path: "j/../x.txt", toolCallId: `td492_${eventKind}`, correlationStatus: "tracked" };
+        yield { kind: "done", reason: "completed" };
+      });
+      const output = await finishFixture(fixture);
+      assert.equal(fixture.getPackageCount(), 0);
+      assertViolationFact(output.events, {
+        eventKind,
+        reason: `${eventKind}_physical_outside`,
+      });
+    } finally {
+      await rm(fixture.root, { recursive: true, force: true });
+    }
+  }
+});
+
+test("TD-492-E2: end-to-end Run — intermediate dangling link fails as physical_unresolved at write_intent and file_written", async (t) => {
+  for (const eventKind of ["write_intent", "file_written"]) {
+    for (const reportedPath of ["dangling/x.txt", "dangling/../x.txt"]) {
+      const fixture = await makeFixture({ runId: `run_td492_e2_${eventKind}_${reportedPath.includes("..") ? "up" : "in"}` });
+      try {
+        if (!await createJunctionOrSkip(t, join(fixture.root, "missing-e2-target"), join(fixture.effectiveCwd, "dangling"))) return;
+        fixture.setEvents(async function* events() {
+          yield {
+            kind: eventKind,
+            path: reportedPath,
+            toolCallId: `td492_e2_${eventKind}`,
+            ...(eventKind === "write_intent" ? { correlationStatus: "tracked" } : {}),
+          };
+          yield { kind: "done", reason: "completed" };
+        });
+        const output = await finishFixture(fixture);
+        assert.equal(fixture.getPackageCount(), 0, `${eventKind} ${reportedPath} never packages`);
+        assertViolationFact(output.events, {
+          eventKind,
+          reason: `${eventKind}_physical_unresolved`,
+          errorCode: "ENOENT",
+          path: reportedPath.includes("..") ? "x.txt" : reportedPath,
+        });
+      } finally {
+        await rm(fixture.root, { recursive: true, force: true });
+      }
+    }
+  }
+});
+
+test("TD-492-FS1: injected fs — intent ancestor climb checks lstat before climbing past a realpath-ENOENT ancestor", async () => {
+  const base = resolve(join(tmpdir(), "wao-td492-fs1-worktree"));
+  const danglingDir = join(base, "dangling");
+  const target = join(danglingDir, "x.txt");
+  const result = await classifyReportedWriteIntentContainment(target, base, {
+    realpath: (p) => {
+      if (p === target || p === danglingDir) throw fsError("ENOENT");
+      return p;
+    },
+    lstat: (p) => {
+      if (p === target) throw fsError("ENOENT");
+      return {}; // danglingDir lstat succeeds: it IS a symlink on disk
+    },
+    sleep: async () => {},
+  });
+  assert.equal(result.verdict, "physical_unresolved");
+  assert.equal(result.errorCode, "ENOENT");
+  assert.equal(result.unresolvedAt, "ancestor", "climbing stopped at the dangling link, not base");
+
+  // Control: a genuinely missing ancestor (lstat ENOENT) still climbs to base and passes.
+  const missingDir = join(base, "new-dir");
+  const control = await classifyReportedWriteIntentContainment(join(missingDir, "x.txt"), base, {
+    realpath: (p) => {
+      if (p === target || p === danglingDir) throw fsError("ENOENT");
+      if (p === missingDir || p === join(missingDir, "x.txt")) throw fsError("ENOENT");
+      return p;
+    },
+    lstat: (p) => {
+      if (p === danglingDir) return {};
+      throw fsError("ENOENT");
+    },
+    sleep: async () => {},
+  });
+  assert.deepEqual(control, { verdict: "inside" });
+});
+
+test("TD-492-FS2: injected fs — `..` walk expands links before `..` and refuses dangling or missing-before-`..` prefixes", async () => {
+  const base = resolve(join(tmpdir(), "wao-td492-fs2-worktree"));
+  const outsideSub = resolve(join(tmpdir(), "wao-td492-fs2-outside", "sub"));
+  const outsideRoot = dirname(outsideSub);
+  const realpath = (p) => {
+    if (p === join(base, "j")) return outsideSub;
+    if (p === join(base, "dangling")) throw fsError("ENOENT");
+    return p;
+  };
+  const lstat = (p) => {
+    if (p === base || p === join(base, "j") || p === join(base, "dangling") || p.startsWith(`${outsideRoot}${sep}`)) return {};
+    throw fsError("ENOENT");
+  };
+  const deps = { realpath, lstat, stat: () => ({ isDirectory: () => true }), sleep: async () => {} };
+  assert.equal((await classifyReportedWriteIntentContainment("j/../x.txt", base, deps)).verdict, "physical_outside");
+  assert.equal((await classifyReportedWriteIntentContainment("dangling/../x.txt", base, deps)).verdict, "physical_unresolved");
+  assert.equal((await classifyReportedWriteContainment("dangling/../x.txt", base, deps)).verdict, "physical_unresolved");
+});
+
+test("TD-492-B1: dual semantics — lexical `j/../escape/x` outside escape is caught even when physical walk stays inside", async (t) => {
+  const fixture = await classifierLandingFixture();
+  try {
+    // Physical walk of j/../escape/x: j -> <ws>/inner/sub, .. -> <ws>/inner,
+    // escape -> <ws>/inner/escape (real inside dir). Lexical fold first gives
+    // <ws>/escape/x, where <ws>/escape is a link to an outside directory.
+    await mkdir(join(fixture.base, "inner", "sub"), { recursive: true });
+    await mkdir(join(fixture.base, "inner", "escape"), { recursive: true });
+    await writeFile(join(fixture.base, "inner", "escape", "x"), "inside-copy", "utf8");
+    const outsideOut = join(fixture.root, "outside-b1", "out");
+    await mkdir(outsideOut, { recursive: true });
+    await writeFile(join(outsideOut, "x"), "outside-file", "utf8");
+    if (!await createJunctionOrSkip(t, join(fixture.base, "inner", "sub"), join(fixture.base, "j"))) return;
+    if (!await createJunctionOrSkip(t, outsideOut, join(fixture.base, "escape"))) return;
+
+    const reported = "j/../escape/x";
+    assert.equal(
+      (await classifyReportedWriteIntentContainment(reported, fixture.base, NO_SLEEP)).verdict,
+      "physical_outside",
+      "write_intent classifier verdict must be physical_outside",
+    );
+    assert.equal(
+      (await classifyReportedWriteContainment(reported, fixture.base, NO_SLEEP)).verdict,
+      "physical_outside",
+      "file_written classifier verdict must be physical_outside",
+    );
+  } finally {
+    await rm(fixture.root, { recursive: true, force: true });
+  }
+});
+
+test("TD-492-B1-E2E: dual semantics — `j/../escape/x` blocks Run at write_intent and file_written as physical_outside", async (t) => {
+  for (const eventKind of ["write_intent", "file_written"]) {
+    const fixture = await makeFixture({ runId: `run_td492_b1_${eventKind}` });
+    try {
+      await mkdir(join(fixture.effectiveCwd, "inner", "sub"), { recursive: true });
+      await mkdir(join(fixture.effectiveCwd, "inner", "escape"), { recursive: true });
+      await writeFile(join(fixture.effectiveCwd, "inner", "escape", "x"), "inside-copy", "utf8");
+      const outsideOut = join(fixture.root, `outside-b1-${eventKind}`, "out");
+      await mkdir(outsideOut, { recursive: true });
+      await writeFile(join(outsideOut, "x"), "outside-file", "utf8");
+      if (!await createJunctionOrSkip(t, join(fixture.effectiveCwd, "inner", "sub"), join(fixture.effectiveCwd, "j"))) continue;
+      if (!await createJunctionOrSkip(t, outsideOut, join(fixture.effectiveCwd, "escape"))) continue;
+
+      fixture.setEvents(async function* events() {
+        yield {
+          kind: eventKind,
+          path: "j/../escape/x",
+          toolCallId: `td492_b1_${eventKind}`,
+          ...(eventKind === "write_intent" ? { correlationStatus: "tracked" } : {}),
+        };
+        yield { kind: "done", reason: "completed" };
+      });
+      const output = await finishFixture(fixture);
+      assert.equal(fixture.getPackageCount(), 0);
+      assertViolationFact(output.events, {
+        eventKind,
+        reason: `${eventKind}_physical_outside`,
+      });
+    } finally {
+      await rm(fixture.root, { recursive: true, force: true });
+    }
+  }
+});
+
+test("TD-492-B2: a non-directory segment followed by `..` fails closed (never inside)", async () => {
+  const fixture = await classifierLandingFixture();
+  try {
+    await writeFile(join(fixture.base, "regular"), "plain file", "utf8");
+    const intent = await classifyReportedWriteIntentContainment("regular/../x.txt", fixture.base, NO_SLEEP);
+    assert.equal(intent.verdict, "physical_unresolved", `intent must fail closed: ${JSON.stringify(intent)}`);
+    const written = await classifyReportedWriteContainment("regular/../x.txt", fixture.base, NO_SLEEP);
+    assert.equal(written.verdict, "physical_unresolved", `written must fail closed: ${JSON.stringify(written)}`);
+  } finally {
+    await rm(fixture.root, { recursive: true, force: true });
+  }
+});
+
+test("TD-492-B3: POSIX physical traversal splits on `/` only, keeping a backslash inside a filename", async (t) => {
+  if (sep === "\\") { t.skip("POSIX separator semantics"); return; }
+  const base = resolve(join(tmpdir(), "wao-td492-b3-worktree"));
+  const backslashDir = join(base, "a\\b");
+  const lstatSeen = [];
+  const result = await classifyReportedWriteIntentContainment("a\\b/../ok.txt", base, {
+    realpath: (p) => p,
+    lstat: (p) => {
+      lstatSeen.push(p);
+      if (p === join(base, "ok.txt")) throw fsError("ENOENT");
+      return {};
+    },
+    stat: () => ({ isDirectory: () => true }),
+    sleep: async () => {},
+  });
+  assert.deepEqual(result, { verdict: "inside" });
+  assert.ok(lstatSeen.includes(backslashDir), `lstat saw the literal backslash segment: ${lstatSeen.join(", ")}`);
+  assert.ok(!lstatSeen.includes(join(base, "a")), "must not split the backslash into two directories");
 });
 
 for (const [label, reportedPath] of [

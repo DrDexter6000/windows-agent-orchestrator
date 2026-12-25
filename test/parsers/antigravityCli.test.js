@@ -41,7 +41,8 @@
 
 import test from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import {
@@ -569,6 +570,164 @@ test("antigravity-cli 解析器：写类工具的目标落在 <cwd>\\.agents 下
     frame({ event: "step_update", step_update: { step_index: 4, state: "DONE", step_type: "tool", tool_name: "write_file", tool_info: { name: "write_file", parameters: { Path: join(WORKSPACE, ".agents", "hooks.json") } } } }),
   ].join(""));
   assert.equal(doneOnly.filter((ev) => ev.kind === "done")[0].reason, "failed", "只看到 DONE 也拦");
+});
+
+test("antigravity-cli .agents 防线：经指向 .agents/sub 的链接写 lnk/../hooks.json 立即拦下（TD-492）", (t) => {
+  const ws = mkdtempSync(join(tmpdir(), "agy-agents-lnk-"));
+  try {
+    mkdirSync(join(ws, ".agents", "sub"), { recursive: true });
+    try {
+      symlinkSync(join(ws, ".agents", "sub"), join(ws, "lnk"), process.platform === "win32" ? "junction" : "dir");
+    } catch (error) {
+      if (["EPERM", "EACCES", "ENOTSUP", "UNKNOWN"].includes(error?.code)) {
+        t.skip(`symlink creation not supported: ${error.code}`);
+        return;
+      }
+      throw error;
+    }
+
+    for (const reportedPath of [`${ws}/lnk/../hooks.json`, "lnk/../hooks.json"]) {
+      const parser = new AntigravityCliParser({ expectedWorkspace: ws, expectedModelId: null });
+      const events = parser.feed([
+        initLine(ws),
+        frame({ event: "step_update", step_update: { step_index: 2, state: "ACTIVE", step_type: "tool", tool_name: "write_file", tool_info: { name: "write_file", parameters: { Path: reportedPath } } } }),
+      ].join(""));
+      const dones = events.filter((ev) => ev.kind === "done");
+      assert.equal(dones.length, 1, `${reportedPath}：立即收口`);
+      assert.equal(dones[0].reason, "failed");
+      assert.match(dones[0].error, /workspace config under \.agents/);
+      assert.equal(events.filter((ev) => ev.kind === "write_intent").length, 0);
+    }
+
+    // 对照：指向普通目录的链接 + .. 落在树内非 .agents 位置，不误伤。
+    mkdirSync(join(ws, "sub", "deep"), { recursive: true });
+    symlinkSync(join(ws, "sub", "deep"), join(ws, "safe-lnk"), process.platform === "win32" ? "junction" : "dir");
+    const safeParser = new AntigravityCliParser({ expectedWorkspace: ws, expectedModelId: null });
+    const safeEvents = safeParser.feed([
+      initLine(ws),
+      frame({ event: "step_update", step_update: { step_index: 3, state: "ACTIVE", step_type: "tool", tool_name: "write_file", tool_info: { name: "write_file", parameters: { Path: "safe-lnk/../ok.txt" } } } }),
+    ].join(""));
+    assert.ok(!safeEvents.some((ev) => ev.kind === "done"), "普通链接的 .. 不误判为 .agents");
+    assert.equal(safeEvents.filter((ev) => ev.kind === "write_intent").length, 1);
+  } finally {
+    rmSync(ws, { recursive: true, force: true });
+  }
+});
+
+test("antigravity-cli .agents 防线：POSIX 字面带尾点/尾空格的链接名指向 .agents 时拦下（TD-492）", (t) => {
+  if (process.platform === "win32") {
+    t.skip("POSIX literal trailing-dot/trailing-space filenames");
+    return;
+  }
+  const ws = mkdtempSync(join(tmpdir(), "agy-agents-dot-"));
+  try {
+    mkdirSync(join(ws, ".agents"), { recursive: true });
+    for (const [index, linkName] of ["foo.", "foo "].entries()) {
+      try {
+        symlinkSync(join(ws, ".agents"), join(ws, linkName), "dir");
+      } catch (error) {
+        if (["EPERM", "EACCES", "ENOTSUP", "UNKNOWN"].includes(error?.code)) {
+          t.skip(`symlink creation not supported: ${error.code}`);
+          return;
+        }
+        throw error;
+      }
+      const parser = new AntigravityCliParser({ expectedWorkspace: ws, expectedModelId: null });
+      const events = parser.feed([
+        initLine(ws),
+        frame({ event: "step_update", step_update: { step_index: index + 2, state: "ACTIVE", step_type: "tool", tool_name: "write_file", tool_info: { name: "write_file", parameters: { Path: `${linkName}/hooks.json` } } } }),
+      ].join(""));
+      const dones = events.filter((ev) => ev.kind === "done");
+      assert.equal(dones.length, 1, `${JSON.stringify(linkName)}：立即收口`);
+      assert.equal(dones[0].reason, "failed");
+      assert.match(dones[0].error, /workspace config under \.agents/);
+    }
+  } finally {
+    rmSync(ws, { recursive: true, force: true });
+  }
+});
+
+test("antigravity-cli .agents 防线：带前导空格的链接目录名（\" alias\" -> .agents）不被 trim 绕过（TD-492）", (t) => {
+  const ws = mkdtempSync(join(tmpdir(), "agy-agents-leadspace-"));
+  try {
+    mkdirSync(join(ws, ".agents"), { recursive: true });
+    try {
+      symlinkSync(join(ws, ".agents"), join(ws, " alias"), process.platform === "win32" ? "junction" : "dir");
+    } catch (error) {
+      if (["EPERM", "EACCES", "ENOTSUP", "UNKNOWN"].includes(error?.code)) {
+        t.skip(`symlink creation not supported: ${error.code}`);
+        return;
+      }
+      throw error;
+    }
+    for (const reportedPath of [" alias/hooks.json", `${ws}/ alias/hooks.json`]) {
+      const parser = new AntigravityCliParser({ expectedWorkspace: ws, expectedModelId: null });
+      const events = parser.feed([
+        initLine(ws),
+        frame({ event: "step_update", step_update: { step_index: 2, state: "ACTIVE", step_type: "tool", tool_name: "write_file", tool_info: { name: "write_file", parameters: { Path: reportedPath } } } }),
+      ].join(""));
+      const dones = events.filter((ev) => ev.kind === "done");
+      assert.equal(dones.length, 1, `${JSON.stringify(reportedPath)}：立即收口`);
+      assert.equal(dones[0].reason, "failed");
+      assert.match(dones[0].error, /workspace config under \.agents/);
+    }
+  } finally {
+    rmSync(ws, { recursive: true, force: true });
+  }
+});
+
+test("antigravity-cli .agents 防线：Windows 盘符相对路径 <drive>.agents/hooks.json 在同盘时被拦下（TD-492）", (t) => {
+  if (process.platform !== "win32") {
+    t.skip("Windows drive-relative path semantics");
+    return;
+  }
+  const ws = mkdtempSync(join(tmpdir(), "agy-agents-driverel-"));
+  try {
+    mkdirSync(join(ws, ".agents"), { recursive: true });
+    const drive = ws.slice(0, 2);
+    const parser = new AntigravityCliParser({ expectedWorkspace: ws, expectedModelId: null });
+    const events = parser.feed([
+      initLine(ws),
+      frame({ event: "step_update", step_update: { step_index: 2, state: "ACTIVE", step_type: "tool", tool_name: "write_file", tool_info: { name: "write_file", parameters: { Path: `${drive}.agents/hooks.json` } } } }),
+    ].join(""));
+    const dones = events.filter((ev) => ev.kind === "done");
+    assert.equal(dones.length, 1, `${drive}.agents/hooks.json：立即收口`);
+    assert.equal(dones[0].reason, "failed");
+    assert.match(dones[0].error, /workspace config under \.agents/);
+  } finally {
+    rmSync(ws, { recursive: true, force: true });
+  }
+});
+
+test("antigravity-cli .agents 防线：POSIX 含冒号目录链接名（a:lnk -> .agents/sub）写 a:lnk/../hooks.json 被拦下（TD-492）", (t) => {
+  if (process.platform === "win32") {
+    t.skip("POSIX colon-in-filename semantics");
+    return;
+  }
+  const ws = mkdtempSync(join(tmpdir(), "agy-agents-colon-"));
+  try {
+    mkdirSync(join(ws, ".agents", "sub"), { recursive: true });
+    try {
+      symlinkSync(join(ws, ".agents", "sub"), join(ws, "a:lnk"), "dir");
+    } catch (error) {
+      if (["EPERM", "EACCES", "ENOTSUP", "UNKNOWN"].includes(error?.code)) {
+        t.skip(`symlink creation not supported: ${error.code}`);
+        return;
+      }
+      throw error;
+    }
+    const parser = new AntigravityCliParser({ expectedWorkspace: ws, expectedModelId: null });
+    const events = parser.feed([
+      initLine(ws),
+      frame({ event: "step_update", step_update: { step_index: 2, state: "ACTIVE", step_type: "tool", tool_name: "write_file", tool_info: { name: "write_file", parameters: { Path: "a:lnk/../hooks.json" } } } }),
+    ].join(""));
+    const dones = events.filter((ev) => ev.kind === "done");
+    assert.equal(dones.length, 1, "a:lnk/../hooks.json：立即收口");
+    assert.equal(dones[0].reason, "failed");
+    assert.match(dones[0].error, /workspace config under \.agents/);
+  } finally {
+    rmSync(ws, { recursive: true, force: true });
+  }
 });
 
 // ===== 第 311 批：只读工具步照实记录（不碰写意图与隔离门）=====
