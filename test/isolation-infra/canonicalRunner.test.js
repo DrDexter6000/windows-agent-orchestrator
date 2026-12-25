@@ -3038,7 +3038,7 @@ function td255IsoDate(plusDays) {
   return `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, "0")}-${String(d.getUTCDate()).padStart(2, "0")}`;
 }
 
-async function runTd255RegistryCase({ fixtureSource, fixtureRel, testTimeoutMs, platform }) {
+async function runTd255RegistryCase({ fixtureSource, fixtureRel, testTimeoutMs, platform, ci = false }) {
   const root = mkdtempSync(join(E2E_SCRATCH_ROOT, "td255-reg-"));
   const prevExitCode = process.exitCode; // runSuite 尾部会置 process.exitCode（TD-181(b)④ 同款恢复纪律）
   try {
@@ -3073,6 +3073,7 @@ async function runTd255RegistryCase({ fixtureSource, fixtureRel, testTimeoutMs, 
         ...options,
         ...(testTimeoutMs === undefined ? {} : { testTimeoutMs }),
         ...(platform === undefined ? {} : { platform }),
+        ci,
         // 本组用例断言的是"自动裁定翻绿"本身，必须不依赖运行环境——worker
         // 工作树里（cwd/脚本路径在 .wao-worktrees/ 下）环境自动判定为 worker
         // 语境会按决定 0054 关闭裁定，用例就红了。显式注入非 worker 语境。
@@ -3383,8 +3384,8 @@ test("慢不算失败：只撞时间上限且单跑通过 ⇒ pass 并列名；�
     name: "test/flake.test.js", status: "fail", tests: [],
     fileFailure: { message: "test timed out after 1200000ms", stack: "s", code: "ERR_TEST_FAILURE", failureType: "testTimeoutFailure" }, fileDiagnostics: 0, ...over,
   }] });
-  const run = (report, { alone = { status: "pass", exitCode: 0, tail: "" }, workerContext = false, platform = "win32", child = { exitCode: 1 } } = {}) => runCanonical({
-    ...flakeWaveSpec(), reporterArg: "R", platform, runChild: async () => ({ stdout: "", stderr: "", ...child }),
+  const run = (report, { alone = { status: "pass", exitCode: 0, tail: "" }, workerContext = false, platform = "win32", ci = false, child = { exitCode: 1 } } = {}) => runCanonical({
+    ...flakeWaveSpec(), reporterArg: "R", platform, ci, runChild: async () => ({ stdout: "", stderr: "", ...child }),
     readReport: async () => report, deleteReport: noopDelete, isolator: async () => alone,
     registryEntries: [], workerContext, today: "2026-12-24",
   });
@@ -3404,6 +3405,7 @@ test("慢不算失败：只撞时间上限且单跑通过 ⇒ pass 并列名；�
     ["单跑也超时", await run(timedOut(), { alone: { status: "fail", exitCode: 1, tail: "" } })],
     ["单跑被看门狗结束", await run(timedOut(), { alone: { status: "crash", crashReason: "watchdog_timeout", exitCode: null, tail: "" } })],
     ["worker 上下文", await run(timedOut(), { workerContext: true })],
+    ["CI 环境", await run(timedOut(), { ci: true })],
     ["别的系统", await run(timedOut(), { platform: "linux" })],
     ["子进程异常退出码", await run(timedOut(), { child: { exitCode: 7 } })],
     ["子进程被信号结束", await run(timedOut(), { child: { exitCode: 1, signal: "SIGKILL" } })],

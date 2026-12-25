@@ -1531,7 +1531,7 @@ export async function runWave({ name, files, concurrency, reporterArg, runChild,
 // TD-165 R2.4: the ONE no-early-abort exception — when a wave dies to the
 // watchdog and cleanup is UNCONFIRMED (possible residue), later waves are NOT
 // started and isolation reruns are skipped; the verdict is fail either way.
-export async function runCanonical({ waveSpecs, reporterArg, runChild, readReport, deleteReport, isolator, onWaveStart, onWaveEnd, testTimeoutMs = TEST_TIMEOUT_MS, observers = null, registryEntries = [], workerContext = null, today = null, platform = process.platform, pendingEntries = [], pendingRoots = [] }) {
+export async function runCanonical({ waveSpecs, reporterArg, runChild, readReport, deleteReport, isolator, onWaveStart, onWaveEnd, testTimeoutMs = TEST_TIMEOUT_MS, observers = null, registryEntries = [], workerContext = null, today = null, platform = process.platform, ci = Boolean(process.env.CI), pendingEntries = [], pendingRoots = [] }) {
   const collectSignatures = platform === "win32"
     ? null
     : (report, rel, failureDetail) => waveFailureSignatures(report, rel, failureDetail, pendingRoots);
@@ -1650,8 +1650,8 @@ export async function runCanonical({ waveSpecs, reporterArg, runChild, readRepor
   const autoAdjudicated = [];
   const adjudicationAdvisories = [];
   // 慢不算失败：首轮只撞时间上限、单跑通过的文件不计入有效失败，逐个响亮打印。
-  // 真挂死单跑也会挂（stable_fail）；worker 上下文同登记册，不放行。只限 win32 的本机全量：
-  // 别的系统上清单外的超时一律拦（docs/testing.md「三个系统」）。
+  // 真挂死单跑也会挂（stable_fail）；worker 上下文与 CI（GitHub Actions）不放行。
+  // 只限 win32 的本机全量：别的系统与 CI 上清单外的超时一律拦（docs/testing.md「三个系统」）。
   const slowFiles = [];
   if (!suiteAborted) {
     for (const iso of isolation) {
@@ -1667,7 +1667,7 @@ export async function runCanonical({ waveSpecs, reporterArg, runChild, readRepor
         today: effectiveToday,
       });
       iso.autoAdjudication = { matched: verdict0054.matched, adjudicated: verdict0054.adjudicated, failedGates: verdict0054.failedGates, fileFailureEcho: failure?.failureDetail?.fileFailureEcho ?? null };
-      if (failure?.status === "fail" && failure.failureDetail?.timedOutOnly === true && !effectiveWorkerContext && platform === "win32") {
+      if (failure?.status === "fail" && failure.failureDetail?.timedOutOnly === true && !effectiveWorkerContext && platform === "win32" && !ci) {
         slowFiles.push(iso.path);
       } else if (verdict0054.adjudicated) {
         autoAdjudicated.push({ path: iso.path, matches: verdict0054.matches });

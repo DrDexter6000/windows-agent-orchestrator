@@ -121,7 +121,7 @@ jobs:
     runs-on: windows-2025
     timeout-minutes: 60
     steps:
-      # 测试按 LF 比对文本；CRLF 检出由下面 release-install 的 Windows 一项覆盖。
+      # 测试按 LF 比对文本；CRLF 检出只覆盖下面 release-install 的 install-smoke，不覆盖 npm test。
       - run: git config --global core.autocrlf false
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: { fetch-depth: 0, persist-credentials: false }
@@ -134,8 +134,8 @@ jobs:
           git config --global user.email wao-ci@example.invalid
           npm ci
           npm link
-          # mcpBind 用真 codex 测；装到 Windows 的缺省 npm 目录（这里的机器改过它）。
-          npm install -g --prefix "$APPDATA/npm" @openai/codex
+          # mcpBind 用真 codex 测；装在机器默认全局 npm 目录（TD-496 已支持非默认 npm 前缀发现）。
+          npm install -g @openai/codex
       - name: 真跑一遍
         if: ${{ !cancelled() }}
         run: npm run -s install-smoke -- --out install-smoke.json
