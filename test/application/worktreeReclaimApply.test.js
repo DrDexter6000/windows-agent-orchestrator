@@ -17,6 +17,7 @@ const require = createRequire(import.meta.url);
 import { planWorktreeReclaim, applyWorktreeReclaim, isAbnormalBackupSegment } from "../../src/application/worktreeReclaim.js";
 import { lineageMemberFiles } from "../../src/application/lineageClose.js";
 import { worktreeCommand } from "../../src/commands/worktree.js";
+import { collectTreeLinkHazards, pathPresent, removeWorktree, unlinkDirectoryLinkOnly } from "../../src/isolation.js";
 
 import {
   git, makeRepo, mkdtemp, makeWorktree, makeLinkedWorktree, makeRunTreeIn, commitIn, seedTranscript,
@@ -992,7 +993,7 @@ function plantOutside(s) {
 }
 
 for (const kind of ["junction", "dir"]) {
-  test(`执行（TD-374）：树里有指向树外的 ${kind} 链接 → 整棵树保留、记 tree_contains_junction，不备份、不删树、不删分支，树外文件不动`, async (t) => {
+  test(`计划+执行（TD-374/TD-493 面①）：计划前已存在指向树外的 ${kind} 链接 → 计划即 tree_protection/tree_contains_junction，不出 remove_tree，树与树外不动`, async (t) => {
     const s = await scenario();
     const wt = s.wt("run_bkj");
     const { outside, secret } = plantOutside(s);
@@ -1004,13 +1005,55 @@ for (const kind of ["junction", "dir"]) {
     }
     writeFileSync(join(wt, "plain.txt"), "plain untracked\n");
     s.accepted("run_bkj", wt);
-    const { result } = await s.planAndApply();
-    const r = outcomeOf(result, "remove_tree", "run_bkj");
+    const outPath = join(s.base, "plan.json");
+    const { plan, planSha256 } = await planWorktreeReclaim({
+      repoCwd: s.repo, runDir: s.runDir, outPath, now: fixedNow,
+    });
+    const keepItem = plan.items.find((i) => i.runId === "run_bkj");
+    assert.equal(keepItem.action, "keep");
+    assert.equal(keepItem.category, "tree_protection");
+    assert.equal(keepItem.reason, "tree_contains_junction");
+    assert.match(String(keepItem.detail), /^linkdir/, `detail 点名链接的相对路径：${keepItem.detail}`);
+    assert.ok(!plan.items.some((i) => i.runId === "run_bkj" && i.action === "remove_tree"), "计划不生成 remove_tree");
+    assert.ok(!plan.items.some((i) => i.runId === "run_bkj" && i.action === "delete_branch"), "分支也不进删除项");
+
+    const result = await applyWorktreeReclaim({
+      planPath: outPath, expectSha256: planSha256, runDir: s.runDir, now: fixedNow,
+    });
+    assert.ok(!result.refused, `不应整体拒绝：${result.refused}`);
+    assert.equal(outcomeOf(result, "remove_tree", "run_bkj"), undefined, "apply 无摘树条目");
+    assert.ok(existsSync(wt) && lstatSync(join(wt, "linkdir")).isSymbolicLink(), "整棵树与链接原样");
+    assert.equal(readFileSync(join(wt, "plain.txt"), "utf8"), "plain untracked\n");
+    assert.equal(readFileSync(secret, "utf8"), `${OUTSIDE_MARKER}\n`, "树外文件原样不动");
+    assert.deepEqual(result.dirtyBackups, [], "没有备份");
+  });
+
+  test(`执行（TD-374/TD-493 面②）：计划后、apply 前才冒出指向树外的 ${kind} 链接 → apply 复核拦下记 skipped/tree_contains_junction，零备份、树外文件不动`, async (t) => {
+    const s = await scenario();
+    const wt = s.wt("run_bka");
+    const { outside, secret } = plantOutside(s);
+    writeFileSync(join(wt, "plain.txt"), "plain untracked\n");
+    s.accepted("run_bka", wt);
+    let linked = true;
+    const { result } = await s.planAndApply({
+      mutate: () => {
+        try {
+          symlinkSync(outside, join(wt, "linkdir"), kind);
+        } catch {
+          linked = false;
+        }
+      },
+    });
+    if (!linked) {
+      t.skip(`此环境不允许创建 ${kind} 链接，无法构造树内链接`);
+      return;
+    }
+    const r = outcomeOf(result, "remove_tree", "run_bka");
     assert.equal(r.outcome, "skipped");
     assert.equal(r.reason, "tree_contains_junction");
     assert.match(String(r.detail), /^linkdir/, `detail 点名链接的相对路径：${r.detail}`);
-    assert.equal(outcomeOf(result, "delete_branch", "run_bkj").reason, "tree_not_removed", "分支不删");
-    assert.ok(git(["branch", "--list", "wao/run_bkj"], s.repo).length > 0);
+    assert.equal(outcomeOf(result, "delete_branch", "run_bka").reason, "tree_not_removed", "分支不删");
+    assert.ok(git(["branch", "--list", "wao/run_bka"], s.repo).length > 0);
     assert.ok(existsSync(wt) && lstatSync(join(wt, "linkdir")).isSymbolicLink(), "整棵树与链接原样");
     assert.equal(readFileSync(join(wt, "plain.txt"), "utf8"), "plain untracked\n");
     assert.equal(readFileSync(secret, "utf8"), `${OUTSIDE_MARKER}\n`, "树外文件原样不动");
@@ -1023,12 +1066,12 @@ for (const kind of ["junction", "dir"]) {
   });
 }
 
-test("执行（TD-374）：受控目录被换成指向树外的 junction → 整棵树保留，git diff 读到的树外内容不进任何备份文件", async (t) => {
+test("计划（TD-374/TD-493）：计划前受控目录被换成指向树外的 junction → 计划阶段即保留，不进 apply 删除清单", async (t) => {
   const s = await scenario();
-  const wt = s.wt("run_bkt");
+  const wt = s.wt("run_bktp");
   mkdirSync(join(wt, "tracked"), { recursive: true });
   commitIn(wt, "tracked/f.txt", "original\n");
-  s.accepted("run_bkt", wt);
+  s.accepted("run_bktp", wt);
   const { outside } = plantOutside(s);
   writeFileSync(join(outside, "f.txt"), `${OUTSIDE_MARKER}-TRACKED\n`);
   rmSync(join(wt, "tracked"), { recursive: true, force: true });
@@ -1038,8 +1081,45 @@ test("执行（TD-374）：受控目录被换成指向树外的 junction → 整
     t.skip("此环境不允许创建 junction，无法构造");
     return;
   }
-  assert.ok(git(["status", "--porcelain"], wt).includes("tracked/f.txt"), "前置：git 把 junction 里的内容当成受控文件的改动");
-  const { result } = await s.planAndApply();
+  const outPath = join(s.base, "plan.json");
+  const { plan, planSha256 } = await planWorktreeReclaim({
+    repoCwd: s.repo, runDir: s.runDir, outPath, now: fixedNow,
+  });
+  const keepItem = plan.items.find((i) => i.runId === "run_bktp");
+  assert.deepEqual([keepItem.action, keepItem.category, keepItem.reason], ["keep", "tree_protection", "tree_contains_junction"]);
+  assert.ok(!plan.items.some((i) => i.runId === "run_bktp" && i.action !== "keep"));
+  const result = await applyWorktreeReclaim({
+    planPath: outPath, expectSha256: planSha256, runDir: s.runDir, now: fixedNow,
+  });
+  assert.equal(outcomeOf(result, "remove_tree", "run_bktp"), undefined);
+  assert.ok(existsSync(wt), "树还在");
+  assert.ok(!filesUnder(result.preserveDir).some((p) => readFileSync(p).includes(OUTSIDE_MARKER)));
+  assert.equal(readFileSync(join(outside, "f.txt"), "utf8"), `${OUTSIDE_MARKER}-TRACKED\n`, "树外文件原样不动");
+});
+
+test("执行（TD-374/TD-493）：计划后受控目录被换成指向树外的 junction → apply 复核拦下 tree_contains_junction，树外内容不进任何备份文件", async (t) => {
+  const s = await scenario();
+  const wt = s.wt("run_bkt");
+  mkdirSync(join(wt, "tracked"), { recursive: true });
+  commitIn(wt, "tracked/f.txt", "original\n");
+  s.accepted("run_bkt", wt);
+  const { outside } = plantOutside(s);
+  writeFileSync(join(outside, "f.txt"), `${OUTSIDE_MARKER}-TRACKED\n`);
+  let linked = true;
+  const { result } = await s.planAndApply({
+    mutate: () => {
+      rmSync(join(wt, "tracked"), { recursive: true, force: true });
+      try {
+        symlinkSync(outside, join(wt, "tracked"), "junction");
+      } catch {
+        linked = false;
+      }
+    },
+  });
+  if (!linked) {
+    t.skip("此环境不允许创建 junction，无法构造");
+    return;
+  }
   const r = outcomeOf(result, "remove_tree", "run_bkt");
   assert.equal(r.outcome, "skipped");
   assert.equal(r.reason, "tree_contains_junction");
@@ -2881,4 +2961,371 @@ test("占用门（执行）：计划之后新起的运行占着会审谱系克�
   assert.equal(existsSync(clone.clonePath), true);
   const slot = JSON.parse(readFileSync(join(s.runDir, ".consult-lineage", `${clone.keyHash}.json`), "utf8"));
   assert.equal(slot.state, "active", "没删就不标退役");
+});
+
+// ── TD-493：本树内被忽略目录链接的安全先摘与全跳过 CLI 退出码 ───────────────
+
+function ignoreInRepo(s, pattern) {
+  appendFileSync(join(s.repo, ".git", "info", "exclude"), `\n${pattern}\n`, "utf8");
+}
+
+for (const kind of ["junction", "dir"]) {
+  test(`执行（TD-493）：本树内被忽略目录链接（tmp/pytest-current，${kind}）→ 计划标出清单，apply 先摘链接（目标完好）再删树删分支`, async (t) => {
+    const s = await scenario();
+    const wt = s.wt("run_pysafe");
+    mkdirSync(join(wt, "tmp", "pytest-0"), { recursive: true });
+    writeFileSync(join(wt, "tmp", "pytest-0", "f.txt"), "pytest-target-intact\n", "utf8");
+    ignoreInRepo(s, "tmp/");
+    const linkRel = "tmp/pytest-current";
+    const linkAbs = join(wt, "tmp", "pytest-current");
+    try {
+      symlinkSync(join(wt, "tmp", "pytest-0"), linkAbs, kind);
+    } catch {
+      t.skip(`此环境不允许创建 ${kind} 链接，无法构造`);
+      return;
+    }
+    s.accepted("run_pysafe", wt);
+
+    const outPath = join(s.base, "plan.json");
+    const { plan, planSha256 } = await planWorktreeReclaim({
+      repoCwd: s.repo, runDir: s.runDir, outPath, now: fixedNow,
+    });
+    const treeItem = plan.items.find((i) => i.action === "remove_tree" && i.runId === "run_pysafe");
+    assert.ok(treeItem, "安全本树内被忽略链接不挡回收计划");
+    assert.deepEqual(treeItem.inTreeIgnoredLinks, [linkRel]);
+    assert.ok((treeItem.notes ?? []).some((n) => n.includes("先摘链接再删树")), `notes 说明先摘链接：${treeItem.notes}`);
+    assert.ok(pathPresent(linkAbs), "计划只读，链接原样在盘");
+
+    let targetCheckedBeforeDelete = false;
+    const result = await applyWorktreeReclaim({
+      planPath: outPath, expectSha256: planSha256, runDir: s.runDir, now: fixedNow,
+      removeTreeExec: async (item) => {
+        assert.equal(pathPresent(linkAbs), false, "removeWorktree 之前链接已被摘除");
+        assert.equal(
+          readFileSync(join(wt, "tmp", "pytest-0", "f.txt"), "utf8"), "pytest-target-intact\n",
+          "整棵树删除前，链接目标目录里的文件完好无损",
+        );
+        targetCheckedBeforeDelete = true;
+        await removeWorktree(item.treePath);
+      },
+    });
+    assert.equal(targetCheckedBeforeDelete, true, "执行了删前目标完好性实测");
+    assert.equal(outcomeOf(result, "remove_tree", "run_pysafe").outcome, "removed");
+    assert.equal(outcomeOf(result, "delete_branch", "run_pysafe").outcome, "deleted");
+    assert.ok(!existsSync(wt), "树已删净");
+    assert.equal(git(["branch", "--list", "wao/run_pysafe"], s.repo), "", "分支已删");
+  });
+}
+
+test("执行（TD-493）：指向本树内但未忽略（含受控）目录的链接，计划后冒出 → apply 拒绝 tree_contains_junction，不摘链接、树与分支保留", async (t) => {
+  const s = await scenario();
+  const wt = s.wt("run_unign");
+  mkdirSync(join(wt, "real-inner"), { recursive: true });
+  writeFileSync(join(wt, "real-inner", "keep.txt"), "inner\n", "utf8");
+  const linkAbs = join(wt, "inner-link");
+  s.accepted("run_unign", wt);
+  let linked = true;
+  const { result } = await s.planAndApply({
+    mutate: () => {
+      try {
+        symlinkSync(join(wt, "real-inner"), linkAbs, "junction");
+      } catch {
+        linked = false;
+      }
+    },
+  });
+  if (!linked) {
+    t.skip("此环境不允许创建 junction，无法构造");
+    return;
+  }
+  const r = outcomeOf(result, "remove_tree", "run_unign");
+  assert.deepEqual([r.outcome, r.reason], ["skipped", "tree_contains_junction"]);
+  assert.match(String(r.detail), /link_not_ignored/);
+  assert.ok(pathPresent(linkAbs) && lstatSync(linkAbs).isSymbolicLink(), "未忽略链接不被摘除");
+  assert.equal(readFileSync(join(wt, "real-inner", "keep.txt"), "utf8"), "inner\n", "目标文件不动");
+  assert.ok(existsSync(wt));
+  assert.ok(git(["branch", "--list", "wao/run_unign"], s.repo).length > 0);
+});
+
+test("计划+执行（TD-493）：指向树外的被忽略目录链接（路径在 .gitignore 也不摘）→ 计划与 apply 均拒绝，树外文件不动", async (t) => {
+  const s = await scenario();
+  const wt = s.wt("run_ignout");
+  ignoreInRepo(s, "node_modules/\nlinkdir\n");
+  const { outside, secret } = plantOutside(s);
+  const linkAbs = join(wt, "linkdir");
+
+  // ① 计划前已存在：计划直接 tree_protection 保留
+  try {
+    symlinkSync(outside, linkAbs, "junction");
+  } catch {
+    t.skip("此环境不允许创建 junction，无法构造");
+    return;
+  }
+  s.accepted("run_ignout", wt);
+  const outPath = join(s.base, "plan-ignout.json");
+  const { plan } = await planWorktreeReclaim({ repoCwd: s.repo, runDir: s.runDir, outPath, now: fixedNow });
+  const keepItem = plan.items.find((i) => i.runId === "run_ignout");
+  assert.deepEqual([keepItem.category, keepItem.reason], ["tree_protection", "tree_contains_junction"]);
+  assert.ok(!plan.items.some((i) => i.runId === "run_ignout" && i.action !== "keep"));
+
+  // ② 计划后才冒出：apply 复核拦下（即使链接路径被忽略也不摘）
+  rmSync(linkAbs, { force: true });
+  assert.equal(pathPresent(linkAbs), false);
+  const cleanPlanPath = join(s.base, "plan-ignout-clean.json");
+  const { planSha256 } = await planWorktreeReclaim({
+    repoCwd: s.repo, runDir: s.runDir, outPath: cleanPlanPath, now: fixedNow,
+  });
+  symlinkSync(outside, linkAbs, "junction");
+  const result = await applyWorktreeReclaim({
+    planPath: cleanPlanPath, expectSha256: planSha256, runDir: s.runDir, now: fixedNow,
+  });
+  const r = outcomeOf(result, "remove_tree", "run_ignout");
+  assert.deepEqual([r.outcome, r.reason], ["skipped", "tree_contains_junction"]);
+  assert.match(String(r.detail), /link_target_outside_tree/);
+  assert.ok(pathPresent(linkAbs) && lstatSync(linkAbs).isSymbolicLink(), "指向树外的被忽略链接也不摘");
+  assert.equal(readFileSync(secret, "utf8"), `${OUTSIDE_MARKER}\n`, "树外文件原样不动");
+  assert.ok(existsSync(wt));
+  assert.deepEqual(result.dirtyBackups, []);
+});
+
+test("计划+执行（TD-493）：悬空目录链接（路径已被 git 忽略）→ 计划与 apply 均按 tree_contains_junction 拒绝", async (t) => {
+  const s = await scenario();
+  const wt = s.wt("run_dangl");
+  ignoreInRepo(s, "tmp/");
+  mkdirSync(join(wt, "tmp"), { recursive: true });
+  const linkAbs = join(wt, "tmp", "pytest-current");
+  try {
+    symlinkSync(join(wt, "tmp", "pytest-999-missing"), linkAbs, "junction");
+  } catch {
+    t.skip("此环境不允许创建 junction，无法构造");
+    return;
+  }
+  assert.ok(pathPresent(linkAbs) && !existsSync(linkAbs), "前置：悬空链接 lstat 可见、stat 不可见");
+  s.accepted("run_dangl", wt);
+  const outPath = join(s.base, "plan-dangl.json");
+  const planned = await planWorktreeReclaim({ repoCwd: s.repo, runDir: s.runDir, outPath, now: fixedNow });
+  const keepItem = planned.plan.items.find((i) => i.runId === "run_dangl");
+  assert.deepEqual([keepItem.category, keepItem.reason], ["tree_protection", "tree_contains_junction"]);
+  assert.match(String(keepItem.detail), /dangling:/);
+  assert.ok(pathPresent(linkAbs), "计划不摘悬空链接");
+
+  const s2 = await scenario();
+  const wt2 = s2.wt("run_dangl2");
+  ignoreInRepo(s2, "tmp/");
+  mkdirSync(join(wt2, "tmp"), { recursive: true });
+  const linkAbs2 = join(wt2, "tmp", "pytest-current");
+  s2.accepted("run_dangl2", wt2);
+  const { result } = await s2.planAndApply({
+    mutate: () => { symlinkSync(join(wt2, "tmp", "missing-target"), linkAbs2, "junction"); },
+  });
+  const r = outcomeOf(result, "remove_tree", "run_dangl2");
+  assert.deepEqual([r.outcome, r.reason], ["skipped", "tree_contains_junction"]);
+  assert.ok(pathPresent(linkAbs2), "apply 也不摘悬空链接");
+  assert.ok(existsSync(wt2));
+  assert.ok(git(["branch", "--list", "wao/run_dangl2"], s2.repo).length > 0);
+});
+
+test("执行（TD-493 TOCTOU）：计划时是安全本树内链接，apply 前被偷换成指向树外的链接 → 复核识破、不摘链接、不删树删分支、树外零触碰", async (t) => {
+  const s = await scenario();
+  const wt = s.wt("run_toctou");
+  mkdirSync(join(wt, "tmp", "pytest-0"), { recursive: true });
+  writeFileSync(join(wt, "tmp", "pytest-0", "f.txt"), "inner-target\n", "utf8");
+  ignoreInRepo(s, "tmp/");
+  const linkAbs = join(wt, "tmp", "pytest-current");
+  try {
+    symlinkSync(join(wt, "tmp", "pytest-0"), linkAbs, "junction");
+  } catch {
+    t.skip("此环境不允许创建 junction，无法构造");
+    return;
+  }
+  s.accepted("run_toctou", wt);
+
+  const outPath = join(s.base, "plan-toctou.json");
+  const { plan, planSha256 } = await planWorktreeReclaim({
+    repoCwd: s.repo, runDir: s.runDir, outPath, now: fixedNow,
+  });
+  const treeItem = plan.items.find((i) => i.action === "remove_tree" && i.runId === "run_toctou");
+  assert.ok(treeItem, "计划阶段确认是安全可回收树");
+  assert.deepEqual(treeItem.inTreeIgnoredLinks, ["tmp/pytest-current"]);
+
+  // 批准后：删掉原安全链接，换成指向树外的链接（词法路径不变、仍被 ignore）
+  const { outside, secret } = plantOutside(s);
+  rmSync(linkAbs, { force: true });
+  symlinkSync(outside, linkAbs, "junction");
+
+  const result = await applyWorktreeReclaim({
+    planPath: outPath, expectSha256: planSha256, runDir: s.runDir, now: fixedNow,
+  });
+  const r = outcomeOf(result, "remove_tree", "run_toctou");
+  assert.deepEqual([r.outcome, r.reason], ["skipped", "tree_contains_junction"]);
+  assert.equal(outcomeOf(result, "delete_branch", "run_toctou").outcome, "skipped", "分支也不删");
+  assert.equal(realpathSync(linkAbs), realpathSync(outside), "被改指的链接原样保留（未被摘除）");
+  assert.equal(readFileSync(secret, "utf8"), `${OUTSIDE_MARKER}\n`, "树外文件零触碰");
+  assert.equal(readFileSync(join(wt, "tmp", "pytest-0", "f.txt"), "utf8"), "inner-target\n", "原目标目录内容完好");
+  assert.ok(existsSync(wt));
+  assert.deepEqual(result.dirtyBackups, [], "零内容备份");
+  assert.ok(!existsSync(join(result.preserveDir, "dirty")), "未建 dirty 快照目录");
+});
+
+test("unlinkDirectoryLinkOnly：非链接条目直接拒绝且不删目标", async () => {
+  const s = await scenario();
+  const plainDir = join(s.base, "plain-dir");
+  mkdirSync(plainDir);
+  writeFileSync(join(plainDir, "a.txt"), "a\n");
+  assert.throws(() => unlinkDirectoryLinkOnly(plainDir), /拒绝摘除/);
+  assert.equal(readFileSync(join(plainDir, "a.txt"), "utf8"), "a\n");
+});
+
+test("CLI（TD-493）：计划条目在 apply 全部被跳过 → stderr 醒目告警、不含完成、打印记录目录、退出码 1", async () => {
+  const s = await scenario();
+  const wt = s.wt("run_allskip");
+  const { outside, secret } = plantOutside(s);
+  s.accepted("run_allskip", wt);
+  const outPath = join(s.base, "plan-allskip.json");
+  const { planSha256 } = await planWorktreeReclaim({
+    repoCwd: s.repo, runDir: s.runDir, outPath, now: fixedNow,
+  });
+  symlinkSync(outside, join(wt, "linkdir"), "junction");
+
+  const logs = [];
+  const errors = [];
+  const origLog = console.log;
+  const origErr = console.error;
+  const origExit = process.exitCode;
+  let exitCodeSeen = null;
+  console.log = (...a) => logs.push(a.join(" "));
+  console.error = (...a) => errors.push(a.join(" "));
+  try {
+    await worktreeCommand(["reclaim", "--apply", outPath, "--expect-sha256", planSha256, "--run-dir", s.runDir], {});
+    exitCodeSeen = process.exitCode;
+  } finally {
+    console.log = origLog;
+    console.error = origErr;
+    process.exitCode = origExit;
+  }
+  assert.equal(exitCodeSeen, 1, "全跳过退出码必须为 1");
+  assert.ok(errors.some((l) => l.includes("均被跳过") && l.includes("0 项回收")), `stderr 应有醒目提示：${errors.join(" | ")}`);
+  assert.ok(!logs.some((l) => l.includes("完成")), `全跳过不得打印完成：${logs.join(" | ")}`);
+  assert.ok(logs.some((l) => l.trim().startsWith("记录：")), "仍打印记录目录");
+  assert.ok(logs.some((l) => l.includes("tree_contains_junction")), "逐项跳过原因照常列出");
+  assert.equal(readFileSync(secret, "utf8"), `${OUTSIDE_MARKER}\n`, "树外文件不动");
+});
+
+test("CLI（TD-493 对照）：部分条目回收成功、部分跳过 → 仍打印完成且不强制非零退出码", async () => {
+  const s = await scenario();
+  const wtBad = s.wt("run_partbad");
+  const wtOk = s.wt("run_partok");
+  const { outside } = plantOutside(s);
+  s.accepted("run_partbad", wtBad);
+  s.accepted("run_partok", wtOk);
+  const outPath = join(s.base, "plan-partial.json");
+  const { planSha256 } = await planWorktreeReclaim({
+    repoCwd: s.repo, runDir: s.runDir, outPath, now: fixedNow,
+  });
+  symlinkSync(outside, join(wtBad, "linkdir"), "junction");
+
+  const logs = [];
+  const origLog = console.log;
+  const origExit = process.exitCode;
+  let exitCodeSeen = null;
+  console.log = (...a) => logs.push(a.join(" "));
+  try {
+    await worktreeCommand(["reclaim", "--apply", outPath, "--expect-sha256", planSha256, "--run-dir", s.runDir], {});
+    exitCodeSeen = process.exitCode;
+  } finally {
+    console.log = origLog;
+    process.exitCode = origExit;
+  }
+  assert.notEqual(exitCodeSeen, 1, "有实际回收项时不因别的项跳过而报全跳过退出码 1");
+  assert.ok(logs.some((l) => l.trim().startsWith("[worktree reclaim] 完成")), `有成功回收仍打印完成：${logs.join(" | ")}`);
+  assert.ok(!existsSync(wtOk) && existsSync(wtBad), "一项删掉、一项保留");
+});
+
+test("执行（TD-493 续修）：core.ignoreCase 下受控 TRACKED 目录计划后被换成小写 tracked 链接且 exclude 写 tracked/ → apply 拒绝且不摘链接", async (t) => {
+  if (process.platform !== "win32") {
+    t.skip("大小写折叠冲突在 Windows（core.ignoreCase=true）上真实构造");
+    return;
+  }
+  const s = await scenario();
+  const wt = s.wt("run_caseap");
+  mkdirSync(join(wt, "TRACKED"), { recursive: true });
+  commitIn(wt, "TRACKED/a.txt", "tracked\n");
+  ignoreInRepo(s, "tracked/");
+  mkdirSync(join(wt, "node_modules", "inside-target"), { recursive: true });
+  s.accepted("run_caseap", wt);
+  const linkAbs = join(wt, "tracked");
+  const { result } = await s.planAndApply({
+    mutate: () => {
+      rmSync(join(wt, "TRACKED"), { recursive: true, force: true });
+      symlinkSync(join(wt, "node_modules", "inside-target"), linkAbs, "junction");
+    },
+  });
+  const r = outcomeOf(result, "remove_tree", "run_caseap");
+  assert.deepEqual([r.outcome, r.reason], ["skipped", "tree_contains_junction"]);
+  assert.match(String(r.detail), /link_conflicts_tracked_index/);
+  assert.ok(pathPresent(linkAbs) && lstatSync(linkAbs).isSymbolicLink(), "链接未被摘除");
+  assert.ok(existsSync(wt));
+  assert.ok(git(["branch", "--list", "wao/run_caseap"], s.repo).length > 0, "分支保留");
+});
+
+test("执行（TD-493 续修）：含安全被忽略链接的树因 dirty_backup_too_large 跳过时，链接原样保留、快照照存，未提前摘链接", async (t) => {
+  const s = await scenario();
+  const wt = s.wt("run_bklink");
+  mkdirSync(join(wt, "tmp", "pytest-0"), { recursive: true });
+  writeFileSync(join(wt, "tmp", "pytest-0", "keep.txt"), "target-intact\n", "utf8");
+  ignoreInRepo(s, "tmp/");
+  const linkAbs = join(wt, "tmp", "pytest-current");
+  try {
+    symlinkSync(join(wt, "tmp", "pytest-0"), linkAbs, "junction");
+  } catch {
+    t.skip("此环境不允许创建 junction，无法构造");
+    return;
+  }
+  writeFileSync(join(wt, "untracked-big.bin"), Buffer.alloc(8192, 7));
+  s.accepted("run_bklink", wt);
+
+  const outPath = join(s.base, "plan-bklink.json");
+  const { plan, planSha256 } = await planWorktreeReclaim({
+    repoCwd: s.repo, runDir: s.runDir, outPath, now: fixedNow,
+  });
+  const treeItem = plan.items.find((i) => i.action === "remove_tree" && i.runId === "run_bklink");
+  assert.ok(treeItem && deepEqualLinks(treeItem.inTreeIgnoredLinks, ["tmp/pytest-current"]), "前置：计划含安全链接清单");
+
+  const result = await applyWorktreeReclaim({
+    planPath: outPath, expectSha256: planSha256, runDir: s.runDir, now: fixedNow,
+    dirtyBackupMaxBytes: 1024,
+  });
+  const r = outcomeOf(result, "remove_tree", "run_bklink");
+  assert.deepEqual([r.outcome, r.reason], ["skipped", "dirty_backup_too_large"]);
+  assert.ok(pathPresent(linkAbs) && lstatSync(linkAbs).isSymbolicLink(), "备份超限跳过时链接原样留在树上，未被提前摘除");
+  assert.equal(readFileSync(join(wt, "tmp", "pytest-0", "keep.txt"), "utf8"), "target-intact\n");
+  assert.ok(existsSync(join(wt, "untracked-big.bin")));
+  assert.ok(existsSync(wt));
+  assert.ok(git(["branch", "--list", "wao/run_bklink"], s.repo).length > 0);
+  assert.equal(result.dirtyBackups.length, 0, "超限未备份内容");
+  const snap = readFileSync(join(result.preserveDir, "dirty", "run_bklink.status.txt"), "utf8");
+  assert.ok(snap.includes("tmp/"), `状态快照记的是摘链接前的真实状态：${JSON.stringify(snap)}`);
+});
+
+function deepEqualLinks(a, b) {
+  return Array.isArray(a) && a.length === b.length && a.every((v, i) => v === b[i]);
+}
+
+test("collectTreeLinkHazards：替身里 isSymbolicLink 与 isDirectory 同时为 true 也不入栈深入链接", () => {
+  const visited = [];
+  const io = {
+    readdirSync(dir) {
+      visited.push(dir);
+      if (dir === "virtual-tree") {
+        return [
+          { name: "linkdir", isSymbolicLink: () => true, isDirectory: () => true },
+        ];
+      }
+      throw new Error(`不应深入链接目录：${dir}`);
+    },
+    statSync() { return { isFile: () => false }; },
+  };
+  const hazards = collectTreeLinkHazards("virtual-tree", { io });
+  assert.deepEqual(hazards, [{ path: "linkdir", why: "directory_link" }]);
+  assert.deepEqual(visited, ["virtual-tree"], "只枚举了根目录，未跟进链接");
 });

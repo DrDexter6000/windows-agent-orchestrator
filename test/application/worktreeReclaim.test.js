@@ -16,9 +16,9 @@ import { execFileSync, spawn } from "node:child_process";
 
 import {
   planWorktreeReclaim, computeTreeFingerprint, inspectLineageClone, untrackedIgnoredManifest, RECENT_BOUND_EVENT_MS,
-  GIT_READ_CONCURRENCY, RECLAIM_FACTS_CACHE_FILE, REF_ROOT_MAX_FILE_BYTES,
+  GIT_READ_CONCURRENCY, RECLAIM_FACTS_CACHE_FILE, REF_ROOT_MAX_FILE_BYTES, RECLAIM_KEEP_REASONS,
 } from "../../src/application/worktreeReclaim.js";
-import { indexInventoryUnreliable, splitIndexInventory } from "../../src/isolation.js";
+import { indexInventoryUnreliable, pathPresent, splitIndexInventory } from "../../src/isolation.js";
 import { worktreeCommand } from "../../src/commands/worktree.js";
 import { closeRunLineage } from "../../src/application/lineageClose.js";
 import { createReclaimOccupancyGate } from "../../src/run/worktreeOccupancy.js";
@@ -3389,4 +3389,160 @@ test("占用门（计划）：别的未终态运行 cwd 在会审谱系克隆里
     [["keep", "occupied_by_other_run", "run_occupier"]],
   );
   assert.deepEqual(plan.counts.lineageClones, { keep: 1, reclaim: 0 });
+});
+
+
+// ── TD-493：计划阶段目录链接分类（只放行进本树内被忽略目录链接）──────────────
+
+function seedAcceptedForLink(s, runId, wt) {
+  s.seed(runId, decidedRunEvents({
+    repo: s.repo, wt, branch: `wao/${runId}`, baseCommit: s.mainCommit, decision: "accepted",
+  }));
+}
+
+function ignoreInPlanRepo(s, pattern) {
+  appendFileSync(join(s.repo, ".git", "info", "exclude"), `\n${pattern}\n`, "utf8");
+}
+
+test("计划（TD-493）：本树内被忽略目录链接（pytest-current 形态，多个排序）→ 归 reclaim、记 inTreeIgnoredLinks 与 notes，CLI 标出且计划零改动", async () => {
+  const s = await scenario();
+  const wt = s.wt("run_plinkok");
+  mkdirSync(join(wt, "tmp", "pytest-0"), { recursive: true });
+  writeFileSync(join(wt, "tmp", "pytest-0", "out.txt"), "result\n", "utf8");
+  ignoreInPlanRepo(s, "tmp/");
+  for (const name of ["pytest-b", "pytest-a"]) {
+    symlinkSync(join(wt, "tmp", "pytest-0"), join(wt, "tmp", name), "junction");
+  }
+  seedAcceptedForLink(s, "run_plinkok", wt);
+
+  const outPath = join(s.base, "plan-links.json");
+  const { plan } = await s.plan({ outPath });
+  const tree = plan.items.find((i) => i.action === "remove_tree" && i.runId === "run_plinkok");
+  assert.ok(tree, "本树内被忽略目录链接归回收");
+  assert.equal(tree.category, "reclaim");
+  assert.deepEqual(tree.inTreeIgnoredLinks, ["tmp/pytest-a", "tmp/pytest-b"]);
+  assert.ok(tree.notes.some((n) => n.includes("2 个本树内被忽略目录链接") && n.includes("先摘链接再删树")));
+  assert.ok(pathPresent(join(wt, "tmp", "pytest-a")) && pathPresent(join(wt, "tmp", "pytest-b")), "计划只读不摘链接");
+
+  const logs = await captureLogs(() => worktreeCommand(
+    ["reclaim", "--cwd", s.repo, "--out", join(s.base, "plan-links-cli.json"), "--run-dir", s.runDir],
+    { runDir: s.runDir },
+  ));
+  assert.ok(
+    logs.some((l) => l.includes("回收 run_plinkok") && l.includes("本树内被忽略目录链接 2 个") && l.includes("tmp/pytest-a")),
+    `CLI 计划打印行标出链接：${logs.join(" | ")}`,
+  );
+});
+
+test("计划（TD-493）：指向本树内但未忽略的目录链接 → tree_protection/tree_contains_junction，无 remove_tree，链接原样", async (t) => {
+  const s = await scenario();
+  const wt = s.wt("run_plinkun");
+  mkdirSync(join(wt, "inner"), { recursive: true });
+  writeFileSync(join(wt, "inner", "a.txt"), "a\n");
+  const linkAbs = join(wt, "inner-link");
+  try {
+    symlinkSync(join(wt, "inner"), linkAbs, "junction");
+  } catch {
+    t.skip("此环境不允许创建 junction，无法构造");
+    return;
+  }
+  seedAcceptedForLink(s, "run_plinkun", wt);
+  const { plan } = await s.plan();
+  const items = itemsOf(plan, "run_plinkun");
+  assert.ok(items.every((i) => i.action === "keep"), "树与分支都不出删除项");
+  assert.deepEqual([oneItem(plan, "run_plinkun").category, oneItem(plan, "run_plinkun").reason], [
+    "tree_protection", "tree_contains_junction",
+  ]);
+  assert.ok(RECLAIM_KEEP_REASONS.includes("tree_contains_junction"), "保留理由在闭集内");
+  assert.match(String(oneItem(plan, "run_plinkun").detail), /inner-link（link_not_ignored）/);
+  assert.ok(pathPresent(linkAbs), "链接原样保留");
+});
+
+test("计划（TD-493）：悬空被忽略目录链接与指向树根的自环链接 → 均按 tree_contains_junction 保留", async (t) => {
+  const s = await scenario();
+  const wtD = s.wt("run_pldang");
+  mkdirSync(join(wtD, "tmp"), { recursive: true });
+  ignoreInPlanRepo(s, "tmp/");
+  const dangAbs = join(wtD, "tmp", "pytest-current");
+  const wtSelf = s.wt("run_plself");
+  const selfAbs = join(wtSelf, "node_modules", "self-loop");
+  mkdirSync(join(wtSelf, "node_modules"), { recursive: true });
+  try {
+    symlinkSync(join(wtD, "tmp", "missing"), dangAbs, "junction");
+    symlinkSync(wtSelf, selfAbs, "junction");
+  } catch {
+    t.skip("此环境不允许创建 junction，无法构造");
+    return;
+  }
+  seedAcceptedForLink(s, "run_pldang", wtD);
+  seedAcceptedForLink(s, "run_plself", wtSelf);
+  const { plan } = await s.plan();
+
+  const dangItem = oneItem(plan, "run_pldang");
+  assert.deepEqual([dangItem.action, dangItem.category, dangItem.reason], ["keep", "tree_protection", "tree_contains_junction"]);
+  assert.match(String(dangItem.detail), /dangling:/);
+  assert.ok(pathPresent(dangAbs));
+
+  const selfItem = oneItem(plan, "run_plself");
+  assert.deepEqual([selfItem.action, selfItem.category, selfItem.reason], ["keep", "tree_protection", "tree_contains_junction"]);
+  assert.match(String(selfItem.detail), /link_target_outside_tree/);
+  assert.ok(pathPresent(selfAbs));
+});
+
+test("计划（TD-493）：内层在册嵌套树有树外链接被保留 → 外层树计划即触发 has_kept_descendant", async (t) => {
+  const s = await scenario();
+  const outer = s.wt("run_plout");
+  const inner = join(outer, ".wao-worktrees", "run_plin");
+  git(["worktree", "add", inner, "-b", "wao/run_plin"], s.repo);
+  const { outside } = (() => {
+    const dir = join(s.base, "outside-for-inner");
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, "keep.txt"), "outside\n");
+    return { outside: dir };
+  })();
+  try {
+    symlinkSync(outside, join(inner, "linkdir"), "junction");
+  } catch {
+    t.skip("此环境不允许创建 junction，无法构造");
+    return;
+  }
+  seedAcceptedForLink(s, "run_plout", outer);
+  seedAcceptedForLink(s, "run_plin", inner);
+  const { plan } = await s.plan();
+  assert.deepEqual([oneItem(plan, "run_plin").category, oneItem(plan, "run_plin").reason], [
+    "tree_protection", "tree_contains_junction",
+  ]);
+  assert.deepEqual([oneItem(plan, "run_plout").category, oneItem(plan, "run_plout").reason], [
+    "tree_protection", "has_kept_descendant",
+  ]);
+  assert.ok(existsSync(join(outside, "keep.txt")));
+});
+
+test("计划（TD-493 续修）：core.ignoreCase 下受控大写目录 TRACKED 在索引中、exclude 写 tracked/，磁盘小写 tracked 链接 → 计划判 tree_contains_junction（link_conflicts_tracked_index）", async (t) => {
+  if (process.platform !== "win32") {
+    t.skip("大小写折叠冲突在 Windows（core.ignoreCase=true）上真实构造");
+    return;
+  }
+  const s = await scenario();
+  const wt = s.wt("run_caseidx");
+  mkdirSync(join(wt, "TRACKED"), { recursive: true });
+  commitIn(wt, "TRACKED/a.txt", "tracked\n");
+  ignoreInPlanRepo(s, "tracked/");
+  mkdirSync(join(wt, "node_modules", "inside-target"), { recursive: true });
+  writeFileSync(join(wt, "node_modules", "inside-target", "a.txt"), "tracked\n", "utf8");
+  rmSync(join(wt, "TRACKED"), { recursive: true, force: true });
+  const linkAbs = join(wt, "tracked");
+  try {
+    symlinkSync(join(wt, "node_modules", "inside-target"), linkAbs, "junction");
+  } catch {
+    t.skip("此环境不允许创建 junction，无法构造");
+    return;
+  }
+  seedAcceptedForLink(s, "run_caseidx", wt);
+  const { plan } = await s.plan();
+  const item = oneItem(plan, "run_caseidx");
+  assert.deepEqual([item.action, item.category, item.reason], ["keep", "tree_protection", "tree_contains_junction"]);
+  assert.match(String(item.detail), /link_conflicts_tracked_index/);
+  assert.ok(pathPresent(linkAbs) && lstatSync(linkAbs).isSymbolicLink(), "链接未被摘除");
+  assert.ok(!plan.items.some((i) => i.runId === "run_caseidx" && i.action !== "keep"));
 });

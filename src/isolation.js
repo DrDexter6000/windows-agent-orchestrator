@@ -1,6 +1,6 @@
 import { execFileSync } from "node:child_process";
 import { basename, dirname, isAbsolute, join, resolve, sep } from "node:path";
-import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmdirSync, rmSync, statSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmdirSync, rmSync, statSync, unlinkSync } from "node:fs";
 import { isValidRunId, gitChildEnv, gitProbeEnv, isCanonicalCommitId } from "./delivery.js";
 import { ensureWaoWorktreeExclude } from "./gitLocalExclude.js";
 import { fileNameKey, sameDirectory } from "./platform/sameDirectory.js";
@@ -394,6 +394,64 @@ export function findTreeLinkHazard(treePath, { skip = [], io = { readdirSync, st
     }
   }
   return null;
+}
+
+/**
+ * findTreeLinkHazard 的全量收集版：同样的不跟进链接遍历与 skip 语义，收集全部链接
+ * 危险而不是遇到第一处就停。危险形状与 why 口径与 findTreeLinkHazard 完全一致。
+ * 调用方据此把 directory_link 与 dangling:* / unreadable:* 分开处置。
+ */
+export function collectTreeLinkHazards(treePath, { skip = [], io = { readdirSync, statSync } } = {}) {
+  const skipSet = new Set(skip.map((s) => String(s).replace(/\\/g, "/").toLowerCase()));
+  const hazards = [];
+  const stack = [""];
+  while (stack.length > 0) {
+    const rel = stack.pop();
+    let entries;
+    try {
+      entries = io.readdirSync(rel === "" ? treePath : join(treePath, rel), { withFileTypes: true });
+    } catch (error) {
+      hazards.push({ path: rel === "" ? "." : rel, why: `unreadable:${error?.code ?? "error"}` });
+      continue;
+    }
+    for (const ent of entries) {
+      const childRel = rel === "" ? ent.name : `${rel}/${ent.name}`;
+      if (skipSet.has(childRel.toLowerCase())) continue;
+      if (ent.isSymbolicLink()) {
+        let target;
+        try {
+          target = io.statSync(join(treePath, childRel));
+        } catch (error) {
+          hazards.push({ path: childRel, why: `dangling:${error?.code ?? "error"}` });
+          continue;
+        }
+        if (target.isFile()) continue;
+        hazards.push({ path: childRel, why: "directory_link" });
+        continue;
+      }
+      if (ent.isDirectory()) stack.push(childRel);
+    }
+  }
+  return hazards;
+}
+
+/**
+ * 跨平台只摘目录符号链接/junction 本身（绝不递归删除目标目录内容）：
+ * 先 lstatSync 二次核实条目本身是链接（非链接或已不存在直接抛错拒绝），再 unlink；
+ * 部分平台/形态对目录链接 unlink 报 EPERM/EISDIR/EACCES 时回退 rmdirSync（只摘链接）。
+ * 目标内容是否在本工作树内由调用方先行证明，本函数只负责安全摘掉链接节点。
+ */
+export function unlinkDirectoryLinkOnly(linkAbs) {
+  const st = lstatSync(linkAbs);
+  if (!st.isSymbolicLink()) {
+    throw new Error(`拒绝摘除非符号链接/junction 条目：${linkAbs}`);
+  }
+  try {
+    unlinkSync(linkAbs);
+  } catch (error) {
+    if (error?.code !== "EPERM" && error?.code !== "EISDIR" && error?.code !== "EACCES") throw error;
+    rmdirSync(linkAbs);
+  }
 }
 
 /**

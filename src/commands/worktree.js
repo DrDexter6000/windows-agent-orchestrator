@@ -192,6 +192,16 @@ async function worktreeReclaimCommand(rest, config) {
       process.exitCode = 1;
       return;
     }
+    // TD-493：计划条目全部在 apply 被跳过（0 项真正回收/删除）时不打印"完成"，
+    // stderr 打醒目提示并以退出码 1 结束（记录目录仍照常给出）。keep 项的 outcome=kept
+    // 是计划保留项记账（如 source_worktree 恒在），不算回收动作也不稀释全跳过判定。
+    const actionResults = result.results.filter((r) => r.outcome !== "kept");
+    if (actionResults.length > 0 && actionResults.every((r) => r.outcome === "skipped")) {
+      console.error(renderErrorText(`[worktree reclaim] 全部 ${actionResults.length} 项均被跳过（0 项回收），请检查上方跳过原因并处理后重出计划`));
+      console.log(`  记录：${result.preserveDir}`);
+      process.exitCode = 1;
+      return;
+    }
     console.log(`[worktree reclaim] 完成。记录：${result.preserveDir}`);
     return;
   }
@@ -281,6 +291,9 @@ async function worktreeReclaimCommand(rest, config) {
     if (!reclaimRuns.has(item.runId)) reclaimRuns.set(item.runId, { runId: item.runId, facts: item.facts ?? {} });
     const entry = reclaimRuns.get(item.runId);
     if (item.action === "remove_tree" && (item.notes ?? []).some((n) => n.includes("脏树"))) entry.dirty = true;
+    if (item.action === "remove_tree" && Array.isArray(item.inTreeIgnoredLinks) && item.inTreeIgnoredLinks.length > 0) {
+      entry.inTreeIgnoredLinks = item.inTreeIgnoredLinks;
+    }
     // 嵌套项（父树是关联工作树）：审阅时要看得见删的是哪棵、挂在谁下面。
     if ((item.action === "remove_tree" || item.action === "rmdir_husk") && typeof item.scopeRoot === "string") {
       entry.nestedTarget = item.treePath;
@@ -308,6 +321,9 @@ async function worktreeReclaimCommand(rest, config) {
       parts.push(`已并入=${r.mergedIntoMain ? "是" : "否"}`, `cherry+=${r.cherryPlus ?? "?"}`);
     }
     if (r.dirty) parts.push("脏树：删除即丢弃未提交内容");
+    if (r.inTreeIgnoredLinks) {
+      parts.push(`本树内被忽略目录链接 ${r.inTreeIgnoredLinks.length} 个（${r.inTreeIgnoredLinks.join("、")}）：执行时先摘链接再删树`);
+    }
     console.log(parts.join("  "));
   }
 }

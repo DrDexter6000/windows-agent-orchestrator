@@ -35,7 +35,8 @@
 //                       分支、没有树的项走本类；有树的缺转录项在第 1 类就保留。
 //                       --include 点名豁免，点名者按第 8 类处理并记"--include 点名"
 //   7 tree_protection   头指针漂移（detached/换了分支/tip 不等）/ 嵌套保护 /
-//                       空壳非空
+//                       空壳非空 / 目录链接危险（tree_contains_junction；仅本树内
+//                       被忽略目录链接可先摘链接再删树，见 TD-493）
 //   7b running(收口)    交付请求了但收口仍 unsettled——验证/补验证未出结果（sol
 //                       会审 1；前台交付的验证无 owner 心跳，pending 时拒收后
 //                       验证还在跑）。放在 7 之后：其余保留类命中的照旧，只有
@@ -135,8 +136,9 @@ import { createLineageSupersession, legalDeliveryDecision } from "./lineageSuper
 // `git worktree remove --force`——它在 Windows 上会跟进 junction 删掉树外文件）；删前对
 // 树里的链接与索引标志的检查也复用 isolation 的实现，不另写一份。
 import {
-  findTreeLinkHazard, indexInventoryUnreliable, leadWorkspaceCloneRootPath, removeWorktree,
-  removeWorktreeAdminEntry, splitIndexInventory, TREE_CONTAINS_JUNCTION,
+  collectTreeLinkHazards, findTreeLinkHazard, indexInventoryUnreliable, leadWorkspaceCloneRootPath,
+  removeWorktree, removeWorktreeAdminEntry, splitIndexInventory, TREE_CONTAINS_JUNCTION,
+  unlinkDirectoryLinkOnly,
 } from "../isolation.js";
 import { fileNameKey, sameDirectory } from "../platform/sameDirectory.js";
 import { createReclaimOccupancyGate, reclaimOccupancyHold } from "../run/worktreeOccupancy.js";
@@ -157,7 +159,7 @@ export const RECLAIM_KEEP_REASONS = Object.freeze([
   "worker_question_unanswered",
   "delivery_packaged_undecided", "undecided_dirty_tree",
   "referenced_short_sha", "transcript_missing_unmerged", "reference_scan_failed",
-  "head_drift", "has_kept_descendant",
+  "head_drift", "has_kept_descendant", "tree_contains_junction",
   "shared_tree_kept", "husk_not_empty",
   "occupied_by_other_run", "occupancy_unprovable",
 ]);
@@ -362,6 +364,84 @@ function isBelow(child, ancestor) {
 
 function samePath(a, b) {
   return typeof a === "string" && typeof b === "string" && fileNameKey(a) === fileNameKey(b);
+}
+
+/**
+ * 把树内链接危险分成两类（TD-493）：
+ *   - 不安全（任一命中即整树保留）：dangling:*、unreadable:*，或目录链接不满足
+ *     以下全部四条——① lstat 二次核实仍是链接本身；② realpath 目标严格在本树真实
+ *     路径之内（排除树外与指向树根的自环）且目标是目录，目标也不在 skip 的嵌套在册
+ *     worktree 内；③ 链接相对路径被 git 忽略且非受控（git check-ignore 不加
+ *     --no-index，再叠加 ls-files 按 fileNameKey 折叠大小写的受控路径/祖先前缀
+ *     冲突核对——防 Windows core.ignoreCase=true 下大小写不一致漏判受控路径）；
+ *     ④ 前面条件全部可读可证。
+ *   - 可安全先摘的本树内被忽略目录链接：safeInTreeIgnoredLinks（排序后的相对路径数组）。
+ * 全程只读（lstat / realpath / check-ignore），不写盘、不摘链接。
+ */
+export function classifyReclaimTreeLinks(treePath, { treeReal = null, skip = [], isIgnored = null } = {}) {
+  let rootReal = treeReal;
+  if (rootReal == null) {
+    try { rootReal = realpathSync(treePath); } catch { rootReal = null; }
+  }
+  if (rootReal == null) {
+    return { safeInTreeIgnoredLinks: [], unsafeHazard: { path: ".", why: "tree_realpath_failed" } };
+  }
+  const rootKey = fileNameKey(rootReal);
+  const skipRealKeys = [];
+  for (const s of skip) {
+    try {
+      skipRealKeys.push(fileNameKey(realpathSync(join(treePath, s))));
+    } catch { /* 嵌套路径解析不出时由词法 skip 承担 */ }
+  }
+  const ignoredOf = isIgnored ?? ((rel) => gitOk(["--no-optional-locks", "check-ignore", "-q", "--", rel], treePath));
+  const hazards = collectTreeLinkHazards(treePath, { skip });
+  const dirLinks = hazards.filter((h) => h.why === "directory_link");
+  let trackedKeys = null;
+  if (dirLinks.length > 0) {
+    let lsFilesOut;
+    try {
+      lsFilesOut = gitReadOnly(["ls-files", "-z"], treePath);
+    } catch {
+      return { safeInTreeIgnoredLinks: [], unsafeHazard: { path: dirLinks[0].path, why: "ls_files_failed" } };
+    }
+    trackedKeys = new Set();
+    for (const entry of lsFilesOut.split("\0")) {
+      if (!entry) continue;
+      const parts = entry.split("/");
+      for (let i = 1; i <= parts.length; i += 1) {
+        trackedKeys.add(fileNameKey(parts.slice(0, i).join("/")));
+      }
+    }
+  }
+  for (const h of hazards) {
+    if (h.why !== "directory_link") return { safeInTreeIgnoredLinks: [], unsafeHazard: h };
+    const linkAbs = join(treePath, h.path);
+    const unsafe = (why) => ({ safeInTreeIgnoredLinks: [], unsafeHazard: { path: h.path, why } });
+    let st;
+    try { st = lstatSync(linkAbs); } catch (error) { return unsafe(`lstat_failed:${error?.code ?? "error"}`); }
+    if (!st.isSymbolicLink()) return unsafe("lstat_not_link");
+    let targetReal;
+    try { targetReal = realpathSync(linkAbs); } catch { return unsafe("link_target_unresolvable"); }
+    const targetKey = fileNameKey(targetReal);
+    if (!isBelow(targetKey, rootKey)) return unsafe("link_target_outside_tree");
+    if (skipRealKeys.some((k) => targetKey === k || isBelow(targetKey, k))) {
+      return unsafe("link_target_nested_worktree");
+    }
+    try {
+      if (!statSync(targetReal).isDirectory()) return unsafe("link_target_not_directory");
+    } catch {
+      return unsafe("link_target_unresolvable");
+    }
+    let ignored = false;
+    try { ignored = ignoredOf(h.path) === true; } catch { ignored = false; }
+    if (!ignored) return unsafe("link_not_ignored");
+    if (trackedKeys.has(fileNameKey(h.path))) return unsafe("link_conflicts_tracked_index");
+  }
+  const safeInTreeIgnoredLinks = hazards
+    .filter((h) => h.why === "directory_link")
+    .map((h) => h.path)
+    .sort();
+  return { safeInTreeIgnoredLinks, unsafeHazard: null };
 }
 
 /** 解析 `git worktree list --porcelain`（含 detached 行）。 */
@@ -2017,6 +2097,32 @@ export async function planWorktreeReclaim({
     f.supersededMembers = gate.superseded;
   }
 
+  // TD-493 链接分类：对进入 reclaim_candidate 的真实工作树（按属主），在嵌套保护
+  // 之前把链接危险查清。有任一不安全链接（指向树外/自环、未忽略或受控、悬空、
+  // 读不出）→ 整组保留 tree_protection/tree_contains_junction（并作为 blockedPaths
+  // 触发外层 has_kept_descendant），计划不生成 remove_tree/delete_branch；只有可
+  // 安全先摘的本树内被忽略目录链接 → 保持 reclaim，在 remove_tree 上记录清单并注明。
+  for (const [runId, f] of facts) {
+    if (classifications.get(runId)?.category !== "reclaim_candidate") continue;
+    if (!f.treeRealPath || f.isHusk || f.isLooseSymlink) continue;
+    if (!f.treePath || basename(f.treePath) !== runId) continue;
+    const nestedExcluded = worktreeEntries
+      .filter((e) => e.raw !== f.treePath && isBelow(e.raw, f.treePath))
+      .map((e) => relative(f.treePath, e.raw).split(sep).join("/"));
+    const linkClass = classifyReclaimTreeLinks(f.treePath, { treeReal: f.treeRealPath, skip: nestedExcluded });
+    if (linkClass.unsafeHazard) {
+      keepTreeGroup(fileNameKey(f.treeRealPath), {
+        category: "tree_protection",
+        reason: TREE_CONTAINS_JUNCTION,
+        detail: `${linkClass.unsafeHazard.path}（${linkClass.unsafeHazard.why}）`,
+      });
+      continue;
+    }
+    if (linkClass.safeInTreeIgnoredLinks.length > 0) {
+      f.inTreeIgnoredLinks = linkClass.safeInTreeIgnoredLinks;
+    }
+  }
+
   // 嵌套保护：树内部有任何保留/无法判定的路径，或其他不在删除集的在册 worktree。
   const reclaimTreeReals = new Set(
     [...facts.entries()]
@@ -2162,6 +2268,10 @@ export async function planWorktreeReclaim({
       const d = f.fingerprint?.dirty ?? { staged: false, unstaged: false, untracked: false, ignored: false };
       const treeNotes = [...notes];
       if (d.staged || d.unstaged || d.untracked || d.ignored) treeNotes.push("脏树：删除即丢弃未提交内容");
+      const inTreeIgnoredLinks = f.inTreeIgnoredLinks ?? [];
+      if (inTreeIgnoredLinks.length > 0) {
+        treeNotes.push(`含 ${inTreeIgnoredLinks.length} 个本树内被忽略目录链接，执行时先摘链接再删树`);
+      }
       // 记下这棵树当时的全部成员 runId（属主 + 声明绑定到该真实路径的全部
       // runId）。apply 复核"计划里的成员"∪"当前声明这棵树的成员"：只看当前
       // 名单会在成员转录消失时漏掉它（树被整棵误删），计划名单是批准时点的
@@ -2184,6 +2294,7 @@ export async function planWorktreeReclaim({
         treeBranch: f.treeBranch ?? null,
         branch: f.branch?.branch ?? null,
         branchTip: f.branch?.tip ?? null,
+        ...(inTreeIgnoredLinks.length > 0 ? { inTreeIgnoredLinks } : {}),
         fingerprint: {
           head: f.fingerprint?.head ?? null,
           worktreeDiffSha256: f.fingerprint?.worktreeDiffSha256 ?? null,
@@ -2712,12 +2823,14 @@ async function reverifyTreeBeforeRemoval(item, ctx) {
   const nestedExcluded = reg.raws
     .filter((raw) => raw !== p && isBelow(raw, p))
     .map((raw) => relative(p, raw).split(sep).join("/"));
-  // 第 150 批修正一（TD-374 d）：生成指纹和备份之前，先不跟进链接地走一遍整棵树。有目录型
-  // 链接（junction，Node 分不出的目录符号链接一并算）、悬空链接或读不出的目录，就保留整
-  // 棵树、不碰内容：git diff 会读进 junction 目标的内容，原生 git 删树还会删掉目标里的文
-  // 件。已知不防：这一遍与后面的备份、删除之间有人新建 junction（竞态）。
-  const hazard = findTreeLinkHazard(p, { skip: nestedExcluded });
-  if (hazard) return { skip: TREE_CONTAINS_JUNCTION, detail: `${hazard.path}（${hazard.why}）` };
+  // 第 150 批修正一（TD-374 d）+ TD-493：生成指纹和备份之前，先不跟进链接地走一遍整棵树
+  // 做链接分类。指向树外/自环、未忽略或受控、悬空链接或读不出的目录仍立即保留整棵树；
+  // 只有"本树内被忽略目录链接"时先放行去跑指纹、脏位、成员活跃/裁决与占用等只读门，
+  // 真正的摘链接挪到全部只读门放行之后、备份与删树之前（不信计划清单，届时现扫复核）。
+  const linkClass = classifyReclaimTreeLinks(p, { treeReal: item.treeRealPath ?? real, skip: nestedExcluded });
+  if (linkClass.unsafeHazard) {
+    return { skip: TREE_CONTAINS_JUNCTION, detail: `${linkClass.unsafeHazard.path}（${linkClass.unsafeHazard.why}）` };
+  }
   // TD-374 b：索引标志（skip-worktree / assume-unchanged / 非正常缓存位 / gitlink）会把改动藏
   // 起来，status 看着干净其实不是——凡清点不了的一律保留。对每棵要删的树都查，不只脏树。
   // TD-138：-v 与 -s 合并成一次 `ls-files -v -s`（同一份输出经现成拆解器拆回原两项
@@ -2793,7 +2906,11 @@ async function reverifyTreeBeforeRemoval(item, ctx) {
   // 占用门最后问（其余门都放行才扫）：计划之后才起的运行在这里拦下。
   const hold = await reclaimOccupancyHold(ctx.runDirAbs, item.runId, p);
   if (hold) return { skip: hold.reason, detail: hold.detail };
-  return { ok: true, dirty: freshDirty };
+  return {
+    ok: true, dirty: freshDirty,
+    safeInTreeIgnoredLinks: linkClass.safeInTreeIgnoredLinks,
+    nestedExcluded,
+  };
 }
 
 /**
@@ -3407,6 +3524,45 @@ export async function applyWorktreeReclaim({
           }
           const { tooLarge, ...saved } = backup;
           dirtyBackups.push({ runId: item.runId, ...saved });
+        }
+      }
+      // TD-493 摘链接门：放在全部只读门与脏树快照/内容备份都成功之后、紧临
+      // removeWorktree 之前（脏备份跳过或备份失败时链接原样留在树上）。此刻现扫全树
+      // 并逐条复核安全条件（绝不盲信计划里的 inTreeIgnoredLinks 清单）。任一不安全
+      // 链接、摘除失败或摘后仍有链接危险 → skipped/tree_contains_junction，不删树、
+      // 不删分支；半摘失败不重建链接，在 detail 如实记录已摘除的相对路径列表。
+      if ((check.safeInTreeIgnoredLinks?.length ?? 0) > 0) {
+        const freshLinks = classifyReclaimTreeLinks(item.treePath, {
+          treeReal: item.treeRealPath ?? null, skip: check.nestedExcluded ?? [],
+        });
+        const unlinked = [];
+        let linkFailure = freshLinks.unsafeHazard
+          ? `${freshLinks.unsafeHazard.path}（${freshLinks.unsafeHazard.why}）`
+          : null;
+        if (!linkFailure) {
+          for (const rel of freshLinks.safeInTreeIgnoredLinks) {
+            try {
+              unlinkDirectoryLinkOnly(join(item.treePath, rel));
+              unlinked.push(rel);
+            } catch (error) {
+              linkFailure = `${rel}（unlink_failed:${error?.code ?? "error"}）`;
+              break;
+            }
+          }
+        }
+        if (!linkFailure) {
+          const remaining = findTreeLinkHazard(item.treePath, { skip: check.nestedExcluded ?? [] });
+          if (remaining) linkFailure = `${remaining.path}（${remaining.why}）`;
+        }
+        if (linkFailure) {
+          const withUnlinked = unlinked.length > 0 ? `${linkFailure}；已摘：${unlinked.join("、")}` : linkFailure;
+          results.push({
+            runId: item.runId, action: "remove_tree", outcome: "skipped",
+            reason: TREE_CONTAINS_JUNCTION, detail: withUnlinked,
+          });
+          if (item.branch) failedBranches.add(item.branch);
+          reclaimTreeReals.delete(fileNameKey(item.treeRealPath ?? item.treePath));
+          continue;
         }
       }
       try {
