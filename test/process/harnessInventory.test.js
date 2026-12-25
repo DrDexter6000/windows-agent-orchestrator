@@ -29,7 +29,9 @@ import {
   renderText,
   renderJson,
   main,
+  readExeProductVersion,
 } from "../../scripts/reliability/harness-inventory.mjs";
+import { PS_SYSTEM_MODULES } from "../../src/platform/processInfo.js";
 
 // ---- parseArgs ----
 
@@ -635,4 +637,28 @@ test("160 终审 H：显式 --registry 指向不存在的文件 → 报错 exit 
   assert.equal(code, 1);
   assert.match(err.join(""), /registry 不可读/);
   assert.ok(!/临时注册表/.test(err.join("")), "显式路径失败不退回临时注册表");
+});
+
+test("readExeProductVersion: -Command 以 PS_SYSTEM_MODULES 开头且只带一次前缀", () => {
+  const dir = mkdtempSync(join(tmpdir(), "wao-hinv-ps-"));
+  try {
+    const exePath = join(dir, "zcode.exe");
+    writeFileSync(exePath, "");
+    let seenArgs;
+    const r = readExeProductVersion(exePath, {
+      spawnFn: (file, args) => {
+        seenArgs = [file, args];
+        return { status: 0, stdout: "4.1.2.3\r\n" };
+      },
+    });
+    assert.deepEqual(r, { version: "4.1.2.3", reason: null });
+    assert.equal(seenArgs[0], "powershell.exe");
+    const cmdIdx = seenArgs[1].indexOf("-Command");
+    assert.ok(cmdIdx >= 0);
+    const command = seenArgs[1][cmdIdx + 1];
+    assert.ok(command.startsWith(`${PS_SYSTEM_MODULES}(Get-Item -LiteralPath '`), command);
+    assert.equal(command.split(PS_SYSTEM_MODULES).length - 1, 1);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

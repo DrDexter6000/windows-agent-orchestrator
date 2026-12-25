@@ -23,7 +23,7 @@
 
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync } from "node:fs";
-import { isAbsolute, join } from "node:path";
+import { delimiter, isAbsolute, join } from "node:path";
 import { homedir } from "node:os";
 
 let cachedCodexExecutable;
@@ -42,17 +42,91 @@ function canExecuteCodex(candidate) {
   }
 }
 
-function windowsCodexCandidates() {
+const NPM_ROOT_EXEC_OPTS = Object.freeze({
+  encoding: "utf8",
+  timeout: 3000,
+  windowsHide: true,
+  stdio: ["ignore", "pipe", "pipe"],
+});
+
+/** 只在给定 env 的 PATH 目录里找 npm 并取 `npm root -g`（node 直跑 npm-cli.js 或 exec npm，全程 shell:false）。 */
+function defaultNpmGlobalRoot(env = process.env) {
+  const pathValue = env?.PATH ?? env?.Path;
+  if (typeof pathValue !== "string" || pathValue.length === 0) return null;
+  for (const dir of pathValue.split(delimiter)) {
+    if (!dir || !isAbsolute(dir)) continue;
+    const cliJs = join(dir, "node_modules", "npm", "bin", "npm-cli.js");
+    const npmBin = join(dir, "npm");
+    try {
+      let out;
+      if (existsSync(cliJs)) {
+        out = execFileSync(process.execPath, [cliJs, "root", "-g"], NPM_ROOT_EXEC_OPTS);
+      } else if (existsSync(npmBin)) {
+        out = execFileSync(npmBin, ["root", "-g"], NPM_ROOT_EXEC_OPTS);
+      } else {
+        continue;
+      }
+      const root = String(out ?? "").trim();
+      if (root) return root;
+    } catch { /* 试下一个 PATH 目录 */ }
+  }
+  return null;
+}
+
+/** npm 全局 node_modules 根候选（去重，按优先级）：PATH 带 codex 的目录、npm_config_prefix、原有默认目录。 */
+function windowsNpmNodeModulesRoots(env, exists) {
+  const roots = [];
+  const push = (root) => {
+    if (typeof root === "string" && root.length > 0 && !roots.includes(root)) roots.push(root);
+  };
+  const pathValue = env.PATH ?? env.Path;
+  if (typeof pathValue === "string") {
+    for (const dir of pathValue.split(delimiter)) {
+      if (!dir || !isAbsolute(dir)) continue;
+      if (exists(join(dir, "codex.cmd")) || exists(join(dir, "codex"))) push(join(dir, "node_modules"));
+    }
+  }
+  for (const prefix of [env.npm_config_prefix, env.NPM_CONFIG_PREFIX]) {
+    if (typeof prefix === "string" && prefix.length > 0) push(join(prefix, "node_modules"));
+  }
+  for (const base of [env.APPDATA, env.LOCALAPPDATA]) {
+    if (typeof base === "string" && base.length > 0) push(join(base, "npm", "node_modules"));
+  }
+  push(join(homedir(), "AppData", "Roaming", "npm", "node_modules"));
+  return roots;
+}
+
+/**
+ * Windows 原生 codex.exe 候选（嵌套与扁平两种 npm 布局）。前面目录未找到存在的 .exe 时
+ * 才懒调一次 npmRootFn（npm root -g），已命中不起子进程。
+ */
+export function windowsCodexCandidates({ env = process.env, existsSync: exists = existsSync, npmRootFn = defaultNpmGlobalRoot } = {}) {
   const packageName = process.arch === "arm64" ? "codex-win32-arm64" : "codex-win32-x64";
   const target = process.arch === "arm64"
     ? "aarch64-pc-windows-msvc"
     : "x86_64-pc-windows-msvc";
-  const candidate = join(
-    homedir(), "AppData", "Roaming", "npm", "node_modules", "@openai", "codex",
-    "node_modules", "@openai", packageName, "vendor", target, "bin", "codex.exe",
-  );
-  return [candidate].filter((candidate) =>
-    isAbsolute(candidate) && candidate.toLowerCase().endsWith(".exe") && existsSync(candidate));
+  const collect = (roots) => {
+    const found = [];
+    for (const nmRoot of roots) {
+      const candidates = [
+        join(nmRoot, "@openai/codex", "node_modules", "@openai", packageName, "vendor", target, "bin", "codex.exe"),
+        join(nmRoot, "@openai", packageName, "vendor", target, "bin", "codex.exe"),
+      ];
+      for (const candidate of candidates) {
+        if (isAbsolute(candidate) && candidate.toLowerCase().endsWith(".exe")
+          && exists(candidate) && !found.includes(candidate)) {
+          found.push(candidate);
+        }
+      }
+    }
+    return found;
+  };
+  const fromKnown = collect(windowsNpmNodeModulesRoots(env, exists));
+  if (fromKnown.length > 0) return fromKnown;
+  let npmRoot = null;
+  try { npmRoot = npmRootFn(env); } catch { npmRoot = null; }
+  if (typeof npmRoot === "string" && npmRoot.trim().length > 0) return collect([npmRoot.trim()]);
+  return [];
 }
 
 /**

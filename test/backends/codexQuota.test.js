@@ -345,8 +345,16 @@ test("入口解析：Windows 安装目录里有 codex.js 就用 node 起它；�
     writeFileSync(join(binDir, "codex.cmd"), "");
     const agent = { id: "sol", backend: "codex", cwd: dir };
     const onPath = { PATH: binDir, PATHEXT: ".CMD" };
+    // TD-496 新增 npm_config_prefix、homedir 与 npm root -g 回退：隔离到空 home 并清掉 npm 注入的前缀，
+    // 避免本机真实全局 codex.js 被当成命中（PATH 只有 binDir 无 npm，npm root -g 兜底也不会起子进程）。
+    const emptyHome = join(dir, "empty-home");
+    mkdirSync(emptyHome);
+    const isolatedNpm = {
+      npm_config_prefix: undefined, NPM_CONFIG_PREFIX: undefined,
+      USERPROFILE: emptyHome, HOME: emptyHome,
+    };
 
-    await withProcessEnv({ ...onPath, APPDATA: undefined, LOCALAPPDATA: undefined }, async () => {
+    await withProcessEnv({ ...onPath, ...isolatedNpm, APPDATA: undefined, LOCALAPPDATA: undefined }, async () => {
       // 非 Windows 原样交给 spawn 走 PATH；Windows 上由基类按 PATH 找到实际文件。
       const binary = process.platform === "win32" ? join(binDir, "codex.cmd") : "codex";
       assert.deepEqual(await new CodexBackend().resolveInvocationPrefix(agent), { binary, args: [] });
@@ -356,7 +364,7 @@ test("入口解析：Windows 安装目录里有 codex.js 就用 node 起它；�
     const jsDir = join(appData, "npm", "node_modules", "@openai", "codex", "bin");
     mkdirSync(jsDir, { recursive: true });
     writeFileSync(join(jsDir, "codex.js"), "");
-    await withProcessEnv({ ...onPath, APPDATA: appData, LOCALAPPDATA: undefined }, async () => {
+    await withProcessEnv({ ...onPath, ...isolatedNpm, APPDATA: appData, LOCALAPPDATA: undefined }, async () => {
       assert.deepEqual(await new CodexBackend().resolveInvocationPrefix(agent), {
         binary: process.execPath,
         args: [`${appData}/npm/node_modules/@openai/codex/bin/codex.js`],

@@ -42,6 +42,7 @@ import { backendFor } from "../../src/backends/factory.js";
 import { buildChildEnv } from "../../src/backends/processBackend.js";
 import { KNOWN_BACKENDS, readRegistry } from "../../src/registry.js";
 import { createTempLaneRegistry } from "../lib/laneTempRegistry.mjs";
+import { PS_SYSTEM_MODULES } from "../../src/platform/processInfo.js";
 
 // b158a：默认注册表（车道表所配对）时盘点消费生效条目——私有去四轴后按合并
 // 形状找 backend 席位/锚点；外来 registry 照旧自包含。
@@ -405,7 +406,7 @@ export function readExeProductVersion(exePath, { spawnFn = spawnSync } = {}) {
   if (typeof exePath !== "string" || exePath.length === 0 || !existsSync(exePath)) {
     return { version: null, reason: `主程序不存在: ${exePath ?? "(未解析)"}` };
   }
-  const command = `(Get-Item -LiteralPath '${exePath.replace(/'/g, "''")}').VersionInfo.ProductVersion`;
+  const command = PS_SYSTEM_MODULES + `(Get-Item -LiteralPath '${exePath.replace(/'/g, "''")}').VersionInfo.ProductVersion`;
   const r = spawnFn("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", command], {
     encoding: "utf8",
     timeout: 20_000,

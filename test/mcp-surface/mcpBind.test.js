@@ -16,11 +16,12 @@ import {
   mkdtempSync, mkdirSync, rmSync, writeFileSync, readFileSync, existsSync, symlinkSync, readdirSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, dirname, resolve } from "node:path";
+import { join, dirname, resolve, isAbsolute, delimiter } from "node:path";
 import { execFileSync, spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { createHash } from "node:crypto";
 import { readUsageDocs } from "../_usageDocs.mjs";
+import { windowsCodexCandidates } from "../../src/hostAdapters/codexMcpConfig.js";
 
 test("b158a 修复二 源级钉：mcpWorkspaceActivation 的默认注册表走 pairedDefaultRegistryPath(REPO_ROOT)", () => {
   const source = readFileSync(resolve(import.meta.dirname, "../../src/application/mcpWorkspaceActivation.js"), "utf8");
@@ -2116,4 +2117,78 @@ test("本批: hostRegistrationState——文件式宿主真实探测 + autoBind 
     rmSync(dir, { recursive: true, force: true });
     rmSync(home, { recursive: true, force: true });
   }
+});
+
+// ── TD-496：非默认 npm 全局目录下的 windowsCodexCandidates ─────────────────
+
+function codexExePaths(nmRoot) {
+  const pkg = process.arch === "arm64" ? "codex-win32-arm64" : "codex-win32-x64";
+  const target = process.arch === "arm64" ? "aarch64-pc-windows-msvc" : "x86_64-pc-windows-msvc";
+  return [
+    join(nmRoot, "@openai", "codex", "node_modules", "@openai", pkg, "vendor", target, "bin", "codex.exe"),
+    join(nmRoot, "@openai", pkg, "vendor", target, "bin", "codex.exe"),
+  ];
+}
+
+test("TD-496 windowsCodexCandidates: PATH 上 codex.cmd 前缀下嵌套与扁平布局都能找到，已命中不调 npmRootFn", () => {
+  const prefix = resolve(tmpdir(), "wao-td496-mcp-path-prefix");
+  const nmRoot = join(prefix, "node_modules");
+  const [nested, flat] = codexExePaths(nmRoot);
+  const existsSet = new Set([join(prefix, "codex.cmd"), nested, flat, join(nmRoot, "@openai", "codex", "bin", "codex.js")]);
+  let npmCalls = 0;
+  const found = windowsCodexCandidates({
+    env: { PATH: [resolve(tmpdir(), "wao-td496-mcp-other"), prefix].join(delimiter) },
+    existsSync: (p) => existsSet.has(p),
+    npmRootFn: () => { npmCalls += 1; return null; },
+  });
+  assert.deepEqual(found, [nested, flat]);
+  assert.equal(npmCalls, 0);
+});
+
+test("TD-496 windowsCodexCandidates: npm_config_prefix 下嵌套/扁平布局命中", () => {
+  const prefix = resolve(tmpdir(), "wao-td496-mcp-cfg-prefix");
+  const nmRoot = join(prefix, "node_modules");
+  const [nested, flat] = codexExePaths(nmRoot);
+  for (const [env, hit] of [
+    [{ npm_config_prefix: prefix, PATH: resolve(tmpdir(), "wao-td496-empty") }, nested],
+    [{ NPM_CONFIG_PREFIX: prefix, PATH: resolve(tmpdir(), "wao-td496-empty") }, flat],
+  ]) {
+    const existsSet = new Set([hit]);
+    const found = windowsCodexCandidates({
+      env,
+      existsSync: (p) => existsSet.has(p),
+      npmRootFn: () => { throw new Error("不该调用 npmRootFn"); },
+    });
+    assert.deepEqual(found, [hit]);
+  }
+});
+
+test("TD-496 windowsCodexCandidates: 常规根未命中时懒回退 npmRootFn 的嵌套与扁平布局，全空则 []", () => {
+  const npmRoot = join(resolve(tmpdir(), "wao-td496-mcp-nproot"), "node_modules");
+  const [nested, flat] = codexExePaths(npmRoot);
+  const env = { PATH: resolve(tmpdir(), "wao-td496-mcp-none-bin"), APPDATA: resolve(tmpdir(), "wao-td496-mcp-none-app") };
+  for (const want of [[nested], [flat], [nested, flat]]) {
+    const existsSet = new Set(want);
+    const found = windowsCodexCandidates({
+      env,
+      existsSync: (p) => existsSet.has(p),
+      npmRootFn: () => npmRoot,
+    });
+    assert.deepEqual(found, want);
+    for (const p of found) {
+      assert.ok(isAbsolute(p) && p.toLowerCase().endsWith(".exe"));
+    }
+  }
+  let calls = 0;
+  assert.deepEqual(windowsCodexCandidates({
+    env,
+    existsSync: () => false,
+    npmRootFn: () => { calls += 1; return npmRoot; },
+  }), []);
+  assert.equal(calls, 1);
+  assert.deepEqual(windowsCodexCandidates({
+    env,
+    existsSync: () => false,
+    npmRootFn: () => { throw new Error("npm root failed"); },
+  }), []);
 });

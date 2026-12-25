@@ -1,7 +1,7 @@
 import { existsSync } from "node:fs";
 import { homedir } from "node:os";
-import { spawnSync, execSync } from "node:child_process";
-import { join, resolve } from "node:path";
+import { spawnSync, execSync, execFileSync } from "node:child_process";
+import { delimiter, isAbsolute, join, resolve } from "node:path";
 import { ProcessBackend, compileInvocation, isProcessPlaceholderSessionId } from "./processBackend.js";
 import { childEnvValue } from "./cliQuota.js";
 import { CodexStreamParser } from "./parsers/codex.js";
@@ -580,13 +580,78 @@ function resolvePowerShellPath() {
   return existsSync(system) ? system : null;
 }
 
-/**
- * 探测 codex.js 的真实路径。npm 全局包通常在 %APPDATA%\npm\node_modules。
- */
-function findCodexJs() {
+const NPM_ROOT_EXEC_OPTS = Object.freeze({
+  encoding: "utf8",
+  timeout: 3000,
+  windowsHide: true,
+  stdio: ["ignore", "pipe", "pipe"],
+});
+
+/** 只在给定 env 的 PATH 目录里找 npm 并取 `npm root -g`（node 直跑 npm-cli.js 或 exec npm，全程 shell:false）。 */
+function defaultNpmGlobalRoot(env = process.env) {
+  const pathValue = env?.PATH ?? env?.Path;
+  if (typeof pathValue !== "string" || pathValue.length === 0) return null;
+  for (const dir of pathValue.split(delimiter)) {
+    if (!dir || !isAbsolute(dir)) continue;
+    const cliJs = join(dir, "node_modules", "npm", "bin", "npm-cli.js");
+    const npmBin = join(dir, "npm");
+    try {
+      let out;
+      if (existsSync(cliJs)) {
+        out = execFileSync(process.execPath, [cliJs, "root", "-g"], NPM_ROOT_EXEC_OPTS);
+      } else if (existsSync(npmBin)) {
+        out = execFileSync(npmBin, ["root", "-g"], NPM_ROOT_EXEC_OPTS);
+      } else {
+        continue;
+      }
+      const root = String(out ?? "").trim();
+      if (root) return root;
+    } catch { /* 试下一个 PATH 目录 */ }
+  }
+  return null;
+}
+
+/** npm 全局 node_modules 根候选（去重，按优先级）：PATH 带 codex 的目录、npm_config_prefix、APPDATA/LOCALAPPDATA。 */
+function codexNodeModulesRoots(env, exists) {
+  const roots = [];
+  const push = (root) => {
+    if (typeof root === "string" && root.length > 0 && !roots.includes(root)) roots.push(root);
+  };
+  const pathValue = env.PATH ?? env.Path;
+  if (typeof pathValue === "string") {
+    for (const dir of pathValue.split(delimiter)) {
+      if (!dir || !isAbsolute(dir)) continue;
+      if (exists(join(dir, "codex.cmd")) || exists(join(dir, 'codex'))) push(`${dir}/node_modules`);
+    }
+  }
+  for (const prefix of [env.npm_config_prefix, env.NPM_CONFIG_PREFIX]) {
+    if (typeof prefix === "string" && prefix.length > 0) push(`${prefix}/node_modules`);
+  }
   // 变量没设就不查：拼出来的 `undefined/...` 是相对 cwd 的路径。
-  const candidates = [process.env.APPDATA, process.env.LOCALAPPDATA]
-    .filter(Boolean)
-    .map((root) => `${root}/npm/node_modules/@openai/codex/bin/codex.js`);
-  return candidates.find((p) => existsSync(p)) ?? null;
+  for (const base of [env.APPDATA, env.LOCALAPPDATA]) {
+    if (typeof base === "string" && base.length > 0) push(`${base}/npm/node_modules`);
+  }
+  push(`${homedir()}/AppData/Roaming/npm/node_modules`);
+  return roots;
+}
+
+/**
+ * 探测 codex.js 的真实路径：PATH 上 codex 所在前缀的 node_modules → npm_config_prefix →
+ * APPDATA / LOCALAPPDATA / homedir 下的 npm/node_modules；都未命中才懒调一次 npm root -g
+ * （命中或全失败不起子进程）。
+ * @param {{env?:object, existsSync?:Function, npmRootFn?:Function}} [opts]
+ * @returns {string|null}
+ */
+export function findCodexJs({ env = process.env, existsSync: exists = existsSync, npmRootFn = defaultNpmGlobalRoot } = {}) {
+  for (const nmRoot of codexNodeModulesRoots(env, exists)) {
+    const candidate = `${nmRoot}/@openai/codex/bin/codex.js`;
+    if (exists(candidate)) return candidate;
+  }
+  let npmRoot = null;
+  try { npmRoot = npmRootFn(env); } catch { npmRoot = null; }
+  if (typeof npmRoot === "string" && npmRoot.trim().length > 0) {
+    const candidate = `${npmRoot.trim()}/@openai/codex/bin/codex.js`;
+    if (exists(candidate)) return candidate;
+  }
+  return null;
 }

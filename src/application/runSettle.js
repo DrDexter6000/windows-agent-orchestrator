@@ -195,7 +195,8 @@ export function parseRunnerScanOutput(stdout) {
  * `$ErrorActionPreference='Stop'` 把 CIM 的非终止错误升级为终止错误：否则出错
  * 后计数照样输出 0、退出码 0，扫描失败会被读成"没有 runner"。判读见
  * parseRunnerScanOutput。命令行原文不出 PowerShell 进程。runId 已过
- * isValidRunId（闭字母表，无通配/引号字符），嵌入 -like 模式安全。
+ * isValidRunId（闭字母表，无通配/引号字符），嵌入 -like 模式安全。返回值自带
+ * PS_SYSTEM_MODULES 首段（调用方直接作 -Command 原文，不再手工拼接前缀）。
  * @param {string} runId
  * @param {number|null} [notBeforeMs] — 本运行 run.background_submitted 的时刻（epoch ms）
  * @returns {string} 完整 PowerShell 命令（-Command 参数原文）
@@ -209,7 +210,7 @@ export function buildRunnerScanScript(runId, notBeforeMs = null) {
   const blindLine = narrowed
     ? "$blind=@($all | Where-Object { $_.Name -like 'node*' -and -not $_.CommandLine -and ( ($null -eq $_.CreationDate) -or ($_.CreationDate.ToUniversalTime() -ge $cut) ) }).Count;"
     : "$blind=@($all | Where-Object { $_.Name -like 'node*' -and -not $_.CommandLine }).Count;";
-  return [
+  return PS_SYSTEM_MODULES + [
     "$ErrorActionPreference='Stop';",
     ...(cutLine ? [cutLine] : []),
     "$ex=@(); $pp=$PID; $n=0;",
@@ -266,7 +267,7 @@ export function defaultRunnerScan(runId, execFileFn = execFile, notBeforeMs = nu
     return listing.then((rows) => judgeRunnerProcesses(rows, runId, notBeforeMs), () => ({ failed: true }));
   }
   return new Promise((resolve) => {
-    const command = PS_SYSTEM_MODULES + buildRunnerScanScript(runId, notBeforeMs);
+    const command = buildRunnerScanScript(runId, notBeforeMs);
     try {
       execFileFn(
         "powershell.exe",

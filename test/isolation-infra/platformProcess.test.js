@@ -6,7 +6,10 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { once } from "node:events";
+import { EventEmitter, once } from "node:events";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
 
 import {
   processTreeTargets,
@@ -31,7 +34,10 @@ import {
   readListenerPids,
 } from "../../src/platform/processInfo.js";
 import { snapshotDescendants } from "../../src/backends/processActivity.js";
-import { defaultRunnerScan } from "../../src/application/runSettle.js";
+import { defaultRunnerScan, buildRunnerScanScript } from "../../src/application/runSettle.js";
+import { defaultKillScan, defaultWmiSpawnBroker } from "../../src/application/runnerLaunch.js";
+import { scanRunnersSync } from "../../scripts/reliability/componentDrills.mjs";
+import { readExeProductVersion } from "../../scripts/reliability/harness-inventory.mjs";
 
 const SELF = 50;
 // pid ppid pgid
@@ -273,6 +279,80 @@ test("Windows 查进程的命令先限定系统自带模块（否则环境不全
   assert.deepEqual(await defaultRunnerScan("run_x", execFileFn, null, { platform: "win32" }), { failed: true });
   assert.equal(seen.length, 3);
   for (const command of seen) assert.ok(command.startsWith(PS_SYSTEM_MODULES), command);
+});
+
+test("TD-495: 所有自带 PS_SYSTEM_MODULES 的 PowerShell 入口（-Command / -EncodedCommand）前缀不重复且不缺", async () => {
+  const assertPrefixedOnce = (script, label) => {
+    assert.ok(script.startsWith(PS_SYSTEM_MODULES), `${label} 以 PS_SYSTEM_MODULES 开头`);
+    assert.equal(script.split(PS_SYSTEM_MODULES).length - 1, 1, `${label} 只拼一次前缀`);
+  };
+
+  // 进程扫描脚本本体自带前缀，外部调用方不再手工拼。
+  assertPrefixedOnce(buildRunnerScanScript("run_x", 1700000000000), "buildRunnerScanScript");
+
+  // runnerLaunch 的两条可注入 Windows 路：-Command 扫描与 -EncodedCommand WMI 起桥。
+  let killCommand;
+  await defaultKillScan("run_x", 1700000000000, {
+    execFileFn: (cmd, args, opts, cb) => { killCommand = args[args.indexOf("-Command") + 1]; cb(new Error("stop")); },
+  });
+  assertPrefixedOnce(killCommand, "defaultKillScan");
+
+  let wmiArgs;
+  const wmiChild = new EventEmitter();
+  wmiChild.stdout = new EventEmitter();
+  wmiChild.stderr = new EventEmitter();
+  wmiChild.kill = () => {};
+  await defaultWmiSpawnBroker({
+    commandLine: "node wao.js",
+    cwd: process.cwd(),
+    timeoutMs: 5000,
+    psSpawnFn: (cmd, args) => {
+      wmiArgs = args;
+      setImmediate(() => wmiChild.emit("close", 0));
+      return wmiChild;
+    },
+  });
+  const encoded = wmiArgs[wmiArgs.indexOf("-EncodedCommand") + 1];
+  assertPrefixedOnce(Buffer.from(encoded, "base64").toString("utf16le"), "defaultWmiSpawnBroker");
+
+  // 组件演练的同步扫描与盘点脚本的 exe 版本读取。
+  let drillCommand;
+  assert.deepEqual(scanRunnersSync("run_x", 1700000000000, 5000, {
+    platform: "win32",
+    spawnFn: (cmd, args) => { drillCommand = args[args.indexOf("-Command") + 1]; return { status: 0, stdout: "wao-scan-ok:0:0" }; },
+  }), { alive: false });
+  assertPrefixedOnce(drillCommand, "componentDrills.scanRunnersSync");
+
+  const dir = mkdtempSync(join(tmpdir(), "wao-ps-prefix-"));
+  try {
+    const exe = join(dir, "app.exe");
+    writeFileSync(exe, "");
+    let invCommand;
+    readExeProductVersion(exe, {
+      spawnFn: (cmd, args) => { invCommand = args[args.indexOf("-Command") + 1]; return { status: 0, stdout: "1.2.3\n" }; },
+    });
+    assertPrefixedOnce(invCommand, "harness-inventory.readExeProductVersion");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+
+  // 执行器封装为模块私有的四个文件：核对每个 -Command/-EncodedCommand argv 元素到 ] 之间带 PS_SYSTEM_MODULES。
+  const repoRoot = resolve(import.meta.dirname, "../..");
+  const privateWrapperFiles = [
+    "src/application/dashboardAcl.js",
+    "src/application/dashboardWinFacts.js",
+    "src/backends/processActivity.js",
+    "src/backends/processJob.js",
+  ];
+  for (const rel of privateWrapperFiles) {
+    const src = readFileSync(join(repoRoot, rel), "utf8");
+    const flags = [...src.matchAll(/"-(?:Encoded)?Command"/g)].map((m) => m.index);
+    assert.ok(flags.length >= 1, `${rel} 应至少有一处 PowerShell -Command/-EncodedCommand 调用`);
+    for (const at of flags) {
+      const argSlice = src.slice(at, src.indexOf("]", at));
+      assert.ok(argSlice.includes("PS_SYSTEM_MODULES"), `${rel}: ${argSlice} 缺 PS_SYSTEM_MODULES`);
+    }
+  }
 });
 
 test("macOS 启动时间: etime 反推，LC_ALL=C；ps 失败 → null", async () => {

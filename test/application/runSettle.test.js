@@ -35,6 +35,7 @@ import {
   QUIET_WINDOW_IGNORED_EVENT_TYPES,
   parseRunnerScanOutput,
   defaultRunnerScan,
+  buildRunnerScanScript,
   judgeRunnerProcesses,
 } from "../../src/application/runSettle.js";
 import { PS_SYSTEM_MODULES } from "../../src/platform/processInfo.js";
@@ -950,6 +951,22 @@ test("SET-31: 默认 runner 扫描——进程出错、旧式裸计数都判失�
   assert.ok(calls[0].command.startsWith(`${PS_SYSTEM_MODULES}$ErrorActionPreference='Stop';`), "CIM 的非终止错误必须升级为终止错误");
   assert.match(calls[0].command, /--run-id run_20260101000000000abcdef/);
   assert.match(calls[0].command, /--resume-run-id run_20260101000000000abcdef/);
+});
+
+test("TD-495: buildRunnerScanScript 自带 PS_SYSTEM_MODULES 前缀，defaultRunnerScan 不重复拼接", async () => {
+  const runId = "run_20260101000000000abcdef";
+  for (const notBeforeMs of [null, Date.parse("2026-10-30T08:00:00.000Z")]) {
+    const script = buildRunnerScanScript(runId, notBeforeMs);
+    assert.ok(script.startsWith(`${PS_SYSTEM_MODULES}$ErrorActionPreference='Stop';`), "前缀在 buildRunnerScanScript 首段且不隔空格");
+    assert.equal(script.split(PS_SYSTEM_MODULES).length - 1, 1, "前缀恰好一次");
+
+    let command;
+    await defaultRunnerScan(runId, (file, args, opts, cb) => {
+      command = args[args.length - 1];
+      cb(null, "wao-scan-ok:0:0");
+    }, notBeforeMs, { platform: "win32" });
+    assert.equal(command, script, "defaultRunnerScan 与 buildRunnerScanScript 共用同一份带前缀脚本");
+  }
 });
 
 test("SET-63: 非 Windows 的 runner 判定——同样的三种写法、只认 node、排除自身和祖先、盲区按创建时间收窄", () => {

@@ -1,6 +1,9 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { delimiter, join } from "node:path";
+import { tmpdir } from "node:os";
 import { CodexStreamParser } from "../../src/backends/parsers/codex.js";
+import { findCodexJs } from "../../src/backends/codex.js";
 
 // 真实 codex --json 样本（基于实测，含混入的非 JSON ERROR 行）
 const CODEX_SAMPLE = [
@@ -580,3 +583,88 @@ test("自报失败: 缺 message 的失败帧与其它事件一样被忽略（不
 });
 
 
+
+// ── TD-496：非默认 npm 全局目录下查找 codex.js ─────────────────────────────
+
+const codexJsUnder = (nmRoot) => `${nmRoot}/@openai/codex/bin/codex.js`;
+
+function fakeExists(paths) {
+  const set = new Set(paths);
+  return (p) => set.has(p);
+}
+
+test("TD-496 findCodexJs: PATH 上自定义目录的 codex.cmd 命中优先，已命中不调 npmRootFn", () => {
+  const root = join(tmpdir(), "wao-td496-path");
+  const customPrefix = join(root, "custom-prefix");
+  const otherPrefix = join(root, "appdata");
+  const expected = codexJsUnder(`${customPrefix}/node_modules`);
+  const hits = [
+    join(customPrefix, "codex.cmd"),
+    expected,
+    codexJsUnder(`${otherPrefix}/npm/node_modules`),
+  ];
+  let npmCalls = 0;
+  const found = findCodexJs({
+    env: { PATH: [join(root, "empty-bin"), customPrefix].join(delimiter), APPDATA: otherPrefix },
+    existsSync: fakeExists(hits),
+    npmRootFn: () => { npmCalls += 1; return null; },
+  });
+  assert.equal(found, expected);
+  assert.equal(npmCalls, 0, "已命中不起 npm 子进程");
+});
+
+test("TD-496 findCodexJs: env.Path 与无扩展名 codex 也能定位 PATH 前缀的 node_modules", () => {
+  const prefixDir = join(tmpdir(), "wao-td496-posixpath");
+  const expected = codexJsUnder(`${prefixDir}/node_modules`);
+  const found = findCodexJs({
+    env: { Path: prefixDir },
+    existsSync: fakeExists([join(prefixDir, "codex"), expected]),
+    npmRootFn: () => { throw new Error("不该调用"); },
+  });
+  assert.equal(found, expected);
+});
+
+test("TD-496 findCodexJs: npm_config_prefix 与 NPM_CONFIG_PREFIX 命中（不依赖 PATH 有 codex.cmd）", () => {
+  const prefixDir = join(tmpdir(), "wao-td496-prefixenv");
+  const expected = codexJsUnder(`${prefixDir}/node_modules`);
+  for (const key of ["npm_config_prefix", "NPM_CONFIG_PREFIX"]) {
+    let npmCalls = 0;
+    const found = findCodexJs({
+      env: { PATH: join(tmpdir(), "wao-td496-no-shim"), [key]: prefixDir },
+      existsSync: fakeExists([expected]),
+      npmRootFn: () => { npmCalls += 1; return null; },
+    });
+    assert.equal(found, expected, key);
+    assert.equal(npmCalls, 0, `${key}: 已命中不调 npmRootFn`);
+  }
+});
+
+test("TD-496 findCodexJs: 前面候选都未命中时回退 npmRootFn（npm root -g）", () => {
+  const npmGlobalRoot = join(tmpdir(), "wao-td496-nmroot", "node_modules");
+  const expected = codexJsUnder(npmGlobalRoot);
+  let calls = 0;
+  const found = findCodexJs({
+    env: {
+      PATH: join(tmpdir(), "wao-td496-fallback-bin"),
+      APPDATA: join(tmpdir(), "wao-td496-fallback-appdata"),
+      npm_config_prefix: join(tmpdir(), "wao-td496-fallback-prefix"),
+    },
+    existsSync: fakeExists([expected]),
+    npmRootFn: () => { calls += 1; return npmGlobalRoot; },
+  });
+  assert.equal(found, expected);
+  assert.equal(calls, 1, "前面未命中才调一次 npmRootFn");
+});
+
+test("TD-496 findCodexJs: 全部未命中返回 null，npmRootFn 抛错或坏返回值也吞掉不崩", () => {
+  const env = { PATH: join(tmpdir(), "wao-td496-none-bin"), APPDATA: join(tmpdir(), "wao-td496-none-app") };
+  const noExists = fakeExists([]);
+  assert.equal(findCodexJs({ env, existsSync: noExists, npmRootFn: () => null }), null);
+  assert.equal(findCodexJs({ env, existsSync: noExists, npmRootFn: () => "  " }), null);
+  assert.equal(findCodexJs({ env, existsSync: noExists, npmRootFn: () => { throw new Error("npm failed"); } }), null);
+  assert.equal(findCodexJs({
+    env,
+    existsSync: fakeExists([codexJsUnder(join(env.APPDATA, "npm", "node_modules"))]),
+    npmRootFn: () => null,
+  }), null);
+});

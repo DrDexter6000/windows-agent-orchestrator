@@ -57,6 +57,7 @@ import {
   sessionReuseEvidenceFromPhase6File,
 } from "../../scripts/reliability/componentDrills.mjs";
 import { buildRunnerScanScript } from "../../src/application/runSettle.js";
+import { PS_SYSTEM_MODULES } from "../../src/platform/processInfo.js";
 import {
   mergeComponentCheckRunRecords,
   recordComponentCheck,
@@ -2290,6 +2291,8 @@ test("退出扫描（Windows）: 仍是结算扫描的 PowerShell 命令与判�
   };
   assert.deepEqual(scanRunnersSync("run_x", 1700000000000, 60000, { platform: "win32", spawnFn }), { alive: false });
   assert.equal(call.command, "powershell.exe");
+  assert.ok(call.args.at(-1).startsWith(PS_SYSTEM_MODULES), "-Command 以 PS_SYSTEM_MODULES 开头");
+  assert.equal(call.args.at(-1).split(PS_SYSTEM_MODULES).length - 1, 1, "PS_SYSTEM_MODULES 不重复拼接");
   assert.equal(call.args.at(-1), buildRunnerScanScript("run_x", 1700000000000));
   assert.equal(call.options.timeout, 30000);
 });
