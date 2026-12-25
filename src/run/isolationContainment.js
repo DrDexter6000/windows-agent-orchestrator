@@ -6,7 +6,7 @@
 // （isTd372RelaxableConfirmation）。从 src/runManager.js 原样拆出（纯搬迁，
 // 行为不变）；runManager.js 经 import 使用，导出面不变。
 
-import { lstatSync, realpathSync } from "node:fs";
+import { lstatSync, realpathSync, statSync } from "node:fs";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { homedir, tmpdir } from "node:os";
 import { listWorktreePaths } from "../isolation.js";
@@ -731,5 +731,55 @@ export function isTd372RelaxableConfirmation({
     && !_differOnlyByRootSpelling(intentPath, fileWrittenPath, effectiveCwd, realpath)) return false;
   return [intentPath, fileWrittenPath].every((path) => !_hasParentTraversalSegment(path)
     && !_hasUnsupportedPrefix(path)
-    && !(process.platform === "win32" && hasNonCanonicalWindowsSegment(path)));
+    && !_hasNonCanonicalWin32Segment(path));
+}
+
+function _hasNonCanonicalWin32Segment(rawPath, forMissingFallback = false) {
+  if (process.platform !== "win32") return false;
+  if (hasNonCanonicalWindowsSegment(rawPath)) return true;
+  if (!forMissingFallback) return false;
+  if (/^[A-Za-z]:(?![\\/])/.test(rawPath)) return true;
+  return /[<>:"|?*\x00-\x1f]/.test(rawPath.replace(/^[A-Za-z]:/, ""));
+}
+
+// TD-497 (Plan A): narrow post-hoc fallback for an id-less file_written whose
+// target is genuinely gone (lstat ENOENT, so dangling links stay blocked) and
+// whose DIRECT parent directory exists and resolves inside the physical
+// workspace. Ancestors are never climbed and an observed physical_outside is
+// never passed here. Without a pre-write intent, disk state alone cannot tell
+// a deleted temporary file apart from a deleted outside-file link; malicious
+// writes belong to the OS sandbox layer.
+export function isDirectParentContainedMissingWrite({
+  verdict,
+  errorCode,
+  unresolvedAt,
+  fileWrittenPath,
+  effectiveCwd,
+  realpath = realpathSync.native,
+  lstat = lstatSync,
+  stat = statSync,
+} = {}) {
+  try {
+    if (verdict !== "physical_unresolved" || errorCode !== "ENOENT") return false;
+    if (unresolvedAt !== "target") return false;
+    if (typeof fileWrittenPath !== "string" || fileWrittenPath.trim().length === 0) return false;
+    if (/[\\/]$/.test(fileWrittenPath) || /(?:^|[\\/])\.$/.test(fileWrittenPath)) return false;
+    if (_hasParentTraversalSegment(fileWrittenPath) || _hasUnsupportedPrefix(fileWrittenPath)) return false;
+    if (_hasNonCanonicalWin32Segment(fileWrittenPath, true)) return false;
+    const lexical = resolveLexicallyContainedWrite(fileWrittenPath, effectiveCwd, realpath);
+    if (!lexical || lexical.target === lexical.base) return false;
+    const physicalBase = realpath(lexical.base);
+    try {
+      lstat(lexical.target);
+      return false;
+    } catch (error) {
+      if (error?.code !== "ENOENT") return false;
+    }
+    const parent = dirname(lexical.target);
+    if (stat(parent)?.isDirectory() !== true) return false;
+    const physicalParent = realpath(parent);
+    return isPathInside(physicalBase, physicalParent);
+  } catch {
+    return false;
+  }
 }

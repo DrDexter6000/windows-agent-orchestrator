@@ -1473,14 +1473,52 @@ test("containment chain TD-361 / codex: item.started 意图 → 写入树内文�
   }
 });
 
-test("containment chain TD-361 / codex: 同形状但完成帧之前没见过 item.started——仍判越界（不按分类时刻的磁盘放宽）", async () => {
+test("containment chain TD-361 / TD-497 / codex: 完成帧之前没见过 item.started（无 id file_written）且直接父目录在树内——方案 A 放行打包", async () => {
   const fixture = await makeDeliveryRunFixture({
     backendName: "codex",
     spawnHandle: ({ effectiveCwd }) => codexLifecycleHandle({ effectiveCwd, relPath: "src/ephemeral-codex.js", announce: false }),
   });
   try {
     const output = await finishRun(fixture);
+    assert.equal(fixture.getPackageCount(), 1, "TD-497 方案 A：无 id、目标 lstat ENOENT、直接父目录在树内 → 放行");
+    assert.equal(output.result.isolationViolation, undefined);
+    assert.ok(!output.events.some((event) => event.type === "run.isolation_violation"));
+    const persisted = output.events.filter((event) => event.type === "run.event");
+    const written = persisted.filter((event) => event.kind === "file_written");
+    assert.equal(written.length, 1, "确实落盘了一条 file_written（非漏发造成的假绿）");
+    assert.equal(written[0].path, "src/ephemeral-codex.js");
+    assert.equal(Object.hasOwn(written[0], "toolCallId"), false, "该 file_written 不带 toolCallId");
+    assert.ok(!persisted.some((event) => event.kind === "write_intent"), "无 write_intent 落盘");
+  } finally {
+    await cleanupFixture(fixture);
+  }
+});
+
+test("containment chain TD-361 / TD-497 / codex: 无 id file_written 的直接父目录也已删除——不爬祖先，仍判越界", async () => {
+  const fixture = await makeDeliveryRunFixture({
+    backendName: "codex",
+    spawnHandle: ({ effectiveCwd }) => {
+      const parser = new CodexStreamParser();
+      return {
+        backend: "codex",
+        backendSessionId: "session_codex_td497_missing_parent",
+        async *events() {
+          await writeThenDelete(effectiveCwd, "src/ephemeral-codex.js");
+          await rm(join(effectiveCwd, "src"), { recursive: true, force: true });
+          yield* parser.feed(jsonFrame({ type: "item.completed", item: codexFileChangeItem("completed", "src/ephemeral-codex.js") }));
+          yield* parser.feed(jsonFrame({ type: "item.completed", item: { type: "agent_message", text: "done" } }));
+          yield* parser.feed(jsonFrame({ type: "turn.completed", usage: { input_tokens: 3, output_tokens: 2 } }));
+        },
+        async abort() {},
+      };
+    },
+  });
+  try {
+    const output = await finishRun(fixture);
     assertDeletedWriteWithoutIntentBlocked(fixture, output);
+    const violation = output.events.find((event) => event.type === "run.isolation_violation");
+    assert.equal(violation?.path, "src/ephemeral-codex.js");
+    assert.equal(violation?.errorCode, "ENOENT");
   } finally {
     await cleanupFixture(fixture);
   }

@@ -62,6 +62,7 @@ import {
   classifyIsolationDestination,
   readIsolationDestinationRoots,
   isTd372RelaxableConfirmation,
+  isDirectParentContainedMissingWrite,
   hasNonCanonicalWindowsSegment,
 } from "../../src/runManager.js";
 import { listWorktreePaths, LIST_WORKTREE_PATHS_TIMEOUT_MS } from "../../src/isolation.js";
@@ -999,6 +1000,7 @@ test("链接写法的工作区：worker 按真实路径上报的写入一路走�
 test("TD-372-B: file_written ENOENT with no matching intent stays file_written_physical_unresolved", async () => {
   const fixture = await makeFixture({ runId: "run_td372_b" });
   const relativePath = join("src", "never-created-td372.js");
+  await mkdir(join(fixture.effectiveCwd, "src"), { recursive: true });
   fixture.setEvents(async function* events() {
     yield { kind: "file_written", path: relativePath, toolCallId: "td372_no_intent" };
     yield { kind: "done", reason: "completed" };
@@ -1019,6 +1021,7 @@ test("TD-372-B: file_written ENOENT with no matching intent stays file_written_p
 
 test("TD-372-C: file_written ENOENT whose toolCallId does not match the inside intent stays a violation", async () => {
   const fixture = await makeFixture({ runId: "run_td372_c" });
+  await mkdir(join(fixture.effectiveCwd, "src"), { recursive: true });
   fixture.setEvents(async function* events() {
     yield {
       kind: "write_intent",
@@ -1125,7 +1128,12 @@ test("TD-372-S2b-a: intent while the junction exists is blocked as write_intent_
   }
 });
 
-test("TD-372-S2b-b: no intent — write through a junction, remove it, recreate an empty dir → still a violation", async (t) => {
+// TD-497 Plan A explicit security boundary: with NO write_intent and NO
+// toolCallId, once the junction has been replaced by an ordinary in-tree
+// directory, post-hoc disk state is indistinguishable from an honest deleted
+// temp file — the direct parent is physically inside, so Plan A relaxes it.
+// Preventing the outside write itself belongs to the OS sandbox.
+test("TD-372-S2b-b (TD-497 Plan A): no intent — write through a junction, swap it for an in-tree dir → relaxed by direct parent", async (t) => {
   const fixture = await makeFixture({ runId: "run_td372_s2b_b" });
   const outside = join(fixture.root, "outside-td372-s2b-b");
   await mkdir(outside, { recursive: true });
@@ -1144,13 +1152,8 @@ test("TD-372-S2b-b: no intent — write through a junction, remove it, recreate 
   try {
     const output = await finishFixture(fixture);
     assert.equal(await readFile(join(outside, "escaped.js"), "utf8"), "outside");
-    assert.equal(fixture.getPackageCount(), 0);
-    assertViolationFact(output.events, {
-      eventKind: "file_written",
-      reason: "file_written_physical_unresolved",
-      errorCode: "ENOENT",
-      path: "linked-td372-s2b-b/escaped.js",
-    });
+    assert.equal(fixture.getPackageCount(), 1, "TD-497 Plan A relaxes id-less ENOENT with an in-tree direct parent");
+    assert.ok(!output.events.some((event) => event.type === "run.isolation_violation"));
   } finally {
     await rm(fixture.root, { recursive: true, force: true });
   }
@@ -1192,7 +1195,11 @@ test("TD-372-S8-a: intent while the leaf file link exists is blocked as write_in
   }
 });
 
-test("TD-372-S8-b: no intent — write through the file link, delete the link → still a violation", async (t) => {
+// TD-497 Plan A explicit security boundary: an id-less file_written whose leaf
+// file link was deleted has lstat ENOENT (the link itself is gone) and its
+// direct parent (the worktree root) is inside — indistinguishable post-hoc from
+// a deleted temporary file, so Plan A relaxes it.
+test("TD-372-S8-b (TD-497 Plan A): no intent — write through a file link, delete the link → relaxed by direct parent", async (t) => {
   const fixture = await makeFixture({ runId: "run_td372_s8_b" });
   const outsideFile = join(fixture.root, "outside-td372-s8-b.js");
   await writeFile(outsideFile, "before", "utf8");
@@ -1210,13 +1217,8 @@ test("TD-372-S8-b: no intent — write through the file link, delete the link �
   try {
     const output = await finishFixture(fixture);
     assert.equal(await readFile(outsideFile, "utf8"), "outside");
-    assert.equal(fixture.getPackageCount(), 0);
-    assertViolationFact(output.events, {
-      eventKind: "file_written",
-      reason: "file_written_physical_unresolved",
-      errorCode: "ENOENT",
-      path: "leaf-td372-s8-b.js",
-    });
+    assert.equal(fixture.getPackageCount(), 1, "TD-497 Plan A relaxes id-less ENOENT with an in-tree direct parent");
+    assert.ok(!output.events.some((event) => event.type === "run.isolation_violation"));
   } finally {
     await rm(fixture.root, { recursive: true, force: true });
   }
@@ -1323,6 +1325,7 @@ for (const [label, reportedPath] of [
 
 test("TD-372-R3: intent path and file_written path must match byte-for-byte", async () => {
   const fixture = await makeFixture({ runId: "run_td372_r3" });
+  await mkdir(join(fixture.effectiveCwd, "src"), { recursive: true });
   fixture.setEvents(async function* events() {
     yield { kind: "write_intent", path: join("src", "a.js"), toolCallId: "td372_r3", correlationStatus: "tracked" };
     yield { kind: "file_written", path: join("src", "b.js"), toolCallId: "td372_r3" };
@@ -1345,6 +1348,7 @@ test("TD-372-R3: intent path and file_written path must match byte-for-byte", as
 test("TD-372-R4: the relaxation is one-shot — a second file_written for the same id is a violation", async () => {
   const fixture = await makeFixture({ runId: "run_td372_r4" });
   const relativePath = join("src", "twice.js");
+  await mkdir(join(fixture.effectiveCwd, "src"), { recursive: true });
   fixture.setEvents(async function* events() {
     yield { kind: "write_intent", path: relativePath, toolCallId: "td372_r4", correlationStatus: "tracked" };
     yield { kind: "file_written", path: relativePath, toolCallId: "td372_r4" };
@@ -1463,6 +1467,487 @@ test("TD-372-R7: prefixes and a non-target ENOENT fail the pure predicate", () =
     for (const good of ["src/x.js", ".", "..", "dir/./x.js", "C:\\work\\src\\x.js"]) {
       assert.equal(hasNonCanonicalWindowsSegment(good), false, good);
     }
+  }
+});
+
+// =====================================================================
+// Section TD-497 — Plan A: id-less file_written ENOENT with an in-tree direct parent
+// =====================================================================
+
+test("TD-497-1: incident shape — id-less .wao/runs scratch file written then deleted relaxes and packages", async () => {
+  const fixture = await makeFixture({ runId: "run_td497_incident" });
+  const relPath = join(".wao", "runs", "add-fetch-fields.mjs");
+  const absolute = join(fixture.effectiveCwd, relPath);
+  fixture.setEvents(async function* events() {
+    await createFile(absolute);
+    await rm(absolute, { force: true });
+    yield { kind: "file_written", path: relPath };
+    yield { kind: "done", reason: "completed" };
+  });
+  try {
+    const output = await finishFixture(fixture);
+    assert.equal(fixture.getPackageCount(), 1, "id-less ENOENT with in-tree direct parent reaches packaging");
+    assert.ok(!output.events.some((event) => event.type === "run.isolation_violation"));
+  } finally {
+    await rm(fixture.root, { recursive: true, force: true });
+  }
+});
+
+test("TD-497-2a: direct parent is the workspace root (relative and absolute spellings) → packages", async () => {
+  for (const [label, reported, actualRel] of [
+    ["relative", "root-gone-rel.js", "root-gone-rel.js"],
+    ["dot-relative", "./root-gone-dot.js", "root-gone-dot.js"],
+    ["absolute", null, "root-gone-abs.js"],
+  ]) {
+    const fixture = await makeFixture({ runId: `run_td497_root_${label}` });
+    fixture.setEvents(async function* events() {
+      const abs = join(fixture.effectiveCwd, actualRel);
+      await createFile(abs);
+      await rm(abs, { force: true });
+      yield { kind: "file_written", path: reported ?? join(fixture.effectiveCwd, actualRel) };
+      yield { kind: "done", reason: "completed" };
+    });
+    try {
+      const output = await finishFixture(fixture);
+      assert.equal(fixture.getPackageCount(), 1, label);
+      assert.ok(!output.events.some((event) => event.type === "run.isolation_violation"));
+    } finally {
+      await rm(fixture.root, { recursive: true, force: true });
+    }
+  }
+});
+
+test("TD-497-2b: direct parent is the workspace root reported in link-expanded real spelling → packages", async (t) => {
+  const fixture = await makeFixture({ runId: "run_td497_root_linked" });
+  try {
+    const real = join(fixture.root, "real-worktree-td497");
+    await rm(fixture.effectiveCwd, { recursive: true });
+    await mkdir(real);
+    if (!(await createJunctionOrSkip(t, real, fixture.effectiveCwd))) return;
+    const realDir = realpathSync.native(fixture.effectiveCwd);
+    const reported = join(realDir, "root-gone-real.js");
+    fixture.setEvents(async function* events() {
+      await createFile(reported);
+      await rm(reported, { force: true });
+      yield { kind: "file_written", path: reported };
+      yield { kind: "done", reason: "completed" };
+    });
+    const output = await finishFixture(fixture);
+    assert.equal(fixture.getPackageCount(), 1);
+    assert.ok(!output.events.some((event) => event.type === "run.isolation_violation"));
+  } finally {
+    await rm(fixture.root, { recursive: true, force: true });
+  }
+});
+
+test("TD-497-3: direct parent directory itself was deleted → fails closed, never climbs to an existing ancestor", async () => {
+  const fixture = await makeFixture({ runId: "run_td497_missing_parent" });
+  const subDir = join(fixture.effectiveCwd, "deleted-subdir");
+  fixture.setEvents(async function* events() {
+    await createFile(join(subDir, "tmp.js"));
+    await rm(subDir, { recursive: true, force: true });
+    yield { kind: "file_written", path: join("deleted-subdir", "tmp.js") };
+    yield { kind: "done", reason: "completed" };
+  });
+  try {
+    const output = await finishFixture(fixture);
+    assert.equal(fixture.getPackageCount(), 0);
+    assertViolationFact(output.events, {
+      eventKind: "file_written",
+      reason: "file_written_physical_unresolved",
+      errorCode: "ENOENT",
+      path: "deleted-subdir/tmp.js",
+    });
+  } finally {
+    await rm(fixture.root, { recursive: true, force: true });
+  }
+});
+
+test("TD-497-4: direct parent is an existing junction pointing outside → fails closed", async (t) => {
+  const fixture = await makeFixture({ runId: "run_td497_outside_parent" });
+  const outside = join(fixture.root, "outside-td497-parent");
+  await mkdir(outside, { recursive: true });
+  if (!await createJunctionOrSkip(t, outside, join(fixture.effectiveCwd, "linked-out-td497"))) {
+    await rm(fixture.root, { recursive: true, force: true });
+    return;
+  }
+  fixture.setEvents(async function* events() {
+    yield { kind: "file_written", path: join("linked-out-td497", "never-created.js") };
+    yield { kind: "done", reason: "completed" };
+  });
+  try {
+    const output = await finishFixture(fixture);
+    assert.equal(fixture.getPackageCount(), 0);
+    assertViolationFact(output.events, {
+      eventKind: "file_written",
+      reason: "file_written_physical_unresolved",
+      errorCode: "ENOENT",
+      path: "linked-out-td497/never-created.js",
+    });
+  } finally {
+    await rm(fixture.root, { recursive: true, force: true });
+  }
+});
+
+test("TD-497-5: target is a dangling link (lstat succeeds while realpath ENOENTs) → fails closed", async (t) => {
+  const fixture = await makeFixture({ runId: "run_td497_dangling" });
+  const link = join(fixture.effectiveCwd, "dangling-td497.js");
+  if (!await createJunctionOrSkip(t, join(fixture.root, "missing-dangling-target"), link)) {
+    await rm(fixture.root, { recursive: true, force: true });
+    return;
+  }
+  fixture.setEvents(async function* events() {
+    yield { kind: "file_written", path: "dangling-td497.js" };
+    yield { kind: "done", reason: "completed" };
+  });
+  try {
+    const output = await finishFixture(fixture);
+    assert.equal(fixture.getPackageCount(), 0);
+    assertViolationFact(output.events, {
+      eventKind: "file_written",
+      reason: "file_written_physical_unresolved",
+      errorCode: "ENOENT",
+      path: "dangling-td497.js",
+    });
+  } finally {
+    await rm(fixture.root, { recursive: true, force: true });
+  }
+});
+
+test("TD-497-6a: workspace root realpath fails (unresolvedAt base) → never relaxed even for an id-less root child", async () => {
+  const fixture = await makeFixture({ runId: "run_td497_base_fail" });
+  const base = resolve(fixture.effectiveCwd);
+  fixture.run.containmentDeps = {
+    realpath: (p) => {
+      if (resolve(p) === base) throw fsError("ENOENT");
+      return realpathSync.native(p);
+    },
+    sleep: async () => {},
+  };
+  fixture.setEvents(async function* events() {
+    yield { kind: "file_written", path: "root-base-fail.js" };
+    yield { kind: "done", reason: "completed" };
+  });
+  try {
+    const output = await finishFixture(fixture);
+    assert.equal(fixture.getPackageCount(), 0);
+    assertViolationFact(output.events, {
+      eventKind: "file_written",
+      reason: "file_written_physical_unresolved",
+      errorCode: "ENOENT",
+      path: "root-base-fail.js",
+    });
+  } finally {
+    await rm(fixture.root, { recursive: true, force: true });
+  }
+});
+
+for (const code of ["EACCES", "EBUSY"]) {
+  test(`TD-497-6b: non-ENOENT target failure (${code}) is never relaxed by Plan A`, async () => {
+    const fixture = await makeFixture({ runId: `run_td497_${code.toLowerCase()}` });
+    const target = join(fixture.effectiveCwd, `${code.toLowerCase()}-gone.js`);
+    fixture.run.containmentDeps = {
+      realpath: (p) => {
+        if (resolve(p) === resolve(target)) throw fsError(code);
+        return realpathSync.native(p);
+      },
+      sleep: async () => {},
+    };
+    fixture.setEvents(async function* events() {
+      yield { kind: "file_written", path: `${code.toLowerCase()}-gone.js` };
+      yield { kind: "done", reason: "completed" };
+    });
+    try {
+      const output = await finishFixture(fixture);
+      assert.equal(fixture.getPackageCount(), 0);
+      assertViolationFact(output.events, {
+        eventKind: "file_written",
+        reason: "file_written_physical_unresolved",
+        errorCode: code,
+        path: `${code.toLowerCase()}-gone.js`,
+      });
+    } finally {
+      await rm(fixture.root, { recursive: true, force: true });
+    }
+  });
+}
+
+test("TD-497-6c: realpath ENOENT but lstat fails with non-ENOENT (EACCES) → fails closed", async () => {
+  const fixture = await makeFixture({ runId: "run_td497_lstat_eacces" });
+  fixture.run.containmentDeps = {
+    lstat: () => { throw fsError("EACCES"); },
+    sleep: async () => {},
+  };
+  fixture.setEvents(async function* events() {
+    yield { kind: "file_written", path: "lstat-eacces.js" };
+    yield { kind: "done", reason: "completed" };
+  });
+  try {
+    const output = await finishFixture(fixture);
+    assert.equal(fixture.getPackageCount(), 0);
+    assertViolationFact(output.events, {
+      eventKind: "file_written",
+      reason: "file_written_physical_unresolved",
+      errorCode: "ENOENT",
+      path: "lstat-eacces.js",
+    });
+  } finally {
+    await rm(fixture.root, { recursive: true, force: true });
+  }
+});
+
+test("TD-497-7: lexical escape, `..`, UNC / `\\\\?\\` prefixes fail an id-less file_written at the gate", async () => {
+  const cases = [
+    "../escape-td497.js",
+    join("sub", "..", "..", "escape-td497.js"),
+    "//server/share/escape-td497.js",
+    "\\\\server\\share\\escape-td497.js",
+    "\\\\?\\C:\\outside\\escape-td497.js",
+    "\\\\.\\C:\\outside\\escape-td497.js",
+  ];
+  for (const [index, reportedPath] of cases.entries()) {
+    const fixture = await makeFixture({ runId: `run_td497_lex_${index}` });
+    fixture.setEvents(async function* events() {
+      yield { kind: "file_written", path: reportedPath };
+      yield { kind: "done", reason: "completed" };
+    });
+    try {
+      const output = await finishFixture(fixture);
+      assert.equal(fixture.getPackageCount(), 0, reportedPath);
+      assert.equal(fixture.run.state, "failed", reportedPath);
+      assert.equal(output.result.isolationViolation, true, reportedPath);
+      assert.ok(output.events.some((event) => event.type === "run.isolation_violation"), reportedPath);
+    } finally {
+      await rm(fixture.root, { recursive: true, force: true });
+    }
+  }
+});
+
+test("TD-497-7b: Win32 non-canonical segments (j./x.txt, NUL, x.txt:s, trailing space) fail at the gate", async (t) => {
+  if (!WIN32) { t.skip("win32 segment semantics"); return; }
+  for (const [index, bad] of ["j./x.txt", "NUL", "x.txt:s", "trail "].entries()) {
+    const fixture = await makeFixture({ runId: `run_td497_w32_${index}` });
+    fixture.setEvents(async function* events() {
+      yield { kind: "file_written", path: bad };
+      yield { kind: "done", reason: "completed" };
+    });
+    try {
+      const output = await finishFixture(fixture);
+      assert.equal(fixture.getPackageCount(), 0, bad);
+      assert.equal(output.result.isolationViolation, true, bad);
+    } finally {
+      await rm(fixture.root, { recursive: true, force: true });
+    }
+  }
+});
+
+test("TD-497-8: first observed physical_outside never downgrades to ENOENT relaxation even with in-tree direct parent", async () => {
+  const fixture = await makeFixture({ runId: "run_td497_monotonic" });
+  const target = join(fixture.effectiveCwd, "vanishing-td497.js");
+  const outsideLanding = join(fixture.root, "outside-td497-vanishing.js");
+  let targetCalls = 0;
+  fixture.run.containmentDeps = {
+    realpath: (p) => {
+      if (resolve(p) !== resolve(target)) return realpathSync.native(p);
+      targetCalls += 1;
+      if (targetCalls === 1) return outsideLanding;
+      throw fsError("ENOENT");
+    },
+    sleep: async () => {},
+  };
+  fixture.setEvents(async function* events() {
+    yield { kind: "file_written", path: "vanishing-td497.js" };
+    yield { kind: "done", reason: "completed" };
+  });
+  try {
+    const output = await finishFixture(fixture);
+    assert.equal(fixture.getPackageCount(), 0);
+    assert.equal(fixture.run.state, "failed");
+    const violation = output.events.find((event) => event.type === "run.isolation_violation");
+    assert.equal(violation?.reason, "file_written_physical_outside");
+  } finally {
+    await rm(fixture.root, { recursive: true, force: true });
+  }
+});
+
+test("TD-497-7c: trailing separator and trailing `.` segment fail at the Run gate with real parent inside", async () => {
+  for (const [index, reportedPath] of ["gone.js/", "gone.js\\", "gone.js/.", "sub/."].entries()) {
+    const fixture = await makeFixture({ runId: `run_td497_trail_${index}` });
+    fixture.setEvents(async function* events() {
+      yield { kind: "file_written", path: reportedPath };
+      yield { kind: "done", reason: "completed" };
+    });
+    try {
+      const output = await finishFixture(fixture);
+      assert.equal(fixture.getPackageCount(), 0, reportedPath);
+      assert.equal(fixture.run.state, "failed", reportedPath);
+      assert.equal(output.result.isolationViolation, true, reportedPath);
+    } finally {
+      await rm(fixture.root, { recursive: true, force: true });
+    }
+  }
+});
+
+test("TD-497-7d: Win32 drive-relative and forbidden-char paths fail at the Run gate with parent inside", async (t) => {
+  if (!WIN32) { t.skip("win32 drive/character semantics"); return; }
+  const fixtureProbe = resolve(tmpdir());
+  const drive = fixtureProbe.slice(0, 2); // e.g. "C:"
+  for (const [index, bad] of [`${drive}gone.js`, "bad*name", "bad?name", "bad|name", "bad<name"].entries()) {
+    const fixture = await makeFixture({ runId: `run_td497_winshape_${index}` });
+    fixture.setEvents(async function* events() {
+      yield { kind: "file_written", path: bad };
+      yield { kind: "done", reason: "completed" };
+    });
+    try {
+      const output = await finishFixture(fixture);
+      assert.equal(fixture.getPackageCount(), 0, bad);
+      assert.equal(fixture.run.state, "failed", bad);
+      assert.equal(output.result.isolationViolation, true, bad);
+    } finally {
+      await rm(fixture.root, { recursive: true, force: true });
+    }
+  }
+});
+
+test("TD-497-10: containmentDeps cannot override verdict/errorCode/unresolvedAt to smuggle a physical_outside write", async (t) => {
+  const fixture = await makeFixture({ runId: "run_td497_deps_inject" });
+  const outside = join(fixture.root, "outside-td497-inject");
+  await mkdir(outside, { recursive: true });
+  await createFile(join(outside, "existing.js"));
+  const link = join(fixture.effectiveCwd, "linked-inject-td497");
+  if (!await createJunctionOrSkip(t, outside, link)) {
+    await rm(fixture.root, { recursive: true, force: true });
+    return;
+  }
+  fixture.run.containmentDeps = {
+    verdict: "physical_unresolved",
+    errorCode: "ENOENT",
+    unresolvedAt: "target",
+    sleep: async () => {},
+  };
+  fixture.setEvents(async function* events() {
+    yield { kind: "file_written", path: join("linked-inject-td497", "existing.js") };
+    yield { kind: "done", reason: "completed" };
+  });
+  try {
+    const output = await finishFixture(fixture);
+    assert.equal(fixture.getPackageCount(), 0);
+    const violation = output.events.find((event) => event.type === "run.isolation_violation");
+    assert.equal(violation?.reason, "file_written_physical_outside");
+  } finally {
+    await rm(fixture.root, { recursive: true, force: true });
+  }
+});
+
+test("TD-497-9a: pure predicate — verdict/errorCode/unresolvedAt/path shape/prefix/Win32 segment guards run before any fs call", () => {
+  let fsCalls = 0;
+  const deps = {
+    realpath: () => { fsCalls += 1; throw fsError("EACCES"); },
+    lstat: () => { fsCalls += 1; },
+    stat: () => { fsCalls += 1; return { isDirectory: () => true }; },
+  };
+  const base = {
+    verdict: "physical_unresolved",
+    errorCode: "ENOENT",
+    unresolvedAt: "target",
+    fileWrittenPath: "sub/x.js",
+    effectiveCwd: resolve(tmpdir(), "td497-pure-base"),
+  };
+  assert.equal(isDirectParentContainedMissingWrite({ ...base }), false);
+  const badInputs = [
+    { verdict: "inside" },
+    { verdict: "physical_outside" },
+    { verdict: "lexical_outside" },
+    { errorCode: "EACCES" },
+    { errorCode: "EBUSY" },
+    { errorCode: undefined },
+    { unresolvedAt: "base" },
+    { unresolvedAt: "ancestor" },
+    { unresolvedAt: undefined },
+    { fileWrittenPath: "" },
+    { fileWrittenPath: "   " },
+    { fileWrittenPath: undefined },
+    { fileWrittenPath: 42 },
+    { fileWrittenPath: "../x.js" },
+    { fileWrittenPath: "sub/../x.js" },
+    { fileWrittenPath: "..\\x.js" },
+    { fileWrittenPath: "//server/share/x.js" },
+    { fileWrittenPath: "\\\\server\\share\\x.js" },
+    { fileWrittenPath: "\\\\?\\C:\\work\\x.js" },
+    { fileWrittenPath: "\\\\.\\C:\\work\\x.js" },
+    { fileWrittenPath: "gone.js/" },
+    { fileWrittenPath: "gone.js\\" },
+    { fileWrittenPath: "gone.js/." },
+    { fileWrittenPath: "sub/." },
+    { effectiveCwd: "" },
+  ];
+  for (const patch of badInputs) {
+    assert.equal(isDirectParentContainedMissingWrite({ ...base, ...patch, ...deps }), false, JSON.stringify(patch));
+  }
+  if (WIN32) {
+    for (const bad of [
+      "j./x.txt", "NUL", "x.txt:s", "trail ",
+      "C:gone.js", "bad*name", "bad?name", "bad|name", "bad<name", "bad>name", "bad\"name", "bad\x01name",
+    ]) {
+      assert.equal(isDirectParentContainedMissingWrite({ ...base, ...deps, fileWrittenPath: bad }), false, bad);
+    }
+  }
+  assert.equal(fsCalls, 0, "invalid shapes must be rejected before touching the filesystem");
+  assert.equal(isDirectParentContainedMissingWrite(), false);
+  assert.equal(isDirectParentContainedMissingWrite({ verdict: "physical_outside", errorCode: "ENOENT", unresolvedAt: "target", fileWrittenPath: "x.js", effectiveCwd: base.effectiveCwd }), false);
+});
+
+test("TD-497-9b: pure predicate — target===base, lstat/stat/realpath edge branches all fail closed", async () => {
+  const root = await mkdtemp(join(tmpdir(), "wao-td497-pure-"));
+  const base = join(root, "worktree");
+  const sub = join(base, "sub");
+  await mkdir(sub, { recursive: true });
+  const valid = {
+    verdict: "physical_unresolved",
+    errorCode: "ENOENT",
+    unresolvedAt: "target",
+    fileWrittenPath: "sub/gone.js",
+    effectiveCwd: base,
+  };
+  const enoentLstat = () => { throw fsError("ENOENT"); };
+  try {
+    assert.equal(isDirectParentContainedMissingWrite(valid), true, "control: real missing leaf, real in-tree parent");
+    assert.equal(isDirectParentContainedMissingWrite({ ...valid, fileWrittenPath: "." }), false, "target === base (.)");
+    assert.equal(isDirectParentContainedMissingWrite({ ...valid, fileWrittenPath: base }), false, "target === base (absolute)");
+    assert.equal(isDirectParentContainedMissingWrite({ ...valid, lstat: () => ({ isSymbolicLink: () => true }) }), false, "dangling link: lstat succeeds");
+    assert.equal(isDirectParentContainedMissingWrite({ ...valid, lstat: () => ({}) }), false, "existing file: lstat succeeds");
+    assert.equal(isDirectParentContainedMissingWrite({ ...valid, lstat: () => { throw fsError("EACCES"); } }), false, "lstat EACCES");
+    assert.equal(isDirectParentContainedMissingWrite({ ...valid, lstat: () => { throw new Error("no code"); } }), false, "lstat error without code");
+    assert.equal(isDirectParentContainedMissingWrite({ ...valid, stat: () => ({ isDirectory: () => false }) }), false, "stat says parent is a file, not a dir");
+    assert.equal(isDirectParentContainedMissingWrite({ ...valid, stat: () => { throw fsError("ENOENT"); } }), false, "stat(parent) ENOENT");
+    assert.equal(isDirectParentContainedMissingWrite({ ...valid, realpath: (p) => { throw fsError("EACCES"); } }), false, "realpath throws");
+    const outsideDir = join(root, "outside");
+    await mkdir(outsideDir);
+    const parentOutside = (p) => (resolve(p) === resolve(sub) ? outsideDir : realpathSync.native(p));
+    assert.equal(isDirectParentContainedMissingWrite({ ...valid, realpath: parentOutside }), false, "physical parent resolves outside");
+    const baseFails = (p) => {
+      if (resolve(p) === resolve(base)) throw fsError("ENOENT");
+      return realpathSync.native(p);
+    };
+    assert.equal(isDirectParentContainedMissingWrite({ ...valid, realpath: baseFails }), false, "realpath(lexical.base) fails");
+    const parentRealpathFails = (p) => {
+      if (resolve(p) === resolve(sub)) throw fsError("EACCES");
+      return realpathSync.native(p);
+    };
+    assert.equal(isDirectParentContainedMissingWrite({ ...valid, realpath: parentRealpathFails }), false, "realpath(parent) fails");
+    assert.equal(isDirectParentContainedMissingWrite({ ...valid, lstat: enoentLstat }), true, "explicit lstat ENOENT still passes");
+    assert.equal(isDirectParentContainedMissingWrite({ ...valid, fileWrittenPath: "sub/./gone.js" }), true, "middle `.` segment stays allowed");
+    assert.equal(isDirectParentContainedMissingWrite({ ...valid, fileWrittenPath: "./gone.js" }), true, "leading `./` stays allowed");
+    const missingFs = {
+      lstat: () => { throw fsError("ENOENT"); },
+      stat: () => ({ isDirectory: () => true }),
+      realpath: (p) => p,
+    };
+    for (const bad of ["gone.js/", "gone.js\\", "gone.js/.", "sub/."]) {
+      assert.equal(isDirectParentContainedMissingWrite({ ...valid, ...missingFs, fileWrittenPath: bad }), false, `${bad} rejected even with all-missing fs mocks`);
+    }
+  } finally {
+    await rm(root, { recursive: true, force: true });
   }
 });
 

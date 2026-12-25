@@ -52,7 +52,7 @@ import { Run } from "./run/run.js";
 import { snapshotOutputDirs } from "./run/runOutputs.js";
 
 export { DispatchCwdNotFoundError, resolvePredictedDispatchCwd, probePredictedDispatchCwd, assertExistingDispatchCwd, backendRequiresExistingDispatchCwd, MODEL_OVERRIDE_MAX, MODEL_OVERRIDE_WIRE_PATTERN, isValidModelOverride, assertValidModelOverride, isValidReasoningOverride, assertValidReasoningOverride, selectCertRecord, matchedCertRecord } from "./run/dispatchInputs.js";
-export { classifyReportedWriteContainment, classifyReportedWriteIntentContainment, readIsolationDestinationRoots, classifyIsolationDestination, describeIsolationOutsideWrite, hasNonCanonicalWindowsSegment, isTd372RelaxableConfirmation } from "./run/isolationContainment.js";
+export { classifyReportedWriteContainment, classifyReportedWriteIntentContainment, readIsolationDestinationRoots, classifyIsolationDestination, describeIsolationOutsideWrite, hasNonCanonicalWindowsSegment, isTd372RelaxableConfirmation, isDirectParentContainedMissingWrite } from "./run/isolationContainment.js";
 export { RESUME_CLAIM_CONFLICT_REASONS, ResumeClaimConflictError } from "./run/resumeCleanup.js";
 export { worktreeOccupiedByOtherRuns } from "./run/worktreeOccupancy.js";
 export { Run, EVIDENCE_AUDIT_CHECK_NAMES } from "./run/run.js";

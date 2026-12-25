@@ -20,6 +20,7 @@ import {
   OBSERVED_FS_ERROR_CODE_RE, classifyReportedWriteContainment,
   classifyReportedWriteIntentContainment, readIsolationDestinationRoots,
   describeIsolationOutsideWrite, isTd372RelaxableConfirmation,
+  isDirectParentContainedMissingWrite,
 } from "./isolationContainment.js";
 import { checkScorecard } from "../scorecard.js";
 import { raiseAlert } from "../alerts.js";
@@ -553,14 +554,11 @@ export class Run {
         // realpath), identical raw paths (apart from the workspace root's held
         // vs link-expanded spelling), no `\\?\`/`\\.\`/UNC prefix,
         // and a canonical Win32 segment shape (no trailing dot/space, ADS colon, or
-        // reserved device name such as NUL). Everything else keeps the
-        // pre-batch fail-closed behavior: no toolCallId (a write first seen at
-        // completion carries none, TD-361), no matching inside intent, a
-        // non-ENOENT error, physical_outside, or a failed root realpath.
-        // Known boundary (not defended): swapping the junction between the
-        // intent check and the write is TOCTOU; the backend-reported intent is a
-        // signal, and the control plane guarantees "fail and withhold delivery",
-        // not the disk.
+        // reserved device name such as NUL). TD-497 (Plan A) separately covers an
+        // id-less file_written whose direct parent directory is physically inside
+        // and whose target is lstat-ENOENT. Known boundary (not defended):
+        // junction/link TOCTOU or swap-then-delete without an intent; malicious
+        // writes are the OS sandbox's job, delivery only fails and withholds.
         const relaxedByInsideIntent = intentPath !== undefined
           && isTd372RelaxableConfirmation({
             verdict,
@@ -572,6 +570,19 @@ export class Run {
             realpath: this.containmentDeps?.realpath,
           });
         if (relaxedByInsideIntent) return null;
+        if (!isConfirmableToolCallId(rawEvent.toolCallId)
+          && isDirectParentContainedMissingWrite({
+            verdict,
+            errorCode,
+            unresolvedAt,
+            fileWrittenPath: rawEvent.path,
+            effectiveCwd: this.effectiveCwd,
+            realpath: this.containmentDeps?.realpath,
+            lstat: this.containmentDeps?.lstat,
+            stat: this.containmentDeps?.stat,
+          })) {
+          return null;
+        }
         return {
           reason: `file_written_${verdict}`,
           errorCode,
