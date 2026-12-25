@@ -51,6 +51,17 @@ const DEFAULT_TIMEOUT_MS = 300_000;
 // ON TOP of this cap, not inside it.
 const TAIL_MAX_BYTES = 8192;
 
+// TD-490: TAP 失败摘要抽取的容量闭包（全部导出供纯函数单测钉住真实值）。
+// 失败输出滚出尾窗后，前部的 `not ok` 块（含缩进 YAML 诊断）原本完全不可见
+// （实例：150 条 TAP 第 12/19 条红，尾窗只剩绿色行）。摘要块文本总和受
+// FAILURE_EXCERPT_MAX_BYTES 严格封顶（截断提示行算在预算内），块数、每块
+// 行数、单行保留字节各有上限；标题行与省略提示行在预算之上（与
+// `…[truncated N bytes]` 标记在 TAIL_MAX_BYTES 之上同一约定）。
+export const FAILURE_EXCERPT_MAX_BYTES = 8192;
+export const FAILURE_EXCERPT_MAX_BLOCKS = 20;
+export const TAP_EXCERPT_LINE_MAX_BYTES = 2048;
+export const TAP_EXCERPT_BLOCK_MAX_LINES = 20;
+
 // ===== Public API: runVerificationCommand =====
 
 /**
@@ -68,8 +79,11 @@ const TAIL_MAX_BYTES = 8192;
  *
  * Content class & bound of the tails: subprocess test output (repo-generated
  * content), capped at TAIL_MAX_BYTES per side plus a short truncation marker.
- * They ride the existing credential discipline for free — every transcript
- * persistence path (append / tryAppendReverifyOutcome /
+ * TD-490: 当失败输出发生截断且流中存在起始偏移落在被截断区段的 `not ok` 行时，
+ * 其失败块（含缩进 YAML 诊断）被有界抽取并拼在截断标记之前（见
+ * createTapFailureExtractor 的容量闭包；成功命令的尾窗仍为空串，green-no-tail
+ * 契约不变）。 They ride the existing credential discipline for free — every
+ * transcript persistence path (append / tryAppendReverifyOutcome /
  * tryAppendRepackageVerification) runs the whole delivery payload through the
  * exact-secret redactor (secretRedaction.js), which rewrites any literal
  * secret value inside the tails. No keyword filtering is applied (it would
@@ -100,6 +114,10 @@ export async function runVerificationCommand(command, cwd, opts = DEFAULT_TIMEOU
     // is derivable at the end (total bytes minus retained bytes).
     let stdoutTailBuf = Buffer.alloc(0);
     let stderrTailBuf = Buffer.alloc(0);
+    // TD-490: 与滚动尾窗并行的每流 TAP 失败摘要抽取器（容量有界）。抽取
+    // 永不破坏命令结果本身——push 抛错时降级为纯尾窗（与改前行为一致）。
+    const stdoutTap = createTapFailureExtractor();
+    const stderrTap = createTapFailureExtractor();
     let timedOut = false;
     let resolved = false;
 
@@ -119,16 +137,20 @@ export async function runVerificationCommand(command, cwd, opts = DEFAULT_TIMEOU
     child.stdout?.on("data", (chunk) => {
       stdoutBytes += chunk.length;
       stdoutTailBuf = _appendTail(stdoutTailBuf, chunk);
+      try { stdoutTap.push(chunk); } catch { /* 摘要抽取降级为纯尾窗 */ }
     });
     child.stderr?.on("data", (chunk) => {
       stderrBytes += chunk.length;
       stderrTailBuf = _appendTail(stderrTailBuf, chunk);
+      try { stderrTap.push(chunk); } catch { /* 摘要抽取降级为纯尾窗 */ }
     });
 
     child.on("close", (code, signal) => {
       if (resolved) return;
       resolved = true;
       clearTimeout(timer);
+      stdoutTap.finish();
+      stderrTap.finish();
       // Tails are a FAILURE-diagnostic: only a non-success outcome carries
       // output content. Success keeps the byte-count-only contract.
       const failed = timedOut || code !== 0;
@@ -140,8 +162,8 @@ export async function runVerificationCommand(command, cwd, opts = DEFAULT_TIMEOU
         durationMs: Date.now() - startTime,
         stdoutBytes,
         stderrBytes,
-        stdoutTail: failed ? _tailString(stdoutTailBuf, stdoutBytes) : "",
-        stderrTail: failed ? _tailString(stderrTailBuf, stderrBytes) : "",
+        stdoutTail: failed ? _tailString(stdoutTailBuf, stdoutBytes, stdoutTap) : "",
+        stderrTail: failed ? _tailString(stderrTailBuf, stderrBytes, stderrTap) : "",
       });
     });
 
@@ -149,6 +171,8 @@ export async function runVerificationCommand(command, cwd, opts = DEFAULT_TIMEOU
       if (resolved) return;
       resolved = true;
       clearTimeout(timer);
+      stdoutTap.finish();
+      stderrTap.finish();
       resolve({
         command,
         exitCode: null,
@@ -157,8 +181,8 @@ export async function runVerificationCommand(command, cwd, opts = DEFAULT_TIMEOU
         durationMs: Date.now() - startTime,
         stdoutBytes,
         stderrBytes,
-        stdoutTail: _tailString(stdoutTailBuf, stdoutBytes),
-        stderrTail: _tailString(stderrTailBuf, stderrBytes),
+        stdoutTail: _tailString(stdoutTailBuf, stdoutBytes, stdoutTap),
+        stderrTail: _tailString(stderrTailBuf, stderrBytes, stderrTap),
         launchError: true,
       });
     });
@@ -185,12 +209,189 @@ function _appendTail(tail, chunk) {
  * a multi-byte UTF-8 sequence split at the head edge may decode to a
  * replacement character — acceptable for a diagnostic tail (the marker makes
  * the head edge visible).
+ *
+ * TD-490: 若传入抽取器且确有 `not ok` 块落在被截断区段（起始字节偏移
+ * < dropped；完整落在尾窗内的不重复前置），把失败摘要拼在截断标记之前，
+ * 让滚出尾窗的红行仍可诊断。三个前置条件由调用结构保证：本函数只在
+ * 非成功路径被调用，且 dropped > 0 才会走到摘要分支。
  */
-function _tailString(tail, totalBytes) {
+function _tailString(tail, totalBytes, extractor) {
   if (tail.length === 0) return "";
   const dropped = Math.max(0, totalBytes - tail.length);
   const body = tail.toString("utf8");
+  if (dropped > 0 && extractor) {
+    const excerpt = extractor.renderBeforeTail(dropped);
+    if (excerpt) return `${excerpt}…[truncated ${dropped} bytes]\n${body}`;
+  }
   return dropped > 0 ? `…[truncated ${dropped} bytes]\n${body}` : body;
+}
+
+// ===== TD-490: streaming TAP failure-excerpt extractor =====
+//
+// 与 _appendTail 并行消费同一原始字节流的小型状态机，全部容量严格有界：
+//   · 单行保留 ≤ TAP_EXCERPT_LINE_MAX_BYTES 字节，超出部分只计数不保留
+//     （防无换行大流撑爆内存；被截断行保留头 2048 字节 + 丢弃计数提示）；
+//   · 每块 ≤ TAP_EXCERPT_BLOCK_MAX_LINES 行（含 not ok 行本身）；
+//   · 汇总块文本 ≤ FAILURE_EXCERPT_MAX_BYTES 字节（放不下的块按剩余预算
+//     码点截断并附提示，之后封闭预算）；
+//   · 块数 ≤ FAILURE_EXCERPT_MAX_BLOCKS，超限块计入 omitted 计数。
+// 字节偏移始终在未 decode 的 Buffer 上按 UTF-8 字节精确推进（CRLF 的 \r 计
+// 入行内容，换行计 1 字节 \n），因此渲染时能准确区分哪些 not ok 块落在被
+// 截断区段。worst-case 内存：已闭块总和 ≤ 8 KiB + 一个开块 ≤ 20×2048 字节。
+
+const TAP_NOT_OK_RE = /^\s*not ok\b/;
+const TAP_YAML_END_RE = /^\s*\.\.\.\s*$/;
+// 诊断块的终止/切断行：缩进 YAML 的结束行、下一条结果行（ok/not ok）、
+// node:test 的子测试标题行。
+const TAP_BLOCK_BREAK_RE = /^\s*(?:ok\b|not ok\b|# Subtest:)/;
+const TAP_EXCERPT_HEADER = "[TAP failures truncated before tail]";
+const TAP_EXCERPT_CLIP_NOTE = "\n…[excerpt truncated]";
+const TAP_LINE_DROP_NOTE = " …[+";
+
+/**
+ * Create a per-stream TAP failure-excerpt extractor.
+ *
+ * @returns {{push(chunk: Buffer|string): void, finish(): void,
+ *   renderBeforeTail(dropped: number): string|null}}
+ *   - push: 按到达顺序喂入原始输出 chunk（与 child.stdout/stderr "data" 并行）；
+ *   - finish: 冲刷无换行的残余行并闭合成块；幂等；
+ *   - renderBeforeTail: 渲染起始偏移落在被截断区段（byteOffset < dropped）的
+ *     块为 `[TAP failures truncated before tail]\n<blocks>\n[…[more failures
+ *     omitted: N]\n]`，无命中块时返回 null（调用方按原样渲染尾窗）。
+ */
+export function createTapFailureExtractor() {
+  let lineStart = 0;             // 下一行的起始字节偏移（UTF-8 字节）
+  let lineBuf = Buffer.alloc(0); // 当前行已保留的字节（≤ TAP_EXCERPT_LINE_MAX_BYTES）
+  let lineDropped = 0;           // 当前行因单行上限被丢弃的字节数
+  let blocks = [];               // 已收集 { byteOffset, text }
+  let excerptBytes = 0;          // 已收集块文本的 UTF-8 字节数（含块间 1 字节换行）
+  let omitted = 0;               // 因容量上限被丢弃的块数
+  let budgetExhausted = false;   // 总字节预算用尽 → 之后的块全部计入 omitted
+  let capturing = null;          // null | { byteOffset, lines: string[] }
+  let finished = false;
+
+  function absorb(bytes) {
+    const room = TAP_EXCERPT_LINE_MAX_BYTES - lineBuf.length;
+    if (room <= 0) {
+      lineDropped += bytes.length;
+    } else if (bytes.length <= room) {
+      lineBuf = lineBuf.length === 0 ? Buffer.from(bytes) : Buffer.concat([lineBuf, bytes]);
+    } else {
+      lineBuf = Buffer.concat([lineBuf, bytes.subarray(0, room)]);
+      lineDropped += bytes.length - room;
+    }
+  }
+
+  // 冲刷当前待定行。行字节计数 = 已丢弃 + 已保留 + 终止符（\n 计 1；无终止
+  // 符的残余行计 0），保证后续行偏移精确——被截断的长行也不例外。
+  function flushLine(hasTerminator) {
+    let text = lineBuf.toString("utf8");
+    if (text.endsWith("\r")) text = text.slice(0, -1); // CRLF 归一为 LF 文本
+    if (lineDropped > 0) text += `${TAP_LINE_DROP_NOTE}${lineDropped} bytes]`;
+    handleLine(text, lineStart);
+    lineStart += lineDropped + lineBuf.length + (hasTerminator ? 1 : 0);
+    lineBuf = Buffer.alloc(0);
+    lineDropped = 0;
+  }
+
+  function handleLine(text, offset) {
+    if (capturing) {
+      if (TAP_YAML_END_RE.test(text)) {
+        capturing.lines.push(text);
+        closeBlock();
+        return;
+      }
+      if (TAP_BLOCK_BREAK_RE.test(text) || capturing.lines.length >= TAP_EXCERPT_BLOCK_MAX_LINES) {
+        closeBlock();
+        // 落到下方：本行可能是下一条 not ok 的起始。
+      } else {
+        capturing.lines.push(text);
+        return;
+      }
+    }
+    if (TAP_NOT_OK_RE.test(text)) {
+      if (budgetExhausted || blocks.length >= FAILURE_EXCERPT_MAX_BLOCKS) {
+        omitted += 1;
+      } else {
+        capturing = { byteOffset: offset, lines: [text] };
+      }
+    }
+  }
+
+  function closeBlock() {
+    const block = capturing;
+    capturing = null;
+    if (!block) return;
+    if (budgetExhausted || blocks.length >= FAILURE_EXCERPT_MAX_BLOCKS) {
+      omitted += 1;
+      return;
+    }
+    const text = block.lines.join("\n");
+    const textBytes = Buffer.byteLength(text, "utf8");
+    const remaining = FAILURE_EXCERPT_MAX_BYTES - excerptBytes;
+    if (remaining <= 0) {
+      budgetExhausted = true;
+      omitted += 1;
+      return;
+    }
+    if (textBytes <= remaining) {
+      blocks.push({ byteOffset: block.byteOffset, text });
+      excerptBytes += textBytes + 1; // +1：渲染时块间的换行
+      if (excerptBytes >= FAILURE_EXCERPT_MAX_BYTES) budgetExhausted = true;
+    } else {
+      // 预算放不下整块：按剩余预算码点截断本块文本（提示行算在预算内），
+      // 并封闭预算——之后的块全部计入 omitted。
+      const room = remaining - Buffer.byteLength(TAP_EXCERPT_CLIP_NOTE, "utf8");
+      blocks.push({ byteOffset: block.byteOffset, text: _clipUtf8(text, Math.max(0, room)) + TAP_EXCERPT_CLIP_NOTE });
+      excerptBytes = FAILURE_EXCERPT_MAX_BYTES;
+      budgetExhausted = true;
+    }
+  }
+
+  return {
+    push(chunk) {
+      if (finished || chunk == null) return;
+      const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk), "utf8");
+      let i = 0;
+      while (i < buf.length) {
+        const nl = buf.indexOf(10, i); // "\n"
+        if (nl === -1) {
+          absorb(buf.subarray(i, buf.length));
+          i = buf.length;
+        } else {
+          if (nl > i) absorb(buf.subarray(i, nl));
+          flushLine(true);
+          i = nl + 1;
+        }
+      }
+    },
+    finish() {
+      if (finished) return;
+      finished = true;
+      if (lineBuf.length > 0 || lineDropped > 0) flushLine(false);
+      closeBlock();
+    },
+    renderBeforeTail(dropped) {
+      const kept = blocks.filter((b) => b.byteOffset < dropped);
+      if (kept.length === 0) return null;
+      const parts = [TAP_EXCERPT_HEADER, ...kept.map((b) => b.text)];
+      if (omitted > 0) parts.push(`…[more failures omitted: ${omitted}]`);
+      return `${parts.join("\n")}\n`;
+    },
+  };
+}
+
+/** 按码点截断到 ≤ maxBytes UTF-8 字节（不劈开多字节序列；仅用于有界诊断文本）。 */
+function _clipUtf8(text, maxBytes) {
+  let out = "";
+  let bytes = 0;
+  for (const ch of text) {
+    const width = Buffer.byteLength(ch, "utf8");
+    if (bytes + width > maxBytes) break;
+    out += ch;
+    bytes += width;
+  }
+  return out;
 }
 
 // ===== Process tree kill =====
