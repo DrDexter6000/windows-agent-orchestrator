@@ -656,15 +656,18 @@ test("TD-496 findCodexJs: 前面候选都未命中时回退 npmRootFn（npm root
   assert.equal(calls, 1, "前面未命中才调一次 npmRootFn");
 });
 
-test("TD-496 findCodexJs: 全部未命中返回 null，npmRootFn 抛错或坏返回值也吞掉不崩", () => {
+test("TD-496 findCodexJs: 全部未命中返回 null，npmRootFn 抛错或坏返回值也吞掉不崩；APPDATA 默认目录仍可命中", () => {
   const env = { PATH: join(tmpdir(), "wao-td496-none-bin"), APPDATA: join(tmpdir(), "wao-td496-none-app") };
   const noExists = fakeExists([]);
   assert.equal(findCodexJs({ env, existsSync: noExists, npmRootFn: () => null }), null);
   assert.equal(findCodexJs({ env, existsSync: noExists, npmRootFn: () => "  " }), null);
   assert.equal(findCodexJs({ env, existsSync: noExists, npmRootFn: () => { throw new Error("npm failed"); } }), null);
+  const appdataExpected = codexJsUnder(`${env.APPDATA}/npm/node_modules`);
+  let npmCalls = 0;
   assert.equal(findCodexJs({
     env,
-    existsSync: fakeExists([codexJsUnder(join(env.APPDATA, "npm", "node_modules"))]),
-    npmRootFn: () => null,
-  }), null);
+    existsSync: fakeExists([appdataExpected]),
+    npmRootFn: () => { npmCalls += 1; return null; },
+  }), appdataExpected);
+  assert.equal(npmCalls, 0, "APPDATA 默认目录命中时不调 npmRootFn");
 });
