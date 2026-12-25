@@ -47,7 +47,12 @@ import { manualCommand } from "./commands/manual.js";
 // P4-乙 Phase 1a：help 文本抽到 src/cliHelp.js（命名导出 HELP_TEXT，字节不变）。
 // 生成器（scripts/gen-surface.mjs）只 import 这个小模块，不必加载整个 CLI；
 // CLI 打印的仍是同一份 SSOT。
-import { HELP_TEXT, SPAWN_RETIRED_MESSAGE, WAO_ASK_RETIRED_MESSAGE } from "./cliHelp.js";
+// TD-494：+RUN_USAGE_TEXT / hasHelpFlag / formatScopedHelp——子命令带 --help/-h
+// 的统一拦截（scoped help），副作用命令查帮助不再落盘。
+import {
+  HELP_TEXT, SPAWN_RETIRED_MESSAGE, WAO_ASK_RETIRED_MESSAGE,
+  RUN_USAGE_TEXT, hasHelpFlag, formatScopedHelp,
+} from "./cliHelp.js";
 // v0.2.0（决定 0038）：CLI 版本常量，单一来源 package.json（同 MCP SERVER_VERSION）。
 import { WAO_VERSION } from "./version.js";
 // TD-319：CLI 报错输出口统一渲染——配置值里混进的控制字符显示为转义写法，
@@ -113,7 +118,10 @@ async function main(argv) {
   // help 例外（用户始终能查帮助），其余命令在不受支持的版本上拒绝并给出支持区间。
   // WAO_SKIP_VERSION_GUARD=1 绕过（仅测试用：测试在任意 Node 上跑，不依赖真实进程隔离）。
   const [firstArg] = argv;
-  const isHelp = !firstArg || firstArg === "help" || firstArg === "--help" || firstArg === "-h";
+  // TD-494：裸 help/--help/-h 保持原语义（完整帮助页）；子命令带 --help/-h
+  // （hasHelpFlag）同属帮助请求——version guard 豁免一致，用户始终能查帮助。
+  const bareHelp = !firstArg || firstArg === "help" || firstArg === "--help" || firstArg === "-h";
+  const isHelp = bareHelp || hasHelpFlag(argv);
   // v0.2.0（决定 0038）：version 与 help 同类例外——用户始终能查版本，
   // 不被 Node 版本 guard 拦（guard 拦的是会真跑 worker 的命令）。
   const isVersion = firstArg === "version" || firstArg === "--version";
@@ -130,6 +138,34 @@ async function main(argv) {
   const [command, ...rest] = argv;
   if (!command || command === "help" || command === "--help" || command === "-h") {
     printHelp();
+    return;
+  }
+  // TD-494：子命令带 --help/-h（-- 之前、非文本值旗标的值）→ 打印帮助 exit 0，
+  // 零副作用（写文件/派进程都不发生）。已有专门用法页的命令按原样交给其处理面
+  // （run 用法页 / consult 用法页 / wao key 用法页），输出逐字不变；其余命令从
+  // HELP_TEXT 按最长前缀取 scoped 帮助，未知命令回退完整帮助页。
+  if (hasHelpFlag(argv)) {
+    if (command === "run") {
+      // run --help 与 run <agentId> --help 都安全打印用法页，不派发（--help 在
+      // run 之后非首位时原本会被 parseOptions 吞掉进而尝试派发）。
+      console.log(RUN_USAGE_TEXT);
+      return;
+    }
+    if (command === "consult"
+      && (rest[0] === undefined || rest[0] === "--help" || rest[0] === "-h" || rest[0] === "help")) {
+      // consultCommand 原有用法页（逐字不变）；更深的形态（consult run --help）走 scoped。
+      await consultCommand(rest, config);
+      return;
+    }
+    const keyTail = command === "wao" && rest[0] === "key" ? rest.slice(1) : command === "key" ? rest : null;
+    if (keyTail !== null
+      && (keyTail[0] === "--help" || keyTail[0] === "-h"
+        || (keyTail[0] === "set" && keyTail.length === 2 && (keyTail[1] === "--help" || keyTail[1] === "-h")))) {
+      // waoKeyCommand 原有用法页（逐字不变）；key set <名> --help 等其余形态走 scoped。
+      await waoCommand(command === "key" ? ["key", ...rest] : rest, config);
+      return;
+    }
+    console.log(formatScopedHelp(argv, WAO_SUBCOMMANDS));
     return;
   }
   if (isVersion) {

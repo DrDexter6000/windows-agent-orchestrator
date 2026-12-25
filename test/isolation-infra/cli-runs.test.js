@@ -3310,3 +3310,29 @@ test("TD-373 CLI: runs diagnose text carries destination + redacted paths, contr
     rmrfRetry(dir);
   }
 });
+
+// ── TD-494：runs gate 的 --help 透传 ────────────────────────────────────────
+//
+// 子进程冒烟：`runs gate --run -- node --help` 的 --help 在 -- 分隔符之后，是宿主
+// 命令的参数——帮助拦截绝不能吞掉它（help 拦截系列见 cli.test.js TD-494）。
+// WAO_VERIFICATION_GATE_HELD=1 沿用 canonical 套件的持闸纪律：本进程按"已持闸"
+// 处理，直接执行宿主命令，不碰机器租约（零闸状态副作用）。
+test("TD-494: runs gate --run -- node --help 的 --help 透传宿主命令，不被帮助拦截吞掉", () => {
+  const dir = mkdtempSync(join(tmpdir(), "wao-td494-gate-"));
+  try {
+    const result = spawnSync(process.execPath,
+      [resolve(import.meta.dirname, "../../src/cli.js"),
+        "runs", "gate", "--run", "--", process.execPath, "--help"], {
+        cwd: dir,
+        encoding: "utf8",
+        env: { ...process.env, WAO_SKIP_VERSION_GUARD: "1", WAO_VERIFICATION_GATE_HELD: "1" },
+        timeout: 30000,
+      });
+    assert.equal(result.status, 0, `宿主命令退出码应透传 0（stderr: ${result.stderr}）`);
+    assert.match(result.stdout, /Usage: node/, "--help 必须到达宿主命令（node 的用法页）");
+    assert.ok(!result.stdout.includes("完整帮助"), "WAO 的 scoped help 不得出现");
+    assert.deepEqual(readdirSync(dir), [], "零文件写入");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

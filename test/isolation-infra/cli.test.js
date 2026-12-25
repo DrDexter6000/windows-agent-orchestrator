@@ -17,10 +17,14 @@ import { mkdtempSync, rmSync, writeFileSync, existsSync, mkdirSync, readdirSync 
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { parseOptions, loadPrompt, runAndWait, buildDashboard, runsDashboardCommand, statusCommand, resolveTargetCwd } from "../../src/cli.js";
+import { RUN_USAGE_TEXT, HELP_TEXT, hasHelpFlag, formatScopedHelp } from "../../src/cliHelp.js";
+import { WAO_SUBCOMMANDS } from "../../src/commands/wao.js";
+import { CONSULT_USAGE } from "../../src/commands/consult.js";
+import { KEY_USAGE_TEXT } from "../../src/commands/key.js";
 import { readTranscript, findLatestBound, findFirstBound } from "../../src/transcript.js";
 import { retryCommand } from "../../src/commands/lifecycle.js";
 import { rmrfRetry, sleepSync } from "../_rmrfHelper.mjs";
-import { addHarnessCliStubs, captureLog, doctorSpawnEnv, makeDoctorPanelFixture, doctorPanelRun, makeRetryInheritFixture, parseRetryJson, writeRetrySource } from "./_cliTestHelpers.mjs";
+import { addHarnessCliStubs, captureLog, doctorSpawnEnv, makeDoctorPanelFixture, doctorPanelRun, makeRetryInheritFixture, parseRetryJson, runCliOnPathNode, writeRetrySource } from "./_cliTestHelpers.mjs";
 
 // sleepSync + rmrfRetry (bounded transient-rm retry, injectable rm/sleep) are the
 // shared test-only helpers (TD-107) — see test/_rmrfHelper.mjs + test/rmrfRetry.test.js.
@@ -1704,3 +1708,167 @@ test("R13-CLI-5: 全部 prompt.sent 均跨 run（无本 run 绑定记录）→ r
     rmrfRetry(dir);
   }
 });
+
+// ── TD-494：子命令 --help/-h 统一拦截（scoped help，零副作用） ────────────────
+//
+// 契约：任何顶层命令/子命令带 --help 或 -h（-- 之前、非自由文本值旗标的值）时，
+// 不产生任何磁盘/进程副作用、不被 Node 版本守卫拦住，直接打印对应命令的帮助并
+// exit 0。既有定制帮助页（裸 help、run --help、consult --help、wao key --help）
+// 输出逐字不变。子进程冒烟一律在空临时目录执行，并显式注入 WAO_TARGET_CWD（§7.3
+// ⑧：不带 --cwd 的本地状态读写面在 worktree 里会看到主检出的真实 .wao/）。
+
+// 临时 cwd 下 spawn 用的绝对脚本路径（相对路径 "src/cli.js" 只在 repo 根 cwd 成立）。
+const TD494_CLI = resolve(import.meta.dirname, "../../src/cli.js");
+
+/** TD-494 冒烟公共面：空临时目录 + 注入 env，返回 spawnSync 结果与目录（不清理）。 */
+function spawnTd494(args, extraEnv = {}) {
+  const dir = mkdtempSync(join(tmpdir(), "wao-td494-"));
+  const result = spawnSync(process.execPath, [TD494_CLI, ...args], {
+    cwd: dir,
+    encoding: "utf8",
+    env: { ...process.env, WAO_SKIP_VERSION_GUARD: "1", WAO_TARGET_CWD: dir, ...extraEnv },
+    timeout: 30000,
+  });
+  return { result, dir };
+}
+
+test("TD-494: hasHelpFlag——命中/负例/边界", () => {
+  // 命中：任意位置（含子命令后、命名空间重复写法）。
+  assert.equal(hasHelpFlag(["init", "--help"]), true);
+  assert.equal(hasHelpFlag(["init", "-h"]), true);
+  assert.equal(hasHelpFlag(["wao", "init", "--help"]), true);
+  assert.equal(hasHelpFlag(["wao", "wao", "init", "--help"]), true);
+  assert.equal(hasHelpFlag(["runs", "wait", "run_x", "--until-settled", "--help"]), true);
+  assert.equal(hasHelpFlag(["stage", "3", "--task", "x", "--help"]), true);
+  // 负例：-- 之后是宿主命令参数，绝不拦截。
+  assert.equal(hasHelpFlag(["runs", "gate", "--run", "--", "node", "--help"]), false);
+  assert.equal(hasHelpFlag(["runs", "gate", "--run", "--", "node", "-h"]), false);
+  // 负例：自由文本值旗标的紧邻值恰好是 --help/-h，是参数不是帮助请求。
+  assert.equal(hasHelpFlag(["decision", "add", "--title", "--help"]), false);
+  assert.equal(hasHelpFlag(["decision", "add", "--reason", "-h"]), false);
+  assert.equal(hasHelpFlag(["decision", "add", "--body", "--help", "--context", "-h"]), false);
+  assert.equal(hasHelpFlag(["--prompt", "--help"]), false);
+  assert.equal(hasHelpFlag(["stage", "3", "--task", "x", "--note", "-h"]), false);
+  assert.equal(hasHelpFlag(["consult", "run", "brief.md", "--why", "--help"]), false);
+  assert.equal(hasHelpFlag(["feedback", "close", "fb_1", "--summary", "--help"]), false);
+  // 边界：空 argv、末尾悬空的值旗标、普通调用。
+  assert.equal(hasHelpFlag([]), false);
+  assert.equal(hasHelpFlag(["--prompt"]), false);
+  assert.equal(hasHelpFlag(["runs", "delivery", "review", "run_x", "--all"]), false);
+});
+
+test("TD-494: formatScopedHelp——归一/最长前缀/回退（精确匹配）", () => {
+  const scoped = (argv) => formatScopedHelp(argv, WAO_SUBCOMMANDS);
+  // 裸子命令归一到命名空间形；输出 = 匹配行 + 空行 + 指向完整帮助的提示行。
+  assert.equal(scoped(["init"]), "  wao init [--cwd DIR]\n\n完整帮助：wao --help\n");
+  assert.equal(scoped(["wao", "init"]), scoped(["init"]), "裸形与命名空间形同页");
+  assert.equal(scoped(["wao", "wao", "init"]).includes("  wao init [--cwd DIR]"), true, "命名空间重复写法收拢");
+  // 最长前缀：子命令级优先于命令族级。
+  const decisionAdd = scoped(["wao", "decision", "add"]);
+  assert.equal(decisionAdd.includes("  wao decision add --title T"), true);
+  assert.equal(decisionAdd.includes("wao decision list"), false, "更窄匹配不带入兄弟行");
+  const decision = scoped(["wao", "decision"]);
+  assert.equal(decision.includes("  wao decision add --title T"), true);
+  assert.equal(decision.includes("  wao decision list [--format json]"), true);
+  assert.equal(decision.includes("  wao init"), false);
+  const reclaim = scoped(["worktree", "reclaim"]);
+  assert.equal(reclaim.includes("  worktree reclaim [--cwd DIR]"), true);
+  assert.equal(reclaim.includes("  worktree list"), false, "worktree reclaim 优先于 worktree");
+  const review = scoped(["runs", "delivery", "review"]);
+  assert.equal(review.includes("runs delivery review <runId> (--file-index N"), true);
+  assert.equal(review.includes("[--wait-ms N]"), false, "runs delivery review 优先于 runs delivery");
+  // 命令族级（无子命令）列出全族行。
+  const feedback = scoped(["feedback"]);
+  assert.equal(feedback.includes("  feedback submit --file <md>"), true);
+  assert.equal(feedback.includes("  feedback close <id> --note <text>"), true);
+  assert.equal(scoped(["mcp", "bind"]).includes("  mcp bind --host <host>"), true);
+  assert.equal(scoped(["wao"]).includes("  wao lanes"), true, "裸 wao 命名空间列出全部子命令行");
+  // 回退：未知命令带 --help → 完整 HELP_TEXT（无提示行）。
+  assert.equal(scoped(["frobnicate"]), HELP_TEXT);
+});
+
+test("TD-494: 子进程冒烟——init 四种写法带 --help/-h 一律 exit 0 打印帮助且零写入", () => {
+  const cases = [
+    ["wao", "init", "--help"],
+    ["wao", "init", "-h"],
+    ["init", "--help"],
+    ["wao", "wao", "init", "--help"],
+  ];
+  for (const args of cases) {
+    const { result, dir } = spawnTd494(args);
+    try {
+      assert.equal(result.status, 0, `${args.join(" ")} 应 exit 0（stderr: ${result.stderr}）`);
+      assert.match(result.stdout, /wao init \[--cwd DIR\]/, "stdout 应含 wao init 语法行");
+      assert.ok(!result.stdout.includes("\"initialized\": true"), "不应执行 init 的落盘输出");
+      assert.deepEqual(readdirSync(dir), [], `${args.join(" ")} 不得写任何文件（.wao 不应生成）`);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }
+});
+
+test("TD-494: 子进程冒烟——写副作用命令族带 --help 打印对应语法行且零写入", () => {
+  const cases = [
+    { args: ["wao", "stage", "--help"], expect: /wao stage <n> --task T/ },
+    { args: ["wao", "decision", "add", "--help"], expect: /wao decision add --title T/ },
+    { args: ["wao", "handoff", "write", "--help"], expect: /wao handoff write --from R/ },
+    { args: ["wao", "sweep-claude-config", "--help"], expect: /wao sweep-claude-config \[--apply\]/ },
+    { args: ["wao", "accept", "--help"], expect: /wao accept --run <runId>/ },
+    { args: ["worktree", "reclaim", "--help"], expect: /worktree reclaim \[--cwd DIR\]/ },
+    { args: ["mcp", "bind", "--help"], expect: /mcp bind --host <host>/ },
+    { args: ["skill", "link", "--help"], expect: /skill link --host <host>/ },
+    { args: ["feedback", "--help"], expect: /feedback submit --file <md>/ },
+    { args: ["runs", "settle", "--help"], expect: /runs settle \[--run-dir DIR\]/ },
+    { args: ["wao", "lanes", "--help"], expect: /wao lanes \[<车道>\]/ },
+  ];
+  for (const { args, expect } of cases) {
+    const { result, dir } = spawnTd494(args);
+    try {
+      assert.equal(result.status, 0, `${args.join(" ")} 应 exit 0（stderr: ${result.stderr}）`);
+      assert.match(result.stdout, expect, `${args.join(" ")} 应打印对应语法行`);
+      assert.ok(!result.stdout.includes("完整帮助：wao --help\n\n完整帮助"), "提示行只出现一次");
+      assert.deepEqual(readdirSync(dir), [], `${args.join(" ")} 不得写任何文件`);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }
+});
+
+test("TD-494: 既有定制帮助逐字不变——run --help / consult --help / wao key 四形态", () => {
+  // run --help：主入口拦截后打印的仍是 RUN_USAGE_TEXT（与 runCommand 原输出同字节）。
+  assert.equal(runCliOnPathNode("run --help"), `${RUN_USAGE_TEXT}\n`);
+  // consult --help：仍走 consultCommand 原有用法页。
+  assert.equal(runCliOnPathNode("consult --help"), `${CONSULT_USAGE}\n`);
+  // wao key / wao key set / 裸 key / key set：仍走 waoKeyCommand 原有用法页。
+  for (const cmd of ["wao key --help", "wao key -h", "wao key set --help", "wao key set -h", "key --help", "key set --help"]) {
+    assert.equal(runCliOnPathNode(cmd), `${KEY_USAGE_TEXT}\n`, `${cmd} 应逐字保持 waoKeyCommand 用法页`);
+  }
+  // 裸 help / --help / -h：完整 HELP_TEXT 不变。
+  assert.equal(runCliOnPathNode("--help"), `${HELP_TEXT}\n`);
+});
+
+test("TD-494: run <agentId> --help 安全打印用法页且不派发（--help 非首位）", () => {
+  const { result, dir } = spawnTd494(["run", "glm-flash", "--help"]);
+  try {
+    assert.equal(result.status, 0, `应 exit 0（stderr: ${result.stderr}）`);
+    assert.equal(result.stdout, `${RUN_USAGE_TEXT}\n`, "应打印完整 run 用法页");
+    assert.deepEqual(readdirSync(dir), [], "不派发：零 transcript、零 runs 目录");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("TD-494: 负例——文本值旗标的值不触发帮助（命令照常走原路径）", () => {
+  // wao decision add --title "--help"：--title 的值不构成帮助请求，命令照常执行
+  //（这里落到 decisions/ 缺失的既有拒绝面 exit 1，而不是打印帮助 exit 0）。
+  const { result, dir } = spawnTd494(["wao", "decision", "add", "--title", "--help"]);
+  try {
+    assert.notEqual(result.status, 0, "不拦截时应走命令自身的拒绝面（exit 非零）");
+    assert.ok(!result.stdout.includes("完整帮助"), "不应打印 scoped help");
+    assert.match(result.stderr, /no decisions\/ under/, "应命中 decision add 的既有前置拒绝");
+    assert.deepEqual(readdirSync(dir), [], "拒绝发生在写之前——零写入");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+

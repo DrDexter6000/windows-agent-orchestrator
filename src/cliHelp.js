@@ -104,6 +104,68 @@ Notes:
   - 内部旗标（程序穿线/高级覆盖/测试缝；下列用法不写进上方命令行）：--run-id 预先指定 runId（run 前后台；后台派发时由父进程穿给 detached runner）；--state-dir 覆盖 .wao 状态目录（wao init/decision/stage/handoff/doctor 与 runs dashboard；缺省在链接工作树里重定向到主工作树的 .wao、decisions/ 留在工作树；显式给了就按 cwd 解析不重定向）；--state-root 覆盖 dashboard 常驻实例的状态根（缺省 %LOCALAPPDATA%\\wao\\dashboard，非 Windows 为 ~/.wao-machine/dashboard；测试/内部穿线用）；--generation/--deadline 只属于内部入口 dashboard serve；--route-no-rotation 只属于 run：照常核对路线并记 run.started.route，但受理后不记派工轮换（认证派发用）；--install-root / --example-registry / --reliability-summary 是 wao onboarding 的高级覆盖/测试缝。
 `;
 
+// TD-494：子命令 --help/-h 拦截的两个纯函数（cli.js main 入口统一调用）。
+// 本模块是 shared 叶子：不 import 任何东西，WAO 子命令闭集由调用方传参进来
+// （commands/wao.js 是 adapter——shared 不得上向 import）。
+
+// 自由文本值旗标：紧邻值恰好是 "--help"/"-h" 时是参数不是帮助请求
+//（如 --title "--help"、--prompt "-h"）。闭集与 parseOptions 的语义对齐：
+// 这些旗标的值是给人读的文本，不是路径/枚举。
+const HELP_FLAG_VALUE_FLAGS = new Set([
+  "--prompt", "--reason", "--note", "--title", "--summary", "--why",
+  "--task", "--body", "--context",
+]);
+
+/**
+ * TD-494：argv 里是否带帮助请求（--help / -h）。
+ * 规则：遇到 "--" 停（分隔符之后全是宿主命令参数，如 runs gate --run -- node --help）；
+ * 自由文本值旗标跳过其紧邻值；其余位置的 "--help"/"-h" 即帮助请求。
+ */
+export function hasHelpFlag(argv) {
+  for (let index = 0; index < argv.length; index += 1) {
+    const token = argv[index];
+    if (token === "--") return false;
+    if (token === "--help" || token === "-h") return true;
+    if (HELP_FLAG_VALUE_FLAGS.has(token)) index += 1;
+  }
+  return false;
+}
+
+// scoped help 的收尾提示行：指向完整帮助。
+const SCOPED_HELP_FOOTER = "完整帮助：wao --help";
+
+/**
+ * TD-494：按命令前缀从 HELP_TEXT 提取 scoped 帮助。
+ * 归一：裸 wao 命名空间子命令（init → wao init；wao wao init → wao init）；
+ * 匹配：最长前缀优先（runs delivery review 优先于 runs delivery 优先于 runs），
+ * 词边界对齐（"  <key> " 起始或整行恰为 "  <key>"）。
+ * 回退：没有任何更窄匹配行（未知命令带 --help）→ 完整 HELP_TEXT。
+ */
+export function formatScopedHelp(argv, waoSubcommands) {
+  const words = [];
+  for (const token of argv) {
+    if (token.startsWith("-")) break;
+    words.push(token);
+  }
+  // "wao wao init" 这类名字空间重复写法收拢一个（argv ["wao","wao","init"] 的
+  // 首个 wao 是命名空间派遣器，第二个是同一个命名空间词）。
+  if (words[0] === "wao" && words[1] === "wao") words.shift();
+  // 裸子命令归一到命名空间形：init --help 与 wao init --help 同页。
+  if (words.length > 0 && words[0] !== "wao" && waoSubcommands.includes(words[0])) {
+    words.unshift("wao");
+  }
+  for (let end = words.length; end >= 1; end -= 1) {
+    const key = words.slice(0, end).join(" ");
+    const lines = HELP_TEXT.split("\n").filter(
+      (line) => line === `  ${key}` || line.startsWith(`  ${key} `),
+    );
+    if (lines.length > 0) {
+      return `${lines.join("\n")}\n\n${SCOPED_HELP_FOOTER}\n`;
+    }
+  }
+  return HELP_TEXT;
+}
+
 // A-1（friction 2026-08-15 #1）：run <agentId> 的 agentId 位置误填顶层命令名时
 // （如 `run status ...`）做 did-you-mean 提示。与 HELP_TEXT 的关系是双向守卫
 // （HELP_TEXT 每个两空格命令行首词必须在闭集内，闭集每个成员在 HELP_TEXT
