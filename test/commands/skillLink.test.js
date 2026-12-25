@@ -39,6 +39,7 @@ import {
   unlinkSkill,
 } from "../../src/application/skillLink.js";
 import { waoDoctorCommand } from "../../src/commands/doctor.js";
+import { skillCommand } from "../../src/commands/skill.js";
 
 // ── 夹具 ────────────────────────────────────────────────────────────────────
 
@@ -635,6 +636,35 @@ test("决定0107: cli.js 顶层 skill 命令——预览与未知宿主（子进
   const preview = run(["skill", "link", "--host", "claude-code"]);
   assert.equal(preview.status, 0);
   assert.match(preview.stdout, /"mode": "preview"/);
+});
+
+test("本批: link 提示按宿主区分——codex 不再背书 Claude Code 的会话中途加载，claude-code 保留原说明", async () => {
+  const checkout = makeFixtureCheckout();
+  const codexHome = makeHome(".codex");
+  const claudeHome = makeHome(".claude");
+  const seen = [];
+  const origLog = console.log;
+  console.log = (...a) => { seen.push(a.join(" ")); };
+  try {
+    // CLI 层直跑（主目录/检出根/git 探测经 config 注入——绝不碰真实用户主目录，
+    // 也不依赖运行位置的 git 拓扑）。
+    await skillCommand(["link", "--host", "codex"], { homeDir: codexHome, checkoutRoot: checkout, gitProbe: GIT_CLEAN_MAIN });
+    await skillCommand(["link", "--host", "claude-code"], { homeDir: claudeHome, checkoutRoot: checkout, gitProbe: GIT_CLEAN_MAIN });
+  } finally {
+    console.log = origLog;
+    rmSync(codexHome, { recursive: true, force: true });
+    rmSync(claudeHome, { recursive: true, force: true });
+    rmSync(checkout, { recursive: true, force: true });
+  }
+  const codex = JSON.parse(seen[0]);
+  const claude = JSON.parse(seen[1]);
+  assert.equal(codex.mode, "preview", "codex 预览照常");
+  assert.ok(typeof codex.note === "string" && codex.note.length > 0, "codex 预览带槽位提示");
+  assert.equal(codex.note.includes("Claude Code"), false, `codex 提示不再串台：${codex.note}`);
+  assert.ok(codex.note.includes("新开或重启会话"), "codex 提示改为宿主中性（新开/重启会话生效）");
+  assert.ok(codex.note.includes("链接在不等于宿主已加载"), "codex 提示保留『链接≠已加载』口径");
+  assert.equal(claude.mode, "preview", "claude-code 预览照常");
+  assert.ok(claude.note.includes("Claude Code 会在会话中途加载新技能"), "claude-code 保留原说明");
 });
 
 // ── install.ps1 卸载接入（源级断言）─────────────────────────────────────────

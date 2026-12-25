@@ -19,7 +19,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { execSync } from "node:child_process";
 
-import { resolveDispatchTarget, loadLanesConfig } from "../../src/dispatchResolution.js";
+import { resolveDispatchTarget } from "../../src/dispatchResolution.js";
 import { runCommand } from "../../src/commands/run.js";
 import { runConsult } from "../../src/application/consultService.js";
 import { dispatchRun } from "../../src/application/runDispatch.js";
@@ -35,8 +35,9 @@ import { Readable } from "node:stream";
 const ev = (obj) => JSON.stringify(obj) + "\n";
 const cleanupDir = (dir) => rmSync(dir, { recursive: true, force: true });
 // 第 266 批：执行链接**入口合成的注册表句柄**（服务不再读盘）。测试入口=这里：
-// 把盘上路径用同一个合成器换成句柄（车道表缺省取本安装表，与改前缺省读法同一份）。
-const handleAt = (registryPath, lanesDoc = loadLanesConfig()) => registryFromDoc(
+// 把盘上路径用同一个合成器换成句柄。TD-482：车道表必须显式传夹具（LANES /
+// SPAWN_LANES / …）——不再缺省读真实 config/lanes.json（改夹具型号不再连累测试字面量）。
+const handleAt = (registryPath, lanesDoc) => registryFromDoc(
   JSON.parse(readFileSync(registryPath, "utf8")), lanesDoc,
 );
 
@@ -216,7 +217,7 @@ test("b158a 续修 e2e：run.started.model 与当前 model 值同键序不同 �
       parentRunId: runId, prompt: "continue it",
       delivery: { mode: "git_commit_v1", allowedPaths: ["keep.txt"], verificationCommands: ["node --test"] },
       runDir: join(dir, "runs"), registryPath,
-      registry: handleAt(registryPath),
+      registry: handleAt(registryPath, LANES),
       authorizedWorkspaceRoot: repo, leadSession: "lead-1",
       backendFor: () => ({ supportsSessionReuse: true }),
       spawnFn: fakeSpawn,
@@ -263,8 +264,10 @@ function makeResumeManager(dir, registryPath) {
   };
   return new RunManager({
     config: { registry: registryPath, runDir: join(dir, "runs"), defaultIsolation: "none" },
-    // 注入缝必须把本次请求的车道表继续传下去（否则读到的是本安装表）。
-    readRegistry: async (p, lanesDoc) => (await import("../../src/registry.js")).readRegistry(p, lanesDoc),
+    // 注入缝必须把本次请求的车道表继续传下去。TD-482：调用方显式传的 lanesDoc
+    //（如 LANES_SWITCHED）不得被覆盖；缺省才落夹具表 LANES——绝不静默回退读
+    // 真实 config/lanes.json。
+    readRegistry: async (p, lanesDoc) => (await import("../../src/registry.js")).readRegistry(p, lanesDoc ?? LANES),
     transcriptDir: join(dir, "runs"), backendFor: () => fakeBackend, userEnvReader: async () => ({}),
   });
 }
@@ -417,7 +420,9 @@ test("160 spawn 层：CLI 前台 / 恢复 读到同一份生效条目（binary/a
     ].join(""), "utf8");
     const manager = new RunManager({
       config: { registry: registryPath, runDir, defaultIsolation: "none" },
-      readRegistry: async (p, lanesDoc) => readRegistry(p, lanesDoc),
+      // TD-482：夹具读夹具表，不回退真实 config/lanes.json（本用例显式传句柄，
+      // 此桩只是兜底不静默接真实表）。
+      readRegistry: async (p, lanesDoc) => readRegistry(p, lanesDoc ?? SPAWN_LANES),
       transcriptDir: runDir,
       backendFor: () => fake.backend,
       userEnvReader: async () => ({}),
@@ -557,5 +562,24 @@ test("160 spawn 层：后台派发 / 续修 / 会审 / 认证矩阵 交出的都
     rmSync(repo, { recursive: true, force: true });
   } finally {
     rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// ── TD-482：夹具表权威——合成句柄只认显式传入的夹具车道表 ─────────────────────
+
+test("TD-482: 句柄合成只认显式夹具表（模型值取夹具，与真实 config/lanes.json 无关）", () => {
+  const dir = mkdtempSync(join(tmpdir(), "wao-b158a-td482-"));
+  const registryPath = join(dir, "agents.json");
+  try {
+    writeFileSync(registryPath, JSON.stringify({ laneOverrides: { opus: { cwd: dir } } }), "utf8");
+    // 夹具模型 id 是本测试独有的字符串：若实现仍静默读真实 config/lanes.json，
+    // 生效四轴就不会是这个值（TD-482 的欠条就是"改夹具型号不再连累测试字面量"）。
+    const fixtureModel = "fixture-only-td482-model";
+    const handle = handleAt(registryPath, lanesDocOf([
+      { id: "opus", backend: "claude-code", model: { id: fixtureModel }, reasoning: { effort: "high" }, aliases: {} },
+    ]));
+    assert.equal(handle.getAgent("opus").model.id, fixtureModel, "生效四轴来自显式夹具表");
+  } finally {
+    cleanupDir(dir);
   }
 });

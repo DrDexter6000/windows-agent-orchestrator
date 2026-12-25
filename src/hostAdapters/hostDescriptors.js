@@ -184,6 +184,7 @@ export const HOST_DESCRIPTORS = [
     sessionEnv: ["CLAUDE_CODE_SESSION_ID"], // 桌面端内置 Claude Code 的 shell 环境实见（独立 CLI 未核，缺席则按日）
     skillSlot: {
       dir: ".claude/skills", // homeProof 缺省取首段 .claude
+      hotReloadsInSession: true,
       evidence: {
         date: "2026-11-02",
         hostVersion: "桌面内置 claude-code",

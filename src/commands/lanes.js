@@ -498,6 +498,14 @@ function renderLane(row, width, evidence, quota = null) {
   return lines;
 }
 
+// 注册表不可用行的括号提示：缺失（ENOENT——含首次安装尚未生成 config/agents.json
+// 的正常初态）时点名 onboarding 的可行动出口；其余失败保持原"先修复"提示。
+function registryUnavailableTail(registryError) {
+  return /ENOENT/.test(String(registryError))
+    ? "（车道表本身照常渲染；派发/认证会以上述原因拒绝。首次安装尚未生成 config/agents.json 属正常初态，可先运行 npm run cli -- wao onboarding --agent <id> --apply 启用一条车道）"
+    : "（车道表本身照常渲染；派发/认证会以上述原因拒绝，先修复注册表）";
+}
+
 export async function lanesCommand(args, config) {
   const options = parseOptions(args);
   const registryPath = resolve(options.registry ?? config?.registry ?? "config/agents.json");
@@ -662,7 +670,7 @@ export async function lanesCommand(args, config) {
     // 注册表失败独立成行（不伪装成车道表的问题）。
     if (view.registryError) {
       for (const seg of wrapLines(`注册表: 不可用——${view.registryError}`, width - 2)) out.push(`  ${seg}`);
-      out.push("  （车道表本身照常渲染；派发/认证会以上述原因拒绝，先修复注册表）");
+      out.push(`  ${registryUnavailableTail(view.registryError)}`);
     }
     const isPrivate = !view.lanes.some((row) => row.id === detailRow.id);
     if (isPrivate) {
@@ -745,7 +753,7 @@ export async function lanesCommand(args, config) {
     if (view.registryError) {
       out.push("");
       for (const seg of wrapLines(`注册表: 不可用——${view.registryError}`, width - 2)) out.push(`  ${seg}`);
-      out.push("  （车道表本身照常渲染；派发/认证会以上述原因拒绝，先修复注册表）");
+      out.push(`  ${registryUnavailableTail(view.registryError)}`);
     }
     // 153 批：出处（sha256 与画像路径）收进 --evidence，缺省一屏不印。
     if (options.evidence) {

@@ -57,6 +57,30 @@ test("registry validate: prependArgs 必须是数组", () => {
   }
 });
 
+test("初次安装毛刺修: registry validate 缺注册表文件（ENOENT，首次安装初态）→ 可行动 onboarding 提示而非裸异常栈，exit 1", () => {
+  const dir = mkdtempSync(join(tmpdir(), "wao-registry-enoent-"));
+  try {
+    const missingPath = join(dir, "agents.json"); // 从不创建——首次安装尚未生成 config/agents.json 的形状
+    const result = spawnSync(process.execPath, [
+      "src/cli.js",
+      // --run-dir 与 "validate" 同行（staticRunsGuard validate-no-run-dir 单行约定）。
+      "registry", "validate", "--run-dir", join(dir, "runs-none"),
+      "--registry", missingPath,
+    ], {
+      cwd: process.cwd(),
+      encoding: "utf8",
+      env: { ...process.env, WAO_SKIP_VERSION_GUARD: "1" },
+    });
+    assert.equal(result.status, 1, "缺注册表 = invalid → exit 1");
+    assert.match(result.stdout, /✖ 未找到注册表文件（/, "固定文案开头（路径转义后拼入）");
+    assert.match(result.stdout, /如为首次安装，请先运行：npm run cli -- wao onboarding --agent <id> --apply/, "可行动的 onboarding 提示在场");
+    assert.ok(!result.stdout.includes("ENOENT: no such file or directory, open"), "裸系统异常文案不外抛");
+    assert.ok(!result.stdout.includes("\n    at "), "不暴露异常栈");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 // ── 0065（0045 §1.2 终局）：seatRole 弃用 advisory + 对抗性派生 ────────────────
 
 test("0065: registry validate 对在场 seatRole 出弃用 advisory——不拒载、不回显值", () => {

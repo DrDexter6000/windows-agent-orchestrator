@@ -2086,7 +2086,22 @@ export function projectConsultReceipt(result, { pageMeasure } = {}) {
     .filter((line) => typeof line === "string" && line.length > 0);
   if (nextStep !== null && routeNotes.length > 0) {
     const suffix = ` [wao] ${routeNotes.join("；")}`;
-    if (`${nextStep}${suffix}`.length <= NEXT_STEP_MAX_LEN) nextStep = `${nextStep}${suffix}`;
+    if (`${nextStep}${suffix}`.length <= NEXT_STEP_MAX_LEN) {
+      nextStep = `${nextStep}${suffix}`;
+    } else {
+      // TD-489：整串超帽不再整串丢弃——额度提醒排最前（其余保持原相对顺序），
+      // 逐条尝试：只有完整落进帽的项才拼入。帽不动、正文不动、schema 不动。
+      const ordered = [
+        ...routeNotes.filter((line) => line.startsWith("额度提醒")),
+        ...routeNotes.filter((line) => !line.startsWith("额度提醒")),
+      ];
+      const kept = [];
+      for (const line of ordered) {
+        const candidate = ` [wao] ${[...kept, line].join("；")}`;
+        if (`${nextStep}${candidate}`.length <= NEXT_STEP_MAX_LEN) kept.push(line);
+      }
+      if (kept.length > 0) nextStep = `${nextStep} [wao] ${kept.join("；")}`;
+    }
   }
   // 第 156 批：会审 label（创建与读取都经 result 携带；旧记录缺 → 键缺省）。
   // label 只有「非空且 ≤80」才进回执（记录改坏/注入越界按缺省）。

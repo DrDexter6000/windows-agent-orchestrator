@@ -1933,3 +1933,46 @@ test("route gate: consult route notes ride the nextStep suffix channel (capped, 
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+// =====================================================================
+// TD-489 — routeNotes 整串超帽时不再整串丢弃：额度提醒排最前、逐条放得进才拼入
+// （NEXT_STEP_MAX_LEN 帽不动、基础 nextStep 正文不截断、回执 schema 不动）。
+// =====================================================================
+
+test("TD-489: routeNotes 整串超帽——额度提醒优先保留；放不下的长提示省略；放得下时原顺序原字符串", () => {
+  const measure = (seat, candidate) => Buffer.byteLength(candidate, "utf8") + 400;
+  const seats = [receiptSeat("seat_a", { runId: "run_td489_a", runState: "pending", finalText: "" })];
+  const base = projectConsultReceipt(receiptFixture(seats), { pageMeasure: measure });
+  assert.ok(typeof base.nextStep === "string" && base.nextStep.length < 480, "前提：基础 nextStep 在帽内");
+
+  // 两条放不进的长路线提示 + 一条单独放得进的额度提醒。
+  const longA = `路线A：${"甲".repeat(480)}`;
+  const longB = `路线B：${"乙".repeat(480)}`;
+  const reminder = "额度提醒：rev_1 紧张，剩 8%";
+  const receipt = projectConsultReceipt({
+    ...receiptFixture(seats),
+    routeNotes: [longA, longB, reminder],
+  }, { pageMeasure: measure });
+  assert.ok(receipt.nextStep.length <= 480, `帽不动（实际 ${receipt.nextStep.length}）`);
+  assert.ok(receipt.nextStep.startsWith(base.nextStep), "基础 nextStep 完整不截断");
+  assert.ok(receipt.nextStep.includes(` [wao] ${reminder}`), "额度提醒保留（不再整串丢弃）");
+  assert.ok(!receipt.nextStep.includes(longA) && !receipt.nextStep.includes(longB), "放不下的长路线提示省略");
+
+  // 混合场景：额度提醒排最前，随后才尝试其余路线提示（原相对顺序）。
+  const shortNote = "族系未知，未核对";
+  const mixed = projectConsultReceipt({
+    ...receiptFixture(seats),
+    routeNotes: [shortNote, longA, reminder],
+  }, { pageMeasure: measure });
+  assert.ok(mixed.nextStep.length <= 480, `帽不动（实际 ${mixed.nextStep.length}）`);
+  const reminderAt = mixed.nextStep.indexOf(` [wao] ${reminder}`);
+  assert.ok(reminderAt >= 0, "提醒在场");
+  assert.ok(mixed.nextStep.includes(shortNote), "放得进的短提示也保留");
+  assert.ok(mixed.nextStep.indexOf(shortNote) > reminderAt, "额度提醒排在其余路线提示之前");
+
+  // 全部放得下 → 原顺序与原字符串逐字不变（兼容既有拼接契约），无 schema 新字段。
+  const small = ["甲提示", "额度提醒：rev_1 紧张", "乙提示"];
+  const fits = projectConsultReceipt({ ...receiptFixture(seats), routeNotes: small }, { pageMeasure: measure });
+  assert.equal(fits.nextStep, `${base.nextStep} [wao] ${small.join("；")}`, "放得下：原顺序原字符串");
+  assert.equal(Object.keys(fits).includes("routeNotes"), false, "不改 output schema（无新字段）");
+});

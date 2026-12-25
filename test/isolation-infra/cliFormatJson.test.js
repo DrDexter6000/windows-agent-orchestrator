@@ -107,6 +107,40 @@ test("TD-86: registry validate --format json 输出 {checked,valid,agents}，维
 });
 
 // =====================================================================
+// 初次安装毛刺修: registry validate——注册表文件不存在（ENOENT，首次安装初态）
+// 不外抛裸异常栈：text 给 onboarding 提示、json 出 {checked:0,valid:false,
+// agents:[],issues:[…],infos:[]}，两种模式都维持 invalid → exit 1。
+// =====================================================================
+
+test("初次安装毛刺修: registry validate 缺注册表文件（ENOENT）——json 结构化提示 + text onboarding 提示，exit 1、零异常栈", async () => {
+  const dir = makeTempDir("wao-fmt-validate-enoent-");
+  try {
+    const missingPath = join(dir, "agents.json"); // 从不创建——首次安装的初态形状
+    const rj = await runCli(["registry", "validate", "--registry", missingPath, "--run-dir", join(dir, "runs-none"), "--format", "json"]);
+    assert.equal(rj.status, 1, "JSON 模式维持 exit code 契约（invalid → exit 1）");
+    const parsed = JSON.parse(rj.stdout);
+    assert.deepEqual(
+      { checked: parsed.checked, valid: parsed.valid, agents: parsed.agents, infos: parsed.infos },
+      { checked: 0, valid: false, agents: [], infos: [] },
+      "JSON 契约：空校验 + valid:false（字段集不变）",
+    );
+    assert.equal(parsed.issues.length, 1, "恰好一条 issue");
+    assert.match(parsed.issues[0], /未找到注册表文件（ENOENT）/, "issue 点名 ENOENT 初态");
+    assert.match(parsed.issues[0], /npm run cli -- wao onboarding --agent <id> --apply/, "可行动的 onboarding 提示在场");
+    assert.ok(!rj.stdout.includes("\n    at "), "不暴露异常栈");
+
+    const rt = await runCli(["registry", "validate", "--registry", missingPath, "--run-dir", join(dir, "runs-none")]);
+    assert.equal(rt.status, 1, "text 模式同样 exit 1");
+    assert.match(rt.stdout, /✖ 未找到注册表文件（/);
+    assert.match(rt.stdout, /如为首次安装，请先运行：npm run cli -- wao onboarding --agent <id> --apply/);
+    assert.ok(!rt.stdout.includes("ENOENT: no such file or directory, open"), "裸系统异常文案不外抛");
+    assert.ok(!rt.stdout.includes("\n    at "), "不暴露异常栈");
+  } finally {
+    cleanupDir(dir);
+  }
+});
+
+// =====================================================================
 // TD-317: registry validate——非法键名条目绝不回显键名。
 // 键名是磁盘上的不可信数据（可含敏感串/换行，换行在文本模式可伪造一行）；
 // 非法条目以 agents 内 1 起序号指代（JSON: id:null + position；text: ✖ #<序号>），

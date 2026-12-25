@@ -327,6 +327,24 @@ export const RUN_DISPATCH_OUTPUT = z.object({
 // 只丢资源提示。第 260 批：派发面的 requireCommands × backend 提示走同一条 suffix
 // 通道（顺序：合同提醒 → 该提示 → 资源提示），放不下同样只丢提示。
 // 返回 advisoryIncluded 让调用方只在资源提示真正带出时记账。
+// TD-489：路线提示行里的额度提醒段（routeCheck 恰一行 "额度提醒：…"，可能经
+// "；" 与路线提示拼成一行）在帽紧张时优先带出——整串路线行放不下时原实现连
+// 额度提醒一起丢，Lead 看不见额度状态。帽不动、schema 不动、基础正文不截断。
+
+/** 额度提醒段的闭集提取：恰 "额度提醒：…" 到下一个 "；"（或串尾）；无则两键 null。 */
+const QUOTA_REMINDER_PREFIX = "额度提醒：";
+
+function splitQuotaReminderOf(routeAdvisory) {
+  if (typeof routeAdvisory !== "string" || routeAdvisory.length === 0) return { reminder: null, rest: null };
+  const at = routeAdvisory.indexOf(QUOTA_REMINDER_PREFIX);
+  if (at < 0) return { reminder: null, rest: null };
+  const end = routeAdvisory.indexOf("；", at);
+  const reminder = end < 0 ? routeAdvisory.slice(at) : routeAdvisory.slice(at, end);
+  const rest = (routeAdvisory.slice(0, at) + (end < 0 ? "" : routeAdvisory.slice(end + 1)))
+    .split("；").filter((seg) => seg.length > 0).join("；");
+  return { reminder, rest: rest.length > 0 ? rest : null };
+}
+
 export function buildDispatchAcceptedNextStep({
   runId, contractAdvisories, capabilityAdvisory = null, routeAdvisory = null, resourceAdvisory,
 }) {
@@ -342,14 +360,42 @@ export function buildDispatchAcceptedNextStep({
   const capability = typeof capabilityAdvisory === "string" && capabilityAdvisory.length > 0
     ? `[wao] advisory: ${capabilityAdvisory}`
     : null;
-  if (capability !== null && `${current} ${capability}`.length <= LEAD_ADVISORY_WIRE_MAX_LEN) {
-    current = `${current} ${capability}`;
-  }
   // 第 346 批：路线核对的提示行（unsure/unchecked/off_route_why 照派时的那句）
   // 经同一 suffix 通道带回；帽内放不下只丢提示，帽不动、绝不回显 why 原文。
-  if (typeof routeAdvisory === "string" && routeAdvisory.length > 0) {
-    const routeLine = `[wao] ${routeAdvisory}`;
-    if (`${current} ${routeLine}`.length <= LEAD_ADVISORY_WIRE_MAX_LEN) {
+  const routeLine = typeof routeAdvisory === "string" && routeAdvisory.length > 0
+    ? `[wao] ${routeAdvisory}`
+    : null;
+  const { reminder, rest } = splitQuotaReminderOf(routeAdvisory);
+  const reminderLine = reminder !== null ? `[wao] ${reminder}` : null;
+  const restLine = rest !== null ? `[wao] ${rest}` : null;
+  // 修正二（审查发现的真实超帽）：capability 与路线行**各自** ≤ 帽不代表叠加后
+  // 仍 ≤ 帽——只查 current+routeLine 就先拼 capability 再无条件拼 routeLine，
+  // 两者单独放得下、合起来超帽时回执会超出 output schema 的 .max(480) 直接
+  // parse 报错。所以"整串放得下"分支必须按**两者一起**量帽；帽紧张分支每拼
+  // 一段都重新量帽，任何组合下 current 恒 ≤ LEAD_ADVISORY_WIRE_MAX_LEN。
+  const fitsCombined = routeLine !== null && (capability !== null
+    ? `${current} ${capability} ${routeLine}`.length <= LEAD_ADVISORY_WIRE_MAX_LEN
+    : `${current} ${routeLine}`.length <= LEAD_ADVISORY_WIRE_MAX_LEN);
+  if (fitsCombined) {
+    // 整串放得下：既有顺序（capability 在前）与原字符串不变。
+    if (capability !== null) {
+      current = `${current} ${capability}`;
+    }
+    current = `${current} ${routeLine}`;
+  } else {
+    // 帽紧张（TD-489）：额度提醒优先带出，再 capability、再其余路线提示。
+    if (reminderLine !== null && `${current} ${reminderLine}`.length <= LEAD_ADVISORY_WIRE_MAX_LEN) {
+      current = `${current} ${reminderLine}`;
+    }
+    if (capability !== null && `${current} ${capability}`.length <= LEAD_ADVISORY_WIRE_MAX_LEN) {
+      current = `${current} ${capability}`;
+    }
+    if (restLine !== null && `${current} ${restLine}`.length <= LEAD_ADVISORY_WIRE_MAX_LEN) {
+      current = `${current} ${restLine}`;
+    }
+    // 没有额度提醒段可提取时，路线行单独放得下就照旧带出（旧实现的形状：
+    // capability 太长被丢、路线行单独 ≤ 帽 → 路线行在）。
+    if (reminderLine === null && routeLine !== null && `${current} ${routeLine}`.length <= LEAD_ADVISORY_WIRE_MAX_LEN) {
       current = `${current} ${routeLine}`;
     }
   }

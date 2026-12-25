@@ -2486,6 +2486,94 @@ test("route nextStep: 接近上限时只丢路线提示、回执其余不变", a
   } finally { await h.cleanup(); }
 });
 
+// ── TD-489：路线行里的额度提醒在 480 帽紧张时优先带出（帽不动、schema 不动、
+// 基础正文不截断；全部放得下时保持既有顺序与原字符串）─────────────────────────
+
+test("TD-489: 整串路线行放不下时额度提醒优先保留（≤480、基础正文完整、其余路线提示照旧省略）", () => {
+  const runId = "run_td489_dispatch_a";
+  const base = buildDispatchAcceptedNextStep({ runId, routeAdvisory: null, resourceAdvisory: null }).nextStep;
+  assert.ok(base.length < NEXT_STEP_MAX_LEN, "前提：基础正文本身在帽内");
+  const reminder = "额度提醒：coder 用尽";
+  const longHint = `路线偏离（带理由照派）：期望 coder_a、coder_b；${"补".repeat(NEXT_STEP_MAX_LEN)}`;
+  const routeAdvisory = `${longHint}；${reminder}`;
+  const r = buildDispatchAcceptedNextStep({ runId, routeAdvisory, resourceAdvisory: null });
+  assert.ok(r.nextStep.length <= NEXT_STEP_MAX_LEN, `帽不动（实际 ${r.nextStep.length}）`);
+  assert.ok(r.nextStep.startsWith(`${base} [wao] 额度提醒`), "额度提醒紧跟基础正文（优先带出）");
+  assert.ok(r.nextStep.includes(`[wao] ${reminder}`), "额度提醒在帽内带出");
+  assert.equal(r.nextStep.includes(longHint), false, "放不下的其余路线提示照旧省略");
+  assert.equal(r.advisoryIncluded, false, "resourceAdvisory 没拼入 → 仍为 false");
+});
+
+test("TD-489: 帽紧张时额度提醒先于 capability 提示；放不下的 capability 照旧省略", () => {
+  const runId = "run_td489_dispatch_b";
+  const reminder = "额度提醒：coder 用尽";
+  const longCapability = `advisory ${"x".repeat(NEXT_STEP_MAX_LEN)}`;
+  const routeAdvisory = `路线偏离（带理由照派）：期望 coder_a；${"补".repeat(NEXT_STEP_MAX_LEN)}；${reminder}`;
+  const tight = buildDispatchAcceptedNextStep({
+    runId, capabilityAdvisory: longCapability, routeAdvisory, resourceAdvisory: null,
+  });
+  assert.ok(tight.nextStep.length <= NEXT_STEP_MAX_LEN, `帽不动（实际 ${tight.nextStep.length}）`);
+  assert.ok(tight.nextStep.includes(`[wao] ${reminder}`), "额度提醒带出");
+  assert.equal(tight.nextStep.includes(longCapability), false, "放不下的 capability 照旧省略（不占额度提醒的位）");
+  const reminderAt = tight.nextStep.indexOf(`[wao] ${reminder}`);
+  assert.ok(reminderAt >= 0, "提醒在场（位置前提）");
+  assert.ok(!tight.nextStep.slice(0, reminderAt).includes("[wao] advisory:"), "提醒之前没有 capability 提示（额度提醒优先）");
+});
+
+test("TD-489 修正二: capability 与路线行各自 ≤480、叠加超帽 → 不溢出，额度提醒保留（回归钉）", () => {
+  const runId = "run_td489_dispatch_d";
+  const base = buildDispatchAcceptedNextStep({ runId, routeAdvisory: null, resourceAdvisory: null }).nextStep;
+  assert.ok(base.length < NEXT_STEP_MAX_LEN, "前提：基础正文在帽内");
+  // 尺寸构造：capability 与 routeLine 各自单独都放得进 480，三者（基础正文 +
+  // capability + 路线行）合起来超过 480——修复前这个组合会把 nextStep 拼到
+  // 帽外，output schema 的 .max(480) 直接 parse 报错。
+  const capability = "x".repeat(120);
+  const reminder = "额度提醒：coder 用尽";
+  const routeAdvisory = `${reminder}；${"补".repeat(130)}`;
+  const capabilityLine = `[wao] advisory: ${capability}`;
+  const routeLine = `[wao] ${routeAdvisory}`;
+  assert.ok(`${base} ${capabilityLine}`.length <= NEXT_STEP_MAX_LEN, "前提：capability 单独放得下");
+  assert.ok(`${base} ${routeLine}`.length <= NEXT_STEP_MAX_LEN, "前提：路线行单独放得下");
+  assert.ok(`${base} ${capabilityLine} ${routeLine}`.length > NEXT_STEP_MAX_LEN, "前提：三者叠加超帽");
+  // 构造期间不抛（修复前这里会在 parse 时炸，构造层先证不溢出）。
+  const r = buildDispatchAcceptedNextStep({ runId, capabilityAdvisory: capability, routeAdvisory, resourceAdvisory: null });
+  assert.ok(r.nextStep.length <= NEXT_STEP_MAX_LEN, `任何组合下恒 ≤ 帽（实际 ${r.nextStep.length}）`);
+  assert.ok(r.nextStep.startsWith(base), "基础正文完整不截断");
+  assert.ok(r.nextStep.includes(`[wao] ${reminder}`), "额度提醒优先保留");
+  const reminderAt = r.nextStep.indexOf(`[wao] ${reminder}`);
+  const capabilityAt = r.nextStep.indexOf(capabilityLine);
+  assert.ok(capabilityAt > reminderAt, "帽紧张分支：额度提醒先于 capability");
+  assert.equal(r.nextStep.includes(routeAdvisory), false, "叠加放不下的完整路线行不进（不溢出）");
+});
+
+test("TD-489: 全部放得下时保持既有顺序与原字符串不变（兼容既有拼接契约）", () => {
+  const runId = "run_td489_dispatch_c";
+  const base = buildDispatchAcceptedNextStep({ runId, routeAdvisory: null, resourceAdvisory: null }).nextStep;
+  const capability = "短版 requireCommands 提示";
+  const routeAdvisory = "路线偏离（带理由照派）期望 coder_a；额度提醒：coder_a 紧张，剩 5%";
+  const r = buildDispatchAcceptedNextStep({
+    runId, capabilityAdvisory: capability, routeAdvisory, resourceAdvisory: null,
+  });
+  assert.equal(
+    r.nextStep,
+    `${base} [wao] advisory: ${capability} [wao] ${routeAdvisory}`,
+    "放得下：capability → 整串路线行（含额度提醒），顺序与字符串逐字不变",
+  );
+  // 整串路线行（含提醒）放不下但提醒单独放得下 → 提醒优先；随后 resourceAdvisory
+  // 真拼入时 advisoryIncluded 才为 true（记账语义不变）。
+  const resourceAdvisory = "本轮资源提示";
+  const shortReminder = "额度提醒：coder 用尽";
+  const withRoom = buildDispatchAcceptedNextStep({ runId, routeAdvisory: shortReminder, resourceAdvisory });
+  assert.equal(withRoom.advisoryIncluded, true, "资源提示真拼入 → true");
+  assert.ok(withRoom.nextStep.endsWith(` ${resourceAdvisory}`), "资源提示仍在末尾");
+  const noRoom = buildDispatchAcceptedNextStep({
+    runId,
+    routeAdvisory: `路线偏离：${"补".repeat(NEXT_STEP_MAX_LEN)}；${shortReminder}`,
+    resourceAdvisory: "z".repeat(NEXT_STEP_MAX_LEN),
+  });
+  assert.equal(noRoom.advisoryIncluded, false, "资源提示放不下 → false（记账语义不变）");
+});
+
 test("route gate: on-route dispatch carries route:\"ok\" on the receipt and threads routeFact; why is redacted+bounded into the fact; rotation is recorded", async () => {
   const dir = mkdtempSync(join(tmpdir(), "wao-route-ok-"));
   try {

@@ -171,7 +171,27 @@ async function registryValidateCommand(args, config) {
   // text 路径字节不变；JSON 模式维持 exit code 契约（invalid → exit 1）。
   const asJson = options.format === "json";
   const registryPath = resolve(options.registry ?? config.registry);
-  const raw = await readFile(registryPath, "utf8");
+  // 首次安装尚未创建 config/agents.json 是正常初态：ENOENT 不外抛裸异常栈，
+  // 按输出模式给可行动提示（onboarding）；其余读取失败仍按原行为抛出。
+  let raw;
+  try {
+    raw = await readFile(registryPath, "utf8");
+  } catch (e) {
+    if (e?.code !== "ENOENT") throw e;
+    if (asJson) {
+      console.log(JSON.stringify({
+        checked: 0,
+        valid: false,
+        agents: [],
+        issues: ["未找到注册表文件（ENOENT）：如为首次安装，请先运行 npm run cli -- wao onboarding --agent <id> --apply"],
+        infos: [],
+      }, null, 2));
+    } else {
+      console.log(`✖ 未找到注册表文件（${escapeControlChars(registryPath)}）。如为首次安装，请先运行：npm run cli -- wao onboarding --agent <id> --apply`);
+    }
+    process.exitCode = 1;
+    return;
+  }
 
   let parsed;
   try {

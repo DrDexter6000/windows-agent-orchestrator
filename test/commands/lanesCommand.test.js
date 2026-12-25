@@ -1794,6 +1794,40 @@ test("wao lanes 注册表读不出时不显示'没写路线'说明行（缺失�
   }
 });
 
+test("初次安装毛刺修: 注册表缺失（ENOENT）→ 括号提示点名首次安装初态与 onboarding 出口；JSON 字段不变", async () => {
+  const env = makeRoutesEnv(undefined);
+  const agentsPath = join(env.dir, "agents.json");
+  try {
+    rmSync(agentsPath, { force: true }); // 首次安装尚未生成 config/agents.json 的形状
+    const readers = fakeQuotaReaders();
+    // 缺省一屏：括号提示行带初态说明与可行动出口（原"先修复注册表"行被替换）。
+    const run = await runLanes(env.dir, env.traitsResult, [], {
+      laneQuota: readers.laneQuota,
+      routeStatePath: env.routeStatePath,
+    });
+    assert.ok(run.text.includes("注册表: 不可用"), "注册表失败如实标出");
+    assert.ok(run.text.includes("首次安装尚未生成 config/agents.json 属正常初态"), "初态说明在场");
+    assert.ok(run.text.includes("npm run cli -- wao onboarding --agent <id> --apply"), "onboarding 出口在场");
+    assert.equal(run.exitCode, 1, "注册表失败退出码 1 不变");
+    // 车道详情（wao lanes <车道>）：同一提示在详情视图也在场。
+    const detail = await runLanes(env.dir, env.traitsResult, ["sol"], {
+      laneQuota: readers.laneQuota,
+      routeStatePath: env.routeStatePath,
+    });
+    assert.ok(detail.text.includes("注册表: 不可用"), "详情视图注册表失败如实标出");
+    assert.ok(detail.text.includes("首次安装尚未生成 config/agents.json 属正常初态"), "详情视图初态说明在场");
+    assert.ok(detail.text.includes("npm run cli -- wao onboarding --agent <id> --apply"), "详情视图 onboarding 出口在场");
+    // --json：原有字段不变（registryError 原样承载 ENOENT 事实，不加新字段）。
+    const json = await runLanes(env.dir, env.traitsResult, ["--json"], {
+      laneQuota: readers.laneQuota,
+      routeStatePath: env.routeStatePath,
+    });
+    assert.ok(typeof json.payload.registryError === "string" && json.payload.registryError.includes("ENOENT"),
+      "registryError 字段原样在场");
+    assert.ok(json.payload.registryError.includes("onboarding") === false, "JSON 不混入渲染层提示（提示只在文本面）");
+  } finally { cleanupDir(env.dir); }
+});
+
 // ── 本批新增：注册表路线表（顶层 routes）的解析与降级（句柄面）──────────────
 // 按本批任务书"放进现有合适的注册表测试文件"的意图放在这里：本文件已持有
 // `wao lanes` × 注册表 routes 的夹具与命令面断言，而 test/registry-roles/

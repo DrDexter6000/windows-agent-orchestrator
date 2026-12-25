@@ -36,7 +36,8 @@
 
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import test from "node:test";
 import assert from "node:assert/strict";
 
@@ -630,6 +631,29 @@ test("TD-318: invocation_method 动态值含换行（installer 根版本）—�
     const layoutLines = physical.filter((l) => l.includes("当前检出（安装权威候选之一）"));
     assert.ok(layoutLines.length >= 1, "安装形态内容行在场");
     assert.ok(!layoutLines.some((l) => l.includes("invocation_method:")), "排版换行保留：内容行与前缀行是不同物理行");
+  } finally {
+    if (root) rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("初次安装毛刺修: 当前检出行是规范化根路径——不再带 src\\commands\\..\\.. 的未解析段", async () => {
+  let root;
+  try {
+    root = makeRoot((dir) => ({}));
+    const textLines = await doctorRunLines(root, []);
+    const layoutLines = textLines.join("\n").split("\n").filter((l) => l.includes("当前检出（安装权威候选之一）"));
+    assert.ok(layoutLines.length >= 1, "当前检出行在场（文本模式）");
+    // 修复前的字符串拼接会把 "...\src\commands\..\.." 原样带进输出（正/反斜杠
+    // 两种分隔形态都反证）；resolve 规范化后不得再出现 ".." 路径段。
+    assert.ok(
+      layoutLines.every((l) => !l.includes("/../") && !l.includes("\\..\\")),
+      `当前检出行不得携带未解析的 ".." 路径段：${JSON.stringify(layoutLines)}`,
+    );
+    // 规范化后的路径仍指向本检出根（src/commands 的上两级）。
+    assert.ok(
+      layoutLines.some((l) => l.includes(join(resolve(dirname(fileURLToPath(import.meta.url)), "..", "..")))),
+      "当前检出行是本检出的规范化根路径",
+    );
   } finally {
     if (root) rmSync(root, { recursive: true, force: true });
   }

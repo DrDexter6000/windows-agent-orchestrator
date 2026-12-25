@@ -202,7 +202,7 @@ test("修复二 runner：启用的表校验后复用（显式解析不再读第�
       agentId: "opus", prompt: "x", registry: registryPath, runDir,
       lanesMergeSpec: `sha256:${OPUS_DOC.sha256}`,
       loadLanesConfigFn: () => { lanesLoads += 1; return OPUS_DOC; },
-      readRegistryFn: async (p) => { registryReads += 1; return readRegistry(p); },
+      readRegistryFn: async (p, lanesDoc) => { registryReads += 1; return readRegistry(p, lanesDoc ?? OPUS_DOC); },
       // 显式车道+角色：旧实现此时会另读一次车道表（:361），registry 也会被
       // 材料复核/显式解析/start 各读一次。
       lane: "opus", role: "coder",
@@ -232,7 +232,8 @@ test("修复一 CLI run：私有条目去四轴 + 车道表在场 → --explain 
         ["--lane", "opus", "--role", "coder", "--explain", "--registry", registryPath, "--run-dir", join(dir, "runs")],
         {
           registry: registryPath, runDir: join(dir, "runs"),
-          readRegistry: async () => (await import("../../src/registry.js")).readRegistry(registryPath),
+          // TD-482：桩透传调用方的车道表（缺省夹具 OPUS_DOC），不静默读真实 config/lanes.json。
+          readRegistry: async (p, lanesDoc) => (await import("../../src/registry.js")).readRegistry(p, lanesDoc ?? OPUS_DOC),
           loadLanesConfigFn: () => { lanesLoads += 1; return OPUS_DOC; },
           backendFor: () => fakeBackend(),
         },
@@ -269,7 +270,8 @@ test("修复一 retry：私有条目去四轴 → 重派按车道表四轴（run
     try {
       await retryCommand([runId, "--registry", registryPath, "--run-dir", runDir], {
         registry: registryPath, runDir,
-        readRegistry: async () => (await import("../../src/registry.js")).readRegistry(registryPath),
+        // TD-482：桩透传调用方的车道表（缺省夹具 OPUS_DOC），不静默读真实 config/lanes.json。
+        readRegistry: async (p, lanesDoc) => (await import("../../src/registry.js")).readRegistry(p, lanesDoc ?? OPUS_DOC),
         loadLanesConfigFn: () => { lanesLoads += 1; return OPUS_DOC; },
         backendFor: () => fakeBackend(),
       });
@@ -368,7 +370,8 @@ test("修复一 CLI runs continue：私有条目去四轴 + 生效四轴与 run.
         ["continue", runId, "--prompt-file", promptFile, "--cwd", repo, "--registry", registryPath, "--run-dir", runDir, "--format", "json"],
         {
           registry: registryPath, runDir,
-          readRegistry: async () => (await import("../../src/registry.js")).readRegistry(registryPath),
+          // TD-482：桩透传调用方的车道表（缺省夹具 OPUS_DOC），不静默读真实 config/lanes.json。
+          readRegistry: async (p, lanesDoc) => (await import("../../src/registry.js")).readRegistry(p, lanesDoc ?? OPUS_DOC),
           loadLanesConfigFn: () => { lanesLoads += 1; return OPUS_DOC; },
           backendFor: () => ({ supportsSessionReuse: true }),
         },
@@ -463,7 +466,7 @@ test("160 并排：车道合成与自包含条目（等价接线）→ run.start
       writeFileSync(registryPath, JSON.stringify(registryDoc), "utf8");
       const manager = new RunManager({
         config: { registry: registryPath, runDir: join(dir, "runs"), defaultIsolation: "none" },
-        readRegistry: async (p, lanesDoc) => (await import("../../src/registry.js")).readRegistry(p, lanesDoc),
+        readRegistry: async (p, lanesDoc) => (await import("../../src/registry.js")).readRegistry(p, lanesDoc ?? OPUS_DOC),
         transcriptDir: join(dir, "runs"),
         backendFor: () => fakeBackend(),
         userEnvReader: async () => ({}),
@@ -491,4 +494,28 @@ test("160 并排：车道合成与自包含条目（等价接线）→ run.start
     lanesDoc: OPUS_DOC,
   });
   assert.equal(laneStripped, selfContained, "车道合成（去四轴 + 本机覆盖）与等价自包含条目接线逐字节相同");
+});
+// ── TD-482：起跑四轴只认注入的夹具表（改夹具型号即证与真实 config/lanes.json 解耦） ──
+
+test("TD-482: 起跑四轴来自注入的夹具表（模型值与真实 config/lanes.json 无关）", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "wao-f1-td482-"));
+  const runDir = join(dir, "runs");
+  try {
+    const registryPath = join(dir, "agents.json");
+    writeFileSync(registryPath, JSON.stringify({ laneOverrides: { opus: { cwd: dir } } }), "utf8");
+    // 夹具模型 id 是本测试独有的字符串：runner 若静默读真实 config/lanes.json，
+    // run.started 的 model 就不会是它（readRegistry 桩透传夹具表，不回退真实表）。
+    const fixtureModel = "fixture-only-td482-model";
+    const fixtureDoc = lanesDocOf([{ ...OPUS_LANE, model: { id: fixtureModel } }]);
+    const result = await runBackground({
+      agentId: "opus", prompt: "x", registry: registryPath, runDir,
+      lanesMergeSpec: `sha256:${fixtureDoc.sha256}`,
+      loadLanesConfigFn: () => fixtureDoc,
+      readRegistryFn: async (p, lanesDoc) => readRegistry(p, lanesDoc ?? fixtureDoc),
+      backendFor: () => fakeBackend(), waitTimeout: 3000, pollInterval: 10,
+    });
+    assert.equal(result.completed, true, `起跑成功（error: ${result.error}）`);
+    const started = (await readTranscript(join(runDir, `${result.runId}.jsonl`))).find((e) => e.type === "run.started");
+    assert.equal(started.model.id, fixtureModel, "run.started 记录夹具模型值");
+  } finally { cleanupDir(dir); }
 });

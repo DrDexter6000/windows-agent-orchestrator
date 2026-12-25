@@ -1233,7 +1233,9 @@ export async function waoDoctorCommand(args, config) {
     installLines.push(`installer 根在场：${escapeControlChars(join(doctorHome, "wao"))}（版本 ${escapeControlChars(cv)}）。`);
   }
   if (shimVersion !== null && shimVersion !== "未知") rootVersions.push(["PATH 全局 shim", shimVersion]);
-  installLines.push(`当前检出（安装权威候选之一）：${escapeControlChars(dirname(fileURLToPath(import.meta.url)) + sep + ".." + sep + "..")}（版本 ${escapeControlChars(WAO_VERSION)}）`);
+  // onboarding 毛刺修：resolve 规范化——字符串拼接会带出 "...\src\commands\..\.."
+  // 这样的未解析路径，陌生人对照"当前检出"行判断安装形态时会多一道困惑。
+  installLines.push(`当前检出（安装权威候选之一）：${escapeControlChars(resolve(dirname(fileURLToPath(import.meta.url)), "..", ".."))}（版本 ${escapeControlChars(WAO_VERSION)}）`);
   rootVersions.push(["A 当前检出", WAO_VERSION]);
   // 一致性裁决报告：在场形态 ≥2 且版本不齐 → 明示漂移与维护义务；只有一份在场
   // 则明示"唯一在册"，避免把单形态机器误报成漂移。rootVersions 存原值（一致性
