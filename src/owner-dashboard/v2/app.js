@@ -19,10 +19,13 @@
 //     POST /api/auth 换会话；换不上就画口令解锁页、暂停轮询；
 //   - 非本机地址（!isLoopbackHost）的轮询 / 详情 / 活动流收到 401 → 停轮询、停流、画解锁页；
 //     本机地址的 401 照旧是普通连接问题（既有行为）；
-//   - 本机打开且 /api/lan 说局域网双开着，⋯ 菜单多一项"手机扫码"：模态弹窗画白底黑码
-//     SVG（单一来源编码器 ./qr.js 由服务端从 src/platform/qr.js 原样供给）、多网卡切换、
-//     明文网址、口令与"刷新二维码"（重签一次性票据）。asset 不能 import shared 层，所以
-//     编码器在这里动态 import；加载失败（Node 假环境 / 旧服务端）只少 SVG，弹窗照常。
+//   - 本机打开且 /api/lan 答过一次（enabled 真假都算——--local-only 也照样给入口），
+//     顶栏 ⋯ 前多一枚"连接"按钮、⋯ 菜单多一项"访问地址与扫码"：原生 <dialog> 模态
+//     （closedby="any" 轻 dismissed、Esc / 返回手势原生接管），左列白底黑码 SVG（单一
+//     来源编码器 ./qr.js 由服务端从 src/platform/qr.js 原样供给）、多网卡切换、右列
+//     本机/局域网地址与口令各带一键复制；--local-only 时左列是说明卡 + 重启命令。
+//     asset 不能 import shared 层，所以编码器在这里动态 import；加载失败（Node 假环境
+//     / 旧服务端）只少 SVG，弹窗照常。
 //
 // The shell: a thin top bar (brand, freshness, the ⋯ menu with the language and theme switches),
 // the list column, the detail column (the whole screen on narrow, the right column on wide) —
@@ -71,13 +74,50 @@ const TK_BY = Object.freeze(["lane", "proj", "sub", "tps"]);
 const freshUi = () => ({ legacyOpen: { wait: false }, startingOpen: false, folds: {}, moreOpen: { wait: false }, dd: null, pick: null, tkBy: "lane" });
 /** The detail column's own state: the tab picked (null: the default of the run's state), folds (files, brief entries), the open image, the copy results. */
 const freshSui = () => ({ tab: null, filesOpen: false, imageOpen: null, briefOpen: {}, copy: null, eventCopy: null });
-/** The LAN side's own state (二维码批)：解锁页 + 扫码弹窗。locked 时轮询与活动流都停。 */
-const freshLan = () => ({ available: false, open: false, busy: false, error: false, data: null, selectedIp: null });
+/** The LAN side's own state（二维码批 + 访问与扫码批）：解锁页 + 扫码弹窗 + 一键复制的反馈。
+ *  locked 时轮询与活动流都停。localUrl 是本机地址的兜底拼法（/api/lan 没给端口时用页面来源）。 */
+const freshLan = (localUrl = null) => ({ available: false, open: false, busy: false, error: false, data: null, selectedIp: null, copy: null, localUrl });
+/** /api/lan 的答案 → 弹窗用的连接事实：只收已知字段，缺的落 null/[]（候选带网卡名 iface）。 */
+const lanFactsOf = (body) => ({
+  enabled: body.enabled === true,
+  lanHost: typeof body.lanHost === "string" ? body.lanHost : null,
+  port: typeof body.port === "number" ? body.port : null,
+  candidates: Array.isArray(body.candidates)
+    ? body.candidates
+      .filter((entry) => entry !== null && typeof entry === "object" && typeof entry.address === "string")
+      .map((entry) => ({ address: entry.address, iface: typeof entry.iface === "string" ? entry.iface : "", kind: typeof entry.kind === "string" ? entry.kind : null }))
+    : [],
+  passcode: typeof body.passcode === "string" ? body.passcode : "",
+  ticket: typeof body.ticket === "string" ? body.ticket : null,
+  expiresAt: typeof body.expiresAt === "number" ? body.expiresAt : null,
+});
 /** 本机与局域网的判断：测试假环境没有 hostname 时按本机处理（既有 v2 单测零破坏）。 */
 const isLoopbackHost = () => {
   const h = window.location?.hostname ?? "";
   return h === "127.0.0.1" || h === "::1" || h === "[::1]" || h === "";
 };
+/**
+ * 剪贴板拿不到（权限拒绝、API 缺席）时的同步兜底：离屏只读 textarea + execCommand("copy")，
+ * 焦点用完还回去。任何一步走不通就报失败，绝不假装复制成功。
+ */
+function legacyCopy(text) {
+  try {
+    if (typeof document.createElement !== "function" || typeof document.execCommand !== "function") return false;
+    const trap = document.createElement("textarea");
+    trap.setAttribute("readonly", "");
+    trap.className = "qr-copy-trap";
+    trap.value = text;
+    const previousFocus = document.activeElement;
+    document.body.append(trap);
+    trap.select?.();
+    const ok = document.execCommand("copy") === true;
+    trap.remove?.();
+    if (previousFocus !== null && previousFocus !== undefined && typeof previousFocus.focus === "function") previousFocus.focus({ preventScroll: true });
+    return ok;
+  } catch {
+    return false;
+  }
+}
 /** #code=<一次性票据>：票据形状（16–128 位十六进制；其余 fragment 照旧是页面状态）。 */
 const CODE_FRAGMENT_RE = /^#code=([0-9a-f]{16,128})$/i;
 
@@ -127,12 +167,45 @@ async function boot() {
   const visit = visitWindow({ storedMs: parseStoredVisit(readStored(local, VISIT_STORAGE_KEY)), nowMs: loadedAtMs });
   writeStored(local, VISIT_STORAGE_KEY, String(loadedAtMs));
 
-  // 覆盖层宿主：解锁页与扫码弹窗各一个，挂在 body 末尾（页面自身的滚动结构不动）。
+  // 覆盖层宿主：解锁页一个 div，扫码弹窗一个常驻的原生 <dialog>，都挂在 body 末尾
+  // （页面自身的滚动结构不动）。对话框跨重绘保持挂载：网卡切换、复制反馈只重画内部
+  // .qr-shell，top layer 里的模态本身不重建；closedby="any" 让点击外部/返回手势也能关。
   const lockHostEl = document.createElement("div");
   lockHostEl.className = "lock-host";
-  const qrHostEl = document.createElement("div");
-  qrHostEl.className = "qr-host";
-  document.body.append(lockHostEl, qrHostEl);
+  const qrEl = document.createElement("dialog");
+  qrEl.className = "qr-dialog";
+  qrEl.setAttribute("closedby", "any");
+  qrEl.setAttribute("aria-labelledby", "qr-title");
+  document.body.append(lockHostEl, qrEl);
+  // 原生关法（Esc / 返回手势 / closedby 的点外关闭）都走 close 事件：回同步页面状态，
+  // 不需要再猜是谁关的。程序化 qrClose 已先把 state.lan.open 改成 false，这里就只是幂等兜底。
+  qrEl.addEventListener("close", () => {
+    qrEl.returnValue = "";
+    if (state.lan.open !== true) return;
+    state.lan = { ...state.lan, open: false, busy: false };
+    render();
+  });
+  // Safari 还不认 closedby="any" 时的兜底：按下与抬起都落在对话框外才算"点外关闭"
+  // （从对话框里拖选文字、抬手在背景上，不算关）。支持的浏览器完全走原生。
+  if (typeof HTMLDialogElement !== "undefined" && !("closedBy" in HTMLDialogElement.prototype)) {
+    let downOutside = false;
+    const outsideQr = (event) => {
+      if (typeof qrEl.getBoundingClientRect !== "function") return false;
+      const rect = qrEl.getBoundingClientRect();
+      return event.clientX < rect.left || event.clientX > rect.right || event.clientY < rect.top || event.clientY > rect.bottom;
+    };
+    document.addEventListener("pointerdown", (event) => {
+      downOutside = state.lan.open === true && outsideQr(event);
+    });
+    document.addEventListener("pointerup", (event) => {
+      const startedOutside = downOutside;
+      downOutside = false;
+      if (startedOutside && state.lan.open === true && outsideQr(event)) actions.qrClose();
+    });
+  }
+
+  // 本机地址的兜底：/api/lan 没给端口时，弹窗用页面自己的来源拼一个（非本机页面用不到）。
+  const loopbackUrl = typeof window.location?.origin === "string" && window.location.origin !== "" ? `${window.location.origin}/v2/` : null;
 
   const state = {
     lang: resolveLang(readStored(local, LANG_STORAGE_KEY)),
@@ -144,7 +217,7 @@ async function boot() {
     menu: false,
     // 二维码批：口令锁（null = 没锁过也没锁过票）；扫码弹窗与局域网事实。
     auth: ticketAuth,
-    lan: freshLan(),
+    lan: freshLan(loopbackUrl),
     // Where the list column was scrolled to when a run was opened over it (narrow screens hide the list while a
     // run is open, and a hidden column forgets its scroll); null when nothing is waiting to be restored.
     listRestore: null,
@@ -239,6 +312,8 @@ async function boot() {
     copiedTimer = setTimeout(() => {
       state.ui = { ...state.ui, copy: state.ui.copy?.result === "ok" ? null : state.ui.copy };
       state.sui = { ...state.sui, copy: state.sui.copy === "ok" ? null : state.sui.copy, eventCopy: state.sui.eventCopy?.result === "ok" ? null : state.sui.eventCopy };
+      // 访问与扫码批：弹窗的复制反馈（含失败词）到点一起收——失败的兜底是值文本仍被选中。
+      state.lan = { ...state.lan, copy: null };
       render();
     }, COPIED_MS);
   }
@@ -424,7 +499,29 @@ async function boot() {
     placeThumbs();
     // LAN 批（第 2 批）：解锁页与扫码弹窗各画在自己的宿主里（覆盖层；不参与页面滚动结构）。
     renderLockScreen(lockHostEl, state.lang, state.auth, actions);
-    renderQrModal(qrHostEl, state.lang, state.lan, actions, qrTools);
+    renderQrModal(qrEl, state.lang, state.lan, actions, qrTools);
+    syncQrDialog();
+  }
+
+  /**
+   * 访问与扫码批：弹窗的开合同步到原生 <dialog>。真浏览器走 showModal/close（top layer、
+   * 焦点圈定、Esc 与 closedby 全归原生）；测试假环境没有这些方法，落回 open 属性——
+   * 视图与断言看到的是同一个 open 事实。
+   */
+  function syncQrDialog() {
+    if (state.lan.open === true) {
+      if (typeof qrEl.showModal === "function") {
+        if (qrEl.open !== true) qrEl.showModal();
+      } else if (qrEl.getAttribute("open") === null) {
+        qrEl.setAttribute("open", "");
+      }
+      return;
+    }
+    if (typeof qrEl.close === "function") {
+      if (qrEl.open === true) qrEl.close();
+    } else if (qrEl.getAttribute("open") !== null) {
+      qrEl.removeAttribute("open");
+    }
   }
 
   // ----- polling: one round at a time, every POLL_MS -----
@@ -820,42 +917,50 @@ async function boot() {
       state.lan = { ...state.lan, open: false, busy: false };
       render();
     },
+    /**
+     * 访问与扫码批：一键复制。剪贴板优先；拒绝或缺席退回离屏兜底；再不行记 fail 并
+     * 选中值文本（看得见、选得走，绝不静默）。反馈记 { field, result, seq }——seq 让
+     * 相同词的连续播报（sr-only 的 status 区）有变化可读；到点由 copiedForAWhile 清。
+     * 复制是幂等的：反馈期间按钮不禁用，焦点不掉，可原样再点。
+     */
+    async qrCopy(field, text) {
+      if (typeof field !== "string" || field === "" || typeof text !== "string" || text === "") return;
+      const clipboard = typeof navigator === "undefined" ? null : navigator?.clipboard ?? null;
+      let result = "fail";
+      try {
+        if (clipboard === null || typeof clipboard.writeText !== "function") throw new Error("no clipboard");
+        await clipboard.writeText(text);
+        result = "ok";
+      } catch {
+        result = legacyCopy(text) ? "ok" : "fail";
+      }
+      state.lan = { ...state.lan, copy: { field, result, seq: (state.lan.copy?.seq ?? 0) + 1 } };
+      render();
+      copiedForAWhile();
+      if (result !== "ok") selectRefText(qrEl, `qr-val:${field}`);
+    },
   };
 
   /**
-   * 二维码批：/api/lan 读一次（仅本机成功）；成功时记下连接事实与选中的候选地址
-   * （保持当前选择，不在候选里就落到主地址 / 第一个候选），失败只标记 error——
-   * 绝不影响页面新鲜度判定，也不产生报错提示。
+   * 二维码批：/api/lan 读一次（仅本机成功）；局域网双开时记下连接事实（候选带网卡名）
+   * 与选中的候选地址（保持当前选择，不在候选里就落到主地址 / 第一个候选），失败只标记
+   * error——绝不影响页面新鲜度判定，也不产生报错提示。
    */
   async function qrFetch() {
     const result = await request(lanPath()).catch(() => ({ ok: false }));
     const body = result.ok === true && result.body !== null && typeof result.body === "object" ? result.body : null;
-    const usable = body !== null && body.enabled === true;
-    const candidates = usable && Array.isArray(body.candidates)
-      ? body.candidates
-        .filter((entry) => entry !== null && typeof entry === "object" && typeof entry.address === "string")
-        .map((entry) => ({ address: entry.address }))
-      : [];
-    const addresses = candidates.map((entry) => entry.address);
+    const facts = body !== null ? lanFactsOf(body) : null;
+    const usable = facts !== null && facts.enabled === true;
+    const addresses = usable ? facts.candidates.map((entry) => entry.address) : [];
     const previous = state.lan.selectedIp;
     const selectedIp = usable
-      ? (addresses.includes(previous) ? previous : (typeof body.lanHost === "string" && addresses.includes(body.lanHost) ? body.lanHost : addresses[0] ?? null))
-      : state.lan.selectedIp;
+      ? (addresses.includes(previous) ? previous : (typeof facts.lanHost === "string" && addresses.includes(facts.lanHost) ? facts.lanHost : addresses[0] ?? null))
+      : facts !== null ? null : state.lan.selectedIp;
     state.lan = {
       ...state.lan,
       busy: false,
       error: result.ok !== true,
-      data: usable
-        ? {
-          enabled: true,
-          lanHost: typeof body.lanHost === "string" ? body.lanHost : null,
-          port: typeof body.port === "number" ? body.port : null,
-          candidates,
-          passcode: typeof body.passcode === "string" ? body.passcode : "",
-          ticket: typeof body.ticket === "string" ? body.ticket : null,
-          expiresAt: typeof body.expiresAt === "number" ? body.expiresAt : null,
-        }
-        : state.lan.data,
+      data: facts ?? state.lan.data,
       selectedIp,
     };
     render();
@@ -910,8 +1015,10 @@ async function boot() {
   // it drew), a click on the empty History page closes it.
   document.addEventListener("keydown", (event) => {
     if (state.lan.open === true) {
-      // 二维码批：扫码弹窗开着时 Esc 只关弹窗，别的按键不下穿到列表。
-      if (event.key === "Escape") {
+      // 访问与扫码批：弹窗开着时别的按键不下穿到列表；Esc 只关弹窗。原生 <dialog>
+      // 自己处理 Esc（cancel → close 事件回同步，这里连 preventDefault 都不能碰——
+      // 拦下 keydown 的默认行为，对话框反而不关了）；假环境（无 showModal）退回手动关。
+      if (typeof qrEl.showModal !== "function" && event.key === "Escape") {
         event.preventDefault();
         actions.qrClose();
       }
@@ -1016,16 +1123,17 @@ async function boot() {
   render();
   pollSoon();
 
-  // 二维码批：本机才探一次 /api/lan（失败与答案都不影响新鲜度判定、不产生报错提示）；
-  // 局域网双开着就在 ⋯ 菜单里给"手机扫码"一项。非本机地址不探（401 是意料之中）。
+  // 访问与扫码批：本机才探一次 /api/lan（失败与答案都不影响新鲜度判定、不产生报错提示）。
+  // 服务端只要答过一个对象——enabled 真假都算，--local-only 也给入口（弹窗里是说明卡 +
+  // 重启命令，不再把功能藏起来）——就亮出顶栏一键与菜单项，并顺手缓存首次连接事实
+  // （local-only 的端口画本机地址用）。非本机地址不探（401 是意料之中），也永远不出入口。
   void (async () => {
     if (isLoopbackHost() !== true) return;
     const result = await request(lanPath()).catch(() => ({ ok: false }));
     const body = result.ok === true && result.body !== null && typeof result.body === "object" ? result.body : null;
-    if (body?.enabled === true && state.lan.available !== true) {
-      state.lan = { ...state.lan, available: true };
-      render();
-    }
+    if (body === null || state.lan.available === true) return;
+    state.lan = { ...state.lan, available: true, data: state.lan.data ?? lanFactsOf(body) };
+    render();
   })();
 
   // The dials recount once a minute (Owner 240e: no seconds on screen, so no per-second redraw); the interval

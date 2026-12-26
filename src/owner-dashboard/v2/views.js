@@ -241,6 +241,35 @@ function themeButton(theme, lang, actions) {
   });
 }
 
+/** 访问与扫码批：顶栏一键入口的 14×14 几何码形（currentColor、静默）：三个定位角 + 右下数据点。 */
+const QR_GLYPH_PATH = "M1 1h4v4H1z M9 1h4v4H9z M1 9h4v4H1z M9 9h2v2H9z M12 9h1v1h-1z M9 12h1v1H9z M11 11h2v2h-2z";
+
+function qrGlyphNode() {
+  const svg = document.createElementNS(SVG_NS, "svg");
+  svg.setAttribute("class", "qr-glyph");
+  svg.setAttribute("viewBox", "0 0 14 14");
+  svg.setAttribute("aria-hidden", "true");
+  svg.append(svgPathNode({ d: QR_GLYPH_PATH }));
+  return svg;
+}
+
+/**
+ * 顶栏的一键"连接"按钮（局域网事实可用时才画）：码形 + 短词。窄屏上词走 .sr-only
+ * 隐藏（styles.css 的 560px 查询），可访问名始终由 aria-label 说出，两个宽度下一致。
+ */
+function accessButtonNode(lang, actions) {
+  return h("button", {
+    type: "button",
+    class: "top-access-btn",
+    "aria-label": t(lang, "top.access"),
+    "data-fk": "qr-top",
+    on: { click: () => actions.openQrModal() },
+  },
+    qrGlyphNode(),
+    h("span", { class: "top-access-label", text: t(lang, "top.access") }),
+  );
+}
+
 function topbarNodes(vm, lang, actions, theme, menuOpen, extra) {
   const menu = menuOpen === true
     ? h(
@@ -251,7 +280,7 @@ function topbarNodes(vm, lang, actions, theme, menuOpen, extra) {
       langButton("zh", "中", lang, actions),
       h("span", { class: "menu-lab", text: t(lang, "menu.theme") }),
       themeButton(theme, lang, actions),
-      // 二维码批：本机打开且局域网双开时，⋯ 菜单多一项"手机扫码"（点开扫码弹窗）。
+      // 访问与扫码批：本机打开且 /api/lan 答过话时，⋯ 菜单多一项"访问地址与扫码"。
       extra?.lanAvailable === true
         ? h("button", {
           type: "button",
@@ -269,6 +298,8 @@ function topbarNodes(vm, lang, actions, theme, menuOpen, extra) {
       { class: "top" },
       h("span", { class: "brand" }, h("span", { text: "Agent Union" }), h("small", { class: "brand-sub", text: t(lang, "top.brandSub") })),
       h("span", { class: `fresh fresh-${vm.freshness.kind}`, role: "status", text: freshnessLabel(vm.freshness, lang) }),
+      // 一键入口就在 ⋯ 前（局域网事实可用时）；菜单里还有同名一项，两个入口开同一个弹窗。
+      extra?.lanAvailable === true ? accessButtonNode(lang, actions) : null,
       h("button", {
         type: "button",
         class: "icon-btn menu-btn",
@@ -300,10 +331,12 @@ export function renderTopbar(root, vm, lang, actions, theme = "dark", menuOpen =
 //     锁定时画居中口令卡片。auth = { locked, submitting, error, value }，value 是已
 //     输入的口令（不在签名里——重建后原样写回输入框，打字不丢）。
 //   - renderQrModal(root, lang, qr, actions, qrTools)：qr.open !== true 时清空宿主；
-//     打开时画模态弹窗（白底黑码 SVG、多网卡切换、明文网址、口令、刷新按钮）。
-//     qrTools 是 app.js 动态加载的 "./qr.js"（encodeQrMatrix + qrToSvgPath）——asset
-//     文件不能静态 import shared 层，由 app.js 装载后把 helpers 传进来；为 null 时
-//     弹窗只显示文字与口令（Node 假环境的自然降级）。
+//     打开时在原生 <dialog>（app.js 常驻 body 的宿主）里画 .qr-shell：标题与开合
+//     徽章、白底黑码 SVG、多网卡切换（网卡名 · 地址）、本机/局域网地址与口令各带
+//     一键复制、--local-only 的说明卡。qrTools 是 app.js 动态加载的 "./qr.js"
+//     （encodeQrMatrix + qrToSvgPath）——asset 文件不能静态 import shared 层，由
+//     app.js 装载后把 helpers 传进来；为 null 时弹窗只少 SVG 码（Node 假环境的
+//     自然降级）。
 // 两者只用 createElement / createElementNS + textContent（与全文件同一纪律）：零标记
 // 解析、零内联样式、零脚本动效。
 
@@ -384,6 +417,11 @@ const qrScanUrl = (qr) => {
   return `http://${qr.selectedIp}:${port}/v2/${ticket === null ? "" : `#code=${ticket}`}`;
 };
 
+// 访问与扫码批：弹窗里的两张地址都不带票据，码里才有 #code=。主机段全部来自
+// /api/lan 的答案（数据，不是代码里的外部地址），模板头保持 `http://${` 的写法
+// （G4 的纯文本扫描把这一段剥掉后再查外部地址）。
+const httpUrl = (host, port) => (typeof port === "number" ? `http://${host}:${port}/v2/` : null);
+
 function qrSvgNode(qrTools, qr, lang) {
   const url = qrScanUrl(qr);
   if (url === null || qrTools === null || typeof qrTools !== "object") return null;
@@ -412,25 +450,93 @@ function qrSvgNode(qrTools, qr, lang) {
   return node;
 }
 
-function qrDialogNodes(lang, qr, actions, qrTools) {
-  const data = qr.data;
-  const hasFacts = data !== null && typeof data === "object";
-  // 候选网卡：线上形状是 {address,...}（app 的扫码状态原样存它），字符串也认（防御）。
-  const candidates = hasFacts && Array.isArray(data.candidates)
-    ? data.candidates
-      .map((entry) => (entry !== null && typeof entry === "object" ? entry.address : entry))
-      .filter((a) => typeof a === "string")
-    : [];
-  const passcode = hasFacts && typeof data.passcode === "string" ? data.passcode : "";
-  const url = hasFacts && qr.selectedIp !== null && typeof data.port === "number"
-    ? `http://${qr.selectedIp}:${data.port}/v2/`
-    : null;
-  const svg = qr.busy === true ? null : qrSvgNode(qrTools, qr, lang);
-  return [h("div", {
-    class: "qr-backdrop",
-    on: { click: (event) => { if (event.target === event.currentTarget) actions.qrClose(); } },
+/** --local-only 的开启指引命令（命令是数据不是界面词，不进双语表）。 */
+const RESTART_CMD = "wao dashboard restart";
+
+/** 这次复制反馈属于哪个按钮（field 对得上才算；copy 为 null/缺字段时没有反馈）。 */
+const qrCopyStateOf = (qr, field) => (qr?.copy !== null && qr?.copy !== undefined && typeof qr?.copy === "object" && qr.copy.field === field ? qr.copy : null);
+
+/** 一键复制按钮：图标 + 短词（复制/已复制/复制失败），aria-label 说出复制的是哪一项。 */
+function qrCopyButton(field, text, lang, actions, qr) {
+  const copy = qrCopyStateOf(qr, field);
+  const copied = copy?.result === "ok";
+  return h("button", {
+    type: "button",
+    class: copied ? "btn qr-copy copied" : "btn qr-copy",
+    "aria-label": t(lang, `qr.copy.${field}`),
+    "data-fk": `qr-copy:${field}`,
+    on: { click: () => actions.qrCopy(field, text) },
   },
-    h("div", { class: "qr-dialog", role: "dialog", "aria-modal": "true", "aria-label": t(lang, "qr.title") },
+    h("span", { class: "copy-ico", "aria-hidden": "true" }),
+    h("span", { class: "qr-copy-word", text: copied ? t(lang, "qr.copied") : copy?.result === "fail" ? t(lang, "qr.copyFail") : t(lang, "qr.copy") }),
+  );
+}
+
+/** 复制结果的播报词（sr-only 的 status 区）：同一结果连续播报时补一个不换行空格，播报器才肯再读。 */
+function qrLiveWord(qr, lang) {
+  const copy = qr?.copy;
+  if (copy === null || copy === undefined || typeof copy !== "object") return "";
+  const base = copy.result === "ok" ? t(lang, "qr.copied") : copy.result === "fail" ? t(lang, "qr.copyFail") : "";
+  if (base === "") return "";
+  return base + (copy.seq % 2 === 1 ? "" : "\u00A0");
+}
+
+function qrShellNodes(lang, qr, actions, qrTools) {
+  const data = qr.data;
+  const hasFacts = data !== null && data !== undefined && typeof data === "object";
+  const enabled = hasFacts && data.enabled === true;
+  const port = hasFacts && typeof data.port === "number" ? data.port : null;
+  const localUrl = port !== null
+    ? httpUrl("127.0.0.1", port)
+    : typeof qr.localUrl === "string" && qr.localUrl !== "" ? qr.localUrl : null;
+  const lanUrl = enabled && typeof qr.selectedIp === "string" ? httpUrl(qr.selectedIp, port) : null;
+  const passcode = hasFacts && typeof data.passcode === "string" ? data.passcode : "";
+  // 候选网卡：线上形状是 {address, iface, kind,...}；address 必有，iface 缺了就只写地址（防御）。
+  const candidates = hasFacts && Array.isArray(data.candidates)
+    ? data.candidates.filter((entry) => entry !== null && typeof entry === "object" && typeof entry.address === "string")
+    : [];
+  const nicLabel = (entry) => (typeof entry.iface === "string" && entry.iface !== "" ? `${entry.iface} · ${entry.address}` : entry.address);
+  const svg = enabled && qr.busy !== true ? qrSvgNode(qrTools, qr, lang) : null;
+  // 码框：白底黑码 SVG 占满；忙/无地址时同一格框里放一句话，高度绝不跳。
+  const frameBody = svg !== null
+    ? [svg]
+    : [h("p", { class: "qr-none", text: qr.busy === true
+      ? (hasFacts ? t(lang, "qr.refreshing") : t(lang, "qr.loading"))
+      : qr.error === true && !hasFacts
+        ? t(lang, "qr.unavailable")
+        : t(lang, "qr.none") })];
+  const lanCard = h("div", { class: "qr-card" },
+    h("div", { class: "qr-card-head" },
+      h("span", { class: "qr-lab", text: t(lang, "qr.address") }),
+      lanUrl !== null ? qrCopyButton("lan", lanUrl, lang, actions, qr) : null,
+    ),
+    h("code", { class: "qr-url", "data-fk": "qr-val:lan", "data-ref": "qr-val:lan", text: lanUrl ?? "—" }),
+    candidates.length > 1
+      ? h("div", { class: "qr-nets" },
+        h("span", { class: "qr-lab", text: t(lang, "qr.nets") }),
+        candidates.map((entry) => h("button", {
+          type: "button",
+          class: "qr-net",
+          "aria-pressed": entry.address === qr.selectedIp ? "true" : "false",
+          "data-fk": `qr-net:${entry.address}`,
+          on: { click: () => actions.qrPickIp(entry.address) },
+          text: nicLabel(entry),
+        })),
+      )
+      : null,
+  );
+  const passcodeCard = h("div", { class: "qr-card" },
+    h("div", { class: "qr-card-head" },
+      h("span", { class: "qr-lab", text: t(lang, "qr.passcode") }),
+      passcode !== "" ? qrCopyButton("passcode", passcode, lang, actions, qr) : null,
+    ),
+    h("code", { class: "qr-passcode", "data-fk": "qr-val:passcode", "data-ref": "qr-val:passcode", text: passcode === "" ? "—" : passcode }),
+    h("p", { class: "qr-pass-hint", text: t(lang, "qr.passHint") }),
+  );
+  return [h("div", { class: "qr-shell" },
+    h("div", { class: "qr-head" },
+      h("h1", { class: "qr-title", id: "qr-title", text: t(lang, "qr.title") }),
+      h("span", { class: enabled ? "qr-badge badge-lan" : "qr-badge badge-local", text: t(lang, enabled ? "qr.badge.lan" : "qr.badge.local") }),
       h("button", {
         type: "button",
         class: "qr-x icon-btn",
@@ -439,65 +545,77 @@ function qrDialogNodes(lang, qr, actions, qrTools) {
         on: { click: () => actions.qrClose() },
         text: "×",
       }),
-      h("h2", { class: "qr-title", text: t(lang, "qr.title") }),
-      h("p", { class: "qr-scan", text: t(lang, "qr.scan") }),
-      svg !== null
-        ? h("div", { class: "qr-code" }, svg)
-        : qr.busy === true
-          ? h("p", { class: "qr-none", text: hasFacts ? t(lang, "qr.refreshing") : t(lang, "qr.loading") })
-          : qr.error === true && !hasFacts
-            ? h("p", { class: "qr-none", text: t(lang, "qr.unavailable") })
-            : hasFacts
-              ? h("p", { class: "qr-none", text: t(lang, "qr.none") })
-              : null,
-      candidates.length > 1
-        ? h("div", { class: "qr-nets" },
-          h("span", { class: "qr-lab", text: t(lang, "qr.nets") }),
-          candidates.map((address) => h("button", {
+    ),
+    h("div", { class: "qr-body" },
+      // 左列：码（LAN 开着）或 --local-only 的说明卡；右列永远有本机地址。
+      h("div", { class: "qr-visual" }, enabled
+        ? [
+          h("div", { class: "qr-frame" }, frameBody),
+          h("p", { class: "qr-scan", text: t(lang, "qr.scan") }),
+          h("button", {
             type: "button",
-            class: "qr-net",
-            "aria-pressed": address === qr.selectedIp ? "true" : "false",
-            "data-fk": `qr-net:${address}`,
-            on: { click: () => actions.qrPickIp(address) },
-            text: address,
-          })),
-        )
-        : null,
-      h("div", { class: "qr-fact" },
-        h("span", { class: "qr-lab", text: t(lang, "qr.address") }),
-        h("code", { class: "qr-url", text: url ?? "—" }),
+            class: "btn qr-refresh",
+            "data-fk": "qr-refresh",
+            disabled: qr.busy === true,
+            on: { click: () => actions.qrRefresh() },
+            text: t(lang, "qr.refresh"),
+          }),
+        ]
+        : h("div", { class: "qr-local-card" },
+          h("p", { class: "qr-local-note", text: t(lang, "qr.localOnly") }),
+          h("p", { class: "qr-local-note", text: t(lang, "qr.localOnlyHint") }),
+          h("div", { class: "qr-cmd-row" },
+            h("code", { class: "qr-cmd", "data-fk": "qr-val:restart", "data-ref": "qr-val:restart", text: RESTART_CMD }),
+            qrCopyButton("restart", RESTART_CMD, lang, actions, qr),
+          ),
+        )),
+      h("div", { class: "qr-details" },
+        h("div", { class: "qr-card" },
+          h("div", { class: "qr-card-head" },
+            h("span", { class: "qr-lab", text: t(lang, "qr.local") }),
+            localUrl !== null ? qrCopyButton("local", localUrl, lang, actions, qr) : null,
+          ),
+          h("code", { class: "qr-url", "data-fk": "qr-val:local", "data-ref": "qr-val:local", text: localUrl ?? "—" }),
+        ),
+        enabled ? [lanCard, passcodeCard] : null,
       ),
-      h("div", { class: "qr-fact" },
-        h("span", { class: "qr-lab", text: t(lang, "qr.passcode") }),
-        h("code", { class: "qr-passcode", text: passcode === "" ? "—" : passcode }),
-      ),
-      h("button", {
-        type: "button",
-        class: "btn qr-refresh",
-        "data-fk": "qr-refresh",
-        disabled: qr.busy === true,
-        on: { click: () => actions.qrRefresh() },
-        text: t(lang, "qr.refresh"),
-      }),
+    ),
+    h("div", { class: "qr-foot" },
       h("p", { class: "qr-trust", text: t(lang, "qr.trust") }),
+      // 键帽字面量（键名和 ×、⋯ 一样是记号不是界面词，不进双语表）：Esc 关闭的安静提示。
+      h("span", { class: "qr-esc", "aria-hidden": "true", text: "Esc" }),
+      h("span", { class: "sr-only", role: "status", text: qrLiveWord(qr, lang) }),
     ),
   )];
 }
 
 /**
- * 手机扫码弹窗（桌面本机的 ⋯ 菜单打开）。`qr` 是 app.js 的扫码弹窗状态
- * { open, busy, error, data, selectedIp }；`qrTools` 为 null 时（编码器还没装上）
- * 照常画弹窗，只少 SVG 码。关闭态清空宿主。签名带上事实值本身（票据/口令/端口/
- * 候选/选中地址）——刷新签发的新票据一定换来重绘的码。
+ * 访问与扫码弹窗（顶栏"连接"一键或 ⋯ 菜单打开）。`qr` 是 app.js 的弹窗状态
+ * { open, busy, error, data, selectedIp, copy, localUrl }；`qrTools` 为 null 时
+ * （编码器还没装上）照常画弹窗，只少 SVG 码。关闭态清空宿主。
+ *
+ * 宿主两种：app.js 传常驻 body 的原生 <dialog class="qr-dialog">——top layer 里跨
+ * 重绘保持挂载，网卡切换、复制反馈只重画内部 .qr-shell，对话框本身不动；单元测试
+ * 传普通容器，此时把 .qr-shell 包进 <dialog class="qr-dialog" open closedby="any">，
+ * 测到的是同一个结构（原生 <dialog> 不手写 role/aria-modal，可访问名走
+ * aria-labelledby 指到 h1#qr-title）。签名带上事实值本身（票据/口令/端口/候选含
+ * 网卡名/选中地址/本机地址兜底/复制反馈）——刷新签发的新票据一定换来重绘的码。
  */
 export function renderQrModal(root, lang, qr, actions, qrTools = null) {
   const open = qr !== null && typeof qr === "object" && qr.open === true;
   const hasFacts = open && qr.data !== null && typeof qr.data === "object";
   const factsKey = hasFacts
-    ? `${qr.selectedIp ?? ""}|${typeof qr.data.port === "number" ? qr.data.port : ""}|${typeof qr.data.ticket === "string" ? qr.data.ticket : ""}|${typeof qr.data.passcode === "string" ? qr.data.passcode : ""}|${Array.isArray(qr.data.candidates) ? qr.data.candidates.map((entry) => entry?.address ?? "").join(",") : ""}`
+    ? `${qr.selectedIp ?? ""}|${typeof qr.data.port === "number" ? qr.data.port : ""}|${typeof qr.data.ticket === "string" ? qr.data.ticket : ""}|${typeof qr.data.passcode === "string" ? qr.data.passcode : ""}|${Array.isArray(qr.data.candidates) ? qr.data.candidates.map((entry) => `${entry?.address ?? ""}:${entry?.iface ?? ""}`).join(",") : ""}|${typeof qr.localUrl === "string" ? qr.localUrl : ""}`
     : "";
-  const signature = JSON.stringify(["qr", lang, open, qr.busy === true, qr.error === true, factsKey, qrTools !== null]);
-  mount(root, signature, () => (open ? qrDialogNodes(lang, qr, actions, qrTools) : []));
+  const copy = qr !== null && typeof qr === "object" && qr.copy !== null && typeof qr.copy === "object" ? qr.copy : null;
+  const copyKey = copy === null ? "" : `${copy.field}:${copy.result}:${copy.seq ?? 0}`;
+  const signature = JSON.stringify(["qr2", lang, open, qr?.busy === true, qr?.error === true, hasFacts && qr.data.enabled === true, factsKey, copyKey, qrTools !== null]);
+  const isDialog = String(root?.tagName ?? root?.tag ?? "").toUpperCase() === "DIALOG";
+  mount(root, signature, () => {
+    if (!open) return [];
+    const shell = qrShellNodes(lang, qr, actions, qrTools);
+    return isDialog ? shell : [h("dialog", { class: "qr-dialog", open: "open", closedby: "any", "aria-labelledby": "qr-title" }, shell)];
+  });
 }
 
 // ===== the tab bar / rail (batch 235a) =====

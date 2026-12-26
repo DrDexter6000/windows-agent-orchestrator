@@ -51,6 +51,8 @@
   --pop-shadow: rgba(0, 0, 0, 0.35);
   /* The platform map's tint under the Lead's column. */
   --zone: rgba(29, 28, 24, 0.05);
+  /* The access & QR dialog's backdrop scrim (light: a warm veil; the dark block restates it darker). */
+  --scrim: rgba(29, 28, 24, 0.42);
 
   /* One curve for every duration (the motion section at the end): cubic ease-out, no bounce. */
   --ease: cubic-bezier(0.215, 0.61, 0.355, 1);
@@ -92,6 +94,7 @@
   --sk-band: rgba(236, 230, 214, 0.08);
   --pop-shadow: rgba(0, 0, 0, 0.35);
   --zone: rgba(236, 230, 214, 0.045);
+  --scrim: rgba(13, 14, 12, 0.72);
 }
 
 /* color-scheme follows the theme (dark by default, light after a switch). */
@@ -255,6 +258,37 @@ button:focus-visible, input:focus-visible, select:focus-visible {
 }
 
 .icon-btn:hover { color: var(--fg); border-color: var(--mute); }
+
+/* 访问与扫码批：顶栏的一键"连接"入口（局域网事实可用时才画，⋯ 前）。码形 + 短词；
+   560px 以下词走 .sr-only 的几何藏起来（可访问名由 aria-label 说出，不随宽度变）。 */
+.top-access-btn {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 6px;
+  height: 32px;
+  padding: 0 10px;
+  border: 1.5px solid var(--line2);
+  background: var(--surf);
+  color: var(--fg);
+  font: 600 12px/16px var(--font);
+}
+.top-access-btn:hover { border-color: var(--accent); color: var(--accent); }
+.qr-glyph { width: 14px; height: 14px; flex: none; }
+
+@media (max-width: 560px) {
+  .top-access-btn { padding: 0 8px; }
+  .top-access-label {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    margin: -1px;
+    padding: 0;
+    overflow: hidden;
+    clip: rect(0, 0, 0, 0);
+    white-space: nowrap;
+  }
+}
 
 /* The ⋯ menu: language and theme, anchored under ⋯ inside .topbar (so wide two-column splits stay over the list column). */
 .menu {
@@ -2177,57 +2211,159 @@ button.seat:hover { background: var(--accent-soft); }
 
 .lock-error { min-height: 1.2em; margin: 0; color: var(--bad); font: 400 12.5px/17px var(--font); }
 
-/* 手机扫码弹窗：固定遮罩 + 居中卡片；二维码是显式白底黑码的 SVG（不随主题）。 */
-.qr-backdrop {
-  position: fixed;
-  inset: 0;
-  z-index: 90;
+/* 访问与扫码弹窗：原生 <dialog> 模态（app.js 常驻 body；closedby="any" 轻 dismissed）。
+   display 只随 [open] 给——无条件的 display 会把关闭态的 dialog 也摆上台面，绝不能写。 */
+dialog.qr-dialog {
+  width: min(640px, calc(100vw - 2 * var(--pad)));
+  max-height: calc(100vh - 2 * var(--pad));
+  color: var(--fg);
+  background: var(--surf);
+  border: 1.5px solid var(--line2);
+  padding: 0;
+  overflow-y: auto;
+}
+dialog.qr-dialog[open] { display: flex; flex-direction: column; }
+/* 模态滚到底/顶时滚动不穿给页面；背景遮罩：暗纱 + 轻模糊，滚动与溢出都圈在自己身上。 */
+dialog.qr-dialog:modal { overscroll-behavior: contain; }
+dialog.qr-dialog::backdrop {
+  overflow: hidden;
+  overscroll-behavior: contain;
+  background: var(--scrim);
+  backdrop-filter: blur(2px);
+}
+
+.qr-shell {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 20px;
+  min-width: 0;
+}
+
+.qr-head { display: flex; align-items: center; gap: 10px; padding-right: 36px; }
+.qr-x { position: absolute; top: 8px; right: 8px; }
+
+.qr-title { margin: 0; font: 700 17px/23px var(--font); }
+/* 开合徽章：本机 + 局域网（金）对照仅本机（灰）；状态不靠颜色独扛，词就在徽章里。 */
+.qr-badge {
+  flex: none;
+  padding: 2px 8px;
+  border: 1px solid var(--line2);
+  color: var(--mute);
+  font: 600 10.5px/14px var(--font);
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+.badge-lan { color: var(--accent); border-color: var(--accent-line); background: var(--accent-soft); }
+.badge-local { color: var(--mute); border-color: var(--line2); }
+
+/* 两列：左码右连接信息；窄弹窗叠成一列。 */
+.qr-body { display: grid; grid-template-columns: 236px minmax(0, 1fr); gap: 14px; align-items: start; }
+@media (max-width: 620px) {
+  .qr-body { grid-template-columns: 1fr; }
+}
+
+.qr-visual { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
+
+/* 码框：固定 1:1，忙或无地址时同一格框里放一句话——高度从不跳。 */
+.qr-frame {
   display: flex;
   align-items: center;
   justify-content: center;
-  padding: var(--pad);
+  aspect-ratio: 1 / 1;
   background: var(--bg);
+  border: 1.5px solid var(--line2);
 }
+.qr-frame .qr-svg { display: block; width: 100%; height: 100%; }
 
-.qr-dialog {
-  position: relative;
-  width: min(340px, 100%);
-  max-height: calc(100vh - 2 * var(--pad));
-  overflow-y: auto;
+.qr-none { margin: 0; padding: 12px; color: var(--mute); font: 400 13px/19px var(--font); text-align: center; }
+.qr-scan { margin: 0; color: var(--mute); font: 400 12.5px/18px var(--font); }
+.qr-refresh { min-height: 32px; }
+
+/* --local-only 的说明卡：说清现状，把开启命令连同复制按钮一起给到手边。 */
+.qr-local-card {
   display: flex;
   flex-direction: column;
-  gap: 10px;
-  padding: 24px 20px 20px;
-  background: var(--surf);
-  border: 1.5px solid var(--line2);
-}
-
-.qr-x { position: absolute; top: 8px; right: 8px; }
-
-.qr-title { margin: 0; padding-right: 32px; font: 700 17px/23px var(--font); }
-.qr-scan { margin: 0; color: var(--mute); font: 400 12.5px/18px var(--font); }
-
-.qr-code { display: flex; justify-content: center; }
-.qr-svg { display: block; width: 232px; height: 232px; }
-
-.qr-none { margin: 0; color: var(--mute); font: 400 13px/19px var(--font); }
-
-.qr-nets { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
-.qr-net {
-  padding: 6px 10px;
-  color: var(--fg);
+  gap: 8px;
+  padding: 16px 14px;
   background: var(--bg);
   border: 1.5px solid var(--line2);
-  font: 600 12.5px/16px var(--mono);
+}
+.qr-local-note { margin: 0; color: var(--mute); font: 400 13px/19px var(--font); }
+.qr-cmd-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.qr-cmd { font: 600 13px/20px var(--mono); overflow-wrap: anywhere; }
+
+.qr-details { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
+.qr-card {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 12px;
+  background: var(--bg);
+  border: 1px solid var(--line);
+}
+.qr-card-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.qr-lab { color: var(--mute); font: 600 11px/15px var(--font); letter-spacing: 0.08em; text-transform: uppercase; }
+.qr-url { font: 400 13px/18px var(--mono); overflow-wrap: anywhere; }
+.qr-passcode { font: 700 16px/22px var(--mono); letter-spacing: 0.1em; }
+.qr-pass-hint { margin: 0; color: var(--mute); font: 400 12px/17px var(--font); }
+
+/* 网卡切换：网卡名 · 地址；选中的一枚是实心金。 */
+.qr-nets { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.qr-net {
+  padding: 5px 10px;
+  min-height: 32px;
+  color: var(--fg);
+  background: var(--surf);
+  border: 1.5px solid var(--line2);
+  font: 600 12px/16px var(--mono);
   cursor: pointer;
 }
 .qr-net[aria-pressed="true"] { color: var(--on-accent); background: var(--accent); border-color: var(--accent); }
 
-.qr-fact { display: flex; flex-direction: column; gap: 2px; }
-.qr-lab { color: var(--mute); font: 600 11px/15px var(--font); letter-spacing: 0.08em; text-transform: uppercase; }
-.qr-url { font: 400 13px/18px var(--mono); overflow-wrap: anywhere; }
-.qr-passcode { font: 700 16px/22px var(--mono); letter-spacing: 0.1em; }
+/* 一键复制：图标（复用 .copy-ico / .copied 的金底对勾）+ 短词；命中区 68×32，反馈期间不禁用。 */
+.qr-copy {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 32px;
+  min-width: 68px;
+  padding: 4px 10px;
+  border: 1.5px solid var(--line2);
+  background: var(--surf);
+}
+.qr-copy-word { font: 600 12px/16px var(--font); }
+.qr-copy.copied { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
 
-.qr-refresh { margin-top: 2px; }
+/* 页脚：信任提醒 + Esc 提示 + 复制结果的播报区（sr-only）。 */
+.qr-foot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  padding-top: 10px;
+  border-top: 1px solid var(--line);
+}
+.qr-trust { margin: 0; flex: 1 1 auto; color: var(--mute); font: 400 12px/17px var(--font); }
+.qr-esc {
+  flex: none;
+  padding: 2px 6px;
+  border: 1px solid var(--line2);
+  color: var(--mute);
+  font: 600 11px/15px var(--mono);
+}
 
-.qr-trust { margin: 0; color: var(--mute); font: 400 12px/17px var(--font); }
+/* 复制的离屏兜底 textarea（app.js 的 legacyCopy）：可聚焦、不可见、不占地。 */
+.qr-copy-trap {
+  position: fixed;
+  top: 0;
+  left: 0;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  border: 0;
+  opacity: 0;
+}

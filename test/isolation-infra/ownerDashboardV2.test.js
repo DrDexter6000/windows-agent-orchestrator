@@ -3226,10 +3226,11 @@ const qrActions = () => {
     qrPickIp: (a) => calls.push(["qrPickIp", a]),
     qrRefresh: () => calls.push(["qrRefresh"]),
     qrClose: () => calls.push(["qrClose"]),
+    qrCopy: (field, text) => calls.push(["qrCopy", field, text]),
   };
 };
 const qrStateOf = (over = {}) => ({
-  open: true, busy: false, error: false,
+  open: true, busy: false, error: false, copy: null, localUrl: null,
   data: {
     enabled: true, lanHost: "192.168.1.10", port: 7741,
     candidates: [{ address: "192.168.1.10", iface: "Wi-Fi", kind: "physical" }, { address: "10.0.0.5", iface: "Ethernet", kind: "physical" }],
@@ -3273,13 +3274,25 @@ test("W1a renderLockScreen: the locked card, the typed passcode survives redraws
   assert.equal(root.children.length, 0, "unlocked: the host is cleared");
 });
 
-test("W1b renderQrModal: the white-on-black SVG, the NIC switch, refresh, the no-LAN fallback and closing", () => {
+test("W1b renderQrModal: native <dialog closedby=any>, the white-on-black SVG, NIC labels with iface, Local URL + one-click copy, the no-LAN fallback and closing", () => {
   const actions = qrActions();
   const svgOf = (root) => byTag(root, "svg")[0] ?? null;
   const pathOf = (root) => byTag(root, "path")[0] ?? null;
-  // 1. 选中第一块网卡：白底黑码 SVG + 明文网址（不带票据）+ 口令。
+  // 0. 普通容器（单元测试的世界）：打开时包一层原生 <dialog class="qr-dialog" open closedby="any">——
+  //    不手写 role/aria-modal（原生模态自带），可访问名由 aria-labelledby 指到 h1#qr-title。
   const a = region();
   renderQrModal(a, "en", qrStateOf(), actions, qrTools);
+  const dlg = byTag(a, "dialog")[0];
+  assert.ok(dlg !== undefined, "the modal is a native <dialog>");
+  assert.equal(dlg.getAttribute("closedby"), "any");
+  assert.equal(dlg.getAttribute("aria-labelledby"), "qr-title");
+  assert.equal(dlg.getAttribute("role"), null, "native modal: no hand-written role");
+  assert.equal(dlg.getAttribute("aria-modal"), null);
+  assert.equal(byClass(a, "qr-shell").length, 1, "one shell inside the dialog");
+  assert.equal(byClass(a, "qr-title")[0].textContent, "Access & Mobile QR");
+  assert.equal(byClass(a, "qr-title")[0].getAttribute("id"), "qr-title");
+  assert.equal(byClass(a, "badge-lan")[0].textContent, "Local + LAN");
+  // 1. 选中第一块网卡：白底黑码 SVG + 本机/局域网地址（不带票据）+ 口令。
   const svg = svgOf(a);
   assert.ok(svg !== null, "the QR svg is drawn");
   assert.equal(svg.getAttribute("viewBox"), "0 0 45 45", "the scan URL (66 bytes) is a 37×37 matrix + the 4-module quiet zone");
@@ -3288,44 +3301,89 @@ test("W1b renderQrModal: the white-on-black SVG, the NIC switch, refresh, the no
   const path = pathOf(a);
   assert.equal(path.getAttribute("fill"), "#000000", "explicit black modules");
   assert.ok(path.getAttribute("d").length > 1000, "one closed square per dark module");
-  assert.equal(byClass(a, "qr-url")[0].textContent, "http://192.168.1.10:7741/v2/", "the plain address line carries no #code");
+  assert.equal(byFk(a, "qr-val:local")[0].textContent, "http://127.0.0.1:7741/v2/", "the local URL comes from the LAN port");
+  assert.equal(byFk(a, "qr-val:lan")[0].textContent, "http://192.168.1.10:7741/v2/", "the LAN line carries no #code");
   assert.equal(byClass(a, "qr-passcode")[0].textContent, "abcd-2345");
-  assert.deepEqual(byClass(a, "qr-net").map((n) => n.textContent), ["192.168.1.10", "10.0.0.5"], "both NICs are offered");
+  // 2. 网卡按钮带着接口名；点击动作把地址交给 app。
+  assert.deepEqual(byClass(a, "qr-net").map((n) => n.textContent), ["Wi-Fi · 192.168.1.10", "Ethernet · 10.0.0.5"], "NIC buttons read iface · address");
   assert.equal(byClass(a, "qr-net")[0].getAttribute("aria-pressed"), "true");
-  // 2. 换网卡：SVG 换成另一块网卡的码；点击动作把地址交给 app。
   byClass(a, "qr-net")[1].click();
   assert.deepEqual(actions.calls.at(-1), ["qrPickIp", "10.0.0.5"]);
+  // 3. 一键复制：每个值一个按钮，把 (field, text) 交给 app；aria-label 说出复制的是哪一项。
+  byFk(a, "qr-copy:local")[0].click();
+  assert.deepEqual(actions.calls.at(-1), ["qrCopy", "local", "http://127.0.0.1:7741/v2/"]);
+  byFk(a, "qr-copy:lan")[0].click();
+  assert.deepEqual(actions.calls.at(-1), ["qrCopy", "lan", "http://192.168.1.10:7741/v2/"]);
+  byFk(a, "qr-copy:passcode")[0].click();
+  assert.deepEqual(actions.calls.at(-1), ["qrCopy", "passcode", "abcd-2345"]);
+  assert.equal(byFk(a, "qr-copy:local")[0].getAttribute("aria-label"), "Copy local address");
+  // 4. 复制反馈：成功换词 + 播报区；同一词的连续播报补一个不换行空格（VoiceOver 肯再读）；
+  //    失败换词，且值文本带 data-ref（app 的失败兜底把它选中）。
+  const ok1 = region();
+  renderQrModal(ok1, "en", qrStateOf({ copy: { field: "local", result: "ok", seq: 1 } }), actions, qrTools);
+  assert.equal(byClass(ok1, "qr-copy")[0].textContent, "Copied");
+  assert.equal(byClass(ok1, "sr-only")[0].textContent, "Copied");
+  const ok2 = region();
+  renderQrModal(ok2, "en", qrStateOf({ copy: { field: "local", result: "ok", seq: 2 } }), actions, qrTools);
+  assert.equal(byClass(ok2, "sr-only")[0].textContent, "Copied\u00A0", "a repeated identical announcement differs");
+  const fail = region();
+  renderQrModal(fail, "en", qrStateOf({ copy: { field: "passcode", result: "fail", seq: 3 } }), actions, qrTools);
+  assert.equal(byFk(fail, "qr-copy:passcode")[0].textContent, "Copy failed");
+  assert.equal(byFk(fail, "qr-val:passcode")[0].getAttribute("data-ref"), "qr-val:passcode");
+  // 5. 换网卡：SVG 换成另一块网卡的码。
   const b = region();
   renderQrModal(b, "en", qrStateOf({ selectedIp: "10.0.0.5" }), actions, qrTools);
   assert.notEqual(pathOf(b).getAttribute("d"), path.getAttribute("d"), "another NIC encodes another code");
-  assert.equal(byClass(b, "qr-url")[0].textContent, "http://10.0.0.5:7741/v2/");
-  // 3. 刷新：busy 中按钮禁用 + 词变；新票据 → 新码。
+  assert.equal(byFk(b, "qr-val:lan")[0].textContent, "http://10.0.0.5:7741/v2/");
+  // 6. 刷新：busy 中按钮禁用，码框里换成"正在取"的一句话（高度不跳）；新票据 → 新码。
   byFk(b, "qr-refresh")[0].click();
   assert.deepEqual(actions.calls.at(-1), ["qrRefresh"]);
   const refreshing = region();
   renderQrModal(refreshing, "en", qrStateOf({ busy: true }), actions, qrTools);
   assert.equal(svgOf(refreshing), null, "no code while a fresh ticket is being fetched");
+  assert.match(byClass(refreshing, "qr-frame")[0].textContent, /Fetching a new ticket/);
   assert.equal(byFk(refreshing, "qr-refresh")[0].getAttribute("disabled"), "", "the refresh button is disabled while busy");
   const c = region();
   renderQrModal(c, "en", qrStateOf({ data: { ...qrStateOf().data, ticket: "02".repeat(16) } }), actions, qrTools);
   assert.notEqual(pathOf(c).getAttribute("d"), path.getAttribute("d"), "a fresh ticket is a fresh code");
-  // 4. lanHost null（当前没有可用局域网地址）：无码、明说、口令照常。
+  // 7. lanHost null（当前没有可用局域网地址）：无码、明说，口令与本机地址照常可用。
   const d = region();
   renderQrModal(d, "en", qrStateOf({ selectedIp: null, data: { ...qrStateOf().data, lanHost: null } }), actions, qrTools);
   assert.equal(svgOf(d), null);
   assert.match(byClass(d, "qr-none")[0].textContent, /No LAN address/);
   assert.equal(byClass(d, "qr-passcode")[0].textContent, "abcd-2345", "the passcode still shows");
-  // 5. 编码器缺席（Node 假世界的 boot）：照常画弹窗，只少 SVG。
+  assert.equal(byFk(d, "qr-copy:lan").length, 0, "no copy button when LAN address is absent");
+  assert.equal(byFk(d, "qr-val:local")[0].textContent, "http://127.0.0.1:7741/v2/", "the local URL stays usable");
+  // 8. 编码器缺席（Node 假世界的 boot）：照常画弹窗，只少 SVG。
   const e = region();
   renderQrModal(e, "en", qrStateOf(), actions, null);
   assert.equal(svgOf(e), null);
-  assert.equal(byClass(e, "qr-url")[0].textContent, "http://192.168.1.10:7741/v2/");
-  // 6. role/aria 在对话框上；关闭态清空宿主。
+  assert.equal(byFk(e, "qr-val:lan")[0].textContent, "http://192.168.1.10:7741/v2/");
+  // 9. --local-only（enabled: false）：说明卡 + 开启命令一键复制；本机地址照常；无局域网行、无刷新。
+  const lo = region();
+  renderQrModal(lo, "en", qrStateOf({ selectedIp: null, data: { enabled: false, lanHost: null, port: 7741, candidates: [], passcode: "", ticket: null, expiresAt: null } }), actions, qrTools);
+  assert.equal(byClass(lo, "qr-local-card").length, 1, "the local-only card explains the off state");
+  assert.equal(byClass(lo, "qr-cmd")[0].textContent, "wao dashboard restart");
+  byFk(lo, "qr-copy:restart")[0].click();
+  assert.deepEqual(actions.calls.at(-1), ["qrCopy", "restart", "wao dashboard restart"]);
+  assert.equal(byFk(lo, "qr-val:local")[0].textContent, "http://127.0.0.1:7741/v2/", "the local URL still shows");
+  assert.equal(byFk(lo, "qr-val:lan").length, 0, "no LAN row in local-only mode");
+  assert.equal(byClass(lo, "badge-local")[0].textContent, "Local only");
+  assert.equal(byFk(lo, "qr-refresh").length, 0, "nothing to refresh while sharing is off");
+  // 10. 关闭按钮的 aria-label；宿主本身就是 <dialog> 时 shell 直接进对话框（无包裹层）；
+  //     关闭态清空宿主（常驻对话框元素留在 body 里，只清内容）。
   assert.equal(byFk(c, "qr-close")[0].getAttribute("aria-label"), "Close");
-  assert.equal(byClass(c, "qr-dialog")[0].getAttribute("role"), "dialog");
-  assert.equal(byClass(c, "qr-dialog")[0].getAttribute("aria-modal"), "true");
+  const droot = new FakeNode("dialog");
+  droot.className = "qr-dialog";
+  fakeDocument.activeElement = null;
+  fakeSelection.ranges = [];
+  renderQrModal(droot, "en", qrStateOf(), actions, qrTools);
+  assert.equal(byClass(droot, "qr-shell").length, 1, "the shell sits directly in the persistent dialog");
+  assert.equal(byTag(droot, "dialog").length, 0, "no wrapper dialog inside the dialog");
   renderQrModal(c, "en", { open: false, busy: false, error: false, data: null, selectedIp: null }, actions, qrTools);
   assert.equal(c.children.length, 0);
+  renderQrModal(droot, "en", { open: false, busy: false, error: false, data: null, selectedIp: null }, actions, qrTools);
+  assert.equal(droot.children.length, 0, "the persistent dialog is emptied, the element itself stays");
 });
 
 // ----- W2: the real boot() in a fake browser -----
@@ -3356,6 +3414,8 @@ function makeBrowser({ hash = "", hostname = "127.0.0.1", fetchImpl } = {}) {
     createElement: (tag) => new FakeNode(tag),
     createElementNS: (ns, tag) => new FakeNode(tag),
     createTextNode: (text) => new FakeText(text),
+    // 访问与扫码批：复制失败的兜底走 selectRefText（要 createRange 造选区）。
+    createRange: () => ({ selectNodeContents(node) { this.node = node; } }),
     getElementById: (id) => browser.elements[id] ?? null,
     addEventListener: (name, fn) => { browser.docListeners.set(name, [...(browser.docListeners.get(name) ?? []), fn]); },
     body: browser.body,
@@ -3363,6 +3423,8 @@ function makeBrowser({ hash = "", hostname = "127.0.0.1", fetchImpl } = {}) {
   const win = {
     localStorage: browser.localStorage,
     sessionStorage: browser.sessionStorage,
+    // 访问与扫码批：复制失败的兜底走 selectRefText（读 window.getSelection）。
+    getSelection: () => fakeSelection,
     location: {
       get hash() { return browser.hash; },
       set hash(value) { browser.hash = String(value); },
@@ -3480,6 +3542,9 @@ test("W2c boot: a LAN host's 401 locks the page and stops the cycle; a loopback 
   const count = lan.fetches.length;
   await new Promise((resolve) => setTimeout(resolve, 80));
   assert.equal(lan.fetches.length, count, "the cycle is stopped (no further polls)");
+  assert.equal(byFkIn(lan, "qr-top").length, 0, "a non-loopback page gets no top-bar Access entry");
+  assert.equal(byFkIn(lan, "qr").length, 0, "…and no menu item either");
+  assert.equal(lan.fetches.some((f) => f.url === "/api/lan"), false, "a non-loopback page never probes /api/lan");
   // 本机：401 → 既有连接问题文案，不上锁。
   const local = makeBrowser({
     hostname: "127.0.0.1",
@@ -3490,7 +3555,7 @@ test("W2c boot: a LAN host's 401 locks the page and stops the cycle; a loopback 
   assert.match(local.elements.main.textContent, /did not answer this page/, "the ordinary connection-problem text");
 });
 
-test("W2d boot: a loopback page with LAN enabled gets the Mobile QR menu item; the modal switches NICs, refreshes and closes on Escape", async (t) => {
+test("W2d boot: loopback + LAN enabled gets the one-click Access button and the menu item; the <dialog> modal shows the Local URL, switches NICs, copies with feedback, refreshes and closes on Escape", async (t) => {
   const lanReads = [];
   let ticketNo = 0;
   const browser = makeBrowser({
@@ -3504,41 +3569,67 @@ test("W2d boot: a loopback page with LAN enabled gets the Mobile QR menu item; t
     },
   });
   await bootIn(browser, t);
-  // ⋯ 菜单：手机扫码一项只在局域网双开时出现。
+  // 顶栏：⋯ 前一枚一键"连接"按钮（码形 + 短词），⋯ 菜单里还有同名一项——两个入口开同一弹窗。
+  const topBtn = byFkIn(browser, "qr-top")[0];
+  assert.ok(topBtn !== undefined, "the one-click Access button is on the top bar");
+  assert.ok(String(topBtn.className).split(" ").includes("top-access-btn"));
+  assert.ok(String(topBtn.textContent).includes("Access"), "the button names itself in words too");
   byFkIn(browser, "menu")[0].click();
   const qrItem = byFkIn(browser, "qr")[0];
-  assert.ok(qrItem !== undefined, "the Mobile QR menu item is in the ⋯ menu");
-  assert.equal(qrItem.textContent, "Mobile QR");
-  qrItem.click();
+  assert.ok(qrItem !== undefined, "the Access & QR menu item is in the ⋯ menu");
+  assert.equal(qrItem.textContent, "Access & QR");
+  topBtn.click();
   await new Promise((resolve) => setTimeout(resolve, 60));
-  assert.ok(find(browser.body, (n) => n.className === "qr-backdrop").length > 0, "the modal is open");
-  assert.equal(byClass(browser.body, "qr-url")[0].textContent, "http://192.168.1.10:9001/v2/", "the plain address (no #code)");
+  // 弹窗：常驻 body 的原生 <dialog>（假环境走 open 属性），shell 在里面，本机地址在右列。
+  const dlg = find(browser.body, (n) => n.tag === "dialog")[0];
+  assert.ok(dlg !== undefined, "the persistent <dialog> lives in the body");
+  assert.equal(dlg.getAttribute("open"), "", "the dialog is open (fake DOM: the open attribute)");
+  assert.equal(dlg.getAttribute("closedby"), "any");
+  assert.equal(byClass(browser.body, "qr-shell").length, 1, "the shell sits inside the dialog");
+  assert.equal(byFkIn(browser, "qr-val:local")[0].textContent, "http://127.0.0.1:9001/v2/", "the local URL (the port from /api/lan)");
+  assert.equal(byFkIn(browser, "qr-val:lan")[0].textContent, "http://192.168.1.10:9001/v2/", "the plain LAN address (no #code)");
   assert.equal(byClass(browser.body, "qr-passcode")[0].textContent, "abcd-2345");
   assert.equal(byClass(browser.body, "qr-net").length, 2, "two NIC buttons");
   // 换网卡：明文网址跟着换。
   byClass(browser.body, "qr-net")[1].click();
   await new Promise((resolve) => setTimeout(resolve, 40));
-  assert.equal(byClass(browser.body, "qr-url")[0].textContent, "http://10.0.0.5:9001/v2/");
+  assert.equal(byFkIn(browser, "qr-val:lan")[0].textContent, "http://10.0.0.5:9001/v2/");
+  // 一键复制（假环境没有剪贴板，离屏兜底也不可用）：失败要说出口，绝不静默。
+  byFkIn(browser, "qr-copy:local")[0].click();
+  await new Promise((resolve) => setTimeout(resolve, 40));
+  assert.ok(String(byFkIn(browser, "qr-copy:local")[0].textContent).includes("Copy failed"), "the refused copy says so");
   // 刷新：再读一次 /api/lan（新票据），刷新按钮回到可用态。
   const reads = lanReads.length;
   byFkIn(browser, "qr-refresh")[0].click();
   await new Promise((resolve) => setTimeout(resolve, 60));
   assert.equal(lanReads.length, reads + 1, "a refresh reads the LAN facts again (a fresh ticket)");
   assert.equal(byFkIn(browser, "qr-refresh")[0].getAttribute("disabled"), null, "the refresh button is live again");
-  // Escape 关闭弹窗；编码器缺席（Node 假环境）只少 SVG，文字照常。
+  // Escape 关闭弹窗（假环境走手动关；真浏览器里归原生 <dialog>）；编码器缺席只少 SVG，文字照常。
   assert.equal(find(browser.body, (n) => n.tag === "svg").length, 0, "no SVG without the loaded qr module (graceful)");
   for (const fn of browser.docListeners.get("keydown") ?? []) fn({ key: "Escape", preventDefault: () => {} });
   await new Promise((resolve) => setTimeout(resolve, 40));
-  assert.equal(find(browser.body, (n) => n.className === "qr-backdrop").length, 0, "Escape closed the modal");
+  assert.equal(find(browser.body, (n) => n.tag === "dialog" && n.getAttribute("open") !== null).length, 0, "Escape closed the modal");
+  assert.equal(byClass(browser.body, "qr-shell").length, 0, "and the shell is cleared with it");
 });
 
-test("W2e boot: a loopback page with LAN disabled has no Mobile QR menu item", async (t) => {
+test("W2e boot: loopback + LAN disabled (--local-only) still gets both entries; the modal explains itself and shows the local URL with the restart command", async (t) => {
   const browser = makeBrowser({
     fetchImpl: async (url) => (url === "/api/lan"
       ? okJson({ enabled: false, bindHost: "127.0.0.1", lanHost: null, port: 9001, candidates: [] })
       : okJson(READY())),
   });
   await bootIn(browser, t);
+  // available 的门控只看"服务答过话"：--local-only 也有一键入口与菜单项（不再把功能藏起来）。
+  const topBtn = byFkIn(browser, "qr-top")[0];
+  assert.ok(topBtn !== undefined, "the one-click Access button exists in local-only mode too");
   byFkIn(browser, "menu")[0].click();
-  assert.equal(byFkIn(browser, "qr").length, 0, "no Mobile QR item when the LAN side is off");
+  assert.equal(byFkIn(browser, "qr")[0].textContent, "Access & QR");
+  byFkIn(browser, "qr")[0].click();
+  await new Promise((resolve) => setTimeout(resolve, 60));
+  assert.equal(byClass(browser.body, "qr-local-card").length, 1, "the modal explains the off state instead of hiding");
+  assert.equal(byClass(browser.body, "qr-cmd")[0].textContent, "wao dashboard restart");
+  assert.equal(byFkIn(browser, "qr-val:local")[0].textContent, "http://127.0.0.1:9001/v2/", "the local URL shows (the port from the cached facts)");
+  assert.equal(byClass(browser.body, "badge-local")[0].textContent, "Local only");
+  assert.equal(byFkIn(browser, "qr-val:lan").length, 0, "no LAN row while sharing is off");
+  assert.equal(byFkIn(browser, "qr-refresh").length, 0, "and nothing to refresh");
 });
