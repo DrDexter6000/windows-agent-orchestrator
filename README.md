@@ -217,6 +217,17 @@ host, §4f run a first read-only canary.
 > - **Linux**: all seven harnesses work.
 > - **macOS** (experimental): all tests pass, and no harness has been tried yet.
 
+<details>
+<summary>Trust & security boundary (local single-user tool)</summary>
+
+Agent Union is built for **one developer on their own machine**, not multi-tenant teams or untrusted sandboxes:
+
+- **Your OS user, your files.** Workers run under your OS account. Agent Union isolates edits in a git worktree, passes only each lane's allowlisted environment variables, and redacts known secrets from transcripts — it cannot stop a local process from reading other files your account can read. Preventing malicious writes is the job of each harness's own OS sandbox (such as Codex's `workspace-write`).
+- **Code goes to the vendors you enable.** Files a worker reads are sent to that lane's model vendor; use a local model if code must stay offline.
+- **Unattended runs.** Read [`AGENT_ONBOARDING.md`](AGENT_ONBOARDING.md) §6 first (check `stopVerified`, watch `ALERTS.log`). Technical details: [`docs/02-architecture.md`](docs/02-architecture.md) §2.5 & §4.6.
+
+</details>
+
 ## Questions from the floor
 
 **So who's the boss?** You are. The union is against lock-in, not against you.

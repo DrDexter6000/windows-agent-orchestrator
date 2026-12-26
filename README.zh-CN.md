@@ -188,6 +188,17 @@ agent，而是全体会员：它们天天用 Agent Union 开发 Agent Union，�
 > - **Linux**：七家 harness 全部跑通。
 > - **macOS**（实验性）：测试已通过，harness 还没试。
 
+<details>
+<summary>安全与信任边界（单人本地工具）</summary>
+
+Agent Union 面向**单人开发者在自己电脑上使用**，不是多租户或强隔离沙箱：
+
+- **同账号运行，靠各自沙箱拦恶意写。** worker 以你的本机系统账号运行。Agent Union 用独立 git worktree 隔离代码改动、按车道白名单传环境变量、并对已知密钥做日志脱敏，但挡不住本机进程读取你账号本来就能读的文件；真正拦截恶意写入靠各 harness 自己的系统沙箱（例如 Codex 的 `workspace-write`）。
+- **代码发给哪家由你选的车道决定。** worker 读到的项目文件会发给对应模型厂商；需要完全离线请选本地模型。
+- **无人值守先看守则。** 长跑前先读 [`AGENT_ONBOARDING.md`](AGENT_ONBOARDING.md) §6（核验 `stopVerified`、留意 `ALERTS.log`）。机制细节见 [`docs/02-architecture.md`](docs/02-architecture.md) §2.5、§4.6。
+
+</details>
+
 ## 会员提问
 
 **那谁是老板？** 你。工会反对的是厂商锁定，不是你。
