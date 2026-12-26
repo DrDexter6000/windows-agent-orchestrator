@@ -273,6 +273,13 @@ function assertEncodes(name, text, expectedVersion) {
   const outBytes = new Uint8Array(expectedBytes.length);
   for (let i = 0; i < expectedBytes.length; i += 1) outBytes[i] = read(8);
   assert.equal(new TextDecoder().decode(outBytes), text, `${name}: lossless round-trip`);
+  // 终止符 + 字节对齐之后剩余的数据码字必须是标准 0xEC / 0x11 交替补齐字节。
+  const termLen = Math.min(4, flatBits.length - p);
+  assert.equal(read(termLen), 0, `${name}: terminator bits are zero`);
+  if (p % 8 !== 0) assert.equal(read(8 - (p % 8)), 0, `${name}: byte-alignment pad bits are zero`);
+  for (let pad = 0; p + 8 <= flatBits.length; pad ^= 1) {
+    assert.equal(read(8), pad === 0 ? 0xec : 0x11, `${name}: ISO pad byte at bit ${p - 8}`);
+  }
   return matrix;
 }
 

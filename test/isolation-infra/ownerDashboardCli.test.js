@@ -660,8 +660,9 @@ test("LAN CLI QR: a narrow TTY or an old conhost degrades to one fixed hint line
   const [dir, done] = tempRunDir();
   try {
     for (const [label, terminal] of [
-      ["narrow TTY", { isTTY: true, columns: 40, env: { WT_SESSION: "1" } }],
-      ["old conhost", { isTTY: true, columns: 120, env: {} }],
+      ["narrow TTY", { isTTY: true, columns: 40, env: { WT_SESSION: "1" }, platform: "win32" }],
+      ["old conhost", { isTTY: true, columns: 120, env: {}, platform: "win32" }],
+      ["dumb POSIX term", { isTTY: true, columns: 120, env: { TERM: "dumb" }, platform: "linux" }],
     ]) {
       const io = makeIo({});
       io.lanInfo = async () => ({ ...LAN_INFO_WITH_TICKET });

@@ -224,8 +224,15 @@ const LAN_QR_FALLBACK_NOTICE = "当前终端宽度/环境不支持二维码，�
  * 只在 isTTY === true 时补一句固定提示，非 TTY 管道保持干净输出。
  */
 function logLanQr(log, scanUrl, terminal) {
-  const screen = typeof terminal === "object" && terminal !== null ? terminal : {};
-  const supported = terminalSupportsQr({ isTTY: screen.isTTY === true, columns: screen.columns, env: screen.env });
+  const screen = typeof terminal === "object" && terminal !== null
+    ? terminal
+    : { isTTY: process.stdout?.isTTY === true, columns: process.stdout?.columns, env: process.env };
+  const supported = terminalSupportsQr({
+    isTTY: screen.isTTY === true,
+    columns: screen.columns,
+    env: screen.env,
+    ...(screen.platform !== undefined ? { platform: screen.platform } : {}),
+  });
   let matrix;
   try {
     matrix = encodeQrMatrix(scanUrl);

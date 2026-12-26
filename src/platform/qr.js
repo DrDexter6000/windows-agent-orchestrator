@@ -123,8 +123,8 @@ function buildCodewords(text, version) {
   for (const byte of bytes) push(byte, 8);
   push(0, Math.min(4, capacityBits - bits.length)); // 终止符（最多 4 比特，放不下就截断）
   while (bits.length % 8 !== 0) bits.push(0); // 补齐到字节边界
-  // 补齐字节：0xEC / 0x11 交替
-  for (let pad = 0; bits.length < capacityBits; pad ^= 1) bits.push(pad === 0 ? 0xec : 0x11);
+  // 补齐字节：0xEC / 0x11 交替（每字节 8 比特）
+  for (let pad = 0; bits.length < capacityBits; pad ^= 1) push(pad === 0 ? 0xec : 0x11, 8);
 
   const data = new Uint8Array(totalDataCw);
   for (let i = 0; i < totalDataCw; i += 1) {
