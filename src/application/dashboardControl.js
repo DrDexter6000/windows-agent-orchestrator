@@ -788,7 +788,9 @@ export function defaultControlIo(overrides = {}) {
      * LAN 批：本机免密读实例的连接信息（局域网地址/备选网卡/口令）。只打 127.0.0.1
      * （socket 级真本机核验会拒绝别的路径）；读不到（没在跑/旧实例）给 null。lanHost
      * 允许 null（双开但当前机器没有可用的局域网 IPv4——命令层据此给"未检测到"提示，
-     * 口令照发）。返回带 enabled: true（命令层按它判定"读到了"）。
+     * 口令照发）。返回带 enabled: true（命令层按它判定"读到了"）。二维码批：把
+     * /api/lan 顺带签发的一次性票据（10 分钟 TTL）与到期时刻透传给命令层——它只
+     * 编码进终端二维码，绝不进明文 URL；旧实例没有这两个字段时如实给 null。
      */
     async lanInfo(port) {
       if (!Number.isInteger(port) || port <= 0) return null;
@@ -805,7 +807,14 @@ export function defaultControlIo(overrides = {}) {
         const candidates = body.candidates
           .filter((entry) => entry !== null && typeof entry === "object" && typeof entry.address === "string")
           .map((entry) => ({ address: entry.address, ...(typeof entry.iface === "string" ? { iface: entry.iface } : {}), ...(typeof entry.kind === "string" ? { kind: entry.kind } : {}) }));
-        return { enabled: true, lanHost: body.lanHost, passcode: body.passcode, candidates };
+        return {
+          enabled: true,
+          lanHost: body.lanHost,
+          passcode: body.passcode,
+          candidates,
+          ticket: typeof body.ticket === "string" ? body.ticket : null,
+          expiresAt: typeof body.expiresAt === "number" ? body.expiresAt : null,
+        };
       } catch {
         return null;
       }

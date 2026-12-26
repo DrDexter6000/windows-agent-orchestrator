@@ -1438,7 +1438,7 @@ test("B4 the image request: authenticated GET of the artifact route bound to com
   assert.equal(calls[0].url, path, "the route is the whole request");
   assert.equal("authorization" in calls[0].init.headers, false, "no credential rides the request any more");
   assert.match(calls[0].init.headers.accept, /image\/png/);
-  assert.deepEqual([calls[0].init.method, calls[0].init.cache, calls[0].init.credentials, calls[0].init.referrerPolicy], ["GET", "no-store", "omit", "no-referrer"]);
+  assert.deepEqual([calls[0].init.method, calls[0].init.cache, calls[0].init.credentials, calls[0].init.referrerPolicy], ["GET", "no-store", "same-origin", "no-referrer"]);
   for (const type of ["image/jpeg", "image/webp"]) {
     globalThis.fetch = reply(200, new Blob([new Uint8Array(1)], { type }));
     assert.equal((await api.requestImage(path)).ok, true, type);
@@ -2876,12 +2876,13 @@ test("G2 reading the brief (the migrated 'no .prompt' guard): /v2 may show the b
 
 test("G3 the closed request set and the single network call, with the panel's routes: detail, image, Activity page, full text and the event stream", () => {
   const app = codeOf("app.js");
-  // 272：没有口令，请求直接走 api.js 的闭集构造器。
-  assert.match(app, /fetchDetail: \(runId\) => request\(workerPath\(runId\)\)/, "the detail uses the closed builder");
+  // 272：没有口令，请求直接走 api.js 的闭集构造器。二维码批：每个读数入口外面包一层
+  // LAN 401 哨兵（noteUnauthorized——非本机的会话过期要在 app 层接住），构造器不变。
+  assert.match(app, /fetchDetail: async \(runId\) => noteUnauthorized\(await request\(workerPath\(runId\)\)\)/, "the detail uses the closed builder");
   assert.match(app, /requestImage\(artifactPath\(\{ runId: spec\.runId, commit: spec\.commit, fileIndex: spec\.fileIndex, output: spec\.output \}\)\)/, "an image is bound to commit and index (or to a run.outputs file name)");
-  assert.match(app, /request\(activityPath\(query\), activitySignal\(\)\)/, "the Activity page goes through the closed builder");
-  assert.match(app, /request\(eventPath\(query\), activitySignal\(\)\)/, "the full text goes through the closed builder");
-  assert.match(app, /readStream\(streamPath\(query\), \{ signal: query\.signal, onFrame: query\.onFrame \}\)/, "the event stream goes through the closed builder too, with the feed's own cancel signal");
+  assert.match(app, /noteUnauthorized\(await request\(activityPath\(query\), activitySignal\(\)\)\)/, "the Activity page goes through the closed builder");
+  assert.match(app, /noteUnauthorized\(await request\(eventPath\(query\), activitySignal\(\)\)\)/, "the full text goes through the closed builder");
+  assert.match(app, /noteUnauthorized\(await readStream\(streamPath\(query\), \{ signal: query\.signal, onFrame: query\.onFrame \}\)\)/, "the event stream goes through the closed builder too, with the feed's own cancel signal");
   assert.match(app, /paths\.map\(\(path\) => request\(path\)\)/, "the list routes come from endpointsFor");
   assert.deepEqual([...codeOf("api.js").matchAll(/(?<![A-Za-z0-9_$.])fetch\s*\(/g)].length, 1, "ONE direct network call in api.js, shared by the JSON, image, Activity and stream requests");
   assert.equal([...codeOf("api.js").matchAll(/await get\(/g)].length, 3, "...used by exactly those three request functions (241: the start-code exchange is gone)");
@@ -2890,7 +2891,11 @@ test("G3 the closed request set and the single network call, with the panel's ro
     if (name !== "api.js") assert.doesNotMatch(code, /(?<![A-Za-z0-9_$.])fetch\s*\(/, `${name}: no network call`);
     assert.doesNotMatch(code, /innerHTML|outerHTML|insertAdjacentHTML|document\.write|createContextualFragment|DOMParser/, `${name}: no markup parsing`);
   }
-  assert.equal(readV2("api.js").match(/method:\s*["']([A-Z]+)["']/g).join(), 'method: "GET"');
+  // 二维码批：唯一的 fetch 由 method 参数驱动——读路由一律 "GET"，局域网解锁是唯一的
+  // "POST"（服务器全站唯一的非 GET 路由）。
+  assert.match(codeOf("api.js"), /return call\("GET", path, accept, null, signal\);/, "the read routes stay GET");
+  assert.match(codeOf("api.js"), /call\("POST", "\/api\/auth"/, "the LAN unlock is the one POST");
+  assert.doesNotMatch(codeOf("api.js"), /method:\s*["'][A-Z]+["']/, "no other method literal anywhere");
 });
 
 test("G4 blob URLs are made and revoked in one place (app.js, through the store); nothing else makes a URL, a Blob or sets a source", () => {

@@ -58,6 +58,8 @@ import {
 } from "../application/dashboardPaths.js";
 // LAN 批：--lan-host 的 IPv4 形状唯一出处（adapter → shared 下向，合法）。
 import { isValidLanIpv4 } from "../platform/lanAddress.js";
+// 二维码批：零依赖编码器在 shared 平台层（adapter → shared 下向，合法）。
+import { encodeQrMatrix, renderQrHalfBlock, terminalSupportsQr } from "../platform/qr.js";
 
 /**
  * Production default-browser opener: `rundll32 url.dll,FileProtocolHandler` on
@@ -212,14 +214,43 @@ function logPublishOutcome(log, outcome) {
 const LAN_TRUST_NOTICE = "局域网内的任何人拿到地址与口令都能打开看板；请确认信任当前网络，必要时在防火墙里放行。";
 const LAN_INFO_UNAVAILABLE_NOTICE = "⚠ 局域网连接信息暂时读不到；可稍后用 wao dashboard status 查看监听地址。";
 const LOCAL_ONLY_NOTICE = "本机模式（--local-only）：看板只监听 127.0.0.1，局域网无法访问。";
+/** 二维码批：扫码直达的提示与终端不支持时的降级提示（只对真 TTY 说，管道保持干净）。 */
+const LAN_QR_NOTICE = "手机扫码直达看板；码里是一次性票据，10 分钟内有效。";
+const LAN_QR_FALLBACK_NOTICE = "当前终端宽度/环境不支持二维码，可在桌面看板右上角 ⋯ 菜单扫码，或手动输入上方网址与口令。";
 
 /**
- * LAN 批：经本机 /api/lan 打印局域网连接信息（地址、口令、备选网卡与信任提示）。
- * 这个读取只能在本机成功（服务端做 socket 级真本机核验）；读不到就如实说一句固定
- * 提示。lanHost 为 null（双开但当前没检测到可用局域网 IPv4）时明确说明、口令照发。
- * localOnly 模式不读也不打。
+ * 二维码批：把扫码二维码打到终端（每行一次 log）。一次性票据只编码进二维码，
+ * 绝不进明文 URL 行。终端不支持（非 TTY / 老控制台 / 列数不够画下矩阵）时降级：
+ * 只在 isTTY === true 时补一句固定提示，非 TTY 管道保持干净输出。
  */
-async function logLanInfo(log, io, port) {
+function logLanQr(log, scanUrl, terminal) {
+  const screen = typeof terminal === "object" && terminal !== null ? terminal : {};
+  const supported = terminalSupportsQr({ isTTY: screen.isTTY === true, columns: screen.columns, env: screen.env });
+  let matrix;
+  try {
+    matrix = encodeQrMatrix(scanUrl);
+  } catch {
+    matrix = null; // 编不出来（超容量）：走降级提示
+  }
+  const fits = matrix !== null && typeof screen.columns === "number" && screen.columns >= matrix.size + 8;
+  if (supported && fits) {
+    log(LAN_QR_NOTICE);
+    for (const line of renderQrHalfBlock(matrix)) log(line);
+    return;
+  }
+  if (screen.isTTY === true) log(LAN_QR_FALLBACK_NOTICE);
+}
+
+/**
+ * LAN 批：经本机 /api/lan 打印局域网连接信息（地址、口令、备选网卡、扫码二维码与
+ * 信任提示）。这个读取只能在本机成功（服务端做 socket 级真本机核验）；读不到就如实
+ * 说一句固定提示。lanHost 为 null（双开但当前没检测到可用局域网 IPv4）时明确说明、
+ * 口令照发。localOnly 模式不读也不打。
+ * 二维码批：有一次性票据（info.ticket）时扫码链接是
+ * http://<lanHost>:<port>/v2/#code=<ticket>（免输口令直达）；旧实例没有票据字段就
+ * 退回不带 #code 的地址。票据只进二维码，明文 URL 行永远不带它。
+ */
+async function logLanInfo(log, io, port, injections = {}) {
   if (typeof io.lanInfo !== "function") return; // 注入世界没有这一缝（旧测试）：不打
   let info = null;
   try {
@@ -243,6 +274,9 @@ async function logLanInfo(log, io, port) {
     ? info.candidates.map((entry) => entry?.address).filter((a) => typeof a === "string" && a !== info.lanHost)
     : [];
   if (alternatives.length > 0) log(`其他网卡地址（同名网络时可选）：${alternatives.join("  ")}`);
+  const ticket = typeof info.ticket === "string" && info.ticket.length > 0 ? info.ticket : null;
+  const scanUrl = `http://${info.lanHost}:${port}/v2/${ticket === null ? "" : `#code=${ticket}`}`;
+  logLanQr(log, scanUrl, injections.terminal);
   log(LAN_TRUST_NOTICE);
 }
 
@@ -275,7 +309,7 @@ async function launchCommand(args, config, injections = {}) {
   if (lan.localOnly) {
     log(LOCAL_ONLY_NOTICE);
   } else {
-    await logLanInfo(log, io, outcome.port);
+    await logLanInfo(log, io, outcome.port, injections);
   }
   if (options.noOpen) {
     log(url);
@@ -379,7 +413,7 @@ async function restartCommand(args, config, injections = {}) {
   if (lan.localOnly) {
     log(LOCAL_ONLY_NOTICE);
   } else {
-    await logLanInfo(log, io, outcome.port);
+    await logLanInfo(log, io, outcome.port, injections);
   }
   if (options.noOpen) {
     log(url);

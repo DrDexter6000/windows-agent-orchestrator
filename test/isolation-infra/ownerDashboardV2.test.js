@@ -39,11 +39,17 @@ const SRC = join(ROOT, "src", "owner-dashboard");
 const V2 = join(SRC, "v2");
 const read = (...parts) => readFileSync(join(SRC, ...parts), "utf8");
 const readV2 = (name) => read("v2", name);
+// 二维码批：/v2/qr.js 是唯一的虚拟资产——磁盘上没有这个文件，字节来自
+// src/platform/qr.js（服务端 loadStaticAssets 的唯一例外）。字节的对照读它。
+const readPlatform = (name) => readFileSync(join(ROOT, "src", "platform", name), "utf8");
+const servedBytesOf = (name) => (name === "qr.js" ? readPlatform("qr.js") : readV2(name));
 
 const V2_JS = [
-  "activity.js", "activityview.js", "app.js", "api.js", "artifacts.js", "brands.js", "detail.js", "i18n.js", "markdown.js", "model.js", "sidebarview.js", "store.js", "views.js", "workers.js", "workersview.js",
+  "activity.js", "activityview.js", "app.js", "api.js", "artifacts.js", "brands.js", "detail.js", "i18n.js", "markdown.js", "model.js", "qr.js", "sidebarview.js", "store.js", "views.js", "workers.js", "workersview.js",
 ];
 const V2_FILES = ["index.html", "styles.css", ...V2_JS];
+// 磁盘上真实存在的 v2 文件（不含虚拟的 qr.js）：目录清点用。
+const V2_DISK_FILES = V2_FILES.filter((name) => name !== "qr.js");
 const JS_TYPE = "text/javascript; charset=utf-8";
 const CSS_TYPE = "text/css; charset=utf-8";
 const HTML_TYPE = "text/html; charset=utf-8";
@@ -104,14 +110,14 @@ test("S1 /v2 and /v2/ serve v2/index.html as text/html with the base safe header
   assert.equal((await drive(s.handler, { url: "/" })).status, 302);
 });
 
-test("S2 every v2 module and the stylesheet has one fixed route: status, MIME, exact bytes", async () => {
+test("S2 every v2 module and the stylesheet has one fixed route: status, MIME, exact bytes (qr.js: the shared platform bytes)", async () => {
   const s = makeServer();
   for (const name of V2_FILES.filter((f) => f !== "index.html")) {
     const r = await drive(s.handler, { url: `/v2/${name}` });
     assert.equal(r.status, 200, name);
     assertSafeHeaders(r, name.endsWith(".css") ? CSS_TYPE : JS_TYPE);
-    assert.equal(r.body, readV2(name), `${name}: real bytes`);
-    assert.equal(Number(r.headers["content-length"]), Buffer.byteLength(readV2(name)));
+    assert.equal(r.body, servedBytesOf(name), `${name}: real bytes`);
+    assert.equal(Number(r.headers["content-length"]), Buffer.byteLength(servedBytesOf(name)));
   }
 });
 
@@ -120,15 +126,16 @@ test("S3 the static table is a closed set: source routes, loaded names and the v
   const table = server.slice(server.indexOf("const STATIC_ASSETS"), server.indexOf("// Preload the fixed assets"));
   const routes = [...table.matchAll(/route: "([^"]+)"/g)].map((m) => m[1]).sort();
   assert.deepEqual(routes, [
-    "/v2", "/v2/", "/v2/activity.js", "/v2/activityview.js", "/v2/api.js", "/v2/app.js", "/v2/artifacts.js", "/v2/brands.js", "/v2/detail.js", "/v2/i18n.js", "/v2/markdown.js", "/v2/model.js", "/v2/sidebarview.js",
+    "/v2", "/v2/", "/v2/activity.js", "/v2/activityview.js", "/v2/api.js", "/v2/app.js", "/v2/artifacts.js", "/v2/brands.js", "/v2/detail.js", "/v2/i18n.js", "/v2/markdown.js", "/v2/model.js", "/v2/qr.js", "/v2/sidebarview.js",
     "/v2/store.js", "/v2/styles.css", "/v2/views.js", "/v2/workers.js", "/v2/workersview.js",
-  ].sort(), "exactly the v2 routes; /v2/index.html is not a route and no legacy asset is served");
+  ].sort(), "exactly the v2 routes (/v2/qr.js is the virtual one); /v2/index.html is not a route and no legacy asset is served");
   // The loader is asked for exactly these file names (once each, however many routes share one).
   const asked = [];
   makeServer({ loadAssetFn: (name) => { asked.push(name); return Buffer.from(`/* ${name} */`); } });
   assert.deepEqual([...asked].sort(), V2_FILES.map((f) => `v2/${f}`).sort());
-  // Nothing in the v2 directory is left unserved, and nothing served is missing on disk.
-  assert.deepEqual(readdirSync(V2).sort(), [...V2_FILES].sort(), "the v2 directory holds exactly the served files");
+  // Nothing in the v2 directory is left unserved, and nothing served is missing on disk
+  // (二维码批: the one exception is the virtual /v2/qr.js, whose bytes live in src/platform/).
+  assert.deepEqual(readdirSync(V2).sort(), [...V2_DISK_FILES].sort(), "the v2 directory holds exactly the served files (qr.js is virtual)");
 });
 
 test("S4 traversal, case variants, an extra path level and unlisted names are 404", async () => {
@@ -449,7 +456,9 @@ test("P9 request(): closed route set, no credential on the wire, outcomes withou
   assert.equal(init.method, "GET");
   assert.equal("authorization" in init.headers, false, "no credential rides the request any more");
   assert.equal(init.cache, "no-store");
-  assert.equal(init.credentials, "omit");
+  // 二维码批：same-origin 让浏览器自己带 HttpOnly 会话 Cookie（局域网侧）；页面代码
+  // 依然碰不到任何凭据。
+  assert.equal(init.credentials, "same-origin");
   assert.equal(init.referrerPolicy, "no-referrer");
   assert.ok(init.signal, "a timeout signal");
   globalThis.fetch = reply(401, { error: "unauthorized", secret: "x" });
@@ -465,7 +474,7 @@ test("P9 request(): closed route set, no credential on the wire, outcomes withou
     await assert.rejects(() => api.request(path), /not one of the dashboard routes/, path);
   }
   assert.equal(calls.length, before, "a refused path never reaches the network");
-  assert.deepEqual([...api.API_PATHS], ["/api/overview", "/api/workers", "/api/attention", "/api/period", "/api/worker", "/api/artifact", "/api/worker/activity", "/api/worker/event", "/api/worker/stream", "/api/quota"]);
+  assert.deepEqual([...api.API_PATHS], ["/api/overview", "/api/workers", "/api/attention", "/api/period", "/api/worker", "/api/artifact", "/api/worker/activity", "/api/worker/event", "/api/worker/stream", "/api/quota", "/api/lan"]);
   // 241: the retired exchange route is not even in the set.
   assert.equal(api.API_PATHS.includes("/api/session"), false, "the exchange route is gone");
   // Batch 143b: the two Activity routes are now part of the set and go through the same request function.
@@ -473,6 +482,52 @@ test("P9 request(): closed route set, no credential on the wire, outcomes withou
   assert.deepEqual(await api.request(api.activityPath({ runId: "run_1", filter: "messages" })), { ok: true, body: { status: "ready" } });
   assert.deepEqual(await api.request(api.eventPath({ runId: "run_1", seq: 2, part: "message" })), { ok: true, body: { status: "ready" } });
   assert.match(calls.at(-1).url, /^\/api\/worker\/event\?runId=run_1&seq=2&part=message$/);
+  // 二维码批：/api/lan 走同一个请求函数（无 query 键）；lanPath 是它唯一的出处。
+  assert.equal(api.lanPath(), "/api/lan");
+  assert.ok(api.isDataPath("/api/lan"), "/api/lan is a closed data route");
+  assert.deepEqual(await api.request(api.lanPath()), { ok: true, body: { status: "ready" } });
+  assert.equal(calls.at(-1).url, "/api/lan");
+});
+
+test("P9b postAuth(): the one POST — same-origin, closed outcomes for 200/401/429/network/server, no server text", async (t) => {
+  const calls = [];
+  const realFetch = globalThis.fetch;
+  t.after(() => { globalThis.fetch = realFetch; });
+  const reply = (status, body, headers = {}) => async (url, init) => {
+    calls.push({ url, init });
+    return {
+      status, ok: status >= 200 && status < 300,
+      json: async () => { if (body === undefined) throw new Error("bad json"); return body; },
+      headers: { get: (name) => headers[String(name).toLowerCase()] ?? null },
+    };
+  };
+  // 200：会话 Cookie 已由浏览器收下（HttpOnly，页面碰不到），结果就是 ok。
+  globalThis.fetch = reply(200, { ok: true });
+  assert.deepEqual(await api.postAuth({ passcode: "abcd-2345" }), { ok: true });
+  assert.equal(calls.at(-1).url, "/api/auth");
+  assert.equal(calls.at(-1).init.method, "POST");
+  assert.equal(calls.at(-1).init.credentials, "same-origin");
+  assert.equal(calls.at(-1).init.cache, "no-store");
+  assert.equal(calls.at(-1).init.referrerPolicy, "no-referrer");
+  assert.equal(calls.at(-1).init.headers.accept, "application/json");
+  assert.equal(calls.at(-1).init.headers["content-type"], "application/json");
+  assert.deepEqual(JSON.parse(calls.at(-1).init.body), { passcode: "abcd-2345" });
+  assert.ok(calls.at(-1).init.signal, "a bounded wait");
+  // 401：口令不对 / 票据用掉——固定 unauthorized，不回显服务端文本。
+  globalThis.fetch = reply(401, { error: "unauthorized", secret: "x" });
+  assert.deepEqual(await api.postAuth({ passcode: "nope" }), { ok: false, reason: "unauthorized" });
+  // 429：限流——rateLimited + Retry-After 秒数；头读不到时如实 null。
+  globalThis.fetch = reply(429, { error: "too_many_requests" }, { "retry-after": "30" });
+  assert.deepEqual(await api.postAuth({ passcode: "abcd-2345" }), { ok: false, reason: "rateLimited", retryAfter: 30 });
+  globalThis.fetch = reply(429, { error: "too_many_requests" });
+  assert.deepEqual(await api.postAuth({ ticket: "ab".repeat(16) }), { ok: false, reason: "rateLimited", retryAfter: null });
+  // 票据路径的其余闭集结果。
+  globalThis.fetch = async () => { throw new TypeError("Failed to fetch"); };
+  assert.deepEqual(await api.postAuth({ ticket: "ab".repeat(16) }), { ok: false, reason: "network" });
+  globalThis.fetch = reply(500, { error: "internal" });
+  assert.deepEqual(await api.postAuth({ ticket: "ab".repeat(16) }), { ok: false, reason: "server" });
+  globalThis.fetch = reply(400, { error: "bad_request" });
+  assert.deepEqual(await api.postAuth({ nope: 1 }), { ok: false, reason: "server" });
 });
 
 test("P10 page fragment: three pages, default Now, old links land, project only on Now/History, run= everywhere", () => {
@@ -2301,7 +2356,7 @@ test("V18 the arrow keys walk to a run's card or row: focusCard puts the focus o
 // G) GUARDS
 // =====================================================================
 
-const sourceOf = (name) => readV2(name);
+const sourceOf = (name) => servedBytesOf(name); // qr.js 没有磁盘文件：读共享编码器的字节
 const allJs = () => V2_JS.map((name) => [name, sourceOf(name)]);
 /** Code without // and block comments (the sources hold no "//" inside a string). */
 const codeOf = (name) => sourceOf(name).replace(/\/\*[\s\S]*?\*\//g, "").replace(/\/\/.*$/gm, "");
@@ -2310,14 +2365,14 @@ const codeOf = (name) => sourceOf(name).replace(/\/\*[\s\S]*?\*\//g, "").replace
 // read-only pages of the same worker transcript and go through the same single request function.
 // Batch 144 (decision 0131 section 4) adds the Activity tab's event stream: read through that same single
 // fetch call too (its reading and the feed's use of the frames are in ownerDashboardV2Activity.test.js).
-test("G1 the page may read ONLY /api/overview, /api/workers, /api/attention, /api/worker, /api/artifact, /api/worker/activity, /api/worker/event, /api/worker/stream, /api/quota", () => {
+test("G1 the page may read ONLY /api/overview, /api/workers, /api/attention, /api/worker, /api/artifact, /api/worker/activity, /api/worker/event, /api/worker/stream, /api/quota, /api/lan (+ POST /api/auth)", () => {
   const found = new Set();
   for (const [, text] of allJs()) for (const m of text.matchAll(/\/api\/([A-Za-z0-9_-]+)(\/[A-Za-z0-9_-]+)?/g)) found.add(m[1] + (m[2] ?? ""));
-  assert.deepEqual([...found].sort(), ["artifact", "attention", "overview", "period", "quota", "worker", "worker/activity", "worker/event", "worker/stream", "workers"], "no other endpoint anywhere in the v2 code (241: /api/session is gone)");
+  assert.deepEqual([...found].sort(), ["artifact", "attention", "auth", "lan", "overview", "period", "quota", "worker", "worker/activity", "worker/event", "worker/stream", "workers"], "no other endpoint anywhere in the v2 code (241: /api/session is gone; 二维码批: /api/lan + POST /api/auth)");
   // No query string is spelled out in code: the only queries are the ones api.js builds for its own closed key sets.
   assert.ok(!/\/api\/[A-Za-z]+\?/.test(allJs().map(([name]) => codeOf(name)).join("\n")), "no query string literal on a data route");
   assert.doesNotMatch(readV2("index.html"), /\/api\//);
-  assert.deepEqual([...api.API_PATHS].sort(), ["/api/artifact", "/api/attention", "/api/overview", "/api/period", "/api/quota", "/api/worker", "/api/worker/activity", "/api/worker/event", "/api/worker/stream", "/api/workers"]);
+  assert.deepEqual([...api.API_PATHS].sort(), ["/api/artifact", "/api/attention", "/api/lan", "/api/overview", "/api/period", "/api/quota", "/api/worker", "/api/worker/activity", "/api/worker/event", "/api/worker/stream", "/api/workers"]);
   // The pages ask for no route outside the set.
   for (const page of model.PAGES) for (const path of [...model.endpointsFor(page), ...model.endpointsFor(page, "shop-api")]) assert.ok(api.isDataPath(path), `${page}: ${path}`);
 });
@@ -2361,20 +2416,29 @@ test("G4 same-origin only: every reference in the page is under /v2/ (or the dat
   // anything is fetched from — stripped like the credit.
   const MOTION_CREDIT = "https://showheyohtaki.github.io/motion-prompt/";
   const SVG_NS = "http://www.w3.org/2000/svg";
+  // 二维码批：views.js 里的 `http://${…}` 是扫码弹窗展示/编码的局域网地址本身——
+  // 主机段是 /api/lan 给出的本机网卡事实（数据，不是代码里的外部地址），照 credit
+  // 同一待遇，从这次纯文本扫描里剥掉。
+  const LAN_URL_HEAD = "http://${";
   for (const name of V2_FILES) {
-    const source = readV2(name).split(MOTION_CREDIT).join("").split(SVG_NS).join("");
+    const source = servedBytesOf(name).split(MOTION_CREDIT).join("").split(SVG_NS).join("").split(LAN_URL_HEAD).join("");
     assert.doesNotMatch(source, /https?:\/\/|\/\/[a-z0-9.-]+\.[a-z]{2,}/i, `${name}: no external URL`);
   }
   assert.equal(readV2("styles.css").split(MOTION_CREDIT).length - 1, 1, "the credit URL appears once (a comment) in the stylesheet");
   assert.doesNotMatch(readV2("styles.css"), /@import|@font-face|url\(/i, "the stylesheet loads nothing");
-  // Every import resolves to a v2 file that the server serves.
+  // Every STATIC import resolves to a v2 file that the server serves.
   const served = new Set(V2_JS);
   for (const [name, text] of allJs()) {
     for (const m of text.matchAll(/from\s+"([^"]+)"/g)) {
       assert.match(m[1], /^\.\/[a-z0-9]+\.js$/, `${name}: import ${m[1]} is a sibling v2 module`);
       assert.ok(served.has(m[1].slice(2)), `${name}: ${m[1]} is a served file`);
     }
-    assert.doesNotMatch(text, /import\s*\(/, `${name}: no dynamic import`);
+    // 二维码批：唯一的动态 import 是 app.js 装载 ./qr.js——服务端把 src/platform/qr.js
+    // 原样挂在这个固定路由上（CLI 终端码与页面 SVG 共用同一份编码器）。装不上时
+    // app.js 原地降级（只少 SVG 码），其余文件仍然一个动态 import 都不许有。
+    const dynamics = [...text.matchAll(/import\(\s*["']([^"']+)["']\s*\)/g)].map((m) => m[1]);
+    if (name === "app.js") assert.deepEqual(dynamics, ["./qr.js"], "app.js's one dynamic import is the shared qr module");
+    else assert.deepEqual(dynamics, [], `${name}: no dynamic import`);
   }
 });
 
@@ -2421,11 +2485,11 @@ test("G8 the static table and the old guard: v2 files are all reachable only thr
   for (const name of V2_FILES) {
     const url = name === "index.html" ? "/v2" : `/v2/${name}`;
     const r = await drive(s.handler, { url });
-    served.push(r.status === 200 && r.body === readV2(name));
+    served.push(r.status === 200 && r.body === servedBytesOf(name));
   }
-  assert.ok(served.every(Boolean), "every v2 file is served, byte for byte");
+  assert.ok(served.every(Boolean), "every v2 file is served, byte for byte (qr.js: the shared platform bytes)");
   // No v2 route exists for any other file name that could be on disk.
-  for (const name of readdirSync(V2)) assert.ok(V2_FILES.includes(name), `unexpected file in v2/: ${name}`);
+  for (const name of readdirSync(V2)) assert.ok(V2_DISK_FILES.includes(name), `unexpected file in v2/: ${name}`);
 });
 
 // ----- visual spec (style E: industrial skeleton x champagne gold; dark default, light on switch) -----
@@ -2766,7 +2830,7 @@ test("G15 app.js: the clipboard failure falls back to selecting the text; the de
   assert.doesNotMatch(sourceOf("api.js"), /method:\s*["'](?!GET)/);
   // Polling every 5 seconds with one round at a time.
   assert.match(app, /POLL_MS/);
-  assert.match(app, /async function poll\(\) \{\s*if \(polling\) return;/, "a cycle starts on its own (there is no credential to check)");
+  assert.match(app, /async function poll\(\) \{\s*if \(polling \|\| lockedNow\(\)\) return;/, "a cycle starts on its own (there is no credential to check)");
 });
 
 test("G15b (273) the map's fold line and the copy buttons are wired: the fold state lives in the app (kept across pages, forgotten on a refresh), and ONE action copies a list with the text fallback", () => {
@@ -3141,4 +3205,340 @@ test("V15 surplus: the served surplus mark rides the judged window; the small qu
   assert.match(root, /--surplus:\s*#[0-9a-f]{6}/i, "light theme defines --surplus");
   assert.match(dark, /--surplus:\s*#[0-9a-f]{6}/i, "dark theme defines --surplus");
   assert.match(cssRule(".surplus"), /color:\s*var\(--surplus\)/, "the label takes its colour from the variable");
+});
+
+// =====================================================================
+// LAN 批（第 2 批）— 口令解锁页、扫码自动登录与手机扫码弹窗
+//   W1 views：解锁页卡片与扫码弹窗的直接绘制（真编码器传入——同一份平台字节导出）；
+//   W2 boot：真实 boot() 在假浏览器里跑 #code= 消费、401 锁定/解锁、扫码菜单。
+// =====================================================================
+
+const { renderLockScreen, renderQrModal } = await import("../../src/owner-dashboard/v2/views.js");
+const qrTools = await import("../../src/platform/qr.js");
+
+const qrActions = () => {
+  const calls = [];
+  return {
+    calls,
+    lockInput: (value) => calls.push(["lockInput", value]),
+    lockSubmit: () => calls.push(["lockSubmit"]),
+    openQrModal: () => calls.push(["openQrModal"]),
+    qrPickIp: (a) => calls.push(["qrPickIp", a]),
+    qrRefresh: () => calls.push(["qrRefresh"]),
+    qrClose: () => calls.push(["qrClose"]),
+  };
+};
+const qrStateOf = (over = {}) => ({
+  open: true, busy: false, error: false,
+  data: {
+    enabled: true, lanHost: "192.168.1.10", port: 7741,
+    candidates: [{ address: "192.168.1.10", iface: "Wi-Fi", kind: "physical" }, { address: "10.0.0.5", iface: "Ethernet", kind: "physical" }],
+    passcode: "abcd-2345", ticket: "01".repeat(16), expiresAt: 1_700_000_060_000,
+  },
+  selectedIp: "192.168.1.10",
+  ...over,
+});
+const byFk = (root, key) => find(root, (n) => n.getAttribute("data-fk") === key);
+
+test("W1a renderLockScreen: the locked card, the typed passcode survives redraws, the error words, submitting disables, unlock clears", () => {
+  const root = region();
+  const actions = qrActions();
+  renderLockScreen(root, "en", { locked: true, submitting: false, error: null, value: "" }, actions);
+  const input = byFk(root, "lock-input")[0];
+  const button = byFk(root, "lock-btn")[0];
+  assert.ok(byClass(root, "lock-card").length === 1, "the card is drawn");
+  assert.equal(input.getAttribute("autocomplete"), "one-time-code");
+  assert.equal(button.textContent, "Unlock");
+  assert.equal(button.disabled, false);
+  // 打字跨重绘保留：值不在签名里，重绘后原样写回输入框。
+  input.value = "ab";
+  actions.lockInput("ab");
+  renderLockScreen(root, "en", { locked: true, submitting: false, error: "passcode", value: "ab" }, actions);
+  assert.equal(byFk(root, "lock-input")[0].value, "ab", "the typed value survives the redraw");
+  assert.equal(byFk(root, "lock-error")[0].textContent, "Wrong passcode; try again.");
+  // 提交中：按钮禁用 + 词变了；错误词的闭集。
+  renderLockScreen(root, "en", { locked: true, submitting: true, error: null, value: "ab" }, actions);
+  assert.equal(byFk(root, "lock-btn")[0].disabled, true);
+  assert.equal(byFk(root, "lock-btn")[0].textContent, "Checking…");
+  for (const [reason, word] of [["rateLimited", "Too many attempts"], ["network", "Cannot reach"], ["server", "unusable answer"], ["ticketExpired", "scan has expired"]]) {
+    const r = region();
+    renderLockScreen(r, "en", { locked: true, submitting: false, error: reason, value: "" }, actions);
+    assert.match(byFk(r, "lock-error")[0].textContent, new RegExp(word), reason);
+  }
+  // 中文世界无英文词（抽查）；解锁后宿主清空。
+  const zh = region();
+  renderLockScreen(zh, "zh", { locked: true, submitting: false, error: "passcode", value: "" }, actions);
+  assert.match(byFk(zh, "lock-error")[0].textContent, /口令不对/);
+  renderLockScreen(root, "en", { locked: false, submitting: false, error: null, value: "" }, actions);
+  assert.equal(root.children.length, 0, "unlocked: the host is cleared");
+});
+
+test("W1b renderQrModal: the white-on-black SVG, the NIC switch, refresh, the no-LAN fallback and closing", () => {
+  const actions = qrActions();
+  const svgOf = (root) => byTag(root, "svg")[0] ?? null;
+  const pathOf = (root) => byTag(root, "path")[0] ?? null;
+  // 1. 选中第一块网卡：白底黑码 SVG + 明文网址（不带票据）+ 口令。
+  const a = region();
+  renderQrModal(a, "en", qrStateOf(), actions, qrTools);
+  const svg = svgOf(a);
+  assert.ok(svg !== null, "the QR svg is drawn");
+  assert.equal(svg.getAttribute("viewBox"), "0 0 45 45", "the scan URL (66 bytes) is a 37×37 matrix + the 4-module quiet zone");
+  const rect = byTag(a, "rect")[0];
+  assert.equal(rect.getAttribute("fill"), "#ffffff", "an explicit white background");
+  const path = pathOf(a);
+  assert.equal(path.getAttribute("fill"), "#000000", "explicit black modules");
+  assert.ok(path.getAttribute("d").length > 1000, "one closed square per dark module");
+  assert.equal(byClass(a, "qr-url")[0].textContent, "http://192.168.1.10:7741/v2/", "the plain address line carries no #code");
+  assert.equal(byClass(a, "qr-passcode")[0].textContent, "abcd-2345");
+  assert.deepEqual(byClass(a, "qr-net").map((n) => n.textContent), ["192.168.1.10", "10.0.0.5"], "both NICs are offered");
+  assert.equal(byClass(a, "qr-net")[0].getAttribute("aria-pressed"), "true");
+  // 2. 换网卡：SVG 换成另一块网卡的码；点击动作把地址交给 app。
+  byClass(a, "qr-net")[1].click();
+  assert.deepEqual(actions.calls.at(-1), ["qrPickIp", "10.0.0.5"]);
+  const b = region();
+  renderQrModal(b, "en", qrStateOf({ selectedIp: "10.0.0.5" }), actions, qrTools);
+  assert.notEqual(pathOf(b).getAttribute("d"), path.getAttribute("d"), "another NIC encodes another code");
+  assert.equal(byClass(b, "qr-url")[0].textContent, "http://10.0.0.5:7741/v2/");
+  // 3. 刷新：busy 中按钮禁用 + 词变；新票据 → 新码。
+  byFk(b, "qr-refresh")[0].click();
+  assert.deepEqual(actions.calls.at(-1), ["qrRefresh"]);
+  const refreshing = region();
+  renderQrModal(refreshing, "en", qrStateOf({ busy: true }), actions, qrTools);
+  assert.equal(svgOf(refreshing), null, "no code while a fresh ticket is being fetched");
+  assert.equal(byFk(refreshing, "qr-refresh")[0].getAttribute("disabled"), "", "the refresh button is disabled while busy");
+  const c = region();
+  renderQrModal(c, "en", qrStateOf({ data: { ...qrStateOf().data, ticket: "02".repeat(16) } }), actions, qrTools);
+  assert.notEqual(pathOf(c).getAttribute("d"), path.getAttribute("d"), "a fresh ticket is a fresh code");
+  // 4. lanHost null（当前没有可用局域网地址）：无码、明说、口令照常。
+  const d = region();
+  renderQrModal(d, "en", qrStateOf({ selectedIp: null, data: { ...qrStateOf().data, lanHost: null } }), actions, qrTools);
+  assert.equal(svgOf(d), null);
+  assert.match(byClass(d, "qr-none")[0].textContent, /No LAN address/);
+  assert.equal(byClass(d, "qr-passcode")[0].textContent, "abcd-2345", "the passcode still shows");
+  // 5. 编码器缺席（Node 假世界的 boot）：照常画弹窗，只少 SVG。
+  const e = region();
+  renderQrModal(e, "en", qrStateOf(), actions, null);
+  assert.equal(svgOf(e), null);
+  assert.equal(byClass(e, "qr-url")[0].textContent, "http://192.168.1.10:7741/v2/");
+  // 6. role/aria 在对话框上；关闭态清空宿主。
+  assert.equal(byFk(c, "qr-close")[0].getAttribute("aria-label"), "Close");
+  assert.equal(byClass(c, "qr-dialog")[0].getAttribute("role"), "dialog");
+  assert.equal(byClass(c, "qr-dialog")[0].getAttribute("aria-modal"), "true");
+  renderQrModal(c, "en", { open: false, busy: false, error: false, data: null, selectedIp: null }, actions, qrTools);
+  assert.equal(c.children.length, 0);
+});
+
+// ----- W2: the real boot() in a fake browser -----
+
+/** 最小浏览器世界：location（可设 hostname）、storage、history.replaceState、fetch 按回调。 */
+let bootEpochV2 = 0;
+function makeBrowser({ hash = "", hostname = "127.0.0.1", fetchImpl } = {}) {
+  const storage = () => {
+    const map = new Map();
+    return { getItem: (k) => (map.has(k) ? map.get(k) : null), setItem: (k, v) => { map.set(k, String(v)); }, removeItem: (k) => { map.delete(k); }, _map: map };
+  };
+  const browser = {
+    hash, hostname, pathname: "/v2/", search: "",
+    replaceStates: [], reloaded: 0,
+    fetches: [],
+    localStorage: storage(), sessionStorage: storage(),
+    elements: { topbar: new FakeNode("header"), listcol: new FakeNode("main"), main: new FakeNode("div"), sidebar: new FakeNode("div"), tabbar: new FakeNode("nav") },
+    docListeners: new Map(),
+    pending: new Set(),
+  };
+  browser.body = new FakeNode("body");
+  browser.documentElement = new FakeNode("html");
+  // thinThumb / placeThumbs 读两列的几何（与 boot 测试的假 DOM 同一口径）。
+  for (const box of [browser.elements.listcol, browser.elements.sidebar]) box.getBoundingClientRect = () => ({ top: 0, bottom: 50, left: 0, right: 100 });
+  const doc = {
+    activeElement: null,
+    documentElement: browser.documentElement,
+    createElement: (tag) => new FakeNode(tag),
+    createElementNS: (ns, tag) => new FakeNode(tag),
+    createTextNode: (text) => new FakeText(text),
+    getElementById: (id) => browser.elements[id] ?? null,
+    addEventListener: (name, fn) => { browser.docListeners.set(name, [...(browser.docListeners.get(name) ?? []), fn]); },
+    body: browser.body,
+  };
+  const win = {
+    localStorage: browser.localStorage,
+    sessionStorage: browser.sessionStorage,
+    location: {
+      get hash() { return browser.hash; },
+      set hash(value) { browser.hash = String(value); },
+      get pathname() { return browser.pathname; },
+      get search() { return browser.search; },
+      get hostname() { return browser.hostname; },
+      reload() { browser.reloaded += 1; },
+    },
+    history: {
+      replaceState(a, b, url) {
+        browser.replaceStates.push(String(url));
+        const cut = String(url).indexOf("#");
+        browser.hash = cut < 0 ? "" : String(url).slice(cut);
+      },
+    },
+    addEventListener: (name, fn) => { browser.docListeners.set(`win:${name}`, [...(browser.docListeners.get(`win:${name}`) ?? []), fn]); },
+  };
+  const realDocument = globalThis.document;
+  const realWindow = globalThis.window;
+  const realFetch = globalThis.fetch;
+  globalThis.document = doc;
+  globalThis.window = win;
+  globalThis.fetch = async (url, init) => {
+    browser.fetches.push({ url: String(url), init });
+    return fetchImpl(String(url), init);
+  };
+  browser.restore = () => {
+    globalThis.document = realDocument;
+    globalThis.window = realWindow;
+    globalThis.fetch = realFetch;
+    for (const id of browser.pending) { clearTimeout(id); clearInterval(id); }
+  };
+  return browser;
+}
+
+/** 装好定时器护栏后新鲜地 import app.js（顶层即跑 boot()），等几轮 settle。 */
+async function bootIn(browser, t) {
+  const realSetTimeout = globalThis.setTimeout;
+  const realSetInterval = globalThis.setInterval;
+  globalThis.setTimeout = (fn, ms, ...rest) => { const id = realSetTimeout(fn, ms, ...rest); browser.pending.add(id); return id; };
+  globalThis.setInterval = (fn, ms, ...rest) => { const id = realSetInterval(fn, ms, ...rest); browser.pending.add(id); return id; };
+  t.after(browser.restore);
+  bootEpochV2 += 1;
+  await import("../../src/owner-dashboard/v2/app.js?boot=" + bootEpochV2);
+  for (let i = 0; i < 4; i += 1) await new Promise((resolve) => realSetTimeout(resolve, 25));
+}
+
+const READY = (extra = {}) => ({ status: "ready", generatedAt: "2026-01-01T00:00:00.000Z", instance: "ab".repeat(16), counts: {}, projects: [], lanes: [], workers: [], decide: [], anomalies: [], resolved: [], ...extra });
+const okJson = (body) => ({ status: 200, ok: true, json: async () => body, headers: { get: () => null } });
+const byFkIn = (browser, key) => [...browser.body.querySelectorAll("[data-fk]"), ...browser.elements.topbar.querySelectorAll("[data-fk]")].filter((n) => n.getAttribute("data-fk") === key);
+const lockCardOf = (browser) => byFkIn(browser, "lock-input").length > 0;
+
+test("W2a boot: #code=<ticket> is consumed first — the address bar is cleaned, POST /api/auth exchanges it, the page lands unlocked", async (t) => {
+  const posts = [];
+  const browser = makeBrowser({
+    hash: "#code=" + "ab".repeat(16),
+    fetchImpl: async (url, init) => {
+      if (url === "/api/auth") {
+        posts.push({ body: JSON.parse(init.body), method: init.method });
+        return okJson({ ok: true });
+      }
+      return okJson(READY());
+    },
+  });
+  await bootIn(browser, t);
+  assert.equal(String(browser.hash), "#now", "the retired fragment lands on the default page");
+  assert.ok(browser.replaceStates.some((u) => String(u).endsWith("#now")), "the address bar was cleaned by replaceState");
+  assert.deepEqual(posts, [{ method: "POST", body: { ticket: "ab".repeat(16) } }], "the one-shot ticket was exchanged");
+  assert.equal(browser.fetches.some((f) => f.url.includes("/api/session")), false, "no retired exchange route");
+  assert.equal(lockCardOf(browser), false, "no lock screen: the scan unlocked the page");
+  assert.ok(browser.fetches.some((f) => f.url === "/api/overview"), "the page polls the data");
+  assert.equal(browser.fetches.some((f) => f.url === "/api/lan"), true, "a loopback page probes the LAN facts once");
+});
+
+test("W2b boot: a spent ticket locks the page with the expired words; no polling; the passcode unlocks and the cycle starts", async (t) => {
+  const posts = [];
+  let unlocked = false;
+  const browser = makeBrowser({
+    hash: "#code=" + "ab".repeat(16),
+    fetchImpl: async (url, init) => {
+      if (url === "/api/auth") {
+        const body = JSON.parse(init.body);
+        posts.push(body);
+        return unlocked === true && body.passcode === "abcd-2345" ? okJson({ ok: true }) : { status: 401, ok: false, json: async () => ({ error: "unauthorized" }), headers: { get: () => null } };
+      }
+      if (unlocked !== true) throw new Error("a locked page must not poll");
+      return okJson(READY());
+    },
+  });
+  await bootIn(browser, t);
+  assert.deepEqual(posts, [{ ticket: "ab".repeat(16) }], "the ticket was tried once");
+  assert.equal(lockCardOf(browser), true, "the lock screen is drawn");
+  assert.equal(byFkIn(browser, "lock-error")[0].textContent, "That scan has expired; enter the passcode.");
+  assert.ok(browser.fetches.every((f) => f.url === "/api/auth" || f.url === "/api/lan"), "a locked page polls nothing (only the boot's one LAN probe rides along)");
+  // 解锁：输入口令 → 提交 → 解锁页清空 → 数据轮询启动。
+  unlocked = true; // 服务端这侧：正确的口令现在放行
+  const input = byFkIn(browser, "lock-input")[0];
+  input.value = "abcd-2345";
+  for (const fn of input.listeners.get("input") ?? []) fn({ target: input });
+  for (const fn of byFkIn(browser, "lock-btn")[0].listeners.get("click") ?? []) fn({ type: "click" });
+  await new Promise((resolve) => setTimeout(resolve, 80));
+  assert.deepEqual(posts.at(-1), { passcode: "abcd-2345" });
+  assert.equal(lockCardOf(browser), false, "the lock is gone");
+  assert.ok(browser.fetches.some((f) => f.url === "/api/overview"), "the cycle starts after the unlock");
+});
+
+test("W2c boot: a LAN host's 401 locks the page and stops the cycle; a loopback 401 stays an ordinary connection problem", async (t) => {
+  // 非本机：401 → 锁定页，且轮询定时器不再排下一轮。
+  const lan = makeBrowser({
+    hostname: "192.168.50.9",
+    fetchImpl: async () => ({ status: 401, ok: false, json: async () => ({ error: "unauthorized" }), headers: { get: () => null } }),
+  });
+  await bootIn(lan, t);
+  assert.equal(lockCardOf(lan), true, "the LAN host's 401 is the lock screen");
+  const count = lan.fetches.length;
+  await new Promise((resolve) => setTimeout(resolve, 80));
+  assert.equal(lan.fetches.length, count, "the cycle is stopped (no further polls)");
+  // 本机：401 → 既有连接问题文案，不上锁。
+  const local = makeBrowser({
+    hostname: "127.0.0.1",
+    fetchImpl: async () => ({ status: 401, ok: false, json: async () => ({ error: "unauthorized" }), headers: { get: () => null } }),
+  });
+  await bootIn(local, t);
+  assert.equal(lockCardOf(local), false, "a loopback 401 is not a lock");
+  assert.match(local.elements.main.textContent, /did not answer this page/, "the ordinary connection-problem text");
+});
+
+test("W2d boot: a loopback page with LAN enabled gets the Mobile QR menu item; the modal switches NICs, refreshes and closes on Escape", async (t) => {
+  const lanReads = [];
+  let ticketNo = 0;
+  const browser = makeBrowser({
+    fetchImpl: async (url) => {
+      if (url === "/api/lan") {
+        lanReads.push(url);
+        ticketNo += 1;
+        return okJson({ enabled: true, bindHost: "0.0.0.0", lanHost: "192.168.1.10", port: 9001, candidates: [{ address: "192.168.1.10", iface: "Wi-Fi", kind: "physical" }, { address: "10.0.0.5", iface: "Ethernet", kind: "physical" }], passcode: "abcd-2345", ticket: String(ticketNo).padStart(2, "0") + "ab".repeat(15), expiresAt: 1_700_000_060_000 });
+      }
+      return okJson(READY());
+    },
+  });
+  await bootIn(browser, t);
+  // ⋯ 菜单：手机扫码一项只在局域网双开时出现。
+  byFkIn(browser, "menu")[0].click();
+  const qrItem = byFkIn(browser, "qr")[0];
+  assert.ok(qrItem !== undefined, "the Mobile QR menu item is in the ⋯ menu");
+  assert.equal(qrItem.textContent, "Mobile QR");
+  qrItem.click();
+  await new Promise((resolve) => setTimeout(resolve, 60));
+  assert.ok(find(browser.body, (n) => n.className === "qr-backdrop").length > 0, "the modal is open");
+  assert.equal(byClass(browser.body, "qr-url")[0].textContent, "http://192.168.1.10:9001/v2/", "the plain address (no #code)");
+  assert.equal(byClass(browser.body, "qr-passcode")[0].textContent, "abcd-2345");
+  assert.equal(byClass(browser.body, "qr-net").length, 2, "two NIC buttons");
+  // 换网卡：明文网址跟着换。
+  byClass(browser.body, "qr-net")[1].click();
+  await new Promise((resolve) => setTimeout(resolve, 40));
+  assert.equal(byClass(browser.body, "qr-url")[0].textContent, "http://10.0.0.5:9001/v2/");
+  // 刷新：再读一次 /api/lan（新票据），刷新按钮回到可用态。
+  const reads = lanReads.length;
+  byFkIn(browser, "qr-refresh")[0].click();
+  await new Promise((resolve) => setTimeout(resolve, 60));
+  assert.equal(lanReads.length, reads + 1, "a refresh reads the LAN facts again (a fresh ticket)");
+  assert.equal(byFkIn(browser, "qr-refresh")[0].getAttribute("disabled"), null, "the refresh button is live again");
+  // Escape 关闭弹窗；编码器缺席（Node 假环境）只少 SVG，文字照常。
+  assert.equal(find(browser.body, (n) => n.tag === "svg").length, 0, "no SVG without the loaded qr module (graceful)");
+  for (const fn of browser.docListeners.get("keydown") ?? []) fn({ key: "Escape", preventDefault: () => {} });
+  await new Promise((resolve) => setTimeout(resolve, 40));
+  assert.equal(find(browser.body, (n) => n.className === "qr-backdrop").length, 0, "Escape closed the modal");
+});
+
+test("W2e boot: a loopback page with LAN disabled has no Mobile QR menu item", async (t) => {
+  const browser = makeBrowser({
+    fetchImpl: async (url) => (url === "/api/lan"
+      ? okJson({ enabled: false, bindHost: "127.0.0.1", lanHost: null, port: 9001, candidates: [] })
+      : okJson(READY())),
+  });
+  await bootIn(browser, t);
+  byFkIn(browser, "menu")[0].click();
+  assert.equal(byFkIn(browser, "qr").length, 0, "no Mobile QR item when the LAN side is off");
 });

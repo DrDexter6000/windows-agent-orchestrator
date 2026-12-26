@@ -241,7 +241,7 @@ function themeButton(theme, lang, actions) {
   });
 }
 
-function topbarNodes(vm, lang, actions, theme, menuOpen) {
+function topbarNodes(vm, lang, actions, theme, menuOpen, extra) {
   const menu = menuOpen === true
     ? h(
       "div",
@@ -251,6 +251,16 @@ function topbarNodes(vm, lang, actions, theme, menuOpen) {
       langButton("zh", "中", lang, actions),
       h("span", { class: "menu-lab", text: t(lang, "menu.theme") }),
       themeButton(theme, lang, actions),
+      // 二维码批：本机打开且局域网双开时，⋯ 菜单多一项"手机扫码"（点开扫码弹窗）。
+      extra?.lanAvailable === true
+        ? h("button", {
+          type: "button",
+          class: "menu-item",
+          "data-fk": "qr",
+          on: { click: () => actions.openQrModal() },
+          text: t(lang, "menu.qr"),
+        })
+        : null,
     )
     : null;
   return [
@@ -275,10 +285,219 @@ function topbarNodes(vm, lang, actions, theme, menuOpen) {
 
 /**
  * Draw the thin top bar. `theme` and `menuOpen` take part in the signature, so a switch or the
- * ⋯ toggling redraws. The language and theme switches live in the menu.
+ * ⋯ toggling redraws. The language and theme switches live in the menu. `extra` (第 2 批) is
+ * optional: { lanAvailable } adds the "手机扫码" menu item — omitting it keeps the exact old
+ * behaviour for every existing caller.
  */
-export function renderTopbar(root, vm, lang, actions, theme = "dark", menuOpen = false) {
-  return mount(root, JSON.stringify([vm, lang, theme, menuOpen === true]), () => topbarNodes(vm, lang, actions, theme, menuOpen));
+export function renderTopbar(root, vm, lang, actions, theme = "dark", menuOpen = false, extra = null) {
+  return mount(root, JSON.stringify([vm, lang, theme, menuOpen === true, extra?.lanAvailable === true]), () => topbarNodes(vm, lang, actions, theme, menuOpen, extra));
+}
+
+// ===== LAN 批（第 2 批）：口令解锁页与手机扫码弹窗 =====
+//
+// 两个覆盖层都由 app.js 建好宿主元素（document.body 末尾）后调这里的绘制函数：
+//   - renderLockScreen(root, lang, auth, actions)：auth.locked !== true 时清空宿主；
+//     锁定时画居中口令卡片。auth = { locked, submitting, error, value }，value 是已
+//     输入的口令（不在签名里——重建后原样写回输入框，打字不丢）。
+//   - renderQrModal(root, lang, qr, actions, qrTools)：qr.open !== true 时清空宿主；
+//     打开时画模态弹窗（白底黑码 SVG、多网卡切换、明文网址、口令、刷新按钮）。
+//     qrTools 是 app.js 动态加载的 "./qr.js"（encodeQrMatrix + qrToSvgPath）——asset
+//     文件不能静态 import shared 层，由 app.js 装载后把 helpers 传进来；为 null 时
+//     弹窗只显示文字与口令（Node 假环境的自然降级）。
+// 两者只用 createElement / createElementNS + textContent（与全文件同一纪律）：零标记
+// 解析、零内联样式、零脚本动效。
+
+const findByFk = (root, key) => (typeof root.querySelectorAll === "function"
+  ? [...root.querySelectorAll("[data-fk]")].find((node) => node.getAttribute("data-fk") === key) ?? null
+  : null);
+
+/** 口令锁定态的错误词（闭集；null/未知给空）。 */
+function lockErrorWord(lang, error) {
+  const key = {
+    passcode: "lock.error.passcode",
+    rateLimited: "lock.error.rateLimited",
+    network: "lock.error.network",
+    server: "lock.error.server",
+    ticketExpired: "lock.error.ticketExpired",
+  };
+  return error !== null && error !== undefined && Object.hasOwn(key, error) ? t(lang, key[error]) : "";
+}
+
+function lockScreenNodes(lang, actions) {
+  return [h("div", { class: "lock-wrap", "aria-hidden": "false" },
+    h("div", { class: "lock-card" },
+      h("h2", { class: "lock-title", text: t(lang, "lock.title") }),
+      h("p", { class: "lock-note", text: t(lang, "lock.note") }),
+      h("input", {
+        class: "lock-input",
+        type: "text",
+        autocomplete: "one-time-code",
+        spellcheck: "false",
+        "aria-label": t(lang, "lock.title"),
+        placeholder: t(lang, "lock.placeholder"),
+        "data-fk": "lock-input",
+        on: {
+          input: (event) => actions.lockInput(event.target.value),
+          keydown: (event) => {
+            if (event.key === "Enter") actions.lockSubmit();
+          },
+        },
+      }),
+      h("button", {
+        type: "button",
+        class: "lock-btn",
+        "data-fk": "lock-btn",
+        on: { click: () => actions.lockSubmit() },
+        text: t(lang, "lock.submit"),
+      }),
+      h("p", { class: "lock-error", "data-fk": "lock-error", role: "alert" }),
+    ),
+  )];
+}
+
+/** 局域网口令锁：锁定时画卡片（输入的口令跨重绘保留），没锁定时清空宿主。 */
+export function renderLockScreen(root, lang, auth, actions) {
+  const locked = auth !== null && typeof auth === "object" && auth.locked === true;
+  const signature = JSON.stringify(["lock", lang, locked, locked ? auth.submitting === true : false, locked ? auth.error ?? null : null]);
+  const redrawn = mount(root, signature, () => (locked ? lockScreenNodes(lang, actions) : []));
+  if (!locked) return;
+  const input = findByFk(root, "lock-input");
+  const button = findByFk(root, "lock-btn");
+  const error = findByFk(root, "lock-error");
+  const value = typeof auth.value === "string" ? auth.value : "";
+  if (input !== null && input.value !== value) input.value = value;
+  if (button !== null) {
+    button.textContent = auth.submitting === true ? t(lang, "lock.submitting") : t(lang, "lock.submit");
+    button.disabled = auth.submitting === true;
+  }
+  if (error !== null) error.textContent = lockErrorWord(lang, auth.error);
+  if (redrawn && input !== null && auth.submitting !== true) input.focus?.();
+}
+
+/** 扫码地址（选中网卡 + 一次性票据；票据缺失时是不带 #code 的明文地址）。 */
+const qrScanUrl = (qr) => {
+  const data = qr?.data;
+  if (data === null || typeof data !== "object" || typeof qr.selectedIp !== "string") return null;
+  const port = typeof data.port === "number" ? data.port : null;
+  if (port === null) return null;
+  const ticket = typeof data.ticket === "string" && data.ticket.length > 0 ? data.ticket : null;
+  return `http://${qr.selectedIp}:${port}/v2/${ticket === null ? "" : `#code=${ticket}`}`;
+};
+
+function qrSvgNode(qrTools, qr, lang) {
+  const url = qrScanUrl(qr);
+  if (url === null || qrTools === null || typeof qrTools !== "object") return null;
+  let matrix;
+  let svg;
+  try {
+    matrix = qrTools.encodeQrMatrix(url);
+    svg = qrTools.qrToSvgPath(matrix);
+  } catch {
+    return null; // 编不出来（超容量等）：文字与口令照常展示
+  }
+  const node = document.createElementNS(SVG_NS, "svg");
+  node.setAttribute("class", "qr-svg");
+  node.setAttribute("viewBox", `0 0 ${svg.viewBoxSize} ${svg.viewBoxSize}`);
+  node.setAttribute("role", "img");
+  node.setAttribute("aria-label", t(lang, "qr.title"));
+  // 显式白底黑码：不随明暗主题走，任何屏幕上都保持绝对对比可扫。
+  const back = document.createElementNS(SVG_NS, "rect");
+  back.setAttribute("width", String(svg.viewBoxSize));
+  back.setAttribute("height", String(svg.viewBoxSize));
+  back.setAttribute("fill", "#ffffff");
+  const front = document.createElementNS(SVG_NS, "path");
+  front.setAttribute("d", svg.pathData);
+  front.setAttribute("fill", "#000000");
+  node.append(back, front);
+  return node;
+}
+
+function qrDialogNodes(lang, qr, actions, qrTools) {
+  const data = qr.data;
+  const hasFacts = data !== null && typeof data === "object";
+  // 候选网卡：线上形状是 {address,...}（app 的扫码状态原样存它），字符串也认（防御）。
+  const candidates = hasFacts && Array.isArray(data.candidates)
+    ? data.candidates
+      .map((entry) => (entry !== null && typeof entry === "object" ? entry.address : entry))
+      .filter((a) => typeof a === "string")
+    : [];
+  const passcode = hasFacts && typeof data.passcode === "string" ? data.passcode : "";
+  const url = hasFacts && qr.selectedIp !== null && typeof data.port === "number"
+    ? `http://${qr.selectedIp}:${data.port}/v2/`
+    : null;
+  const svg = qr.busy === true ? null : qrSvgNode(qrTools, qr, lang);
+  return [h("div", {
+    class: "qr-backdrop",
+    on: { click: (event) => { if (event.target === event.currentTarget) actions.qrClose(); } },
+  },
+    h("div", { class: "qr-dialog", role: "dialog", "aria-modal": "true", "aria-label": t(lang, "qr.title") },
+      h("button", {
+        type: "button",
+        class: "qr-x icon-btn",
+        "aria-label": t(lang, "qr.close"),
+        "data-fk": "qr-close",
+        on: { click: () => actions.qrClose() },
+        text: "×",
+      }),
+      h("h2", { class: "qr-title", text: t(lang, "qr.title") }),
+      h("p", { class: "qr-scan", text: t(lang, "qr.scan") }),
+      svg !== null
+        ? h("div", { class: "qr-code" }, svg)
+        : qr.busy === true
+          ? h("p", { class: "qr-none", text: hasFacts ? t(lang, "qr.refreshing") : t(lang, "qr.loading") })
+          : qr.error === true && !hasFacts
+            ? h("p", { class: "qr-none", text: t(lang, "qr.unavailable") })
+            : hasFacts
+              ? h("p", { class: "qr-none", text: t(lang, "qr.none") })
+              : null,
+      candidates.length > 1
+        ? h("div", { class: "qr-nets" },
+          h("span", { class: "qr-lab", text: t(lang, "qr.nets") }),
+          candidates.map((address) => h("button", {
+            type: "button",
+            class: "qr-net",
+            "aria-pressed": address === qr.selectedIp ? "true" : "false",
+            "data-fk": `qr-net:${address}`,
+            on: { click: () => actions.qrPickIp(address) },
+            text: address,
+          })),
+        )
+        : null,
+      h("div", { class: "qr-fact" },
+        h("span", { class: "qr-lab", text: t(lang, "qr.address") }),
+        h("code", { class: "qr-url", text: url ?? "—" }),
+      ),
+      h("div", { class: "qr-fact" },
+        h("span", { class: "qr-lab", text: t(lang, "qr.passcode") }),
+        h("code", { class: "qr-passcode", text: passcode === "" ? "—" : passcode }),
+      ),
+      h("button", {
+        type: "button",
+        class: "btn qr-refresh",
+        "data-fk": "qr-refresh",
+        disabled: qr.busy === true,
+        on: { click: () => actions.qrRefresh() },
+        text: t(lang, "qr.refresh"),
+      }),
+      h("p", { class: "qr-trust", text: t(lang, "qr.trust") }),
+    ),
+  )];
+}
+
+/**
+ * 手机扫码弹窗（桌面本机的 ⋯ 菜单打开）。`qr` 是 app.js 的扫码弹窗状态
+ * { open, busy, error, data, selectedIp }；`qrTools` 为 null 时（编码器还没装上）
+ * 照常画弹窗，只少 SVG 码。关闭态清空宿主。签名带上事实值本身（票据/口令/端口/
+ * 候选/选中地址）——刷新签发的新票据一定换来重绘的码。
+ */
+export function renderQrModal(root, lang, qr, actions, qrTools = null) {
+  const open = qr !== null && typeof qr === "object" && qr.open === true;
+  const hasFacts = open && qr.data !== null && typeof qr.data === "object";
+  const factsKey = hasFacts
+    ? `${qr.selectedIp ?? ""}|${typeof qr.data.port === "number" ? qr.data.port : ""}|${typeof qr.data.ticket === "string" ? qr.data.ticket : ""}|${typeof qr.data.passcode === "string" ? qr.data.passcode : ""}|${Array.isArray(qr.data.candidates) ? qr.data.candidates.map((entry) => entry?.address ?? "").join(",") : ""}`
+    : "";
+  const signature = JSON.stringify(["qr", lang, open, qr.busy === true, qr.error === true, factsKey, qrTools !== null]);
+  mount(root, signature, () => (open ? qrDialogNodes(lang, qr, actions, qrTools) : []));
 }
 
 // ===== the tab bar / rail (batch 235a) =====

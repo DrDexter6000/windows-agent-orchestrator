@@ -2,16 +2,19 @@
 //
 // The one place the v2 dashboard talks to the server.
 //
-// NO CREDENTIAL (batch 272, Owner 12-12): the dashboard has no link key. Any local browser opens
-// the loopback dashboard page and reads the data directly; nothing is stored, pasted or kept
-// in a URL fragment. The server may still answer 401 (Host / Sec-Fetch-Site guard, e.g. when the
-// page was reached through another host name) — that is reported like any other connection problem,
-// never as a missing passphrase.
+// NO CREDENTIAL IN CODE (batch 272, Owner 12-12): the dashboard has no link key and builds no
+// auth header. LAN 批（第 1A/2 批）：局域网侧的会话是服务器下发的 HttpOnly Cookie——请求
+// 一律 credentials: "same-origin"，让浏览器自己带它；页面代码既读不到也写不了它。本机
+// 免密路径照旧无 Cookie。The server may still answer 401 (Host / Sec-Fetch-Site guard, or a
+// LAN session that is missing / expired): the caller shows the passcode lock (app.js) — never
+// a missing passphrase prompt for a link key.
 //
 // DATA PLANE: the page may read exactly these read-only routes; the request
 // functions refuse any other path (and any query that is not the route's own closed,
-// shape-checked key set), and this module holds the only direct network call in the v2
-// code. Every request is a GET, never cached, no referrer.
+// shape-checked key set), and this module holds the only direct network calls in the v2
+// code — the shared GET (one fetch) and POST /api/auth (the LAN passcode / one-shot
+// ticket exchange, the single non-GET the server accepts). Every request is never
+// cached, no referrer.
 //   /api/overview /api/workers[?project=] /api/attention   the list pages
 //   /api/period[?days=1|7|30]                              the History usage card's window
 //   /api/worker?runId=                                     one worker's detail (JSON)
@@ -19,6 +22,8 @@
 //   /api/worker/activity?runId=&afterSeq=&beforeSeq=&limit=&filter=  one page of the event timeline
 //   /api/worker/event?runId=&seq=&part=&page=              one page of an event's full text
 //   /api/worker/stream?runId=&afterSeq=&cursor=&filter=    the event timeline as server-sent events
+//   /api/lan                                               the local machine's LAN facts (loopback only)
+//   POST /api/auth {passcode|ticket}                       exchange a credential for the session Cookie
 //
 // THE STREAM (batch 144, decision 0131 section 4). It goes through the same single fetch call.
 // The stream is read
@@ -35,7 +40,7 @@
 
 export const API_PATHS = Object.freeze([
   "/api/overview", "/api/workers", "/api/attention", "/api/period", "/api/worker", "/api/artifact",
-  "/api/worker/activity", "/api/worker/event", "/api/worker/stream", "/api/quota",
+  "/api/worker/activity", "/api/worker/event", "/api/worker/stream", "/api/quota", "/api/lan",
 ]);
 export const REQUEST_TIMEOUT_MS = 10_000;
 /** How long the stream may stay silent (no bytes at all) before it counts as a failed attempt. */
@@ -76,6 +81,8 @@ const QUERY_SHAPES = Object.freeze({
   "/api/period": { days: { re: /^(?:1|7|30)$/, required: false } },
   // The quota snapshot: the answer is whatever the server has on hand; refresh=1 asks it to go read now.
   "/api/quota": { refresh: { re: /^1$/, required: false } },
+  // 二维码批：本机的局域网连接事实（地址/候选网卡/口令/一枚新的一次性票据）——无 query 键。
+  "/api/lan": {},
   "/api/workers": { project: { re: SLUG_RE, required: false } },
   "/api/attention": { project: { re: SLUG_RE, required: false } },
   "/api/worker": { runId: { re: RUN_ID_RE, required: true } },
@@ -150,6 +157,8 @@ export const workersPath = (project = null) => build("/api/workers", [["project"
 export const periodPath = (days = null) => build("/api/period", [["days", days === "7" || days === "30" ? days : null]]);
 /** The quota snapshot; refresh asks the server to go read the providers now (the answer is still immediate). */
 export const quotaPath = (refresh = false) => build("/api/quota", [["refresh", refresh === true ? "1" : null]]);
+/** 二维码批：本机的局域网连接事实（仅真本机可见；非本机一律 401）。 */
+export const lanPath = () => "/api/lan";
 /** One worker's detail. */
 export const workerPath = (runId) => build("/api/worker", [["runId", runId]]);
 /** One delivered image: bound to the delivery commit and the file's index in the changed list, or (run.outputs) named by `output`. */
@@ -237,31 +246,67 @@ function timedSignal(signal, ms = REQUEST_TIMEOUT_MS) {
 }
 
 /**
- * GET one route. Never throws on a network problem and never reflects the server's text:
- * { ok: true, response } or { ok: false, reason } with reason one of "unauthorized" | "notFound" |
- * "network" | "server". The signal is the caller's: a selection / filter change, the request
- * timeout, or — for the stream — the read timeout below. This is the one network call of the v2 code.
+ * The ONE network call of the v2 code. Every request goes through here: GET reads and the
+ * LAN auth exchange alike. Same-origin credentials carry the server's HttpOnly session
+ * Cookie when there is one (LAN 批)；never cached, no referrer. Never throws on a network
+ * problem and never reflects the server's text: { ok: true, response } or { ok: false, reason }
+ * with reason one of "unauthorized" | "notFound" | "network" | "server". `withResponse` (the
+ * auth exchange only) keeps the failure's status + response so a 429's Retry-After can be
+ * read; the read-route shapes never carry it.
  */
-async function get(path, accept, signal = null) {
+async function call(method, path, accept, body, signal, withResponse = false) {
   let response;
   try {
     response = await fetch(path, {
-      method: "GET",
-      headers: { accept },
+      method,
+      headers: { accept, ...(body !== null ? { "content-type": "application/json" } : {}) },
       cache: "no-store",
-      credentials: "omit",
+      credentials: "same-origin",
       referrerPolicy: "no-referrer",
+      ...(body !== null ? { body } : {}),
       signal,
     });
   } catch {
     return { ok: false, reason: "network" };
   }
-  // 272: a 401 is the Host / Sec-Fetch-Site guard (never a passphrase): the page shows it like any
-  // other connection problem. There is no credential to drop and nothing to prompt for.
+  // 272: a 401 is the Host / Sec-Fetch-Site guard, or (LAN 批) a session the page has to earn
+  // with the passcode — app.js shows the lock screen; no credential is ever built here.
   if (response.status === 401) return { ok: false, reason: "unauthorized" };
   if (response.status === 404) return { ok: false, reason: "notFound" };
-  if (!response.ok) return { ok: false, reason: "server" };
+  if (!response.ok) {
+    return withResponse ? { ok: false, reason: "server", status: response.status, response } : { ok: false, reason: "server" };
+  }
   return { ok: true, response };
+}
+
+/** GET one route (the shared call above). */
+async function get(path, accept, signal = null) {
+  return call("GET", path, accept, null, signal);
+}
+
+/**
+ * 二维码批：POST /api/auth — the LAN unlock. `payload` is { passcode } (the typed passcode)
+ * or { ticket } (the one-shot scan token). 200 → the session Cookie is set: { ok: true }.
+ * 429 → { ok: false, reason: "rateLimited", retryAfter } (seconds from Retry-After, null when
+ * unreadable). 401 → { ok: false, reason: "unauthorized" } (wrong passcode / spent ticket).
+ * A network problem → "network"; anything else → "server". Never throws.
+ */
+export async function postAuth(payload) {
+  let body = null;
+  try {
+    body = JSON.stringify(payload);
+  } catch {
+    return { ok: false, reason: "network" };
+  }
+  const got = await call("POST", "/api/auth", "application/json", body, timedSignal(null), true);
+  if (got.ok) return { ok: true };
+  if (got.reason === "server" && got.status === 429) {
+    const raw = typeof got.response?.headers?.get === "function" ? String(got.response.headers.get("retry-after")) : "";
+    const retryAfter = /^\d+$/.test(raw) ? Number(raw) : null;
+    return { ok: false, reason: "rateLimited", retryAfter };
+  }
+  if (got.reason === "unauthorized" || got.reason === "network") return { ok: false, reason: got.reason };
+  return { ok: false, reason: "server" };
 }
 
 /**

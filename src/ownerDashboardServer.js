@@ -351,12 +351,18 @@ const V2_CSP = SAFE_HEADERS["content-security-policy"].replace("img-src 'self' d
 // pathname: no "." / ".." segments, no repeated slashes, no backslashes); see the handler.
 //
 // The assets are loaded relative to this module (src/owner-dashboard/), by the
-// name written in `file` ("v2/app.js" is joined under that directory).
+// name written in `file` ("v2/app.js" is joined under that directory). The ONE
+// exception is "v2/qr.js": its bytes live in src/platform/qr.js (the shared
+// zero-dependency QR encoder — the same file the CLI renders with), so the
+// default reader resolves it there. An injected loadAssetFn still sees the
+// plain "v2/qr.js" name.
 // Loading is EAGER and FAIL-CLOSED at createOwnerDashboardServer time: if any
 // fixed asset is missing/unreadable the factory throws BEFORE any socket is
 // issued or socket opened — a dashboard that cannot serve its own UI never
 // starts. Tests may inject `loadAssetFn(name)` to avoid the disk.
 const STATIC_DIR = fileURLToPath(new URL("./owner-dashboard/", import.meta.url));
+const QR_ASSET_FILE = "v2/qr.js";
+const QR_ASSET_PATH = fileURLToPath(new URL("./platform/qr.js", import.meta.url));
 const HTML = "text/html; charset=utf-8";
 const CSS = "text/css; charset=utf-8";
 const JS = "text/javascript; charset=utf-8";
@@ -374,6 +380,10 @@ const STATIC_ASSETS = Object.freeze([
   { route: "/v2/i18n.js", file: "v2/i18n.js", type: JS },
   { route: "/v2/markdown.js", file: "v2/markdown.js", type: JS },
   { route: "/v2/model.js", file: "v2/model.js", type: JS },
+  // 二维码批：/v2/qr.js 的字节来自 src/platform/qr.js（见 loadStaticAssets 的唯一例外）——
+  // 页面的 SVG 码点与 CLI 的终端码共用同一份零依赖编码器（asset 不能 import shared 层，
+  // 服务端在读文件这一步完成拼接；注入 loadAssetFn 的测试照旧按 "v2/qr.js" 取）。
+  { route: "/v2/qr.js", file: "v2/qr.js", type: JS },
   { route: "/v2/sidebarview.js", file: "v2/sidebarview.js", type: JS },
   { route: "/v2/store.js", file: "v2/store.js", type: JS },
   { route: "/v2/views.js", file: "v2/views.js", type: JS },
@@ -394,7 +404,7 @@ const PAGE_ENTRIES = Object.freeze(new Set([...LEGACY_REDIRECTS.keys(), "/v2", "
 function loadStaticAssets(loadAssetFn) {
   const read = typeof loadAssetFn === "function"
     ? loadAssetFn
-    : (name) => readFileSync(join(STATIC_DIR, name));
+    : (name) => readFileSync(name === QR_ASSET_FILE ? QR_ASSET_PATH : join(STATIC_DIR, name));
   const map = new Map();
   for (const a of STATIC_ASSETS) {
     // Skip re-reading a file already loaded under another route (e.g. "/v2" and

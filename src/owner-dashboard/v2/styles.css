@@ -2127,3 +2127,107 @@ button.seat:hover { background: var(--accent-soft); }
 .q-age,
 .q-w strong,
 .q-money strong { font-variant-numeric: tabular-nums; }
+
+/* ===== LAN 第 2 批 — 口令解锁页与手机扫码弹窗（覆盖层；无动效、无阴影） ===== */
+
+/* 口令锁：盖住整页的固定层，居中一张卡片（明暗主题走既有变量）。 */
+.lock-wrap {
+  position: fixed;
+  inset: 0;
+  z-index: 80;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: var(--pad);
+  background: var(--bg);
+}
+
+.lock-card {
+  width: min(360px, 100%);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 28px 24px 24px;
+  background: var(--surf);
+  border: 1.5px solid var(--line2);
+}
+
+.lock-title { margin: 0; font: 700 18px/24px var(--font); }
+.lock-note { margin: 0; color: var(--mute); font: 400 13px/19px var(--font); }
+
+.lock-input {
+  height: 44px;
+  padding: 0 12px;
+  color: var(--fg);
+  background: var(--bg);
+  border: 1.5px solid var(--line2);
+  font: 400 15px/20px var(--mono);
+  letter-spacing: 0.08em;
+}
+
+.lock-btn {
+  height: 44px;
+  color: var(--on-accent);
+  background: var(--accent);
+  border: none;
+  font: 700 14px/20px var(--font);
+  cursor: pointer;
+}
+.lock-btn:disabled { opacity: 0.6; cursor: default; }
+
+.lock-error { min-height: 1.2em; margin: 0; color: var(--bad); font: 400 12.5px/17px var(--font); }
+
+/* 手机扫码弹窗：固定遮罩 + 居中卡片；二维码是显式白底黑码的 SVG（不随主题）。 */
+.qr-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 90;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: var(--pad);
+  background: var(--bg);
+}
+
+.qr-dialog {
+  position: relative;
+  width: min(340px, 100%);
+  max-height: calc(100vh - 2 * var(--pad));
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 24px 20px 20px;
+  background: var(--surf);
+  border: 1.5px solid var(--line2);
+}
+
+.qr-x { position: absolute; top: 8px; right: 8px; }
+
+.qr-title { margin: 0; padding-right: 32px; font: 700 17px/23px var(--font); }
+.qr-scan { margin: 0; color: var(--mute); font: 400 12.5px/18px var(--font); }
+
+.qr-code { display: flex; justify-content: center; }
+.qr-svg { display: block; width: 232px; height: 232px; }
+
+.qr-none { margin: 0; color: var(--mute); font: 400 13px/19px var(--font); }
+
+.qr-nets { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.qr-net {
+  padding: 6px 10px;
+  color: var(--fg);
+  background: var(--bg);
+  border: 1.5px solid var(--line2);
+  font: 600 12.5px/16px var(--mono);
+  cursor: pointer;
+}
+.qr-net[aria-pressed="true"] { color: var(--on-accent); background: var(--accent); border-color: var(--accent); }
+
+.qr-fact { display: flex; flex-direction: column; gap: 2px; }
+.qr-lab { color: var(--mute); font: 600 11px/15px var(--font); letter-spacing: 0.08em; text-transform: uppercase; }
+.qr-url { font: 400 13px/18px var(--mono); overflow-wrap: anywhere; }
+.qr-passcode { font: 700 16px/22px var(--mono); letter-spacing: 0.1em; }
+
+.qr-refresh { margin-top: 2px; }
+
+.qr-trust { margin: 0; color: var(--mute); font: 400 12px/17px var(--font); }

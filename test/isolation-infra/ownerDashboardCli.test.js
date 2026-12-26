@@ -586,6 +586,98 @@ test("LAN CLI: a mode-mismatched live instance surfaces the control plane's mode
 });
 
 // =====================================================================
+// 二维码批：终端二维码的打印纪律
+//   - 支持二维码的现代 TTY + 列数够：打半高方块（ANSI 黑字白底）+ 一句提示；
+//     一次性票据只编码进二维码，明文 URL 行永远不带 #code=；
+//   - 非 TTY 管道：不打方块也不打降级提示（保持既有干净输出）；
+//   - 窄列 / 老控制台的 TTY：只打一句降级提示。
+// =====================================================================
+
+const LAN_INFO_WITH_TICKET = {
+  enabled: true, lanHost: "192.168.1.10", passcode: "abcd-2345",
+  candidates: [{ address: "192.168.1.10", iface: "Wi-Fi", kind: "physical" }, { address: "10.0.0.5", iface: "Ethernet", kind: "physical" }],
+  ticket: "0123456789abcdef0123456789abcdef",
+  expiresAt: 1_700_000_060_000,
+};
+
+test("LAN CLI QR: a capable TTY prints the half-block QR; the plain URL line never carries #code= and the ticket never leaks as text", async () => {
+  const [dir, done] = tempRunDir();
+  try {
+    const io = makeIo({});
+    io.lanInfo = async () => ({ ...LAN_INFO_WITH_TICKET });
+    const logs = [];
+    await dashboardCommand(["--run-dir", dir, "--no-open"], baseConfig, {
+      controlIo: io, log: (s) => logs.push(s),
+      terminal: { isTTY: true, columns: 120, env: { WT_SESSION: "1" } },
+    });
+    const text = logs.join("\n");
+    // 明文纪律：网址行不带票据，票据不以文本出现在任何行。
+    assert.ok(text.includes("局域网访问已开启：http://192.168.1.10:9001/v2/"), "the plain URL line stays bare");
+    assert.equal(text.includes("#code="), false, "#code= never appears as text");
+    assert.equal(text.includes(LAN_INFO_WITH_TICKET.ticket), false, "the ticket itself is never printed");
+    // 方块纪律：半高方块行（ANSI 黑字白底）+ 提示句。
+    assert.ok(text.includes("手机扫码直达看板"), "the scan hint is printed");
+    const qrLines = logs.filter((line) => line.startsWith("\x1b[30;107m"));
+    assert.ok(qrLines.length >= 15, `the QR block is printed (${qrLines.length} lines)`);
+    for (const line of qrLines) {
+      assert.ok(line.startsWith("\x1b[30;107m") && line.endsWith("\x1b[0m"), "black-on-white ANSI wrap");
+      assert.ok(!/[#a-zA-Z]/.test(line.slice("\x1b[30;107m".length, line.length - "\x1b[0m".length)), "QR rows are pure half-blocks");
+    }
+    assert.ok(text.includes("信任当前网络"), "the trust notice closes the block");
+  } finally {
+    done();
+  }
+});
+
+test("LAN CLI QR: a non-TTY pipe prints no QR block and no fallback hint (clean output preserved)", async () => {
+  const [dir, done] = tempRunDir();
+  try {
+    const io = makeIo({});
+    io.lanInfo = async () => ({ ...LAN_INFO_WITH_TICKET });
+    const logs = [];
+    await dashboardCommand(["--run-dir", dir, "--no-open"], baseConfig, {
+      controlIo: io, log: (s) => logs.push(s),
+      terminal: { isTTY: false, columns: 200, env: { WT_SESSION: "1" } },
+    });
+    const text = logs.join("\n");
+    assert.equal(text.includes("手机扫码直达看板"), false, "no QR hint on a pipe");
+    assert.equal(logs.some((line) => line.startsWith("\x1b[")), false, "no ANSI rows on a pipe");
+    assert.equal(text.includes("#code="), false);
+    assert.ok(text.includes("局域网访问已开启：http://192.168.1.10:9001/v2/"), "the plain LAN lines are unchanged");
+    // 没有注入 terminal 时同样干净（旧测试世界零破坏）。
+    const io2 = makeIo({});
+    io2.lanInfo = async () => ({ ...LAN_INFO_WITH_TICKET });
+    const logs2 = [];
+    await dashboardCommand(["--run-dir", dir, "--no-open"], baseConfig, { controlIo: io2, log: (s) => logs2.push(s) });
+    assert.equal(logs2.join("\n").includes("手机扫码直达看板"), false);
+    assert.equal(logs2.some((line) => line.startsWith("\x1b[")), false);
+  } finally {
+    done();
+  }
+});
+
+test("LAN CLI QR: a narrow TTY or an old conhost degrades to one fixed hint line", async () => {
+  const [dir, done] = tempRunDir();
+  try {
+    for (const [label, terminal] of [
+      ["narrow TTY", { isTTY: true, columns: 40, env: { WT_SESSION: "1" } }],
+      ["old conhost", { isTTY: true, columns: 120, env: {} }],
+    ]) {
+      const io = makeIo({});
+      io.lanInfo = async () => ({ ...LAN_INFO_WITH_TICKET });
+      const logs = [];
+      await dashboardCommand(["--run-dir", dir, "--no-open"], baseConfig, { controlIo: io, log: (s) => logs.push(s), terminal });
+      const text = logs.join("\n");
+      assert.ok(text.includes("当前终端宽度/环境不支持二维码"), `${label}: the fallback hint`);
+      assert.equal(logs.some((line) => line.startsWith("\x1b[")), false, `${label}: no half-block rows`);
+      assert.equal(text.includes("#code="), false, `${label}: the ticket never leaks`);
+    }
+  } finally {
+    done();
+  }
+});
+
+// =====================================================================
 // 审计返工回归：--local-only 绝不 fail-open；非法参数不建目录；口令不进 status
 // =====================================================================
 

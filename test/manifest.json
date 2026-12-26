@@ -112,6 +112,7 @@
       "isolation-infra/panelReadiness.test.js",
       "isolation-infra/platformCensus.test.js",
       "platform/lanAddress.test.js",
+      "platform/qr.test.js",
       "isolation-infra/platformPending.test.js",
       "isolation-infra/playbookCatalog.test.js",
       "isolation-infra/playbookCli.test.js",

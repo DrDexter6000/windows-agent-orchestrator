@@ -5,7 +5,7 @@
 // word in i18n.js, every DOM node in views.js / workersview.js / sidebarview.js / activityview.js,
 // the network in api.js, the blob URLs of delivered images in artifacts.js.
 //
-// Boot order (batch 272): there is NO credential — any local browser (a fresh profile, no storage)
+// Boot order (batch 272): there is NO stored credential — any local browser (a fresh profile, no storage)
 // opens the loopback dashboard page and the page reads the data directly. The boot sequence
 // removes the retired link key from localStorage, then reads the page fragment
 // (an old #key= bookmark is an unknown fragment: canonicalizing lands it on Now and cleans the address bar;
@@ -13,6 +13,16 @@
 // detail on every page, and on History the filters), then language and the "last visit" cut-off from
 // the browser's local storage, then polling. A 401 from the server (e.g. the page was reached through
 // another host name) is shown like any other connection problem, never as a missing passphrase.
+//
+// LAN 批（第 2 批）：局域网侧的会话是服务器下发的 HttpOnly Cookie，页面代码碰不到它——
+//   - 启动第一步先消费 #code=<一次性票据>：replaceState 抹掉地址栏里的票据（不留历史），
+//     POST /api/auth 换会话；换不上就画口令解锁页、暂停轮询；
+//   - 非本机地址（!isLoopbackHost）的轮询 / 详情 / 活动流收到 401 → 停轮询、停流、画解锁页；
+//     本机地址的 401 照旧是普通连接问题（既有行为）；
+//   - 本机打开且 /api/lan 说局域网双开着，⋯ 菜单多一项"手机扫码"：模态弹窗画白底黑码
+//     SVG（单一来源编码器 ./qr.js 由服务端从 src/platform/qr.js 原样供给）、多网卡切换、
+//     明文网址、口令与"刷新二维码"（重签一次性票据）。asset 不能 import shared 层，所以
+//     编码器在这里动态 import；加载失败（Node 假环境 / 旧服务端）只少 SVG，弹窗照常。
 //
 // The shell: a thin top bar (brand, freshness, the ⋯ menu with the language and theme switches),
 // the list column, the detail column (the whole screen on narrow, the right column on wide) —
@@ -34,13 +44,13 @@ import {
 import { LANG_STORAGE_KEY, THEME_STORAGE_KEY, formatDurationClock, isLang, isTheme, resolveLang, resolveTheme, t } from "./i18n.js";
 import { readStored, writeStored } from "./store.js";
 import {
-  activityPath, artifactPath, eventPath, periodPath, quotaPath, readStream, request, requestImage, streamPath, workerPath,
+  activityPath, artifactPath, eventPath, lanPath, periodPath, postAuth, quotaPath, readStream, request, requestImage, streamPath, workerPath,
 } from "./api.js";
 import { activeTab, buildSidebar, createDetailFeed, imagesWanted } from "./detail.js";
 import { activityRef, buildActivityView, createActivityFeed } from "./activity.js";
 import { createImageStore } from "./artifacts.js";
 import { buildPeriod, closesSidebar, evidenceSeqFor, mapPage, neighborRun, nowPage, parseQuota, sidebarKeyAction, workersPage } from "./workers.js";
-import { addContentIn, askQuote, focusCard, openFailuresQuote, placeThumbs, renderMain, renderTabbar, renderTopbar, selectRefText, thinThumb } from "./views.js";
+import { addContentIn, askQuote, focusCard, openFailuresQuote, placeThumbs, renderLockScreen, renderMain, renderQrModal, renderTabbar, renderTopbar, selectRefText, thinThumb } from "./views.js";
 import { focusDropdown, renderWorkersPage } from "./workersview.js";
 import { followZone, keepTabBarPlace, renderSidebar } from "./sidebarview.js";
 
@@ -61,6 +71,15 @@ const TK_BY = Object.freeze(["lane", "proj", "sub", "tps"]);
 const freshUi = () => ({ legacyOpen: { wait: false }, startingOpen: false, folds: {}, moreOpen: { wait: false }, dd: null, pick: null, tkBy: "lane" });
 /** The detail column's own state: the tab picked (null: the default of the run's state), folds (files, brief entries), the open image, the copy results. */
 const freshSui = () => ({ tab: null, filesOpen: false, imageOpen: null, briefOpen: {}, copy: null, eventCopy: null });
+/** The LAN side's own state (二维码批)：解锁页 + 扫码弹窗。locked 时轮询与活动流都停。 */
+const freshLan = () => ({ available: false, open: false, busy: false, error: false, data: null, selectedIp: null });
+/** 本机与局域网的判断：测试假环境没有 hostname 时按本机处理（既有 v2 单测零破坏）。 */
+const isLoopbackHost = () => {
+  const h = window.location?.hostname ?? "";
+  return h === "127.0.0.1" || h === "::1" || h === "[::1]" || h === "";
+};
+/** #code=<一次性票据>：票据形状（16–128 位十六进制；其余 fragment 照旧是页面状态）。 */
+const CODE_FRAGMENT_RE = /^#code=([0-9a-f]{16,128})$/i;
 
 async function boot() {
   const topbarEl = document.getElementById("topbar");
@@ -71,6 +90,28 @@ async function boot() {
   const local = () => window.localStorage;
 
   try { local().removeItem(LEGACY_LINK_KEY_STORAGE_KEY); } catch { /* storage unusable: nothing stored */ }
+
+  // 0. 二维码批：装载二维码编码器（服务端把它挂在 /v2/qr.js，字节与 CLI 终端码同源）。
+  //    装不上（Node 假环境、旧服务端）只少 SVG 码点，弹窗照常；绝不挡住页面本身。
+  let qrTools = null;
+  try {
+    qrTools = await import("./qr.js");
+  } catch {
+    qrTools = null;
+  }
+
+  // 0b. 二维码批：#code=<ticket> 一步先行——在页面状态规范化之前把一次性票据消费掉：
+  //     立刻抹掉地址栏里的票据（replaceState，不留历史/书签），POST /api/auth 换会话。
+  //     换上了就正常进页面；换不上进锁定态（画解锁页、暂停轮询）。
+  const codeMatch = CODE_FRAGMENT_RE.exec(window.location.hash ?? "");
+  let ticketAuth = null;
+  if (codeMatch !== null) {
+    window.history.replaceState(null, "", window.location.pathname + window.location.search + "#now");
+    const res = await postAuth({ ticket: codeMatch[1] });
+    ticketAuth = res.ok === true
+      ? { locked: false, submitting: false, error: null, value: "" }
+      : { locked: true, submitting: false, error: res.reason === "rateLimited" ? "rateLimited" : "ticketExpired", value: "" };
+  }
 
   // 1. The page fragment, canonicalized so a refresh lands on the same page (an old link lands
   //    on its new page in the same step: #overview → #map, #workers… → #hist, #attention… → #now;
@@ -86,6 +127,13 @@ async function boot() {
   const visit = visitWindow({ storedMs: parseStoredVisit(readStored(local, VISIT_STORAGE_KEY)), nowMs: loadedAtMs });
   writeStored(local, VISIT_STORAGE_KEY, String(loadedAtMs));
 
+  // 覆盖层宿主：解锁页与扫码弹窗各一个，挂在 body 末尾（页面自身的滚动结构不动）。
+  const lockHostEl = document.createElement("div");
+  lockHostEl.className = "lock-host";
+  const qrHostEl = document.createElement("div");
+  qrHostEl.className = "qr-host";
+  document.body.append(lockHostEl, qrHostEl);
+
   const state = {
     lang: resolveLang(readStored(local, LANG_STORAGE_KEY)),
     // The visual theme: dark unless the Owner switched (an unreadable record falls back to dark).
@@ -94,6 +142,9 @@ async function boot() {
     ps: fromState,
     // The ⋯ menu of the top bar.
     menu: false,
+    // 二维码批：口令锁（null = 没锁过也没锁过票）；扫码弹窗与局域网事实。
+    auth: ticketAuth,
+    lan: freshLan(),
     // Where the list column was scrolled to when a run was opened over it (narrow screens hide the list while a
     // run is open, and a hidden column forgets its scroll); null when nothing is waiting to be restored.
     listRestore: null,
@@ -127,8 +178,14 @@ async function boot() {
   };
 
   // ----- the open run: its detail, the images of its Deliverable, and the Activity stream -----
+  // 二维码批：非本机地址上的 401 是"会话过期/没解锁"——读数的每个入口都过一道
+  // unauthorized 哨兵（见 lanChallenge），本机地址的 401 照旧是普通连接问题。
+  const noteUnauthorized = (result) => {
+    if (result !== null && typeof result === "object" && result.ok === false && result.reason === "unauthorized") lanChallenge();
+    return result;
+  };
   const detail = createDetailFeed({
-    fetchDetail: (runId) => request(workerPath(runId)),
+    fetchDetail: async (runId) => noteUnauthorized(await request(workerPath(runId))),
     onChange: () => render(),
   });
   // One controller per Activity epoch (a selection or filter change): the previous epoch's requests are
@@ -136,10 +193,10 @@ async function boot() {
   let activityController = new AbortController();
   const activitySignal = () => activityController.signal;
   const activity = createActivityFeed({
-    fetchPage: (query) => request(activityPath(query), activitySignal()),
-    fetchFull: (query) => request(eventPath(query), activitySignal()),
+    fetchPage: async (query) => noteUnauthorized(await request(activityPath(query), activitySignal())),
+    fetchFull: async (query) => noteUnauthorized(await request(eventPath(query), activitySignal())),
     // The event stream goes through the same reader; the feed owns the signal that ends it.
-    fetchStream: (query) => readStream(streamPath(query), { signal: query.signal, onFrame: query.onFrame }),
+    fetchStream: async (query) => noteUnauthorized(await readStream(streamPath(query), { signal: query.signal, onFrame: query.onFrame })),
     onEpoch: () => {
       activityController.abort();
       activityController = new AbortController();
@@ -276,7 +333,7 @@ async function boot() {
     document.documentElement.setAttribute("data-page", state.ps.page);
     const nowMs = Date.now();
     const topbar = buildTopbar(state.net, state.ps.page, nowMs);
-    renderTopbar(topbarEl, topbar, state.lang, actions, state.theme, state.menu);
+    renderTopbar(topbarEl, topbar, state.lang, actions, state.theme, state.menu, { lanAvailable: state.lan.available === true });
     if (tabbarEl !== null) renderTabbar(tabbarEl, state.ps.page, state.lang, actions);
     const body = buildMain({ net: state.net, page: state.ps.page, project: state.ps.project, visit, nowMs });
     const loadingNow = body.page === "message" && body.kind === "loading";
@@ -365,6 +422,9 @@ async function boot() {
     }
     // The scroll thumbs follow the content (a page switch, a swapped list, the detail opening or closing).
     placeThumbs();
+    // LAN 批（第 2 批）：解锁页与扫码弹窗各画在自己的宿主里（覆盖层；不参与页面滚动结构）。
+    renderLockScreen(lockHostEl, state.lang, state.auth, actions);
+    renderQrModal(qrHostEl, state.lang, state.lan, actions, qrTools);
   }
 
   // ----- polling: one round at a time, every POLL_MS -----
@@ -373,18 +433,37 @@ async function boot() {
   let serverInstance = null; // the server instance this page was loaded from
   let pollAgain = false;
 
+  /** 二维码批：现在是否锁着（解锁页盖着整页、轮询与活动流全停）。 */
+  const lockedNow = () => state.auth !== null && state.auth.locked === true;
+
+  /**
+   * 二维码批：非本机地址上的 401（会话过期 / 没解锁）→ 停轮询定时器、关活动流、
+   * 画口令解锁页。本机地址的 401 不走这里（保持既有连接错误展示）。
+   */
+  function lanChallenge() {
+    if (isLoopbackHost()) return;
+    if (lockedNow()) return;
+    clearTimeout(timer);
+    timer = null;
+    activity.close();
+    state.auth = { locked: true, submitting: false, error: state.auth?.error ?? null, value: state.auth?.value ?? "" };
+    render();
+  }
+
   function schedule(delayMs) {
+    if (lockedNow()) return; // 锁着：不再排下一轮（解锁后 pollSoon 重启）
     clearTimeout(timer);
     timer = setTimeout(poll, delayMs);
   }
 
   function pollSoon() {
+    if (lockedNow()) return;
     if (polling) pollAgain = true;
     else schedule(0);
   }
 
   async function poll() {
-    if (polling) return;
+    if (polling || lockedNow()) return;
     polling = true;
     let delayMs = POLL_MS;
     try {
@@ -405,6 +484,8 @@ async function boot() {
       const requests = [...paths.map((path) => request(path)), request(quotaPath())];
       if (page === "hist") requests.push(request(periodPath(requestedDays)));
       const results = await Promise.all(requests);
+      // 二维码批：非本机的 401 在这里也接住（列表接口的答案不走 feed 包装器）。
+      if (results.some((result) => result.ok === false && result.reason === "unauthorized")) lanChallenge();
       if (page === "hist") {
         const periodResult = results.pop();
         if (periodResult.ok && buildPeriod(periodResult.body) !== null) {
@@ -689,7 +770,96 @@ async function boot() {
       if (copied) copiedForAWhile();
       if (!copied) selectRefText(sidebarEl, `event-copy:${key}`);
     },
+    // ----- LAN 批（第 2 批）：口令解锁与手机扫码弹窗 -----
+    /** 解锁页的输入框（受控值存 state，重绘后原样写回；输入本身不触发整页重绘）。 */
+    lockInput(value) {
+      if (state.auth === null) return;
+      state.auth = { ...state.auth, value };
+    },
+    /** 解锁页提交：提交中禁用按钮防重复；成功解锁并立刻拉一轮数据，失败按原因展示。 */
+    async lockSubmit() {
+      const auth = state.auth;
+      if (auth === null || auth.locked !== true || auth.submitting === true) return;
+      const passcode = typeof auth.value === "string" ? auth.value.trim() : "";
+      if (passcode === "") return;
+      state.auth = { ...auth, submitting: true, error: null };
+      render();
+      const res = await postAuth({ passcode }).catch(() => ({ ok: false, reason: "network" }));
+      if (res.ok === true) {
+        state.auth = { locked: false, submitting: false, error: null, value: "" };
+        render();
+        pollSoon();
+        return;
+      }
+      const error = res.reason === "rateLimited" || res.reason === "network" || res.reason === "server" ? res.reason : "passcode";
+      state.auth = { locked: true, submitting: false, error, value: state.auth?.value ?? "" };
+      render();
+    },
+    /** ⋯ 菜单的"手机扫码"：关菜单、开弹窗并立刻取最新连接事实（新票据 + 候选网卡）。 */
+    async openQrModal() {
+      state.menu = false;
+      state.lan = { ...state.lan, open: true, busy: true, error: false };
+      render();
+      await qrFetch();
+    },
+    /** 多网卡切换：换选中的候选地址（二维码与明文网址跟着换）。 */
+    qrPickIp(address) {
+      if (typeof address !== "string" || address === state.lan.selectedIp) return;
+      state.lan = { ...state.lan, selectedIp: address };
+      render();
+    },
+    /** "刷新二维码"：重调 /api/lan 签发一枚新的一次性票据。 */
+    async qrRefresh() {
+      if (state.lan.busy === true) return;
+      state.lan = { ...state.lan, busy: true, error: false };
+      render();
+      await qrFetch();
+    },
+    qrClose() {
+      if (state.lan.open !== true) return;
+      state.lan = { ...state.lan, open: false, busy: false };
+      render();
+    },
   };
+
+  /**
+   * 二维码批：/api/lan 读一次（仅本机成功）；成功时记下连接事实与选中的候选地址
+   * （保持当前选择，不在候选里就落到主地址 / 第一个候选），失败只标记 error——
+   * 绝不影响页面新鲜度判定，也不产生报错提示。
+   */
+  async function qrFetch() {
+    const result = await request(lanPath()).catch(() => ({ ok: false }));
+    const body = result.ok === true && result.body !== null && typeof result.body === "object" ? result.body : null;
+    const usable = body !== null && body.enabled === true;
+    const candidates = usable && Array.isArray(body.candidates)
+      ? body.candidates
+        .filter((entry) => entry !== null && typeof entry === "object" && typeof entry.address === "string")
+        .map((entry) => ({ address: entry.address }))
+      : [];
+    const addresses = candidates.map((entry) => entry.address);
+    const previous = state.lan.selectedIp;
+    const selectedIp = usable
+      ? (addresses.includes(previous) ? previous : (typeof body.lanHost === "string" && addresses.includes(body.lanHost) ? body.lanHost : addresses[0] ?? null))
+      : state.lan.selectedIp;
+    state.lan = {
+      ...state.lan,
+      busy: false,
+      error: result.ok !== true,
+      data: usable
+        ? {
+          enabled: true,
+          lanHost: typeof body.lanHost === "string" ? body.lanHost : null,
+          port: typeof body.port === "number" ? body.port : null,
+          candidates,
+          passcode: typeof body.passcode === "string" ? body.passcode : "",
+          ticket: typeof body.ticket === "string" ? body.ticket : null,
+          expiresAt: typeof body.expiresAt === "number" ? body.expiresAt : null,
+        }
+        : state.lan.data,
+      selectedIp,
+    };
+    render();
+  }
 
   /** The fragment changed (a link, back / forward, a control that wrote it): take it over and draw. */
   function applyLocation() {
@@ -739,6 +909,14 @@ async function boot() {
   // The open column: Esc closes it (every page), the arrow keys walk the History list (the sequence
   // it drew), a click on the empty History page closes it.
   document.addEventListener("keydown", (event) => {
+    if (state.lan.open === true) {
+      // 二维码批：扫码弹窗开着时 Esc 只关弹窗，别的按键不下穿到列表。
+      if (event.key === "Escape") {
+        event.preventDefault();
+        actions.qrClose();
+      }
+      return;
+    }
     if (state.ui.dd !== null) {
       // A menu is open: Esc closes just the menu, and the arrow keys walk its items (workersview), not the list.
       if (event.key === "Escape") {
@@ -837,6 +1015,18 @@ async function boot() {
   syncDetail();
   render();
   pollSoon();
+
+  // 二维码批：本机才探一次 /api/lan（失败与答案都不影响新鲜度判定、不产生报错提示）；
+  // 局域网双开着就在 ⋯ 菜单里给"手机扫码"一项。非本机地址不探（401 是意料之中）。
+  void (async () => {
+    if (isLoopbackHost() !== true) return;
+    const result = await request(lanPath()).catch(() => ({ ok: false }));
+    const body = result.ok === true && result.body !== null && typeof result.body === "object" ? result.body : null;
+    if (body?.enabled === true && state.lan.available !== true) {
+      state.lan = { ...state.lan, available: true };
+      render();
+    }
+  })();
 
   // The dials recount once a minute (Owner 240e: no seconds on screen, so no per-second redraw); the interval
   // never holds the process open (a browser tab dies with the page, and a test process must be able to exit).

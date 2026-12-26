@@ -2717,6 +2717,9 @@ function installAppBrowser({ hash, listBodies, detail, activityEvents, holdOlder
     get activeElement() { return fakeDocument.activeElement; },
     getElementById: (id) => elements[id] ?? null,
     addEventListener: on(listeners.document),
+    // 二维码批：boot 会往 body 上挂解锁页/扫码弹窗两个覆盖层宿主（本文件的假环境
+    // 永远本机免密，它们画不画都不影响这里的断言）。
+    body: new FakeNode("body"),
     documentElement: {
       lang: "",
       attrs: new Map(),

@@ -254,6 +254,21 @@ test("LAN whitelist: <lan-ip>:<port> passes for static pages and redirects; ever
   assert.equal(lanInfo.status, 401, "/api/lan never answers a non-local request (no passcode, no ticket)");
 });
 
+test("LAN whitelist: the virtual /v2/qr.js asset is served over the LAN host with the shared encoder bytes (二维码批)", async (t) => {
+  const s = makeLanServer();
+  t.after(() => s.close());
+  await s.listen();
+  const port = s.address().port;
+  const lanHost = LAN_HOST_AT(port);
+  const asset = await rawRequest(port, "/v2/qr.js", { host: lanHost });
+  assert.equal(asset.status, 200, "/v2/qr.js is a static asset like any other");
+  assert.equal(asset.headers["content-type"], "text/javascript; charset=utf-8");
+  const { readFileSync } = await import("node:fs");
+  const { fileURLToPath } = await import("node:url");
+  const platform = readFileSync(fileURLToPath(new URL("../../src/platform/qr.js", import.meta.url)), "utf8");
+  assert.equal(asset.body, platform, "the LAN host gets the same single-source encoder bytes");
+});
+
 // =====================================================================
 // /api/lan 的两种形状 + 票据（真实 socket）
 // =====================================================================

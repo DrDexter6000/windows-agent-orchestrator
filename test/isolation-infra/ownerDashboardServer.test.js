@@ -25,11 +25,15 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { join } from "node:path";
+import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 
 import { createOwnerDashboardServer } from "../../src/ownerDashboardServer.js";
+import { defaultControlIo } from "../../src/application/dashboardControl.js";
 
 const PORT = 18090;
 const HOST = `127.0.0.1:${PORT}`;
+const HERE = join(fileURLToPath(new URL(".", import.meta.url)));
 
 // ===== Fake req/res + drive helper (pure, in-memory) =====
 
@@ -416,13 +420,69 @@ test("CONFIG (272): unknown config keys are rejected before any side effect — 
 });
 
 // =====================================================================
+// 二维码批 — /v2/qr.js：静态表里的唯一虚拟资产（字节来自 src/platform/qr.js）
+// =====================================================================
+test("QR ASSET: /v2/qr.js serves the src/platform/qr.js bytes as text/javascript with the /v2 CSP", async () => {
+  const s = makeServer();
+  const r = await drive(s.handler, { url: "/v2/qr.js" });
+  assert.equal(r.status, 200);
+  assertSafeHeaders(r, "text/javascript; charset=utf-8");
+  assert.equal(r.headers["content-security-policy"].includes("img-src 'self' data: blob:"), true, "/v2 files carry the one relaxed CSP");
+  const platformBytes = readFileSync(join(HERE, "..", "..", "src", "platform", "qr.js"), "utf8");
+  assert.equal(r.body, platformBytes, "the served bytes are the shared encoder, byte for byte");
+  assert.equal(Number(r.headers["content-length"]), Buffer.byteLength(platformBytes));
+  // 原始路径必须干净（与其他 /v2 资产同一道闸）；别的写法一律 404。
+  assert.equal((await drive(s.handler, { url: "/v2/QR.js" })).status, 404);
+  assert.equal((await drive(s.handler, { url: "/v2/qr.js/x" })).status, 404);
+  // 注入 loadAssetFn 的世界照旧按 "v2/qr.js" 取（虚拟名对加载器透明）。
+  const asked = [];
+  createOwnerDashboardServer({
+    runDir: "/server/owned/runs", env: {}, port: PORT, nowFn: () => 1_000_000,
+    loadAssetFn: (name) => { asked.push(name); return Buffer.from(`/* ${name} */`); },
+  });
+  assert.ok(asked.includes("v2/qr.js"), "the injected loader is asked for v2/qr.js");
+});
+
+// =====================================================================
+// 二维码批 — defaultControlIo().lanInfo 透传一次性票据与到期时刻
+// =====================================================================
+test("lanInfo passthrough: the /api/lan ticket and expiresAt reach the CLI seam; an old instance without them reads as null", async (t) => {
+  const LAN_IP = "192.168.50.23";
+  const CLOCK = 1_700_000_000_000;
+  const server = createOwnerDashboardServer({
+    runDir: "/server/owned/runs", env: {}, lan: true, port: 0,
+    networkInterfacesFn: () => ({ "Wi-Fi": [{ family: "IPv4", internal: false, address: LAN_IP }] }),
+    createReadModelFn: () => ({ refresh: async () => {}, snapshot: () => ({ generatedAt: "2026-01-01T00:00:00.000Z", projects: [], runs: [], consults: [] }) }),
+    createWorkerStreamsFn: () => ({ full: () => false, open: async () => ({ ok: true }), closeAll: () => {} }),
+    nowFn: () => CLOCK,
+  });
+  t.after(() => server.close());
+  const { port } = await server.listen();
+  const io = defaultControlIo();
+  const info = await io.lanInfo(port);
+  assert.equal(info.enabled, true);
+  assert.equal(info.lanHost, LAN_IP);
+  assert.match(info.passcode, /^[23456789abcdefghjkmnpqrstuvwxyz]{4}-[23456789abcdefghjkmnpqrstuvwxyz]{4}$/);
+  assert.match(info.ticket, /^[0-9a-f]{32}$/, "the one-shot ticket rides the seam");
+  assert.equal(info.expiresAt, CLOCK + 600_000, "10 minutes");
+  // 旧实例（没有这两个字段）如实读作 null，不编造。
+  const plain = await io.lanInfo(port);
+  assert.equal(typeof plain.ticket, "string");
+  const staleIo = defaultControlIo();
+  const fakeResponse = { ok: true, json: async () => ({ enabled: true, lanHost: LAN_IP, passcode: "abcd-2345", candidates: [] }) };
+  const realFetch = globalThis.fetch;
+  t.after(() => { globalThis.fetch = realFetch; });
+  globalThis.fetch = async () => fakeResponse;
+  const legacy = await staleIo.lanInfo(port);
+  assert.deepEqual({ ticket: legacy.ticket, expiresAt: legacy.expiresAt }, { ticket: null, expiresAt: null }, "a legacy instance reads as null/null");
+});
+
+// =====================================================================
 // ARCHITECTURE — the pinned import set: node builtins + application services;
 // no SDK/zod/commands. The list mirrors the module header ("Imports …").
 // =====================================================================
 test("ownerDashboardServer.js imports exactly the pinned set (node builtins + application services; no SDK/zod/commands)", async () => {
-  const { readFileSync: rf } = await import("node:fs");
-  const { fileURLToPath } = await import("node:url");
-  const src = rf(join(fileURLToPath(new URL(".", import.meta.url)), "../..", "src", "ownerDashboardServer.js"), "utf8");
+  const src = readFileSync(join(HERE, "..", "..", "src", "ownerDashboardServer.js"), "utf8");
   // Multi-line `import {\n … \n} from "…";` declarations: anchor at line start, let the
   // clause span lines, and require the from-path to close the line.
   const sources = [...src.matchAll(/^import\s+(?:[\s\S]*?)\s+from\s+"([^"]+)";$/gm)].map((m) => m[1]).sort();
