@@ -2696,7 +2696,7 @@ test("G13 the shell's own geometry: the rail is 88px wide, the bottom bar 52px t
   const css = readV2("styles.css");
   assert.match(css, /--rail-w:\s*88px/);
   assert.match(css, /--tabbar-h:\s*52px/);
-  assert.match(css, /\@media \(min-width:\s*900px\)[\s\S]*#app\s*\{[^}]*grid-template-columns:\s*var\(--rail-w\)\s+minmax\(440px,\s*760px\)/s);
+  assert.match(css, /\@media \(min-width:\s*900px\)[\s\S]*#app\s*\{[^}]*grid-template-columns:\s*var\(--rail-w\)\s+minmax\(400px,\s*min\(52%,\s*760px\)\)\s+minmax\(360px,\s*1fr\)/s);
   assert.match(css, /@media \(min-width:\s*900px\)/);
   // The selected tab is the one solid accent block, always; no bar competes with it.
   assert.match(cssRule(".tab[aria-current=\"page\"]"), /background:\s*var\(--accent\)/);

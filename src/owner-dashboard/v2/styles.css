@@ -1295,7 +1295,9 @@ ul.seats {
 
 @media (min-width: 900px) {
   #app {
-    grid-template-columns: var(--rail-w) minmax(440px, 760px) minmax(0, 1fr);
+    /* TD-479: cap list column proportionally below wide screens and reserve a
+       360px floor for the detail column so 900–1200px viewports never crush it. */
+    grid-template-columns: var(--rail-w) minmax(400px, min(52%, 760px)) minmax(360px, 1fr);
   }
 
   .listcol {

@@ -2167,7 +2167,7 @@ test("X13 (236b) wide or narrow, the page itself never scrolls: the list and the
   assert.match(css, /(?:^|\n)#app\s*\{[^}]*height:\s*100dvh/s);
   assert.match(css, /(?:^|\n)\.listcol,\s*\.detailcol\s*\{[^}]*overflow-y:\s*auto[^}]*height:\s*100%/s);
   const wide = /@media \(min-width:\s*900px\)\s*\{([\s\S]*?)\r?\n\}\r?\n/.exec(css)[1];
-  assert.match(wide, /#app\s*\{[^}]*grid-template-columns:\s*var\(--rail-w\)\s+minmax\(440px,\s*760px\)\s+minmax\(0,\s*1fr\)/s, "three columns beside each other");
+  assert.match(wide, /#app\s*\{[^}]*grid-template-columns:\s*var\(--rail-w\)\s+minmax\(400px,\s*min\(52%,\s*760px\)\)\s+minmax\(360px,\s*1fr\)/s, "three columns beside each other with a 360px detail floor (TD-479)");
   assert.doesNotMatch(wide, /min-height:\s*100vh/, "no column stretches the document");
 });
 
