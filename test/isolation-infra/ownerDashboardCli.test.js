@@ -12,7 +12,7 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, mkdirSync, rmSync, readFileSync } from "node:fs";
+import { mkdtempSync, mkdirSync, rmSync, readFileSync, existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -64,9 +64,14 @@ function makeIo(world) {
       if (world.instance != null && port === world.instance.port) return { ok: true, nonce: world.instance.nonce };
       return { ok: false };
     },
-    spawnServe: async ({ generation }) => {
+    spawnServe: async ({ generation, localOnly }) => {
       world.spawned = generation;
-      world.candidate ??= { port: 9001, pid: 777, nonce: "ab".repeat(16), processCreatedAt: 1_700_000_000_000 };
+      // 候选的监听口径随这次请求（localOnly）：发布前的交叉核对要读到一致的事实。
+      world.candidate ??= {
+        port: 9001, pid: 777, nonce: "ab".repeat(16), processCreatedAt: 1_700_000_000_000,
+        build: { readable: true, srcTree: "f".repeat(40), dirty: false },
+        bindHost: localOnly === true ? "127.0.0.1" : "0.0.0.0", lanHost: null,
+      };
       return { ok: true, pid: world.candidate.pid };
     },
     readLastPortRecord: async () => {
@@ -168,7 +173,7 @@ test("LAUNCH: --no-open prints the URL exactly once to stdout; reuse prints the 
   try {
     const world = {
       instance: {
-        protocol: 3, runDir: runDirOf(dir), pid: 42, processCreatedAt: 1, port: 8123,
+        protocol: 4, bindHost: "0.0.0.0", lanHost: null, runDir: runDirOf(dir), pid: 42, processCreatedAt: 1, port: 8123,
         nonce: "ab".repeat(16), generation: "a".repeat(16),
         build: { readable: true, srcTree: "f".repeat(40), dirty: false },
       },
@@ -331,7 +336,7 @@ test("STATUS (145b-fix): prints the reuse-check verdict and names WHICH check fa
   try {
     const world = {
       instance: {
-        protocol: 3, runDir: runDirOf(dir), pid: 42, processCreatedAt: 1_700_000_000_000, port: 8123,
+        protocol: 4, bindHost: "0.0.0.0", lanHost: null, runDir: runDirOf(dir), pid: 42, processCreatedAt: 1_700_000_000_000, port: 8123,
         nonce: "ab".repeat(16), generation: "a".repeat(16),
         build: { readable: true, srcTree: "f".repeat(40), dirty: false },
       },
@@ -342,8 +347,28 @@ test("STATUS (145b-fix): prints the reuse-check verdict and names WHICH check fa
       log: (s) => logs.push(s),
     });
     const text = logs.join("\n");
-    assert.ok(text.includes("pid 42") && text.includes("端口 8123") && text.includes("协议版本 3"));
+    assert.ok(text.includes("pid 42") && text.includes("端口 8123") && text.includes("协议版本 4"));
+    assert.ok(text.includes("监听：本机 + 局域网（口令锁）"), "the listen mode is reported");
+    assert.ok(!text.includes("http://"), "no LAN address line when the record has no lanHost");
     assert.ok(!/[0-9a-f]{64}/.test(text), "no credential in status output");
+    // 局域网地址（记录里有 lanHost）原样展示；口令绝不出现。
+    const lanWorld = { instance: { ...world.instance, lanHost: "192.168.1.10" } };
+    const lanLogs = [];
+    await dashboardCommand(["status", "--run-dir", dir], baseConfig, {
+      controlIo: makeIo(lanWorld),
+      log: (s) => lanLogs.push(s),
+    });
+    const lanText = lanLogs.join("\n");
+    assert.ok(lanText.includes("http://192.168.1.10:8123/v2/"), "the LAN address is shown");
+    assert.ok(!/[0-9a-f]{64}/.test(lanText), "still no credential");
+    // 本机-only 的记录说“仅本机”。
+    const localWorld = { instance: { ...world.instance, bindHost: "127.0.0.1", lanHost: null } };
+    const localLogs = [];
+    await dashboardCommand(["status", "--run-dir", dir], baseConfig, {
+      controlIo: makeIo(localWorld),
+      log: (s) => localLogs.push(s),
+    });
+    assert.ok(localLogs.join("\n").includes("监听：仅本机"), "the local-only mode is reported");
     const empty = [];
     await dashboardCommand(["status", "--run-dir", dir], baseConfig, {
       controlIo: makeIo({}),
@@ -359,7 +384,7 @@ test("STATUS (145b-fix): prints the reuse-check verdict and names WHICH check fa
 
 const badShapeWorld = (dir) => ({
   badShape: true,
-  instance: { protocol: 3, runDir: runDirOf(dir), pid: 42, processCreatedAt: 1, port: 8123, extra: true },
+  instance: { protocol: 4, bindHost: "0.0.0.0", lanHost: null, runDir: runDirOf(dir), pid: 42, processCreatedAt: 1, port: 8123, extra: true },
 });
 const closeItFirst = (error) => {
   assert.match(error.message, /pid 42 的看板实例无响应，请先关掉它/);
@@ -406,7 +431,7 @@ test("STOP: timeout reports honestly (no kill, no record deletion) with the fixe
   try {
     const world = {
       instance: {
-        protocol: 3, runDir: runDirOf(dir), pid: 42, processCreatedAt: 1, port: 8123,
+        protocol: 4, bindHost: "0.0.0.0", lanHost: null, runDir: runDirOf(dir), pid: 42, processCreatedAt: 1, port: 8123,
         nonce: "ab".repeat(16), generation: "a".repeat(16),
         build: { readable: true, srcTree: "f".repeat(40), dirty: false },
       },
@@ -428,7 +453,7 @@ test("RESTART: aborted when stop fails — no spawn, the fixed stop-failed text"
   try {
     const world = {
       instance: {
-        protocol: 3, runDir: runDirOf(dir), pid: 42, processCreatedAt: 1, port: 8123,
+        protocol: 4, bindHost: "0.0.0.0", lanHost: null, runDir: runDirOf(dir), pid: 42, processCreatedAt: 1, port: 8123,
         nonce: "ab".repeat(16), generation: "a".repeat(16),
         build: { readable: true, srcTree: "f".repeat(40), dirty: false },
       },
@@ -456,4 +481,194 @@ test("RETIRED: runs dashboard --web throws the fixed text and starts nothing", a
     () => runsDashboardCommand(["--web"], baseConfig),
     (error) => error.message === RUNS_DASHBOARD_WEB_RETIRED_MESSAGE,
   );
+});
+
+// =====================================================================
+// LAN 批：--local-only / --lan-host / 局域网连接信息块
+// =====================================================================
+
+test("LAN CLI: a successful /api/lan read prints the LAN URL, the passcode, the alternatives and the trust notice", async () => {
+  const [dir, done] = tempRunDir();
+  try {
+    const io = makeIo({});
+    const lanInfoCalls = [];
+    io.lanInfo = async (port) => { lanInfoCalls.push(port); return {
+      enabled: true, lanHost: "192.168.1.10", passcode: "abcd-2345",
+      candidates: [{ address: "192.168.1.10", iface: "Wi-Fi", kind: "physical" }, { address: "10.0.0.5", iface: "Ethernet", kind: "physical" }],
+    }; };
+    const logs = [];
+    await dashboardCommand(["--run-dir", dir, "--no-open"], baseConfig, { controlIo: io, log: (s) => logs.push(s) });
+    assert.deepEqual(lanInfoCalls, [9001], "the LAN info is fetched over the loopback on the published port");
+    const text = logs.join("\n");
+    assert.ok(text.includes("局域网访问已开启：http://192.168.1.10:9001/v2/"), "the LAN address is printed");
+    assert.ok(text.includes("局域网访问口令：abcd-2345"), "the passcode is printed to the OWNER's terminal");
+    assert.ok(text.includes("10.0.0.5"), "the alternative NIC address is printed");
+    assert.ok(!text.includes("10.0.0.5:"), "alternatives are bare addresses, not URLs");
+    assert.ok(text.includes("信任当前网络"), "the trust notice is printed");
+    // URL 打印纪律不变：本机地址只出现一次。
+    assert.equal(logs.filter((l) => l === "http://127.0.0.1:9001/v2/").length, 1);
+  } finally {
+    done();
+  }
+});
+
+test("LAN CLI: a failed /api/lan read says one fixed line (no invented address, no invented passcode); an io without the seam prints nothing", async () => {
+  const [dir, done] = tempRunDir();
+  try {
+    const io = makeIo({});
+    io.lanInfo = async () => null;
+    const logs = [];
+    await dashboardCommand(["--run-dir", dir, "--no-open"], baseConfig, { controlIo: io, log: (s) => logs.push(s) });
+    const text = logs.join("\n");
+    assert.ok(text.includes("局域网连接信息暂时读不到"), "the fixed fallback line");
+    assert.equal(text.split("http://192.168.").length - 1, 0, "no invented LAN address");
+    const plain = makeIo({});
+    const plainLogs = [];
+    await dashboardCommand(["--run-dir", dir, "--no-open"], baseConfig, { controlIo: plain, log: (s) => plainLogs.push(s) });
+    assert.equal(plainLogs.join("\n").includes("局域网"), false, "an io without the lanInfo seam (old injection worlds) prints no LAN lines at all");
+  } finally {
+    done();
+  }
+});
+
+test("LAN CLI: --local-only prints the local-only notice and never fetches the LAN info; the flags are validated fail-closed", async () => {
+  const [dir, done] = tempRunDir();
+  try {
+    const io = makeIo({});
+    let fetched = 0;
+    io.lanInfo = async () => { fetched += 1; return { enabled: true, lanHost: "192.168.1.10", passcode: "x", candidates: [] }; };
+    const logs = [];
+    await dashboardCommand(["--run-dir", dir, "--no-open", "--local-only"], baseConfig, { controlIo: io, log: (s) => logs.push(s) });
+    const text = logs.join("\n");
+    assert.equal(fetched, 0, "--local-only never reads the LAN info");
+    assert.ok(text.includes("只监听 127.0.0.1"), "the local-only notice");
+    assert.ok(!text.includes("局域网访问已开启"), "no LAN block");
+
+    await assert.rejects(
+      () => dashboardCommand(["--run-dir", dir, "--local-only", "--lan-host", "192.168.1.10"], baseConfig, { controlIo: makeIo({}), log: () => {} }),
+      /不能同时使用/,
+    );
+    // 注：--lan-host 后跟空串时 parseOptions 把它当无值旗标（falsy），空值到不了校验器。
+    for (const bad of ["not-an-ip", "127.0.0.1", "192.168.001.005"]) {
+      await assert.rejects(
+        () => dashboardCommand(["--run-dir", dir, "--lan-host", bad], baseConfig, { controlIo: makeIo({}), log: () => {} }),
+        /--lan-host/,
+        `--lan-host ${JSON.stringify(bad)}`,
+      );
+    }
+    // --lan-host 缺值（parseOptions 收到 true）同样拒绝。
+    await assert.rejects(
+      () => dashboardCommand(["--run-dir", dir, "--lan-host"], baseConfig, { controlIo: makeIo({}), log: () => {} }),
+      /--lan-host/,
+    );
+  } finally {
+    done();
+  }
+});
+
+test("LAN CLI: a mode-mismatched live instance surfaces the control plane's mode_mismatch text (restart hint)", async () => {
+  const [dir, done] = tempRunDir();
+  try {
+    const world = {
+      instance: {
+        protocol: 4, bindHost: "0.0.0.0", lanHost: null, runDir: runDirOf(dir), pid: 42, processCreatedAt: 1,
+        port: 8123, nonce: "ab".repeat(16), generation: "a".repeat(16),
+        build: { readable: true, srcTree: "f".repeat(40), dirty: false },
+      },
+    };
+    await assert.rejects(
+      () => dashboardCommand(["--run-dir", dir, "--local-only", "--no-open"], baseConfig, { controlIo: makeIo(world), log: () => {} }),
+      /监听模式|restart/,
+    );
+  } finally {
+    done();
+  }
+});
+
+// =====================================================================
+// 审计返工回归：--local-only 绝不 fail-open；非法参数不建目录；口令不进 status
+// =====================================================================
+
+test("LAN CLI: --local-only with an extra value (or an = form) is fail-closed — never a silent LAN open", async () => {
+  const [dir, done] = tempRunDir();
+  try {
+    await assert.rejects(
+      () => dashboardCommand(["--run-dir", dir, "--local-only", "true"], baseConfig, { controlIo: makeIo({}), log: () => {} }),
+      /--local-only/,
+      "--local-only true",
+    );
+    await assert.rejects(
+      () => dashboardCommand(["--run-dir", dir, "--local-only", "1"], baseConfig, { controlIo: makeIo({}), log: () => {} }),
+      /--local-only/,
+      "--local-only 1",
+    );
+    await assert.rejects(
+      () => dashboardCommand(["--run-dir", dir, "--local-only=false"], baseConfig, { controlIo: makeIo({}), log: () => {} }),
+      /--local-only/,
+      "--local-only=false",
+    );
+    await assert.rejects(
+      () => dashboardCommand(["restart", "--run-dir", dir, "--local-only", "true"], baseConfig, { controlIo: makeIo({}), log: () => {} }),
+      /--local-only/,
+      "restart --local-only true",
+    );
+  } finally {
+    done();
+  }
+});
+
+test("LAN CLI: invalid --lan-host / --local-only / --port fail BEFORE the run directory is created", async () => {
+  const missing = join(tmpdir(), "wao-dash-cli-no-dir-" + Date.now());
+  try {
+    await assert.rejects(
+      () => dashboardCommand(["--run-dir", missing, "--lan-host", "not-an-ip"], baseConfig, { controlIo: makeIo({}), log: () => {} }),
+      /--lan-host/,
+    );
+    await assert.rejects(
+      () => dashboardCommand(["restart", "--run-dir", missing, "--local-only", "oops"], baseConfig, { controlIo: makeIo({}), log: () => {} }),
+      /--local-only/,
+    );
+    await assert.rejects(
+      () => dashboardCommand(["--run-dir", missing, "--port", "nope"], baseConfig, { controlIo: makeIo({}), log: () => {} }),
+      /--port/,
+    );
+    assert.equal(existsSync(missing), false, "no run directory was created for invalid options");
+  } finally {
+    rmSync(missing, { recursive: true, force: true });
+  }
+});
+
+test("LAN CLI: the passcode printed at launch NEVER shows up in status output; lanHost null still prints the passcode with a clear notice", async () => {
+  const [dir, done] = tempRunDir();
+  try {
+    const io = makeIo({
+      instance: {
+        protocol: 4, bindHost: "0.0.0.0", lanHost: null, runDir: runDirOf(dir), pid: 42, processCreatedAt: 1,
+        port: 8123, nonce: "ab".repeat(16), generation: "a".repeat(16),
+        build: { readable: true, srcTree: "f".repeat(40), dirty: false },
+      },
+    });
+    io.lanInfo = async () => ({ enabled: true, lanHost: "192.168.1.10", passcode: "abcd-2345", candidates: [] });
+    const launchLogs = [];
+    await dashboardCommand(["--run-dir", dir, "--no-open"], baseConfig, { controlIo: io, log: (s) => launchLogs.push(s) });
+    const launchText = launchLogs.join("\n");
+    assert.ok(launchText.includes("局域网访问口令：abcd-2345"), "the passcode IS printed at launch (Owner's terminal)");
+    // status 用同一个世界（口令已知）：绝不泄露口令。
+    const statusLogs = [];
+    await dashboardCommand(["status", "--run-dir", dir], baseConfig, { controlIo: io, log: (s) => statusLogs.push(s) });
+    const statusText = statusLogs.join("\n");
+    assert.ok(!statusText.includes("abcd-2345"), "the known passcode never appears in status output");
+    // lanHost 为 null 的 lanInfo：口令照发 + 明确提示。
+    const nullIo = makeIo({});
+    nullIo.lanInfo = async () => ({ enabled: true, lanHost: null, passcode: "abcd-2345", candidates: [] });
+    const nullLogs = [];
+    await dashboardCommand(["--run-dir", dir, "--no-open"], baseConfig, { controlIo: nullIo, log: (s) => nullLogs.push(s) });
+    const nullText = nullLogs.join("\n");
+    assert.ok(nullText.includes("未检测到可用局域网 IPv4"), "the clear no-NIC notice");
+    assert.ok(nullText.includes("局域网访问口令：abcd-2345"), "the passcode still prints when there is no NIC address yet");
+    assert.ok(nullText.includes("信任当前网络"), "and the trust notice");
+    assert.ok(!nullText.includes("http://192.168."), "no invented LAN address");
+  } finally {
+    done();
+  }
 });

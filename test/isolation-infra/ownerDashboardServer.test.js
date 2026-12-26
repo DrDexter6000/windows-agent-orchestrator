@@ -159,9 +159,10 @@ test("FETCH METADATA (272): a data route accepts only same-origin (or NO Sec-Fet
 });
 
 // =====================================================================
-// HOST / PORT — reject non-loopback host + invalid port BEFORE listen
+// HOST / PORT — lan:false rejects every non-loopback host BEFORE listen;
+// lan:true binds ONLY the explicit wildcard 0.0.0.0
 // =====================================================================
-test("HOST: only 127.0.0.1 accepted; any other host rejected before listen", () => {
+test("HOST: lan:false still binds only 127.0.0.1; any other host rejected before listen", () => {
   for (const host of ["0.0.0.0", "::1", "localhost", "192.168.1.1", "", "127.0.0.2"]) {
     assert.throws(
       () => makeServer({ host }),
@@ -172,6 +173,43 @@ test("HOST: only 127.0.0.1 accepted; any other host rejected before listen", () 
   // Valid default + explicit loopback do not throw.
   assert.doesNotThrow(() => makeServer({}));
   assert.doesNotThrow(() => makeServer({ host: "127.0.0.1" }));
+});
+
+test("HOST (LAN): lan:true defaults to — and ONLY accepts — the explicit IPv4 0.0.0.0; lanHost needs lan, and a valid LAN IPv4", () => {
+  // lan:true 的缺省 host 就是 0.0.0.0（不绑未指定地址以外的任何东西）。
+  assert.doesNotThrow(() => createOwnerDashboardServer({ runDir: "/x", lan: true, loadAssetFn: (name) => Buffer.from(name) }));
+  assert.doesNotThrow(() => createOwnerDashboardServer({ runDir: "/x", lan: true, host: "0.0.0.0", loadAssetFn: (name) => Buffer.from(name) }));
+  for (const host of ["127.0.0.1", "::1", "localhost", "192.168.1.1", ""]) {
+    assert.throws(
+      () => createOwnerDashboardServer({ runDir: "/x", lan: true, host, loadAssetFn: (name) => Buffer.from(name) }),
+      /host|0\.0\.0\.0/i,
+      `lan:true rejects host ${JSON.stringify(host)}`,
+    );
+  }
+  // lanHost：只在 lan:true 下有意义，形状按合法局域网 IPv4 fail-closed。
+  for (const bad of ["not-an-ip", "127.0.0.1", "192.168.001.005", 42]) {
+    assert.throws(
+      () => createOwnerDashboardServer({ runDir: "/x", lan: true, lanHost: bad, loadAssetFn: (name) => Buffer.from(name) }),
+      /lanHost/i,
+      `lanHost ${JSON.stringify(bad)} is rejected`,
+    );
+  }
+  assert.throws(
+    () => createOwnerDashboardServer({ runDir: "/x", lanHost: "192.168.1.1", loadAssetFn: (name) => Buffer.from(name) }),
+    /lanHost/i,
+    "lanHost without lan:true is rejected",
+  );
+  assert.doesNotThrow(() => createOwnerDashboardServer({ runDir: "/x", lan: true, lanHost: "192.168.1.1", loadAssetFn: (name) => Buffer.from(name) }));
+  assert.throws(
+    () => createOwnerDashboardServer({ runDir: "/x", networkInterfacesFn: "nope", loadAssetFn: (name) => Buffer.from(name) }),
+    /networkInterfacesFn/i,
+    "a non-function networkInterfacesFn is rejected",
+  );
+  // lan 不是布尔也 fail-closed。
+  assert.throws(
+    () => createOwnerDashboardServer({ runDir: "/x", lan: "yes", loadAssetFn: (name) => Buffer.from(name) }),
+    /lan/i,
+  );
 });
 
 test("PORT: 0 or 1024..65535 accepted; anything else rejected before listen", () => {
@@ -362,6 +400,9 @@ test("CONFIG (272): unknown config keys are rejected before any side effect — 
     createWorkerStreamsFn: () => ({ full: () => false, open: async () => ({ ok: true }), closeAll: () => {} }),
     refreshIntervalMs: 5000,
     quotaBoard: { read: async () => ({ refreshing: false, readAt: null, subscriptions: [], laneBrands: {} }), close: () => {} },
+    lan: false,
+    lanHost: null,
+    networkInterfacesFn: () => ({}),
   }), "all supported keys accepted");
   // The quota board must be a real { read, close } service: anything else fails closed
   // before any side effect (the serve command builds the real one from config.registry).
@@ -386,6 +427,7 @@ test("ownerDashboardServer.js imports exactly the pinned set (node builtins + ap
   // clause span lines, and require the from-path to close the line.
   const sources = [...src.matchAll(/^import\s+(?:[\s\S]*?)\s+from\s+"([^"]+)";$/gm)].map((m) => m[1]).sort();
   assert.deepEqual(sources, [
+    "./application/dashboardLanAuth.js", // LAN: the in-memory passcode/ticket/session store
     "./application/openFailures.js", // 270: the one unresolved-failure list (overview counts + History filter)
     "./application/ownerArtifact.js", // 141a: Git object reads (numstat, image bytes) for /api/worker + /api/artifact
     "./application/ownerAttention.js", // 140c: the attention derivation
@@ -397,6 +439,7 @@ test("ownerDashboardServer.js imports exactly the pinned set (node builtins + ap
     "./application/quotaBoard.js", // the Lanes page: /api/quota's all-empty answer when no registry is configured
     "./application/verificationGateView.js", // 255: read-only gate fact for the "verification queued" row state
     "./delivery.js", // isValidRunId (145a: the retired composition service used to re-export it)
+    "./platform/lanAddress.js", // LAN: multi-NIC selection + the LAN IPv4 shape (shared layer)
     "./projectBuckets.js", // 140c: the project slug shape
     "node:crypto",
     "node:fs",
@@ -411,4 +454,6 @@ test("ownerDashboardServer.js imports exactly the pinned set (node builtins + ap
   assert.ok(!src.includes("runSummaryCache"), "145a: the legacy /api/runs summary cache is not imported");
   assert.ok(!src.includes("dashboardSession.js") && !src.includes("dashboardCodes.js"), "241: the session store and the start codes are gone");
   assert.ok(!src.includes("dashboardLink.js"), "272: the long-term link key module is gone");
+  // LAN 批：凭据只存内存——服务不许再引入任何落盘的口令/票据存储。
+  assert.ok(!src.includes("writeFileSync") && !src.includes("appendFile"), "LAN: the server never writes files (credentials are in-memory only)");
 });

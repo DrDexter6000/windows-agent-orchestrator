@@ -5,6 +5,9 @@
 // 并删掉 codes\ 相关的一切（一次性启动码已退役）。
 // 第 272 批：last-port.json 只剩端口（去掉口令指纹；旧格式带指纹照样取端口）；启动时删掉旧版本
 // 留下的 link.key（removeLegacyLinkKey，删不掉不影响启动）。
+// LAN 批：instance.json 8 键 → 10 键、candidate 5 键 → 7 键，多出 bindHost（"127.0.0.1" |
+// "0.0.0.0" 闭集）与 lanHost（合法局域网 IPv4 或 null；本机-only 必须 null）——都是监听
+// 事实，不是凭据；形状校验 fail-closed（坏键数、坏 IPv4、口径矛盾都读作 null）。
 //
 //   - instance.json 先写临时文件再原子改名；读取按闭集形状校验，坏形状读作 null；
 //   - last-port.json 记 { port: 1..65535 }；坏形状读作 null（旧格式 { port, keyFingerprint } 仍取端口）；
@@ -56,7 +59,7 @@ import {
 const GEN = "0123456789abcdef";
 const NONCE = "ab".repeat(16);
 const RECORD = Object.freeze({
-  protocol: 3,
+  protocol: 4,
   runDir: "d:/proj/runs",
   pid: 4242,
   processCreatedAt: 1_700_000_000_000,
@@ -64,6 +67,8 @@ const RECORD = Object.freeze({
   nonce: NONCE,
   generation: GEN,
   build: { readable: true, srcTree: "f".repeat(40), dirty: false },
+  bindHost: "0.0.0.0",
+  lanHost: "192.168.1.10",
 });
 
 function tmpState() {
@@ -97,11 +102,23 @@ test("instance.json: missing file and malformed shapes read as null (never a gue
       { ...RECORD, processCreatedAt: "when" },          // creation time must be a finite number
       { ...RECORD, build: { readable: "yes" } },        // build must be readable/srcTree/dirty shaped
       { ...RECORD, extra: true },                       // unknown key -> rejected (closed set)
+      // LAN 批的监听口径对（bindHost, lanHost）：闭集两值 + 合法 IPv4 或 null + 本机-only 无 lanHost。
+      { ...RECORD, bindHost: "192.168.1.1" },           // bindHost 只有 127.0.0.1 / 0.0.0.0 两个值
+      { ...RECORD, bindHost: "localhost" },
+      { ...RECORD, lanHost: "not-an-ip" },              // lanHost 必须是合法 IPv4 或 null
+      { ...RECORD, lanHost: "127.0.0.1" },              // 回环不是局域网地址
+      { ...RECORD, lanHost: "192.168.001.005" },        // 前导零不是规范形
+      { ...RECORD, lanHost: 42 },                       // 不是字符串也不是 null
+      { ...RECORD, bindHost: "127.0.0.1", lanHost: "192.168.1.10" }, // 本机-only 不能带 lanHost
       {},                                                // empty
     ]) {
       writeFileSync(instanceFileName(dir), JSON.stringify(bad));
       assert.equal(await readInstanceRecord(dir), null, `malformed record reads as null: ${JSON.stringify(bad).slice(0, 60)}`);
     }
+    // 本机-only（lanHost null）是合法形状。
+    const localOnly = { ...RECORD, bindHost: "127.0.0.1", lanHost: null };
+    writeFileSync(instanceFileName(dir), JSON.stringify(localOnly));
+    assert.deepEqual(await readInstanceRecord(dir), localOnly, "the local-only mode is a valid record");
     writeFileSync(instanceFileName(dir), "{not json");
     assert.equal(await readInstanceRecord(dir), null, "corrupt JSON reads as null");
   } finally {
@@ -193,7 +210,7 @@ test("cleanup: the launcher deletes the result it read; the instance deletes its
     await removeResultRecord(dir, GEN);
     assert.deepEqual(await readResultRecord(dir, "1111222233334444"), { reason: "serve_error" });
 
-    await writeCandidateRecord(dir, GEN, { port: 1, pid: 2, nonce: NONCE, processCreatedAt: 3, build: { readable: false, srcTree: null, dirty: null } });
+    await writeCandidateRecord(dir, GEN, { port: 1, pid: 2, nonce: NONCE, processCreatedAt: 3, build: { readable: false, srcTree: null, dirty: null }, bindHost: "0.0.0.0", lanHost: "192.168.1.10" });
     await writeStopRequest(dir, GEN, NONCE);
     await writeStopRequest(dir, "1111222233334444", NONCE);
     await removeOwnGenerationFiles(dir, GEN);
@@ -211,11 +228,15 @@ test("candidate/result/stop: per-generation files, closed result reasons, stop c
     assert.equal(await readResultRecord(dir, GEN), null);
     assert.equal(await readStopRequest(dir, GEN), null);
 
-    const candidate = { port: 9001, pid: 99, nonce: NONCE, processCreatedAt: 1234567890123, build: { readable: true, srcTree: "f".repeat(40), dirty: false } };
+    const candidate = { port: 9001, pid: 99, nonce: NONCE, processCreatedAt: 1234567890123, build: { readable: true, srcTree: "f".repeat(40), dirty: false }, bindHost: "0.0.0.0", lanHost: "192.168.1.10" };
     await writeCandidateRecord(dir, GEN, candidate);
     assert.deepEqual(await readCandidateRecord(dir, GEN), candidate);
     writeFileSync(join(dir, `candidate-${GEN}.json`), JSON.stringify({ ...candidate, build: "nope" }));
     assert.equal(await readCandidateRecord(dir, GEN), null, "a malformed build key rejects the whole shape (closed set)");
+    writeFileSync(join(dir, `candidate-${GEN}.json`), JSON.stringify({ ...candidate, lanHost: "nope" }));
+    assert.equal(await readCandidateRecord(dir, GEN), null, "a malformed lanHost rejects the whole shape (closed set)");
+    writeFileSync(join(dir, `candidate-${GEN}.json`), JSON.stringify({ ...candidate, bindHost: "127.0.0.1", lanHost: null }));
+    assert.notEqual(await readCandidateRecord(dir, GEN), null, "the local-only candidate shape (lanHost null) is valid");
     assert.equal(await readCandidateRecord(dir, "ffffffffffffffff"), null, "another generation sees nothing");
 
     for (const reason of DASHBOARD_RESULT_REASONS) {
@@ -414,7 +435,7 @@ test("REAL TWO PROCESSES: an old generation removing 'its' record never makes th
 test("candidate cleanup: the launcher removes the candidate it consumed — own generation only", async () => {
   const [dir, done] = tmpState();
   try {
-    const candidate = { port: 1024, pid: 2, nonce: NONCE, processCreatedAt: 3, build: { readable: false, srcTree: null, dirty: null } };
+    const candidate = { port: 1024, pid: 2, nonce: NONCE, processCreatedAt: 3, build: { readable: false, srcTree: null, dirty: null }, bindHost: "0.0.0.0", lanHost: null };
     await writeCandidateRecord(dir, GEN, candidate);
     await writeCandidateRecord(dir, "1111222233334444", candidate);
     await removeCandidateRecord(dir, GEN);

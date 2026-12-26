@@ -119,18 +119,22 @@ export function parsePortProbeOutput(stdout) {
 }
 
 /**
- * 占住 127.0.0.1:<port> 监听的 pid 集合；探测失败给 null（绝不当成空表）。
+ * 占住 <bindHost>:<port> 监听的 pid 集合；bindHost 缺省 127.0.0.1，只允许
+ * "127.0.0.1" 与 "0.0.0.0" 两个绑定口径，别的值给 null（查不出，绝不当成空表）。
+ * 探测失败给 null（绝不当成空表）。
  *
  * @param {number} port — 1..65535
- * @param {object} [deps] — { execFileFn, timeoutMs, platform, io }
+ * @param {object} [deps] — { bindHost, execFileFn, timeoutMs, platform, io }
  * @returns {Promise<number[]|null>}
  */
 export async function listenerPidsOfPort(port, deps = {}) {
   if (!Number.isInteger(port) || port < 1 || port > 65535) return null;
+  const bindHost = deps.bindHost === undefined ? "127.0.0.1" : deps.bindHost;
+  if (bindHost !== "127.0.0.1" && bindHost !== "0.0.0.0") return null;
   if (!isWindows(deps)) return readListenerPids(port, deps);
   const out = await runPowerShell(
     buildPortProbeScript(
-      "$c=@(Get-NetTCPConnection -State Listen -LocalAddress 127.0.0.1 -LocalPort "
+      `$c=@(Get-NetTCPConnection -State Listen -LocalAddress ${bindHost} -LocalPort `
       + `${port} | Select-Object -ExpandProperty OwningProcess);`
       + "'wao-port:' + ((@($c | ForEach-Object { [uint32]$_ })) -join ' ')",
     ),

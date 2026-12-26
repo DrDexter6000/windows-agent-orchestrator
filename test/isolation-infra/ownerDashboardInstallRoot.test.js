@@ -164,8 +164,9 @@ function recordingControlIo(seen, instanceRunDir) {
   // 走完复用分支即收口：不建目录、不取锁、不起实例。
   let clock = 1_000_000;
   const instance = {
-    protocol: 3, runDir: instanceRunDir, pid: 777, processCreatedAt: 1, port: 9001,
+    protocol: 4, runDir: instanceRunDir, pid: 777, processCreatedAt: 1, port: 9001,
     nonce: "ab".repeat(16), generation: "0".repeat(16), build: { readable: true, srcTree: "f".repeat(40), dirty: false },
+    bindHost: "0.0.0.0", lanHost: null,
   };
   return {
     now: () => clock,

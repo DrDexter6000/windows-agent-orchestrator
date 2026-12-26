@@ -3,8 +3,11 @@
 // 第 145b 批（决定 0131 第 2 条）：状态目录里的实例记录、启动锁与实例日志。
 //
 //   - instance.json：{ protocol, runDir, pid, processCreatedAt, port, nonce, generation,
-//     build }，先写临时文件再原子改名发布；读取按闭集形状校验，坏形状读作 null
-//     （不猜）。candidate-<g>.json / result-<g>.json / stop-<g>.request 同一纪律。
+//     build, bindHost, lanHost }，先写临时文件再原子改名发布；读取按闭集形状校验，
+//     坏形状读作 null（不猜）。bindHost 只有 "127.0.0.1" / "0.0.0.0" 两个值，lanHost
+//     是合法局域网 IPv4 或 null（本机-only 必须为 null）——都是监听事实，不是凭据。
+//     candidate-<g>.json / result-<g>.json / stop-<g>.request 同一纪律（候选同样带
+//     bindHost/lanHost）。
 //   - last-port.json：{ port }，最后一次成功发布的端口——单独存一份，正常 stop 删
 //     instance.json 也不会丢掉"上次用的端口"（不给 --port 时优先复用它）。第 272 批去掉了
 //     口令指纹；读到旧格式（带指纹）照样取端口。
@@ -28,6 +31,8 @@ import { randomBytes } from "node:crypto";
 import { join } from "node:path";
 import { readFileSync, writeFileSync, renameSync, unlinkSync, linkSync, existsSync, readdirSync, lstatSync } from "node:fs";
 import { withTransientRetry } from "../atomicWriteSync.js";
+// LAN 批：lanHost 的 IPv4 形状唯一出处（application → shared 下向，合法）。
+import { isValidLanIpv4 } from "../platform/lanAddress.js";
 
 import {
   DASHBOARD_INSTANCE_LOG_MAX_BYTES,
@@ -58,13 +63,21 @@ const isBuild = (v) => v !== null && typeof v === "object"
   && (v.srcTree === null || typeof v.srcTree === "string")
   && (v.dirty === null || typeof v.dirty === "boolean")
   && !(v.readable === true && typeof v.srcTree !== "string");
+/**
+ * LAN 批的监听模式对（bindHost, lanHost）：bindHost 是闭集两值；lanHost 是合法的
+ * 局域网 IPv4 或 null；本机-only 模式（127.0.0.1）必须没有 lanHost。
+ */
+const isBindHost = (v) => v === "127.0.0.1" || v === "0.0.0.0";
+const isListenMode = (v) => isBindHost(v.bindHost)
+  && (v.lanHost === null || isValidLanIpv4(v.lanHost))
+  && (v.bindHost === "127.0.0.1" ? v.lanHost === null : true);
 
-/** instance.json 的闭集形状（多余键拒绝）。 */
+/** instance.json 的闭集形状（多余键拒绝；LAN 批起 10 键，多出 bindHost/lanHost）。 */
 function validInstance(value) {
   if (value === null || typeof value !== "object") return false;
   const keys = Object.keys(value);
-  if (keys.length !== 8) return false;
-  for (const k of ["protocol", "runDir", "pid", "processCreatedAt", "port", "nonce", "generation", "build"]) {
+  if (keys.length !== 10) return false;
+  for (const k of ["protocol", "runDir", "pid", "processCreatedAt", "port", "nonce", "generation", "build", "bindHost", "lanHost"]) {
     if (!Object.hasOwn(value, k)) return false;
   }
   if (!Number.isInteger(value.protocol) || value.protocol < 1) return false;
@@ -74,22 +87,47 @@ function validInstance(value) {
   if (!isPort(value.port)) return false;
   if (typeof value.nonce !== "string" || !NONCE_RE.test(value.nonce)) return false;
   if (typeof value.generation !== "string" || !HEX16_RE.test(value.generation)) return false;
+  return isBuild(value.build) && isListenMode(value);
+}
+
+/**
+ * LAN 批：停机迁移专用的协议 v3（8 键）旧记录严格校验。当前协议（v4）的形状校验
+ * 绝不放宽；这一份只服务 `wao dashboard stop` 的升级迁移出口——运行中的 v3 实例
+ * 还没带 bindHost/lanHost，但它的停机请求照样要能写出去（否则 `wao dashboard` 报
+ * protocol_incompatible 让人 restart，restart 却停不掉它，升级死锁）。精确 8 键闭集，
+ * 形状与 v4 同一口径（少了监听对）。
+ */
+export function isValidLegacyV3Instance(value) {
+  if (value === null || typeof value !== "object") return false;
+  const keys = Object.keys(value);
+  if (keys.length !== 8) return false;
+  for (const k of ["protocol", "runDir", "pid", "processCreatedAt", "port", "nonce", "generation", "build"]) {
+    if (!Object.hasOwn(value, k)) return false;
+  }
+  if (value.protocol !== 3) return false;
+  if (typeof value.runDir !== "string" || value.runDir.length === 0) return false;
+  if (!Number.isInteger(value.pid) || value.pid <= 0) return false;
+  if (typeof value.processCreatedAt !== "number" || !Number.isFinite(value.processCreatedAt)) return false;
+  if (!isPort(value.port)) return false;
+  if (typeof value.nonce !== "string" || !NONCE_RE.test(value.nonce)) return false;
+  if (typeof value.generation !== "string" || !HEX16_RE.test(value.generation)) return false;
   return isBuild(value.build);
 }
 
-/** candidate-<g>.json 的闭集形状（145b 修正一：候选自带实际服务的 build）。 */
+/** candidate-<g>.json 的闭集形状（145b 修正一：候选自带实际服务的 build；LAN 批起 7 键）。 */
 function validCandidate(value) {
   if (value === null || typeof value !== "object") return false;
   const keys = Object.keys(value);
-  if (keys.length !== 5) return false;
-  for (const k of ["port", "pid", "nonce", "processCreatedAt", "build"]) {
+  if (keys.length !== 7) return false;
+  for (const k of ["port", "pid", "nonce", "processCreatedAt", "build", "bindHost", "lanHost"]) {
     if (!Object.hasOwn(value, k)) return false;
   }
   return isPort(value.port)
     && Number.isInteger(value.pid) && value.pid > 0
     && typeof value.nonce === "string" && NONCE_RE.test(value.nonce)
     && typeof value.processCreatedAt === "number" && Number.isFinite(value.processCreatedAt)
-    && isBuild(value.build);
+    && isBuild(value.build)
+    && isListenMode(value);
 }
 
 /** 写 JSON 文件：先写临时文件再原子改名（半写窗口外不可见）；杀毒等短暂占住目标时限时重试。临时名留给残余清扫认。 */
@@ -216,7 +254,8 @@ export async function readCandidateRecord(stateDir, generation) {
  *
  * @param {string} stateDir
  * @param {string} generation
- * @param {{port: number, pid: number, nonce: string, processCreatedAt: number}} value
+ * @param {{port: number, pid: number, nonce: string, processCreatedAt: number, build: object,
+ *   bindHost: "127.0.0.1"|"0.0.0.0", lanHost: string|null}} value
  */
 export async function writeCandidateRecord(stateDir, generation, value) {
   writeJsonAtomicSync(join(stateDir, `candidate-${generation}.json`), value);

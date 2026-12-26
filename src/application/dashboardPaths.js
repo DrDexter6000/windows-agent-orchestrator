@@ -32,8 +32,10 @@ import { waoMachineStateDir } from "../machineGatePaths.js";
  * 启动协议的版本号；instance.json 的 protocol 与复用检查都以它为准。
  * 第 272 批加一：看板去掉链接口令（任何本机浏览器直接打开都看到数据）；旧实例
  * 还等着口令，新 CLI 不能把无口令的地址指过去——遇到旧协议如实提示 `wao dashboard restart`。
+ * LAN 批加一：默认双开本机 + 局域网（带口令锁）；instance.json/候选多出 bindHost 与
+ * lanHost 两个键，旧协议的记录与新 CLI 的监听口径对不上——照旧提示 restart。
  */
-export const DASHBOARD_PROTOCOL_VERSION = 3;
+export const DASHBOARD_PROTOCOL_VERSION = 4;
 
 /** 拉起一个实例的总期限（父进程等 candidate/result、子进程等发布）。 */
 export const DASHBOARD_LAUNCH_DEADLINE_MS = 20_000;

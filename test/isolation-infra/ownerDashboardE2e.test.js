@@ -176,7 +176,8 @@ test("E2E-1 WMI 拉起 + 命令进程退出后仍在服务；E2E-2 复用同一�
 
   const record = readInstance(STATE_DIR);
   assert.notEqual(record, null, "instance.json published");
-  assert.equal(record.protocol, 3);
+  assert.equal(record.protocol, 4, "the LAN batch protocol");
+  assert.equal(record.bindHost, "0.0.0.0", "the default launch is the dual-bind LAN mode");
   startedPids.add(record.pid);
   assert.ok(await pidAlive(record.pid), "the serve process is alive after the launcher exited");
   // 修正二 #3/#8：启动器用完就删自己的锁、发布后删掉消费过的候选——运行中的状态目录里只有
@@ -283,14 +284,22 @@ test("E2E-6 restart 换新的 pid 与 nonce", async (t) => {
   assert.equal(stop.code, 0);
 });
 
-test("E2E-7 (145b-fix + sol 可选 3) 旧协议实例：拒绝启动；status 照常；记录仍是旧协议时直接 restart 能迁过来", async () => {
-  // 起一个真实例，把它的记录协议字段改成旧的 2（pid/创建时间/端口/nonce 都是真的——活的）。
+test("E2E-7 (LAN 批) 旧协议实例：拒绝启动；status 照常；记录仍是旧协议时直接 restart 能迁过来", async (t) => {
+  // 起一个真实例，把它的记录换写成**真实的 8 键协议 v3 记录**（无 bindHost/lanHost——
+  // 旧版本写下的形状；pid/创建时间/端口/nonce 都是真的——活的）。回归钉 upgrade 出口：
+  // `wao dashboard` 报 protocol_incompatible 提示 restart 之后，restart 的 stop 必须
+  // 停得掉这个 v3 实例（isValidLegacyV3Instance 迁移路径）。
   const up = await runDashboard(["--no-open", ...DASH]);
   assert.equal(up.code, 0, "instance up");
   const live = readInstance(STATE_DIR);
   assert.notEqual(live, null);
   startedPids.add(live.pid);
-  writeFileSync(join(STATE_DIR, "instance.json"), JSON.stringify({ ...live, protocol: 2 }));
+  const { bindHost: _droppedBind, lanHost: _droppedLan, ...v3Core } = live;
+  const v3Record = { ...v3Core, protocol: 3 };
+  assert.deepEqual(Object.keys(v3Record).sort(),
+    ["build", "generation", "nonce", "pid", "port", "processCreatedAt", "protocol", "runDir"],
+    "the fixture is the REAL 8-key v3 shape (no bindHost/lanHost)");
+  writeFileSync(join(STATE_DIR, "instance.json"), JSON.stringify(v3Record));
   const refused = await runDashboard(["--no-open", ...DASH]);
   assert.notEqual(refused.code, 0, "non-zero exit for a LIVE incompatible instance");
   assert.ok(refused.stdout.includes("restart") || refused.stderr.includes("restart"), "the fixed restart hint");
@@ -298,20 +307,41 @@ test("E2E-7 (145b-fix + sol 可选 3) 旧协议实例：拒绝启动；status �
   // 迁移出口：旧实例的 status 照常可用（stop 不看协议，只核对身份与记录形状）。
   const status = await runDashboard(["status", ...DASH]);
   assert.equal(status.code, 0, `status works on the old-protocol instance (stdout: ${status.stdout})`);
-  assert.ok(status.stdout.includes("协议版本 2"), "status reports the old protocol");
+  assert.ok(status.stdout.includes("协议版本 3"), "status reports the old protocol");
 
-  // 记录仍是旧协议时直接 restart：stop 认得旧记录，新代以当前协议拉起并打印地址。
+  // 记录仍是旧协议时直接 restart：stop 认得严格 v3 记录，新代以当前协议拉起并打印地址。
   const restarted = await runDashboard(["restart", "--no-open", ...DASH], { timeoutMs: 90_000 });
   assert.equal(restarted.code, 0, `restart migrates the old instance (stdout: ${restarted.stdout}\nstderr: ${restarted.stderr})`);
   const fresh = readInstance(STATE_DIR);
   assert.notEqual(fresh, null, "a new record exists");
   startedPids.add(fresh.pid);
-  assert.equal(fresh.protocol, 3, "the new generation speaks the current protocol");
+  assert.equal(fresh.protocol, 4, "the new generation speaks the current protocol");
   assert.notEqual(fresh.pid, live.pid, "a new process");
   assert.equal(await pidAlive(live.pid), false, "the old protocol's process is gone");
   const restartedUrl = urlOf(restarted);
   assert.notEqual(restartedUrl, null, "the dashboard URL is printed after the restart");
   assert.equal((await fetchJson(`http://127.0.0.1:${fresh.port}/api/overview`)).status, 200, "the new dashboard reads");
+  const stop = await runDashboard(["stop", ...DASH]);
+  assert.equal(stop.code, 0);
+});
+
+test("E2E-LAN safety (审计返工) restart 带矛盾参数：不误停运行中的实例，直接报错退出", async (t) => {
+  // 先确保有一个活实例。
+  const up = await runDashboard(["--no-open", ...DASH]);
+  assert.equal(up.code, 0, "instance up");
+  const live = readInstance(STATE_DIR);
+  assert.notEqual(live, null);
+  startedPids.add(live.pid);
+  // 矛盾参数：--local-only 与 --lan-host 同时给——校验必须发生在 stop 之前。
+  const refused = await runDashboard(["restart", "--no-open", "--local-only", "--lan-host", "192.168.1.10", ...DASH]);
+  assert.notEqual(refused.code, 0, "non-zero exit");
+  const text = refused.stdout + refused.stderr;
+  assert.ok(text.includes("不能同时使用"), `the mutual-exclusion error (got: ${text.slice(0, 200)})`);
+  assert.ok(!text.includes("已退出") && !text.includes("已重启"), "nothing was stopped or restarted");
+  const after = readInstance(STATE_DIR);
+  assert.notEqual(after, null, "the record still exists");
+  assert.equal(after.pid, live.pid, "the SAME instance still runs (never stopped behind the user's back)");
+  assert.equal(await pidAlive(live.pid), true, "the live instance survived the refused restart");
   const stop = await runDashboard(["stop", ...DASH]);
   assert.equal(stop.code, 0);
 });

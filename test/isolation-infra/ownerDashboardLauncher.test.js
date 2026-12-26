@@ -226,9 +226,10 @@ test("LAUNCHER: the command completes though the fake browser child never exits"
   mkdirSync(dir, { recursive: true });
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const instance = {
-    protocol: 3, runDir: normalizeRunDir(resolve(dir)), pid: 42, processCreatedAt: 1, port: 8123,
+    protocol: 4, runDir: normalizeRunDir(resolve(dir)), pid: 42, processCreatedAt: 1, port: 8123,
     nonce: "ab".repeat(16), generation: "a".repeat(16),
     build: { readable: true, srcTree: "f".repeat(40), dirty: false },
+    bindHost: "0.0.0.0", lanHost: null,
   };
   const fakeChild = {
     once(ev, cb) { if (ev === "spawn") setImmediate(() => cb()); return this; },

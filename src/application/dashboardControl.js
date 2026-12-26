@@ -9,6 +9,12 @@
 //   - 端口真的变了（上次端口被占，退回随机端口）时，发布后提示"端口变了，请用新地址"；
 //   - 旧版本留下的 link.key 由实例进程启动时删掉；启动器不删——还在跑的旧实例靠它认人，提前删会先弄坏旧看板。
 //
+// LAN 批（第 1A 批）：缺省双开——本机免密 + 局域网 0.0.0.0 带口令锁；`--local-only`
+// 显式退回纯本机，`--lan-host <IPv4>` 多网卡手动指定。监听口径是复用检查的一部分：
+// 运行中实例的 bindHost/显式 lanHost 与本次请求不一致 → mode_mismatch（带 restart
+// 提示），不静默杀进程。serveArgs 只穿线监听事实（端口/口径/局域网地址），严禁带秘密
+// ——口令/票据/会话由 serve 子进程自己起出来、只活在那边内存里。
+//
 // 流程（先读决策 0131 第 2 条与本批任务书）：
 //   1. 复用检查（不取锁）：instance.json 三态读取（不存在/读不出/在），在的话先取
 //      pid+创建时间判活性，再查协议/形状/runDir/端口归属/health+nonce——全对才复用。
@@ -80,6 +86,7 @@ import {
   readLastPortRecord,
   writeLastPortRecord,
   stateDirPresent,
+  isValidLegacyV3Instance,
 } from "./dashboardFiles.js";
 import { ensureDashboardStateDir, verifyDashboardStateDir } from "../application/dashboardAcl.js";
 import { probeProcessIdentity, listenerPidsOfPort } from "./dashboardWinFacts.js";
@@ -87,13 +94,41 @@ import { buildSnapshotFromFacts, compareDashboardBuild } from "./dashboardBuild.
 import { readServerBuildFacts } from "./serverBuildFacts.js";
 import { defaultWmiSpawnBroker, resolveLaunchMode } from "./runnerLaunch.js";
 import { startMarkerToMs } from "../platform/processInfo.js";
+// LAN 批：显式 --lan-host 的 IPv4 形状唯一出处（application → shared 下向，合法）。
+import { isValidLanIpv4 } from "../platform/lanAddress.js";
 import { CLAUDE_OAUTH_TOKEN_ENV } from "../envPolicy.js";
+
+/**
+ * LAN 批：本次监听口径的共用纯校验（launchDashboard 与 dashboardRestart 共用——
+ * restart 必须在 dashboardStop **之前**先过这一关，非法参数绝不误停运行中实例）。
+ * localOnly 只许 true / false / undefined；lanHost 与 localOnly 互斥，形状必须是
+ * 合法的局域网 IPv4。
+ *
+ * @returns {{expectedBindHost: "127.0.0.1"|"0.0.0.0", expectedLanHost: string|undefined,
+ *   expected: {bindHost: string, lanHost?: string}}}
+ */
+function resolveListenMode({ localOnly, lanHost } = {}) {
+  if (localOnly !== undefined && typeof localOnly !== "boolean") {
+    throw new TypeError("launchDashboard: localOnly 必须是布尔（--local-only 不带值）");
+  }
+  const wantLocalOnly = localOnly === true;
+  const expectedLanHost = lanHost === undefined || lanHost === null ? undefined : lanHost;
+  if (wantLocalOnly && expectedLanHost !== undefined) {
+    throw new TypeError("launchDashboard: --local-only 与 --lan-host 不能同时使用");
+  }
+  if (expectedLanHost !== undefined && (typeof expectedLanHost !== "string" || !isValidLanIpv4(expectedLanHost))) {
+    throw new TypeError("launchDashboard: lanHost 必须是合法的局域网 IPv4");
+  }
+  const expectedBindHost = wantLocalOnly ? "127.0.0.1" : "0.0.0.0";
+  return { expectedBindHost, expectedLanHost, expected: { bindHost: expectedBindHost, ...(expectedLanHost !== undefined ? { lanHost: expectedLanHost } : {}) } };
+}
 
 /** 控制面失败闭集（错误对象的 code；固定文案见 dashboardControlErrorText）。 */
 export const DASHBOARD_CONTROL_ERRORS = Object.freeze([
   "state_dir_rejected",       // 状态目录 ACL/重解析点核对不过
   "protocol_incompatible",    // 活实例协议不一致：不打开，提示 restart
   "port_conflict",            // 显式 --port 与实例端口不同
+  "mode_mismatch",            // 活实例监听模式（本机/局域网）或显式 --lan-host 与请求不一致：不杀进程，提示 restart
   "instance_unresponsive",    // 活实例核对不过（读不出/身份/端口查询/健康/nonce/形状/运行目录）
   "lock_wait_failed",         // 有界等待结束仍无实例可用 / 拿不到启动锁
   "wmi_create_failed",        // serve 子进程没建起来（码名沿用 Windows 的 WMI）
@@ -114,6 +149,7 @@ export function dashboardControlErrorText(code) {
     state_dir_rejected: "看板状态目录核对不过（属主/继承/权限或重解析点），拒绝使用；请检查后重试，或换 --state-root。",
     protocol_incompatible: "正在运行的看板实例用的是不兼容的启动协议；请运行 wao dashboard restart。",
     port_conflict: "正在运行的看板实例不在指定的端口上；请用实例自己的端口，或运行 wao dashboard restart。",
+    mode_mismatch: "正在运行的看板实例的监听模式（本机/局域网）或局域网地址与本次请求不一致；请运行 wao dashboard restart 切换。",
     instance_unresponsive: "看板实例无响应（健康检查超时或身份对不上）；请运行 wao dashboard restart。",
     lock_wait_failed: "另一个看板启动正在进行的等待没有结果；请稍后重试，或运行 wao dashboard status 查看。",
     wmi_create_failed: "起不了看板实例进程；请检查本机能否新建进程（Windows 上经 PowerShell/WMI）后重试。",
@@ -150,8 +186,13 @@ const LOCK_WAIT_TOTAL_MS = 2 * DASHBOARD_LAUNCH_DEADLINE_MS;
 /** 整次 launchDashboard 的总预算（等待 + 拉起 + 发布复核重试）。 */
 const OVERALL_LAUNCH_BUDGET_MS = 3 * DASHBOARD_LAUNCH_DEADLINE_MS;
 
-/** `dashboard serve` 的实参表；路径值经 quote（WMI 的命令行要加引号，直接起进程不用）。 */
-function serveArgs({ cliJsPath, runDir, stateRoot, generation, port, deadline }, quote = (value) => value) {
+/**
+ * `dashboard serve` 的实参表；路径值经 quote（WMI 的命令行要加引号，直接起进程不用）。
+ * LAN 批：监听口径随请求走（缺省双开：0.0.0.0 + 口令锁；--local-only 退回纯本机），
+ * 显式 --lan-host 原样穿线。serveArgs 只带端口/模式/目录这类监听事实，严禁带任何
+ * 秘密（口令、票据、会话都由 serve 子进程自己起出来、只活在那边内存里）。
+ */
+function serveArgs({ cliJsPath, runDir, stateRoot, generation, port, deadline, localOnly, lanHost }, quote = (value) => value) {
   const args = [
     quote(cliJsPath),
     "dashboard", "serve",
@@ -161,19 +202,21 @@ function serveArgs({ cliJsPath, runDir, stateRoot, generation, port, deadline },
     "--deadline", String(Math.trunc(deadline)),
   ];
   if (Number.isInteger(port) && port > 0) args.push("--port", String(port));
+  if (localOnly === true) args.push("--local-only");
+  if (typeof lanHost === "string" && lanHost.length > 0) args.push("--lan-host", quote(lanHost));
   return args;
 }
 
 /**
  * serve 子进程命令行的纯拼装（修正一 #2）：
  *   `"<node>" "<cli>" dashboard serve --run-dir "<abs>" --state-root "<abs>"
- *    --generation <16hex> --deadline <ms> [--port <n>]`
+ *    --generation <16hex> --deadline <ms> [--port <n>] [--local-only] [--lan-host <ipv4>]`
  * 路径值一律加引号；任何一个路径含 `"` 都拒绝（path_quote）——不靠转义。工作目录由
  * 调用方给安装根（src/ 的上一级）。
  *
  * @returns {{ok: true, commandLine: string}|{ok: false, reason: "path_quote"}}
  */
-export function buildServeCommandLine({ nodePath, cliJsPath, runDir, stateRoot, generation, port, deadline }) {
+export function buildServeCommandLine({ nodePath, cliJsPath, runDir, stateRoot, generation, port, deadline, localOnly, lanHost }) {
   const paths = [nodePath, cliJsPath, runDir, stateRoot];
   if (paths.some((value) => typeof value !== "string" || value.length === 0 || value.includes("\""))) {
     return { ok: false, reason: "path_quote" };
@@ -182,7 +225,7 @@ export function buildServeCommandLine({ nodePath, cliJsPath, runDir, stateRoot, 
     throw new TypeError("buildServeCommandLine: invalid generation");
   }
   const quote = (value) => `"${value}"`;
-  const args = serveArgs({ cliJsPath, runDir, stateRoot, generation, port, deadline }, quote);
+  const args = serveArgs({ cliJsPath, runDir, stateRoot, generation, port, deadline, localOnly, lanHost }, quote);
   return { ok: true, commandLine: [quote(nodePath), ...args].join(" ") };
 }
 
@@ -191,10 +234,12 @@ export function buildServeCommandLine({ nodePath, cliJsPath, runDir, stateRoot, 
  *   absent / 坏文件 / pid 不在 / 创建时间对不上 / 端口归属不是它 → none（可拉起覆盖）；
  *   读不出 → instance_unresponsive(record-unreadable)（不拉起）；
  *   活 + 协议不同 → protocol_incompatible；活 + 协议同 + 形状不对 → unresponsive(record-shape)；
- *   活 + 协议同 + 形状好 → runDir/端口参数/端口归属/health+nonce 全查。
+ *   活 + 协议同 + 形状好 → 运行目录/监听模式/端口参数/端口归属/health+nonce 全查。
+ * expected：{ bindHost }（本次要的监听口径）与 { lanHost }（显式 --lan-host，缺省不比）。
+ * 活实例模式或显式 lanHost 对不上 → mode_mismatch（带 restart 提示，不静默杀进程）。
  * reason 记录哪一项没对上（status 打印用；闭集字符串）。
  */
-async function probeReusable(io, stateDir, runDir, explicitPort) {
+async function probeReusable(io, stateDir, runDir, explicitPort, expected = {}) {
   const read = await io.readInstanceEx(stateDir);
   if (read.status === "absent") return { kind: "none", reason: "absent", recordGeneration: null };
   if (read.status === "error") return { kind: "instance_unresponsive", reason: "record-unreadable" };
@@ -216,10 +261,18 @@ async function probeReusable(io, stateDir, runDir, explicitPort) {
   if (read.record === null) return { kind: "instance_unresponsive", reason: "record-shape", pid };
   const inst = read.record;
   if (inst.runDir !== runDir) return { kind: "instance_unresponsive", reason: "run-dir" }; // 活实例换了身份：保守拒绝（stop 有出口）
+  // LAN 批：监听模式不一致 → mode_mismatch（带 restart 提示；绝不静默杀掉在跑的实例）。
+  if (typeof expected.bindHost === "string" && inst.bindHost !== expected.bindHost) {
+    return { kind: "mode_mismatch", reason: "mode" };
+  }
+  if (typeof expected.lanHost === "string" && inst.lanHost !== expected.lanHost) {
+    return { kind: "mode_mismatch", reason: "mode" };
+  }
   if (explicitPort !== undefined && explicitPort !== 0 && inst.port !== explicitPort) {
     return { kind: "port_conflict", reason: "explicit-port" };
   }
-  const owners = await io.listenerPids(inst.port);
+  // 端口归属按实例自己的绑定口径查（0.0.0.0 的实例查通配监听表，127.0.0.1 查回环表）。
+  const owners = await io.listenerPids(inst.port, { bindHost: inst.bindHost });
   if (owners === null) return { kind: "instance_unresponsive", reason: "port-probe" };
   if (!owners.includes(inst.pid)) return { kind: "none", reason: "port-owner", recordGeneration }; // 端口归属对不上：确定失效
   const health = await io.health(inst.port);
@@ -245,7 +298,7 @@ async function settleReusable(io, stateDir, probe) {
   if (probe.reason === "record-shape") throw unresponsiveWithPid(probe.pid);
   if (probe.kind !== "ok") throw controlError(probe.kind);
   const buildNote = compareDashboardBuild(probe.instance.build, await io.buildSnapshot());
-  return { outcome: "reused", port: probe.instance.port, buildNote };
+  return { outcome: "reused", port: probe.instance.port, bindHost: probe.instance.bindHost, lanHost: probe.instance.lanHost, buildNote };
 }
 
 /**
@@ -279,16 +332,22 @@ const lockExpired = (lock, at) => at >= lock.deadline
  * @param {string} input.runDir — normalizeRunDir 的身份串
  * @param {string} input.stateRoot — 状态根（绝对路径）
  * @param {number} [input.port] — 显式端口（0 = 随机；不给 = 优先上次端口，监听失败才退回随机）
+ * @param {boolean} [input.localOnly=false] — true = 只绑 127.0.0.1（公共 Wi-Fi 等场景显式退回
+ *   纯本机）；缺省/false = 双开：0.0.0.0 + 局域网口令锁
+ * @param {string} [input.lanHost] — 显式局域网地址（多网卡手动指定；合法的非回环 IPv4）；
+ *   与 localOnly 互斥（同时给 fail-closed 拒绝）
  * @param {object} [input.io] — 注入件（缺省见 defaultControlIo）
- * @returns {Promise<{outcome: "reused"|"launched", port: number,
- *   portChanged: boolean, portRecorded: boolean, buildNote: string}>}
+ * @returns {Promise<{outcome: "reused"|"launched", port: number, bindHost: "127.0.0.1"|"0.0.0.0",
+ *   lanHost: string|null, portChanged: boolean, portRecorded: boolean, buildNote: string}>}
  *   portChanged — 这次换了端口（和上次记录不同，命令层要说出来）；portRecorded — 上次端口
  *   写成功了吗（false 时下次启动只是不再优先这个端口）。
  */
-export async function launchDashboard({ runDir, stateRoot, port, io }) {
+export async function launchDashboard({ runDir, stateRoot, port, localOnly, lanHost, io }) {
   const dep = { ...defaultControlIo(), ...io };
   const stateDir = stateDirFor(runDir, stateRoot);
   const explicitPort = port === undefined || port === 0 ? undefined : port;
+  // LAN 批：本次要的监听口径（共用纯校验；非法参数在碰状态目录之前就拒绝）。
+  const { expectedBindHost, expectedLanHost, expected } = resolveListenMode({ localOnly, lanHost });
 
   const dir = await dep.ensureStateDir(stateRoot, stateDir);
   if (dir.ok !== true) throw controlError("state_dir_rejected");
@@ -306,7 +365,7 @@ export async function launchDashboard({ runDir, stateRoot, port, io }) {
   const reuse = async (found) => ({ ...found, ...(await finishLaunch(dep, stateDir, found.port, { recordBefore: null })) });
   for (;;) {
     // 1. 复用检查（不取锁）。
-    const found = await settleReusable(dep, stateDir, await probeReusable(dep, stateDir, runDir, explicitPort));
+    const found = await settleReusable(dep, stateDir, await probeReusable(dep, stateDir, runDir, explicitPort, expected));
     if (found !== null) return reuse(found);
     // 总预算在复用检查之后再判：一次被推迟的发布仍有机会先复用别人的成功实例。
     if (dep.now() - overallStart > OVERALL_LAUNCH_BUDGET_MS) throw controlError("launch_failed");
@@ -343,7 +402,7 @@ export async function launchDashboard({ runDir, stateRoot, port, io }) {
       // "现在 + 一代拉起的期限"的锁（时钟回拨前签下的）按已过期处理，不等。
       while (!lockExpired(existing, dep.now()) && dep.now() - overallStart <= LOCK_WAIT_TOTAL_MS) {
         await dep.sleep(DASHBOARD_LOCK_POLL_MS);
-        const probe = await probeReusable(dep, stateDir, runDir, explicitPort);
+        const probe = await probeReusable(dep, stateDir, runDir, explicitPort, expected);
         const found = await settleReusable(dep, stateDir, probe);
         if (found !== null) return reuse(found);
         const current = await dep.readLock(stateDir);
@@ -369,7 +428,7 @@ export async function launchDashboard({ runDir, stateRoot, port, io }) {
     // 留下一个落在"未来"的死锁。
     try {
       // 3. 锁内第二次复用检查（拿到锁之前别人可能已发布）。
-      const lockProbe = await probeReusable(dep, stateDir, runDir, explicitPort);
+      const lockProbe = await probeReusable(dep, stateDir, runDir, explicitPort, expected);
       const inLock = await settleReusable(dep, stateDir, lockProbe);
       if (inLock !== null) return reuse(inLock);
 
@@ -396,7 +455,7 @@ export async function launchDashboard({ runDir, stateRoot, port, io }) {
         await dep.sleep(DASHBOARD_LOCK_POLL_MS);
         continue;
       }
-      const spawned = await dep.spawnServe({ runDir, stateRoot, generation, port: spawnPort, deadline });
+      const spawned = await dep.spawnServe({ runDir, stateRoot, generation, port: spawnPort, deadline, localOnly: expectedBindHost === "127.0.0.1", lanHost: expectedLanHost });
       if (spawned.ok !== true) {
         // 路径含 `"` 是配置错误（固定失败码），不是建进程故障。
         if (spawned.reason === "path_quote") throw controlError("path_quote");
@@ -409,7 +468,7 @@ export async function launchDashboard({ runDir, stateRoot, port, io }) {
         const candidate = await dep.readCandidate(stateDir, generation);
         if (candidate !== null) {
           const identity = await dep.probeIdentity(candidate.pid, candidate.processCreatedAt);
-          const owners = await dep.listenerPids(candidate.port);
+          const owners = await dep.listenerPids(candidate.port, { bindHost: expectedBindHost });
           const health = await dep.health(candidate.port);
           if (identity !== "same" || owners === null || !owners.includes(candidate.pid)
             || health === null || health.ok !== true || health.nonce !== candidate.nonce) {
@@ -425,6 +484,12 @@ export async function launchDashboard({ runDir, stateRoot, port, io }) {
             deferred = true; // 不发布：这个子进程没被发布，会在截止后自己退出
             break;
           }
+          // LAN 批：发布前交叉核对候选的监听口径——候选必须是这次请求的模式（显式
+          // --lan-host 也要逐字节一致），不一致拒不发布（走失败收口，绝不混拼两套事实）。
+          if (candidate.bindHost !== expectedBindHost
+            || (expectedLanHost !== undefined && candidate.lanHost !== expectedLanHost)) {
+            throw controlError("candidate_mismatch");
+          }
           await dep.publishInstance(stateDir, {
             protocol: DASHBOARD_PROTOCOL_VERSION,
             runDir,
@@ -434,6 +499,8 @@ export async function launchDashboard({ runDir, stateRoot, port, io }) {
             nonce: candidate.nonce,
             generation,
             build: candidate.build, // 修正一 #11：记录实际服务的子进程报告的 build
+            bindHost: candidate.bindHost, // 候选实测的监听事实（已与请求口径核对一致）
+            lanHost: candidate.lanHost, // serve 子进程报的局域网地址（显式 --lan-host 或自动选址）
           });
           // 候选已经消费完：删掉它（只动这一代的精确名字；删不掉无害，实例退出时也会清）。
           try {
@@ -445,6 +512,8 @@ export async function launchDashboard({ runDir, stateRoot, port, io }) {
           return {
             outcome: "launched",
             port: candidate.port,
+            bindHost: candidate.bindHost,
+            lanHost: candidate.lanHost,
             ...(await finishLaunch(dep, stateDir, candidate.port, { recordBefore })),
             buildNote,
           };
@@ -494,6 +563,7 @@ export const STATUS_CHECK_TEXTS = Object.freeze({
   protocol: "协议版本不兼容",
   "record-shape": "实例记录形状不对",
   "run-dir": "运行目录对不上",
+  mode: "监听模式与请求不一致",
   "port-probe": "端口监听查询失败",
   health: "健康检查无响应",
   nonce: "健康口令（nonce）对不上",
@@ -503,8 +573,9 @@ export const STATUS_CHECK_TEXTS = Object.freeze({
  * 看板实例状态（只读；与复用检查同一口径，逐项报告——修正一 #12）。
  *
  * @returns {Promise<{present: false}|{present: true, pid: number|null, port: number|null,
- *   startedAt: number|null, protocol: number|null, build: "same"|"different"|"unknown",
- *   health: "ok"|"unresponsive"|"incompatible", failedCheck: string|null, runDir: string|null}>}
+ *   startedAt: number|null, protocol: number|null, bindHost: string|null, lanHost: string|null,
+ *   build: "same"|"different"|"unknown", health: "ok"|"unresponsive"|"incompatible"|"mismatch",
+ *   failedCheck: string|null, runDir: string|null}>}
  */
 export async function dashboardStatus({ runDir, stateRoot, io }) {
   const dep = { ...defaultControlIo(), ...io };
@@ -513,6 +584,7 @@ export async function dashboardStatus({ runDir, stateRoot, io }) {
   if (await dep.stateDirPresent(stateDir) !== true) return { present: false };
   const verified = await dep.verifyStateDir(stateRoot, stateDir);
   if (verified.ok !== true) throw controlError("state_dir_rejected");
+  // status 不带监听口径去比（它如实报告现状）；mode_mismatch 只在 launch/restart 里发生。
   const probe = await probeReusable(dep, stateDir, runDir, undefined);
   if (probe.kind === "none") return { present: false };
   const read = await dep.readInstanceEx(stateDir);
@@ -525,8 +597,15 @@ export async function dashboardStatus({ runDir, stateRoot, io }) {
     startedAt: typeof raw?.processCreatedAt === "number" ? dep.startedAtMs(raw.processCreatedAt) : null,
     protocol: Number.isInteger(raw?.protocol) ? raw.protocol : null,
     runDir: typeof raw?.runDir === "string" ? raw.runDir : null,
+    // LAN 批：监听事实（不是凭据；status 绝不打印口令）。
+    bindHost: raw !== null && (raw.bindHost === "127.0.0.1" || raw.bindHost === "0.0.0.0") ? raw.bindHost : null,
+    lanHost: raw !== null && typeof raw.lanHost === "string" && isValidLanIpv4(raw.lanHost) ? raw.lanHost : null,
     failedCheck: probe.reason ?? null,
-    health: probe.kind === "ok" ? "ok" : probe.kind === "protocol_incompatible" ? "incompatible" : "unresponsive",
+    health: probe.kind === "ok"
+      ? "ok"
+      : probe.kind === "protocol_incompatible"
+        ? "incompatible"
+        : probe.kind === "mode_mismatch" ? "mismatch" : "unresponsive",
     build: probe.kind === "ok"
       ? compareDashboardBuild(probe.instance.build, await dep.buildSnapshot())
       : "unknown",
@@ -563,7 +642,14 @@ export async function dashboardStop({ runDir, stateRoot, io }) {
   if (before !== "same") throw controlError("instance_unresponsive");
   // 活进程但记录形状不对：停机请求要 nonce/代际，写不出——如实报"实例无响应"并带出 pid，
   // 不写停机请求、不强杀，也不把它说成"没有实例"（那样 restart 会绕回同一个错误）。
-  const inst = read.record;
+  // LAN 批修正：协议 v3（8 键、无 bindHost/lanHost）的**活**旧实例是合法的升级迁移
+  // 出口——`wao dashboard` 已提示 restart，restart 的 stop 阶段必须停得掉它。记录
+  // 是严格 v3 形状且运行目录一致时，按旧记录自己的代际/nonce 照常写停机请求；
+  // 其余形状不对的记录照旧拒绝。
+  let inst = read.record;
+  if (inst === null && isValidLegacyV3Instance(raw) && raw.runDir === runDir) {
+    inst = { generation: raw.generation, nonce: raw.nonce };
+  }
   if (inst === null || typeof inst.generation !== "string" || typeof inst.nonce !== "string") {
     throw unresponsiveWithPid(pid);
   }
@@ -580,15 +666,21 @@ export async function dashboardStop({ runDir, stateRoot, io }) {
 /**
  * restart：先 stop，确认旧代退出才拉起；stop 失败就中止，不另起。
  *
- * @returns {Promise<{outcome: "reused"|"launched", port: number,
- *   portChanged: boolean, buildNote: string}>}
+ * @returns {Promise<{outcome: "reused"|"launched", port: number, bindHost: "127.0.0.1"|"0.0.0.0",
+ *   lanHost: string|null, portChanged: boolean, buildNote: string}>}
  */
-export async function dashboardRestart({ runDir, stateRoot, port, io }) {
+export async function dashboardRestart({ runDir, stateRoot, port, localOnly, lanHost, io }) {
+  // LAN 批：监听口径先过共用校验，再去 stop——矛盾/非法参数绝不误停运行中实例。
+  const mode = resolveListenMode({ localOnly, lanHost });
   const stopped = await dashboardStop({ runDir, stateRoot, io });
   if (stopped.outcome === "timeout") {
     throw controlError("stop_failed");
   }
-  return launchDashboard({ runDir, stateRoot, port, io });
+  return launchDashboard({
+    runDir, stateRoot, port, io,
+    localOnly: mode.expectedBindHost === "127.0.0.1",
+    ...(mode.expectedLanHost !== undefined ? { lanHost: mode.expectedLanHost } : {}),
+  });
 }
 
 // ── 缺省 io：真实文件/进程与端口查询/进程创建/fetch ─────────────────────────
@@ -677,8 +769,8 @@ export function defaultControlIo(overrides = {}) {
         return null;
       }
     },
-    async spawnServe({ runDir, stateRoot, generation, port, deadline }) {
-      const input = { cliJsPath: cliJs, runDir, stateRoot, generation, port, deadline };
+    async spawnServe({ runDir, stateRoot, generation, port, deadline, localOnly, lanHost }) {
+      const input = { cliJsPath: cliJs, runDir, stateRoot, generation, port, deadline, localOnly, lanHost };
       if (!useWmi) return spawnDetached(spawnFn, serveArgs(input), installRoot);
       const built = buildServeCommandLine({ nodePath: process.execPath, ...input });
       if (built.ok !== true) return { ok: false, reason: built.reason }; // path_quote：配置错误，固定失败码
@@ -688,6 +780,32 @@ export function defaultControlIo(overrides = {}) {
         timeoutMs: Math.max(1, deadline - Date.now()),
       });
       return created.ok === true ? { ok: true, pid: created.pid } : { ok: false, detail: created.detail };
+    },
+    /**
+     * LAN 批：本机免密读实例的连接信息（局域网地址/备选网卡/口令）。只打 127.0.0.1
+     * （socket 级真本机核验会拒绝别的路径）；读不到（没在跑/旧实例）给 null。lanHost
+     * 允许 null（双开但当前机器没有可用的局域网 IPv4——命令层据此给"未检测到"提示，
+     * 口令照发）。返回带 enabled: true（命令层按它判定"读到了"）。
+     */
+    async lanInfo(port) {
+      if (!Number.isInteger(port) || port <= 0) return null;
+      try {
+        const response = await fetch(`http://127.0.0.1:${port}/api/lan`, {
+          signal: AbortSignal.timeout(DASHBOARD_HEALTH_TIMEOUT_MS),
+          headers: { accept: "application/json" },
+        });
+        if (!response.ok) return null;
+        const body = await response.json();
+        if (body === null || typeof body !== "object") return null;
+        if (body.enabled !== true) return null;
+        if (typeof body.passcode !== "string" || (body.lanHost !== null && typeof body.lanHost !== "string") || !Array.isArray(body.candidates)) return null;
+        const candidates = body.candidates
+          .filter((entry) => entry !== null && typeof entry === "object" && typeof entry.address === "string")
+          .map((entry) => ({ address: entry.address, ...(typeof entry.iface === "string" ? { iface: entry.iface } : {}), ...(typeof entry.kind === "string" ? { kind: entry.kind } : {}) }));
+        return { enabled: true, lanHost: body.lanHost, passcode: body.passcode, candidates };
+      } catch {
+        return null;
+      }
     },
     async readLastPortRecord(stateDir) {
       return readLastPortRecord(stateDir);

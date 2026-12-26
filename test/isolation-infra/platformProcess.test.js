@@ -398,13 +398,13 @@ test("进程身份值: macOS 用 ps lstart（固定 C 与 UTC），读不到 →
   }
 });
 
-test("端口归属: Linux 查 /proc/net/tcp 与各进程的 fd；有人监听但认不出持有者是 null，不是 []", async () => {
+test("端口归属: Linux 查 /proc/net/tcp 与各进程的 fd（绑定口径：0100007F=127.0.0.1、00000000=0.0.0.0）；有人监听但认不出持有者是 null，不是 []", async () => {
   const row = (local, state, inode) => `   0: ${local} 00000000:0000 ${state} 00000000:00000000 00:00000000 00000000  1000        0 ${inode} 1`;
   const tcp = [
     "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode",
     row("0100007F:1F90", "0A", 111), // 8080
     row("0100007F:1F91", "0A", 222), // 8081：持有者的 fd 读不了
-    row("00000000:1F92", "0A", 333), // 8082：不是 127.0.0.1
+    row("00000000:1F92", "0A", 333), // 8082：通配监听（0.0.0.0）
     row("0100007F:1F93", "01", 444), // 8083：已连接，不是监听
   ].join("\n");
   // pid → fd 表；null = 别的账户的进程，fd 目录读不了。
@@ -419,29 +419,40 @@ test("端口归属: Linux 查 /proc/net/tcp 与各进程的 fd；有人监听但
     },
     readlink: (path) => { const [, , pid, , fd] = path.split("/"); return fds[pid][fd]; },
   };
-  const owners = (port, over = io) => readListenerPids(port, { platform: "linux", io: over });
-  assert.deepEqual(await owners(8080), [100]);
+  const owners = (port, over = {}) => readListenerPids(port, { platform: "linux", io, ...over });
+  assert.deepEqual(await owners(8080), [100], "缺省口径 127.0.0.1");
+  assert.deepEqual(await owners(8080, { bindHost: "127.0.0.1" }), [100]);
+  assert.deepEqual(await owners(8082, { bindHost: "0.0.0.0" }), [300], "通配监听按 0.0.0.0 口径查到");
+  assert.deepEqual(await owners(8082, { bindHost: "127.0.0.1" }), [], "通配监听不在回环口径里（真没有）");
+  assert.deepEqual(await owners(8080, { bindHost: "0.0.0.0" }), [], "回环监听不在通配口径里（真没有）");
   assert.equal(await owners(8081), null);
-  for (const port of [8082, 8083, 9999]) assert.deepEqual(await owners(port), [], `${port}`);
-  assert.equal(await owners(8080, fakeProc({})), null, "/proc/net/tcp 读不到");
+  for (const port of [8083, 9999]) assert.deepEqual(await owners(port), [], `${port}`);
+  assert.equal(await owners(8080, { io: fakeProc({}) }), null, "/proc/net/tcp 读不到");
   assert.equal(await readListenerPids(8080, { platform: "aix", io }), null);
+  assert.equal(await owners(8080, { bindHost: "192.168.1.1" }), null, "非法绑定口径一律 null（fail-closed）");
 });
 
-test("端口归属: macOS 调 lsof；只有查无结果是 []", async () => {
+test("端口归属: macOS 调 lsof（-Fpn：p<pid> 起段、n<addr>:<port> 本地地址）；只有查无结果是 []", async () => {
   let seen;
   const answering = (error, stdout = "", stderr = "") => (cmd, args, options, callback) => {
     seen = [cmd, args];
     callback(error, stdout, stderr);
   };
-  const owners = (execFileFn) => readListenerPids(8080, { platform: "darwin", execFileFn });
-  assert.deepEqual(await owners(answering(null, "p41\nf7\np42\n")), [41, 42]);
-  assert.deepEqual(seen, ["/usr/sbin/lsof", ["-nP", "-iTCP:8080", "-sTCP:LISTEN", "-Fp"]]);
+  const owners = (execFileFn, over = {}) => readListenerPids(8080, { platform: "darwin", execFileFn, ...over });
+  const sections = "p41\nn*:8080\np42\nn127.0.0.1:8080\np43\nn0.0.0.0:8080\n";
+  assert.deepEqual(await owners(answering(null, sections)), [42], "缺省口径 127.0.0.1 只收回环行");
+  assert.deepEqual(seen, ["/usr/sbin/lsof", ["-nP", "-i4TCP:8080", "-sTCP:LISTEN", "-Fpn"]], "-i4TCP 严格限定 IPv4 TCP（纯 IPv6 通配不混入）");
+  assert.deepEqual(await owners(answering(null, sections), { bindHost: "0.0.0.0" }), [41, 43], "通配口径收 *: 与 0.0.0.0: 行");
+  assert.deepEqual(await owners(answering(null, "p41\nn*:8080\n")), [], "正常退出、解析到了有效的 p/n 行、但没命中回环口径 → []（确定没人，不是查不出）");
   const exit = (code) => Object.assign(new Error("lsof"), { code });
   assert.deepEqual(await owners(answering(exit(1))), []);
   for (const failed of [answering(exit(1), "", "lsof: no pwd entry"), answering(exit(2)), answering(exit("ENOENT")), answering(null, "")]) {
     assert.equal(await owners(failed), null);
   }
   assert.equal(await owners(() => { throw new Error("spawn failed"); }), null);
+  assert.equal(await owners(answering(null, sections), { bindHost: "192.168.1.1" }), null, "非法绑定口径一律 null");
+  assert.equal(await readListenerPids(0, { platform: "darwin", execFileFn: answering(null, "p1\nn*:8080\n") }), null, "端口 0 非法：平台层入口直接校验");
+  assert.equal(await readListenerPids(70000, { platform: "linux", io: {} }), null, "端口超界：平台层入口直接校验");
 });
 
 test("Linux 进程表: 读不到的进程跳过、僵尸不算、I/O 读不到记 0", async () => {

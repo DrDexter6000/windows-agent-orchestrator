@@ -66,15 +66,27 @@ test("listenerPidsOfPort (145b-fix): a failed PROBE is null; only a truly empty 
 });
 
 test("off Windows the same rule holds: only a real 'nothing found' is an empty table, any other failure is unknown", async () => {
-  const lsof = (error, stdout = "", stderr = "") => listenerPidsOfPort(8080, {
+  const lsof = (error, stdout = "", stderr = "", bindHost = undefined) => listenerPidsOfPort(8080, {
     platform: "darwin",
+    ...(bindHost !== undefined ? { bindHost } : {}),
     execFileFn: (cmd, args, opts, done) => done(error, stdout, stderr),
   });
   const exit1 = Object.assign(new Error("exit 1"), { code: 1 });
   assert.deepEqual(await lsof(exit1), [], "lsof found nothing");
   assert.equal(await lsof(exit1, "", "lsof: WARNING"), null, "a complaint is not 'nobody listens'");
   assert.equal(await lsof(Object.assign(new Error("no lsof"), { code: "ENOENT" })), null);
-  assert.deepEqual(await lsof(null, "p123\nf5\np456\n"), [123, 456]);
+  // -Fpn 字段输出：p<pid> 起段，n<addr>:<port> 是本地地址。回环口径（缺省 127.0.0.1）
+  // 只收 127.0.0.1 行；通配行（* / 0.0.0.0）只在 0.0.0.0 口径收；IPv6 与别的端口不收。
+  const sections = "p123\nn*:8080\np456\nn127.0.0.1:8080\np789\nn0.0.0.0:8080\np999\nn[::1]:8080\np310\nn*:8081\n";
+  assert.deepEqual(await lsof(null, sections), [456], "127.0.0.1 (the default) matches only the loopback line");
+  assert.deepEqual(await lsof(null, sections, "", "127.0.0.1"), [456], "an explicit 127.0.0.1 is the same");
+  assert.deepEqual(await lsof(null, sections, "", "0.0.0.0"), [123, 789], "the wildcard binding matches *: and 0.0.0.0: lines");
+  assert.deepEqual(await lsof(null, "p123\nn*:8080\n"), [], "a wildcard-only table has no loopback owner → definitely nobody ([]), not unknown");
+  assert.deepEqual(await lsof(null, "p123\nn*:8080\n", "", "0.0.0.0"), [123], "…but it IS the wildcard owner");
+  assert.deepEqual(await lsof(null, "p123\nn127.0.0.1:9999\n"), [], "a different port never matches (parsed sections, zero hits)");
+  assert.equal(await lsof(null, ""), null, "completely empty output is 'cannot tell' (null)");
+  assert.equal(await listenerPidsOfPort(8080, { platform: "darwin", bindHost: "10.0.0.1", execFileFn: (c, a, o, done) => done(null, "p1\nn*:8080\n") }), null,
+    "an invalid bindHost is null without any match logic");
 });
 
 const NEEDS_POWERSHELL = process.platform === "win32" ? false : "needs a real Windows PowerShell";

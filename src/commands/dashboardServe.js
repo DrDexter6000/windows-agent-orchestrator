@@ -3,14 +3,19 @@
 // 第 145b 批（决定 0131 第 2 条；修正一 #8/#11、修正二 #4/#5/#7 改定）：常驻看板实例进程
 // （`wao dashboard serve`——内部入口，由 `wao dashboard` 拉起）。
 //
-// 第 272 批（Owner 12-12 决定）：看板**没有口令**；状态目录两层核对（根/实例目录）通过后直接
-// 监听，本机任何浏览器打开 http://127.0.0.1:<port>/ 都看到数据。旧版本留下的 link.key 启动时
-// 顺手删掉（删不掉不影响启动）。一次性启动码、会话令牌与长期口令的整套东西都已删除。
+// 第 272 批（Owner 12-12 决定）：本机浏览器免密打开 http://127.0.0.1:<port>/ 看到数据；
+// 旧版本留下的 link.key 启动时顺手删掉（删不掉不影响启动）。
+//
+// LAN 批（第 1A 批）：缺省双开——`lan: true` + host "0.0.0.0"（本机免密 + 局域网口令锁，
+// 见 ownerDashboardServer）；`--local-only` 显式退回 `lan: false` + "127.0.0.1"；
+// `--lan-host <IPv4>` 多网卡手动指定（与 --local-only 互斥）。局域网地址在监听成功后
+// 选址一次（显式给的优先），写进候选记录——启动器只抄事实进 instance.json，口令/票据/
+// 会话由本进程内存持有，绝不进任何文件、环境变量、命令行或 URL。
 //
 // 生命周期：
 //   - 两层状态目录（根/实例）核对通过后删掉旧口令文件（尽力而为），再监听；/health 回本实例 nonce。
-//   - 候选记录端口、pid、nonce、OS 创建时间与**自己加载的 build**（instance.json 记
-//     录的是它，不是父进程的快照）；
+//   - 候选记录端口、pid、nonce、OS 创建时间、监听口径（bindHost/lanHost）与**自己加载的 build**
+//     （instance.json 记录的是它，不是父进程的快照）；
 //   - 每秒轮询：
 //       · 截止时间到了还没被发布（迟到的失败者）→ 收尾退出，但先**再读一次**记录，确实
 //         不是自己才退出（启动器在截止前一刻发布的，不能因为一次读在发布前就退）；读不出
@@ -30,13 +35,16 @@
 // 已知局限（一句话一条）：
 //   - 145b 之前的前台实例没有 instance.json，新代码发现不了也停不了它，要手动关闭。
 //   - 拉起中、尚未发布时运行 `wao dashboard stop`，会报"没有实例"（还没有记录可停）。
-//   - 同一台电脑上的其他账户与沙箱程序能读看板（Owner 已接受）。
+//   - 同一台电脑上的其他账户与沙箱程序能读本机免密的看板（Owner 已接受）；局域网侧
+//     有口令锁，口令强度是 40-bit 易读码。
 
 import { resolve } from "node:path";
 
 import { parseOptions } from "./shared.js";
 import { createOwnerDashboardServer } from "../ownerDashboardServer.js";
 import { createQuotaBoard } from "../application/quotaBoard.js";
+// LAN 批：局域网选址（shared 平台层注入读数；serve 进程在本机跑，读真实网卡表）。
+import { selectLanAddresses, isValidLanIpv4 } from "../platform/lanAddress.js";
 import {
   normalizeRunDir,
   stateDirFor,
@@ -56,7 +64,7 @@ import {
   createInstanceLogger,
   instanceLogFileOf,
 } from "../application/dashboardFiles.js";
-import { readProcessCreatedAt } from "../application/dashboardWinFacts.js";
+import { readProcessCreatedAt, listenerPidsOfPort } from "../application/dashboardWinFacts.js";
 import { buildSnapshotFromFacts } from "../application/dashboardBuild.js";
 import { readServerBuildFacts } from "../application/serverBuildFacts.js";
 
@@ -64,13 +72,15 @@ const GENERATION_RE = /^[0-9a-f]{16}$/;
 
 /**
  * `wao dashboard serve --run-dir <abs> --state-root <abs> --generation <16hex>
- * [--port N] [--deadline <epochMs>]`（内部入口）。
+ * [--port N] [--deadline <epochMs>] [--local-only] [--lan-host <IPv4>]`（内部入口）。
+ * 缺省双开（lan: true，host "0.0.0.0"）；--local-only 退回纯本机；--lan-host 与
+ * --local-only 互斥，值必须是合法的局域网 IPv4（fail-closed）。
  *
  * @param {string[]} args — serve 之后的参数
  * @param {object} config — 进程配置（serve 只用显式参数，不读 config 的路径）
  * @param {object} [injections] — { createServerFn, verifyStateDirFn, readCreatedAtFn, exitFn, log,
  *   stopBudgetMs, writeCandidateFn, createLoggerFn, buildSnapshotFn, readInstanceFn,
- *   nowFn, pollMs }（测试缝；exitFn 缺省是 process.exit）
+ *   nowFn, pollMs, selectLanAddressesFn }（测试缝；exitFn 缺省是 process.exit）
  */
 export async function dashboardServeCommand(args, config, injections = {}) {
   const options = parseOptions(args);
@@ -86,12 +96,51 @@ export async function dashboardServeCommand(args, config, injections = {}) {
   const readInstanceFn = injections.readInstanceFn ?? readInstanceRecordEx;
   const nowFn = injections.nowFn ?? Date.now;
   const pollMs = injections.pollMs ?? DASHBOARD_INSTANCE_POLL_MS;
+  const selectLanAddressesFn = injections.selectLanAddressesFn ?? selectLanAddresses;
+  // 回环归属查询（LAN 批的双开防影子核验；测试注入缝）。
+  const loopbackOwnersFn = injections.loopbackOwnersFn ?? listenerPidsOfPort;
 
   const runDirArg = options.runDir;
   const stateRootArg = options.stateRoot;
   const generation = options.generation;
   if (typeof runDirArg !== "string" || typeof stateRootArg !== "string" || typeof generation !== "string" || !GENERATION_RE.test(generation)) {
     throw new Error("dashboard serve 需要 --run-dir、--state-root 与 16 位十六进制的 --generation");
+  }
+  // LAN 批：监听口径。缺省双开；--local-only 退回纯本机（无值旗标——带值或 = 形态
+  // 一律 fail-closed，绝不静默开局域网）；--lan-host 多网卡手动指定
+  // （parseOptions 把“旗标后面没有值”表达成 true——同样按缺值拒绝）。
+  if (options.localOnly !== undefined && options.localOnly !== true) {
+    throw new Error("--local-only 不带值；要纯本机监听请只写 --local-only");
+  }
+  if (args.some((a) => typeof a === "string" && a.startsWith("--local-only="))) {
+    throw new Error("--local-only 不带值；要纯本机监听请只写 --local-only");
+  }
+  const localOnly = options.localOnly === true;
+  const lanHostArg = options.lanHost;
+  if (lanHostArg === true) throw new Error("--lan-host 后面缺一个局域网 IPv4 地址");
+  if (lanHostArg !== undefined && lanHostArg !== null
+    && (typeof lanHostArg !== "string" || !isValidLanIpv4(lanHostArg))) {
+    throw new Error("--lan-host 需要一个合法的局域网 IPv4 地址");
+  }
+  if (localOnly && lanHostArg !== undefined && lanHostArg !== null) {
+    throw new Error("--local-only 与 --lan-host 不能同时使用");
+  }
+  const lan = !localOnly;
+  const bindHost = localOnly ? "127.0.0.1" : "0.0.0.0";
+  // 局域网地址：显式 --lan-host 优先并传给服务端（固定进白名单与 /api/lan）；自动选址
+  // 的结果**只进候选记录**（供 status 展示），不传给服务端——服务端自己按 5 秒 TTL
+  // 动态刷新，避免把启动瞬间选出的 IP 永久写死进白名单。
+  let lanHost = null;
+  if (lan && typeof lanHostArg === "string") {
+    lanHost = lanHostArg;
+  } else if (lan) {
+    let picked = null;
+    try {
+      picked = selectLanAddressesFn().primary;
+    } catch {
+      picked = null;
+    }
+    lanHost = typeof picked === "string" ? picked : null;
   }
   let port = 0;
   if (options.port !== undefined && options.port !== null && options.port !== true) {
@@ -190,13 +239,19 @@ export async function dashboardServeCommand(args, config, injections = {}) {
     return;
   }
   // 修正一 #8：实例日志写不进去也是启动失败——同一条收尾，不抛错、不挂住。
-  if (!await logOrFail(`serve start generation ${generation} port ${port}`)) return;
+  if (!await logOrFail(`serve start generation ${generation} port ${port} bind ${bindHost}`)) return;
 
   // 3. 服务（构造即校验固定静态资源，缺了起不来）。车道页的额度面由进程配置里的
   //    注册表路径（已按安装根解析）建出来；没有配置就不建，/api/quota 应答全空、不读。
+  //    LAN 批：缺省 lan:true + host 0.0.0.0（本机免密 + 局域网口令锁）；--local-only
+  //    退回 lan:false + 127.0.0.1。只有显式 --lan-host 才把 lanHost 传给服务端（固定）；
+  //    自动选址时不传——服务端按 5 秒 TTL 自己刷新。配置里只有监听事实，没有任何秘密。
   try {
     server = createServerFn({
       runDir, port,
+      lan,
+      host: bindHost,
+      ...(lan && typeof lanHostArg === "string" ? { lanHost: lanHostArg } : {}),
       ...(typeof config?.registry === "string" && config.registry.length > 0
         ? { quotaBoard: createQuotaBoard({ registryPath: config.registry }) }
         : {}),
@@ -216,6 +271,25 @@ export async function dashboardServeCommand(args, config, injections = {}) {
     await fail(error?.code === "EADDRINUSE" ? "port_in_use" : "listen_failed");
     return;
   }
+
+  // LAN 批：双开绑定的是通配地址 0.0.0.0——Windows 上通配 bind 能与既有的回环监听
+  // 共存，而指向 127.0.0.1:<port> 的连接会被那个监听抢走（本机书签静默打到别人头上，
+  // 健康核对也会打到它）。监听成功后立刻核对回环归属：回环口径下已经有别人（通配
+  // bind 的自己不在这个口径里）→ 这条回环路由不是我们的 → 按“端口被占”收口，
+  // 启动器的换端口重试照常工作。查询读不出（null）≠ 有人：如实继续（不猜）。
+  if (lan) {
+    let loopbackOwners = null;
+    try {
+      loopbackOwners = await loopbackOwnersFn(address.port, { bindHost: "127.0.0.1" });
+    } catch {
+      loopbackOwners = null;
+    }
+    if (loopbackOwners !== null && loopbackOwners.length > 0) {
+      say(`loopback shadowed on port ${address.port}`);
+      await fail("port_in_use", "loopback shadowed");
+      return;
+    }
+  }
   if (!await logOrFail(`listening port ${address.port}`)) return;
 
   // 5. 候选：创建时间读得出、build 快照读得出才写得出（父进程按候选核对身份）。
@@ -233,6 +307,8 @@ export async function dashboardServeCommand(args, config, injections = {}) {
       nonce: server.nonce,
       processCreatedAt,
       build, // 修正一 #11：实际服务的子进程自己报告 build
+      bindHost, // LAN 批：监听事实（启动器照抄进 instance.json；复用检查按它比口径）
+      lanHost, // 显式 --lan-host 或自动选址；本机-only 模式固定 null
     });
   } catch (error) {
     say(`candidate write failed: ${typeof error?.code === "string" ? error.code : "unknown"}`);

@@ -64,6 +64,11 @@ function world(overrides = {}) {
     injections: {
       log: () => {},
       createServerFn: () => fakeServer,
+      // 封闭世界：网卡读数注入（默认选不出局域网地址 → 不传 lanHost）；真选址行为在
+      // 专门的 LAN 用例里注入。
+      selectLanAddressesFn: () => ({ primary: null, candidates: [] }),
+      // 回环影子核验注入：默认"回环口径下没人"（真查询行为在专门的 LAN 用例里注入）。
+      loopbackOwnersFn: async () => [],
       verifyStateDirFn: async () => (w.stateDirOk ? { ok: true } : { ok: false, reason: "acl_rejected" }),
       readCreatedAtFn: async () => 1_700_000_000_000,
       exitFn: (code) => { w.exits.push(code); },
@@ -172,8 +177,9 @@ const OTHER_GEN = "fedcba9876543210";
 const NONCE = "ab".repeat(16);
 
 const ownRecord = (setup, extra = {}) => ({
-  protocol: 3, runDir: setup.runDir, pid: process.pid, processCreatedAt: 1_700_000_000_000,
-  port: setup.w.port, nonce: NONCE, generation: GEN, build: { readable: true, srcTree: "f".repeat(40), dirty: false }, ...extra,
+  protocol: 4, runDir: setup.runDir, pid: process.pid, processCreatedAt: 1_700_000_000_000,
+  port: setup.w.port, nonce: NONCE, generation: GEN, build: { readable: true, srcTree: "f".repeat(40), dirty: false },
+  bindHost: "0.0.0.0", lanHost: null, ...extra,
 });
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 // 有上限的条件等待：条件一成立立刻返回；上限只是机器很忙时的兜底，不是要等的时间。
@@ -202,8 +208,9 @@ test("serve (272): a leftover link.key is deleted before listen, and the server 
   clearInterval(hold);
   assert.deepEqual(setup.w.exits, [0], "the unpublished candidate exited as a late loser");
   assert.equal(existsSync(keyFile), false, "the retired key file is gone");
-  assert.deepEqual(Object.keys(created[0]).sort(), ["port", "runDir"], "the server gets no key path (and no key value)");
+  assert.deepEqual(Object.keys(created[0]).sort(), ["host", "lan", "port", "runDir"], "the server gets the listen facts only (LAN batch: lan + host; no key path, no secret)");
   assert.equal(created[0].runDir, setup.runDir);
+  assert.deepEqual([created[0].lan, created[0].host], [true, "0.0.0.0"], "the DEFAULT serve is the dual-bind LAN mode");
 });
 
 test("serve: 进程配置带注册表路径时，服务的配置里带上建好的车道额度面（quotaBoard.read/close）", async (t) => {
@@ -223,7 +230,7 @@ test("serve: 进程配置带注册表路径时，服务的配置里带上建好�
   const board = created[0].quotaBoard;
   assert.ok(board && typeof board.read === "function" && typeof board.close === "function",
     "额度面是 { read, close } 形状的服务（注册表路径在它自己肚子里，不进服务配置）");
-  assert.deepEqual(Object.keys(created[0]).filter((k) => k !== "quotaBoard").sort(), ["port", "runDir"]);
+  assert.deepEqual(Object.keys(created[0]).filter((k) => k !== "quotaBoard").sort(), ["host", "lan", "port", "runDir"]);
 });
 
 test("serve (272): an undeletable link.key (a directory) does not stop the start", async (t) => {
@@ -405,7 +412,7 @@ test("serve (145b-fix3): an unpublished candidate whose reads keep failing past 
 test("serve: an unpublished generation past its deadline is a late loser — it closes and exits, touching no record", async (t) => {
   const setup = world({});
   t.after(setup.cleanup);
-  const others = { protocol: 3, runDir: setup.runDir, pid: 1, processCreatedAt: 1, port: 1, nonce: "cd".repeat(16), generation: "ffffffffffffffff", build: { readable: false, srcTree: null, dirty: null } };
+  const others = { protocol: 3, runDir: setup.runDir, pid: 1, processCreatedAt: 1, port: 1, nonce: "cd".repeat(16), generation: "ffffffffffffffff", build: { readable: false, srcTree: null, dirty: null }, bindHost: "127.0.0.1", lanHost: null };
   writeFileSync(join(setup.stateDir, "instance.json"), JSON.stringify(others));
   const args = [...setup.args, "--deadline", String(Date.now() + 1200)];
   const hold = holdLoop();
@@ -424,7 +431,7 @@ test("serve: a matching stop request stops it gracefully; its OWN record, candid
   const hold = holdLoop();
   const command = dashboardServeCommand(args, {}, setup.injections);
   await new Promise((r) => setTimeout(r, 300));
-  const mine = { protocol: 3, runDir: setup.runDir, pid: process.pid, processCreatedAt: 1_700_000_000_000, port: setup.w.port, nonce: "ab".repeat(16), generation: GEN, build: { readable: true, srcTree: "f".repeat(40), dirty: false } };
+  const mine = { protocol: 4, runDir: setup.runDir, pid: process.pid, processCreatedAt: 1_700_000_000_000, port: setup.w.port, nonce: "ab".repeat(16), generation: GEN, build: { readable: true, srcTree: "f".repeat(40), dirty: false }, bindHost: "0.0.0.0", lanHost: null };
   writeFileSync(join(setup.stateDir, "instance.json"), JSON.stringify(mine));
   // 先来一个错 nonce 的请求：必须被无视。
   writeFileSync(join(setup.stateDir, `stop-${GEN}.request`), JSON.stringify({ nonce: "ff".repeat(16) }));
@@ -455,7 +462,7 @@ test("serve: once published, being superseded by another generation exits the ol
   const hold = holdLoop();
   const command = dashboardServeCommand(args, {}, setup.injections);
   assert.equal(await waitFor(() => candidateUp(setup)), true, "the instance is up");
-  const mine = { protocol: 3, runDir: setup.runDir, pid: process.pid, processCreatedAt: 1_700_000_000_000, port: setup.w.port, nonce: "ab".repeat(16), generation: GEN, build: { readable: true, srcTree: "f".repeat(40), dirty: false } };
+  const mine = { protocol: 4, runDir: setup.runDir, pid: process.pid, processCreatedAt: 1_700_000_000_000, port: setup.w.port, nonce: "ab".repeat(16), generation: GEN, build: { readable: true, srcTree: "f".repeat(40), dirty: false }, bindHost: "0.0.0.0", lanHost: null };
   writeFileSync(join(setup.stateDir, "instance.json"), JSON.stringify(mine));
   assert.equal(await waitFor(() => seenOwn >= 1), true, "the poll has SEEN its own publication before it is replaced");
   writeFileSync(join(setup.stateDir, "instance.json"), JSON.stringify({ ...mine, generation: "9999888877776666", nonce: "cd".repeat(16) }));
@@ -466,4 +473,129 @@ test("serve: once published, being superseded by another generation exits the ol
   assert.notEqual(kept, null, "the NEW generation's record is kept");
   assert.equal(kept.generation, "9999888877776666");
   assert.equal(existsSync(join(setup.stateDir, `candidate-${GEN}.json`)), false, "the OLD generation's candidate was still cleaned (own name only)");
+});
+
+test("serve (LAN): auto-selection lands ONLY in the candidate (the server derives dynamically); an explicit --lan-host is pinned into the server config", async (t) => {
+  const setup = world({});
+  t.after(setup.cleanup);
+  setup.injections.pollMs = 25;
+  setup.injections.selectLanAddressesFn = () => ({ primary: "192.168.50.23", candidates: [{ address: "192.168.50.23", iface: "Wi-Fi", kind: "physical" }] });
+  const created = [];
+  const original = setup.injections.createServerFn;
+  setup.injections.createServerFn = (input) => { created.push(input); return original(input); };
+  const hold = holdLoop();
+  const command = dashboardServeCommand([...setup.args, "--deadline", String(Date.now() + 60_000)], {}, setup.injections);
+  try {
+    assert.equal(await waitFor(() => candidateUp(setup)), true, "the instance is up");
+    assert.equal(created[0].lan, true);
+    assert.equal(created[0].host, "0.0.0.0");
+    assert.equal(created[0].lanHost, undefined, "auto-selection is NOT pinned into the server config (the server refreshes its own 5s-TTL snapshot)");
+    const candidate = JSON.parse(readFileSync(join(setup.stateDir, `candidate-${GEN}.json`), "utf8"));
+    assert.deepEqual([candidate.bindHost, candidate.lanHost], ["0.0.0.0", "192.168.50.23"], "the candidate records the selection for status display");
+    assert.equal(Object.keys(candidate).length, 7, "the closed 7-key candidate");
+  } finally {
+    writeStop(setup); // 收尾：优雅退出（候选读到之后的断言失败也别把进程挂住）
+    await command;
+    clearInterval(hold);
+  }
+
+  // 显式 --lan-host：服务端固定进白名单与 /api/lan。
+  const pinned = world({});
+  t.after(pinned.cleanup);
+  pinned.injections.pollMs = 25;
+  pinned.injections.selectLanAddressesFn = () => ({ primary: null, candidates: [] });
+  const pinnedCreated = [];
+  const pinnedOriginal = pinned.injections.createServerFn;
+  pinned.injections.createServerFn = (input) => { pinnedCreated.push(input); return pinnedOriginal(input); };
+  const pinnedHold = holdLoop();
+  const pinnedCommand = dashboardServeCommand([...pinned.args, "--lan-host", "10.0.0.5", "--deadline", String(Date.now() + 60_000)], {}, pinned.injections);
+  try {
+    assert.equal(await waitFor(() => existsSync(join(pinned.stateDir, `candidate-${GEN}.json`))), true, "the pinned instance is up");
+    assert.equal(pinnedCreated[0].lanHost, "10.0.0.5", "an explicit --lan-host IS pinned into the server config");
+    const candidate = JSON.parse(readFileSync(join(pinned.stateDir, `candidate-${GEN}.json`), "utf8"));
+    assert.equal(candidate.lanHost, "10.0.0.5");
+  } finally {
+    writeStop(pinned);
+    await pinnedCommand;
+    clearInterval(pinnedHold);
+  }
+});
+
+test("serve (LAN): --local-only flips to lan:false + 127.0.0.1 (no lanHost anywhere); --lan-host pins it; the two are exclusive", async (t) => {
+  const setup = world({});
+  t.after(setup.cleanup);
+  setup.injections.pollMs = 25;
+  setup.injections.selectLanAddressesFn = () => ({ primary: "192.168.50.23", candidates: [] });
+  const created = [];
+  const original = setup.injections.createServerFn;
+  setup.injections.createServerFn = (input) => { created.push(input); return original(input); };
+  const hold = holdLoop();
+  const command = dashboardServeCommand([...setup.args, "--local-only", "--deadline", String(Date.now() + 60_000)], {}, setup.injections);
+  try {
+    assert.equal(await waitFor(() => candidateUp(setup)), true, "the instance is up");
+    assert.deepEqual([created[0].lan, created[0].host, created[0].lanHost], [false, "127.0.0.1", undefined], "local-only is loopback only");
+    const candidate = JSON.parse(readFileSync(join(setup.stateDir, `candidate-${GEN}.json`), "utf8"));
+    assert.deepEqual([candidate.bindHost, candidate.lanHost], ["127.0.0.1", null], "the candidate says local-only (lanHost null)");
+  } finally {
+    writeStop(setup);
+    await command;
+    clearInterval(hold);
+  }
+
+  const pinned = world({});
+  t.after(pinned.cleanup);
+  pinned.injections.pollMs = 25;
+  pinned.injections.selectLanAddressesFn = () => ({ primary: null, candidates: [] });
+  const pinnedCreated = [];
+  const pinnedOriginal = pinned.injections.createServerFn;
+  pinned.injections.createServerFn = (input) => { pinnedCreated.push(input); return pinnedOriginal(input); };
+  const pinnedHold = holdLoop();
+  const pinnedCommand = dashboardServeCommand([...pinned.args, "--lan-host", "10.0.0.5", "--deadline", String(Date.now() + 60_000)], {}, pinned.injections);
+  try {
+    assert.equal(await waitFor(() => existsSync(join(pinned.stateDir, `candidate-${GEN}.json`))), true, "the pinned instance is up");
+    assert.deepEqual([pinnedCreated[0].lan, pinnedCreated[0].host, pinnedCreated[0].lanHost], [true, "0.0.0.0", "10.0.0.5"], "an explicit --lan-host pins the address (even when the NIC read finds none)");
+  } finally {
+    writeStop(pinned);
+    await pinnedCommand;
+    clearInterval(pinnedHold);
+  }
+  const bare = world({});
+  await assert.rejects(
+    () => dashboardServeCommand([...bare.args, "--local-only", "--lan-host", "10.0.0.5"], {}, bare.injections),
+    /不能同时使用/,
+  );
+  const malformed = world({});
+  await assert.rejects(
+    () => dashboardServeCommand([...malformed.args, "--lan-host", "not-an-ip"], {}, malformed.injections),
+    /--lan-host/,
+  );
+});
+
+test("serve (LAN): a loopback shadow on a wildcard-bound port is port_in_use (the launcher's port-change retry keeps working)", async (t) => {
+  const setup = world({});
+  t.after(setup.cleanup);
+  setup.injections.loopbackOwnersFn = async () => [1337]; // 回环口径下已有别人：通配 bind 的自己不在那个口径里
+  await dashboardServeCommand([...setup.args, "--deadline", String(Date.now() + 60_000)], {}, setup.injections);
+  assert.deepEqual(readResult(setup.stateDir), { reason: "port_in_use" });
+  assert.deepEqual(setup.w.exits, [1]);
+  assert.equal(setup.w.closed, 1, "the bound server was closed");
+  assert.equal(existsSync(join(setup.stateDir, `candidate-${GEN}.json`)), false, "no candidate for a shadowed port");
+  // 查询读不出（null）≠ 有人：如实继续启动。
+  const uncertain = world({});
+  t.after(uncertain.cleanup);
+  uncertain.injections.pollMs = 25;
+  uncertain.injections.loopbackOwnersFn = async () => null;
+  const created = [];
+  const original = uncertain.injections.createServerFn;
+  uncertain.injections.createServerFn = (input) => { created.push(input); return original(input); };
+  const hold = holdLoop();
+  const command = dashboardServeCommand([...uncertain.args, "--deadline", String(Date.now() + 60_000)], {}, uncertain.injections);
+  try {
+    assert.equal(await waitFor(() => candidateUp(uncertain)), true, "an unreadable loopback query does not stop the start");
+    assert.notEqual(created.length, 0);
+  } finally {
+    writeStop(uncertain);
+    await command;
+    clearInterval(hold);
+  }
 });

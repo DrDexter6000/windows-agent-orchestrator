@@ -37,6 +37,7 @@ import {
   readInstanceRecordEx, publishInstanceRecord, readCandidateRecord, readResultRecord, removeResultRecord,
   createLaunchLock, readLaunchLock, takeOverStaleLock, writeStopRequest, lockFileName,
   removeLaunchLockIfGeneration, removeCandidateRecord, sweepStateDirLeftovers, readLastPortRecord, writeLastPortRecord,
+  isValidLegacyV3Instance,
 } from "../../src/application/dashboardFiles.js";
 
 const RUN_DIR = "d:/proj/runs";
@@ -48,8 +49,9 @@ const BUILD = { readable: true, srcTree: TREE, dirty: false };
 
 function instanceRecord(overrides = {}) {
   return {
-    protocol: 3, runDir: RUN_DIR, pid: 4242, processCreatedAt: 1_700_000_000_000,
-    port: 8123, nonce: NONCE, generation: GEN_A, build: BUILD, ...overrides,
+    protocol: 4, runDir: RUN_DIR, pid: 4242, processCreatedAt: 1_700_000_000_000,
+    port: 8123, nonce: NONCE, generation: GEN_A, build: BUILD,
+    bindHost: "0.0.0.0", lanHost: null, ...overrides,
   };
 }
 
@@ -125,13 +127,17 @@ function makeWorld(overrides = {}) {
     probeIdentity: async (pid) => w.identity[pid] ?? "gone",
     listenerPids: async (port) => w.listeners[port] ?? [],
     health: async (port) => w.healthByPort[port] ?? { ok: false },
-    spawnServe: async ({ generation, deadline, port }) => {
+    spawnServe: async ({ generation, deadline, port, localOnly }) => {
       w.spawned.push({ generation, deadline, port, at: w.now, lock: w.lock === null ? null : { ...w.lock } }); // lock：spawn 那一刻的锁（用完即删，事后看不到）；at：spawn 的时刻
       if (w.onSpawn !== null) await w.onSpawn(generation);
       if (!w.spawnOk) return { ok: false, detail: "WMI ReturnValue=8" };
-      // 真子进程会绑在要求的端口上；没要求就随机。夹具按这个口径报告候选端口。
+      // 真子进程会绑在要求的端口上；没要求就随机。夹具按这个口径报告候选端口与监听
+      // 口径（bindHost 随 localOnly：127.0.0.1 / 0.0.0.0——发布前交叉核对要读它）。
       const candidatePort = Number.isInteger(port) && port > 0 ? port : 9001;
-      w.candidate ??= { port: candidatePort, pid: 777, nonce: NONCE, processCreatedAt: 1_700_000_001_000, build: BUILD };
+      w.candidate ??= {
+        port: candidatePort, pid: 777, nonce: NONCE, processCreatedAt: 1_700_000_001_000, build: BUILD,
+        bindHost: localOnly === true ? "127.0.0.1" : "0.0.0.0", lanHost: null,
+      };
       w.identity[777] = "same";
       w.listeners[candidatePort] = [777];
       w.healthByPort[candidatePort] = { ok: true, nonce: NONCE };
@@ -380,7 +386,7 @@ test("status: the recorded identity value is turned into a start time for displa
 
 test("launch: candidate verified then published with the CANDIDATE's build; buildNote is computed, never hardcoded", async () => {
   const { w, io } = makeWorld();
-  w.candidate = { port: 9001, pid: 777, nonce: NONCE, processCreatedAt: 1_700_000_001_000, build: { readable: true, srcTree: "e".repeat(40), dirty: false } };
+  w.candidate = { port: 9001, pid: 777, nonce: NONCE, processCreatedAt: 1_700_000_001_000, build: { readable: true, srcTree: "e".repeat(40), dirty: false }, bindHost: "0.0.0.0", lanHost: null };
   w.identity[777] = "same";
   w.listeners[9001] = [777];
   w.healthByPort[9001] = { ok: true, nonce: NONCE };
@@ -458,7 +464,7 @@ test("launch: the child's port_in_use result is reported verbatim and the result
 test("launch: a candidate that fails verification is candidate_mismatch, never published", async () => {
   const mismatch = makeWorld();
   mismatch.io.spawnServe = async ({ generation }) => {
-    mismatch.w.candidate = { port: 9001, pid: 777, nonce: "ff".repeat(16), processCreatedAt: 1_700_000_001_000, build: BUILD };
+    mismatch.w.candidate = { port: 9001, pid: 777, nonce: "ff".repeat(16), processCreatedAt: 1_700_000_001_000, build: BUILD, bindHost: "0.0.0.0", lanHost: null };
     mismatch.w.identity[777] = "same";
     mismatch.w.listeners[9001] = [777];
     mismatch.w.healthByPort[9001] = { ok: true, nonce: NONCE };
@@ -483,7 +489,7 @@ test("launch: no candidate and no result before the deadline -> launch_timeout",
 test("launch (145b-fix): verification crossing the deadline defers publication — nothing is published, no dead record", async () => {
   const { w, io } = makeWorld();
   io.probeIdentity = async () => { await io.sleep(21_000); return "same"; }; // 核对跨过截止
-  const firstCandidate = { port: 9001, pid: 777, nonce: NONCE, processCreatedAt: 1, build: BUILD };
+  const firstCandidate = { port: 9001, pid: 777, nonce: NONCE, processCreatedAt: 1, build: BUILD, bindHost: "0.0.0.0", lanHost: null };
   io.spawnServe = async ({ generation }) => {
     if (w.candidate === null) w.candidate = firstCandidate;
     return { ok: true, pid: 777 };
@@ -597,7 +603,7 @@ function realFilesIo(world, stateDir) {
       world.spawned.push(generation);
       if (world.onSpawn !== null) await world.onSpawn(generation);
       const pid = 500 + world.spawned.length;
-      const candidate = { port: 9001, pid, nonce: NONCE, processCreatedAt: 1_700_000_000_000 + world.spawned.length, build: BUILD };
+      const candidate = { port: 9001, pid, nonce: NONCE, processCreatedAt: 1_700_000_000_000 + world.spawned.length, build: BUILD, bindHost: "0.0.0.0", lanHost: null };
       world.identity[pid] = "same";
       world.listeners[9001] = [pid];
       world.health[9001] = { ok: true, nonce: NONCE };
@@ -628,7 +634,8 @@ test("REAL FILES: two launchers racing on an empty state dir publish exactly ONE
     ]);
     const values = outcomes.map((o) => (o.status === "fulfilled" ? o.value.outcome : `ERR:${o.reason?.code}`));
     const record = JSON.parse(readFileSync(join(stateDir, "instance.json"), "utf8"));
-    assert.equal(record.protocol, 3);
+    assert.equal(record.protocol, 4);
+    assert.deepEqual([record.bindHost, record.lanHost], ["0.0.0.0", null], "the LAN batch publishes the listen mode too");
     const successes = values.filter((v) => v === "launched" || v === "reused").length;
     assert.equal(successes, 2, `both callers end fine (${JSON.stringify(values)})`);
     assert.equal(values.filter((v) => v === "launched").length, 1, `exactly one launched (${JSON.stringify(values)})`);
@@ -1117,7 +1124,7 @@ test("status: same facts as the reuse check — it names WHICH check failed; no 
   assert.equal(s.present, true);
   assert.equal(s.pid, 4242);
   assert.equal(s.port, 8123);
-  assert.equal(s.protocol, 3);
+  assert.equal(s.protocol, 4);
   assert.equal(s.build, "same");
   assert.equal(s.health, "ok");
   assert.equal(s.failedCheck, null);
@@ -1239,6 +1246,109 @@ test("restart: a successful stop flows into a normal launch", async () => {
   assert.ok(launched(w));
 });
 
+// ===== LAN 批：监听口径（localOnly / lanHost / mode_mismatch） =====
+
+test("LAN mode: a live LAN instance reuses by default; --local-only against it is mode_mismatch (restart hint, no spawn, no stop request)", async () => {
+  const { w, io } = makeWorld({ instance: instanceRecord() });
+  const out = await launchDashboard({ runDir: RUN_DIR, stateRoot: STATE_ROOT, io });
+  assert.equal(out.outcome, "reused");
+  assert.deepEqual([out.bindHost, out.lanHost], ["0.0.0.0", null], "the reuse result carries the listen mode");
+
+  const refused = makeWorld({ instance: instanceRecord() });
+  await assert.rejects(
+    () => launchDashboard({ runDir: RUN_DIR, stateRoot: STATE_ROOT, localOnly: true, io: refused.io }),
+    (error) => {
+      assert.equal(error.code, "mode_mismatch");
+      assert.match(error.message, /restart/, "the fixed text points at wao dashboard restart");
+      return true;
+    },
+  );
+  assert.equal(refused.w.spawned.length, 0, "a mode switch never silently kills the running instance");
+  assert.equal(refused.w.stopRequests.length, 0, "launch does not write stop requests");
+});
+
+test("LAN mode: a live LOCAL-ONLY instance refuses the default (LAN) launch with mode_mismatch; --local-only reuses it", async () => {
+  const localInstance = instanceRecord({ bindHost: "127.0.0.1", lanHost: null });
+  const refused = makeWorld({ instance: localInstance });
+  await assert.rejects(
+    () => launchDashboard({ runDir: RUN_DIR, stateRoot: STATE_ROOT, io: refused.io }),
+    (error) => error.code === "mode_mismatch",
+  );
+  assert.equal(refused.w.spawned.length, 0);
+  const reused = makeWorld({ instance: localInstance });
+  const out = await launchDashboard({ runDir: RUN_DIR, stateRoot: STATE_ROOT, localOnly: true, io: reused.io });
+  assert.equal(out.outcome, "reused");
+  assert.deepEqual([out.bindHost, out.lanHost], ["127.0.0.1", null]);
+});
+
+test("LAN mode: an explicit --lan-host must match the record to reuse; a different address is mode_mismatch", async () => {
+  const pinned = instanceRecord({ lanHost: "192.168.1.10" });
+  const match = makeWorld({ instance: pinned });
+  assert.equal((await launchDashboard({ runDir: RUN_DIR, stateRoot: STATE_ROOT, lanHost: "192.168.1.10", io: match.io })).outcome, "reused");
+  const differ = makeWorld({ instance: pinned });
+  await assert.rejects(
+    () => launchDashboard({ runDir: RUN_DIR, stateRoot: STATE_ROOT, lanHost: "10.0.0.5", io: differ.io }),
+    (error) => error.code === "mode_mismatch",
+  );
+  assert.equal(differ.w.spawned.length, 0, "the pinned instance is never replaced silently");
+});
+
+test("LAN mode: the launch threads localOnly/lanHost into spawnServe, publishes bindHost/lanHost, and the port probe uses the requested binding", async () => {
+  const { w, io } = makeWorld();
+  const probeArgs = [];
+  io.listenerPids = async (port, deps) => { probeArgs.push({ port, bindHost: deps?.bindHost }); return [777]; };
+  io.spawnServe = async ({ generation, port, localOnly, lanHost }) => {
+    w.spawned.push({ generation, port, localOnly, lanHost });
+    w.candidate = { port: 9001, pid: 777, nonce: NONCE, processCreatedAt: 1_700_000_001_000, build: BUILD, bindHost: "127.0.0.1", lanHost: null };
+    w.identity[777] = "same";
+    w.listeners[9001] = [777];
+    w.healthByPort[9001] = { ok: true, nonce: NONCE };
+    return { ok: true, pid: 777 };
+  };
+  let publishedRecord = null;
+  io.publishInstance = async (dir, record) => { publishedRecord = record; w.published += 1; };
+  const out = await launchDashboard({ runDir: RUN_DIR, stateRoot: STATE_ROOT, port: 9001, localOnly: true, io });
+  assert.equal(out.outcome, "launched");
+  assert.deepEqual([out.bindHost, out.lanHost], ["127.0.0.1", null]);
+  assert.deepEqual([w.spawned[0].localOnly, w.spawned[0].lanHost], [true, undefined], "localOnly travels to the serve child; a non-given lanHost stays undefined");
+  assert.deepEqual(probeArgs, [{ port: 9001, bindHost: "127.0.0.1" }], "the candidate port is probed in the requested binding");
+  assert.equal(publishedRecord.bindHost, "127.0.0.1");
+  assert.equal(publishedRecord.lanHost, null, "the candidate's lanHost is what gets published");
+  assert.equal(Object.keys(publishedRecord).length, 10, "the record is the closed 10-key set");
+});
+
+test("LAN mode: contradictory or malformed options fail closed before any state-dir side effect (launch and restart alike)", async () => {
+  for (const [input, message] of [
+    [{ localOnly: true, lanHost: "192.168.1.1" }, /不能同时使用/],
+    [{ lanHost: "not-an-ip" }, /lanHost/],
+    [{ lanHost: 42 }, /lanHost/],
+  ]) {
+    let touched = 0;
+    const io = { ...makeWorld().io, ensureStateDir: async () => { touched += 1; return { ok: true }; } };
+    await assert.rejects(
+      () => launchDashboard({ runDir: RUN_DIR, stateRoot: STATE_ROOT, ...input, io }),
+      message,
+      JSON.stringify(input),
+    );
+    assert.equal(touched, 0, "the option validation runs before the state dir is touched");
+    await assert.rejects(
+      () => dashboardRestart({ runDir: RUN_DIR, stateRoot: STATE_ROOT, ...input, io: { ...makeWorld().io, ensureStateDir: async () => { touched += 1; return { ok: true }; } } }),
+      message,
+      `restart ${JSON.stringify(input)}`,
+    );
+  }
+});
+
+test("LAN mode: the reuse port probe asks for the INSTANCE's own binding, and the result carries its lanHost", async () => {
+  const { w, io } = makeWorld({ instance: instanceRecord({ bindHost: "0.0.0.0", lanHost: "192.168.1.10" }) });
+  const probeArgs = [];
+  io.listenerPids = async (port, deps) => { probeArgs.push(deps?.bindHost ?? null); return [4242]; };
+  const out = await launchDashboard({ runDir: RUN_DIR, stateRoot: STATE_ROOT, io });
+  assert.equal(out.outcome, "reused");
+  assert.deepEqual(probeArgs, ["0.0.0.0"], "the probe asks in the instance's binding");
+  assert.deepEqual([out.bindHost, out.lanHost], ["0.0.0.0", "192.168.1.10"]);
+});
+
 // ===== 文案闭集 =====
 
 test("error texts: every closed-set code has a fixed Chinese text; unknown codes are programming errors", () => {
@@ -1249,4 +1359,119 @@ test("error texts: every closed-set code has a fixed Chinese text; unknown codes
   // 8：显式端口监听失败要告诉用户怎么重试。
   assert.match(dashboardControlErrorText("port_in_use"), /--port 0/);
   assert.match(dashboardControlErrorText("listen_failed"), /--port 0/);
+  assert.match(dashboardControlErrorText("mode_mismatch"), /restart/, "the LAN batch's mode switch points at restart");
+});
+
+// ===== 审计返工回归：v3 迁移出口 / 矛盾参数不误停 / 候选口径交叉核对 =====
+
+/** 真实的 8 键协议 v3 记录（无 bindHost/lanHost——旧版本写下的形状）。 */
+const v3Record = (overrides = {}) => ({
+  protocol: 3, runDir: RUN_DIR, pid: 4242, processCreatedAt: 1_700_000_000_000,
+  port: 8123, nonce: NONCE, generation: GEN_A, build: BUILD, ...overrides,
+});
+
+test("legacy v3 validator: the exact 8-key closed set; protocol must be 3; anything else is null", () => {
+  assert.equal(isValidLegacyV3Instance(v3Record()), true);
+  for (const bad of [
+    { ...v3Record(), protocol: 4 },                    // v4 形状不走这份校验（10 键才算 v4）
+    { ...v3Record(), bindHost: "0.0.0.0" },            // 9 键：既不是 v3 也不是 v4 → null
+    { ...v3Record(), lanHost: null },
+    { ...v3Record(), extra: 1 },
+    { ...v3Record(), generation: "not-hex" },
+    { ...v3Record(), nonce: "no" },
+    { ...v3Record(), build: { readable: "yes" } },
+    { ...v3Record(), pid: 0 },
+    {},
+  ]) {
+    assert.equal(isValidLegacyV3Instance(bad), false, JSON.stringify(bad).slice(0, 60));
+  }
+});
+
+test("MIGRATION: a LIVE 8-key v3 instance can be stopped (stop request carries the v3 record's own generation/nonce), so restart upgrades it to v4", async () => {
+  const { w, io } = makeWorld({ instance: v3Record(), recordOverride: null });
+  const realSleep = io.sleep;
+  io.sleep = async (ms) => {
+    await realSleep(ms);
+    if (w.now >= 1_001_000) w.identity[4242] = "gone"; // 旧实例收到停机请求后退出
+  };
+  assert.equal((await dashboardStop({ runDir: RUN_DIR, stateRoot: STATE_ROOT, io })).outcome, "stopped");
+  assert.deepEqual(w.stopRequests, [{ generation: GEN_A, nonce: NONCE }], "the v3 record's own identity rode the stop request");
+  // restart 全链路：stop 成功 → 新代按 v4 拉起发布。
+  const restarted = makeWorld({ instance: v3Record(), recordOverride: null, identity: {} }); // stop 后 pid 不在
+  const out = await dashboardRestart({ runDir: RUN_DIR, stateRoot: STATE_ROOT, io: restarted.io });
+  assert.equal(out.outcome, "launched");
+  assert.ok(launched(restarted.w));
+  // 死的 v3 记录（pid 不在）照旧按失效处理，可直接拉起覆盖。
+  const dead = makeWorld({ instance: v3Record(), recordOverride: null, identity: {} });
+  assert.equal((await launchDashboard({ runDir: RUN_DIR, stateRoot: STATE_ROOT, io: dead.io })).outcome, "launched");
+});
+
+test("MIGRATION: a live v3 record with a FOREIGN runDir is still unresponsive (stop refuses to write for another run dir)", async () => {
+  const foreign = makeWorld({ instance: v3Record({ runDir: "d:/other/runs" }), recordOverride: null });
+  await assert.rejects(
+    () => dashboardStop({ runDir: RUN_DIR, stateRoot: STATE_ROOT, io: foreign.io }),
+    (error) => error.code === "instance_unresponsive",
+  );
+  assert.equal(foreign.w.stopRequests.length, 0, "no stop request for a foreign run dir");
+});
+
+test("MIGRATION: launch refuses a LIVE v3 instance with the restart hint (protocol_incompatible) — and now restart can actually follow through", async () => {
+  const { io } = makeWorld({ instance: v3Record() });
+  await assert.rejects(
+    () => launchDashboard({ runDir: RUN_DIR, stateRoot: STATE_ROOT, io }),
+    (error) => {
+      assert.equal(error.code, "protocol_incompatible");
+      assert.match(error.message, /restart/);
+      return true;
+    },
+  );
+});
+
+test("LAN restart safety: contradictory options on a LIVE instance fail BEFORE any stop request — the running instance is never touched", async () => {
+  const { w, io } = makeWorld({ instance: instanceRecord() });
+  await assert.rejects(
+    () => dashboardRestart({ runDir: RUN_DIR, stateRoot: STATE_ROOT, localOnly: true, lanHost: "192.168.1.10", io }),
+    /不能同时使用/,
+  );
+  assert.deepEqual(w.stopRequests, [], "no stop request was written");
+  assert.equal(w.spawned.length, 0);
+  // 非布尔 localOnly 同样在 stop 之前被拒。
+  const b = makeWorld({ instance: instanceRecord() });
+  await assert.rejects(
+    () => dashboardRestart({ runDir: RUN_DIR, stateRoot: STATE_ROOT, localOnly: "true", io: b.io }),
+    /localOnly/,
+  );
+  assert.deepEqual(b.w.stopRequests, []);
+});
+
+test("LAN candidate cross-check: a candidate bound in the WRONG mode (or a mismatched pinned lanHost) is never published", async () => {
+  const wrongMode = makeWorld();
+  wrongMode.io.spawnServe = async () => {
+    wrongMode.w.candidate = { port: 9001, pid: 777, nonce: NONCE, processCreatedAt: 1_700_000_001_000, build: BUILD, bindHost: "127.0.0.1", lanHost: null };
+    wrongMode.w.identity[777] = "same";
+    wrongMode.w.listeners[9001] = [777];
+    wrongMode.w.healthByPort[9001] = { ok: true, nonce: NONCE };
+    return { ok: true, pid: 777 };
+  };
+  await assert.rejects(
+    () => launchDashboard({ runDir: RUN_DIR, stateRoot: STATE_ROOT, io: wrongMode.io }),
+    (error) => error.code === "candidate_mismatch",
+    "the default (LAN) launch refuses a loopback-bound candidate",
+  );
+  assert.equal(wrongMode.w.published, 0);
+
+  const wrongPin = makeWorld();
+  wrongPin.io.spawnServe = async () => {
+    wrongPin.w.candidate = { port: 9001, pid: 777, nonce: NONCE, processCreatedAt: 1_700_000_001_000, build: BUILD, bindHost: "0.0.0.0", lanHost: "192.168.1.99" };
+    wrongPin.w.identity[777] = "same";
+    wrongPin.w.listeners[9001] = [777];
+    wrongPin.w.healthByPort[9001] = { ok: true, nonce: NONCE };
+    return { ok: true, pid: 777 };
+  };
+  await assert.rejects(
+    () => launchDashboard({ runDir: RUN_DIR, stateRoot: STATE_ROOT, lanHost: "192.168.1.10", io: wrongPin.io }),
+    (error) => error.code === "candidate_mismatch",
+    "a pinned --lan-host must match the candidate byte-for-byte",
+  );
+  assert.equal(wrongPin.w.published, 0);
 });

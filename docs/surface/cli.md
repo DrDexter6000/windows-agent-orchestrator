@@ -36,10 +36,10 @@ Commands:
   runs metrics <runId>|--summary [--lineage] [--run-dir DIR] [--format json]   # --lineage 列整条续修谱系各轮与自身用量合计；--summary 按自身用量相加（会话累计不重复计）
   runs scorecard <runId> [--run-dir DIR] [--format json]
   runs dashboard [--watch N] [--agent ID] [--latest N] [--format json] [--run-dir DIR]
-  dashboard [--cwd DIR] [--port N] [--run-dir DIR] [--no-open]  # Owner 看板：找/拉起本运行目录的常驻实例（自动开浏览器，落在"车道"页；地址是 http://127.0.0.1:<port>/v2/，本机任何浏览器直接打开就看到数据、可存书签；--cwd 保留兼容，不再起作用）
-  dashboard status [--run-dir DIR]   # 看板实例状态（pid/端口/启动时间/协议/build/健康）
+  dashboard [--cwd DIR] [--port N] [--run-dir DIR] [--no-open] [--local-only] [--lan-host IP]  # Owner 看板：找/拉起本运行目录的常驻实例（自动开浏览器，落在"车道"页；本机地址 http://127.0.0.1:<port>/v2/ 免密直接打开、可存书签，同时开局域网 http://<局域网IP>:<port>/v2/ 带访问口令锁并把地址与口令打到终端；--local-only 只监听本机，--lan-host 多网卡手动指定；--cwd 保留兼容，不再起作用）
+  dashboard status [--run-dir DIR]   # 看板实例状态（pid/端口/启动时间/协议/build/健康/监听模式与局域网地址；不打印口令）
   dashboard stop [--run-dir DIR]   # 优雅停掉本运行目录的看板实例（超时不强杀、不删记录，如实报错）
-  dashboard restart [--cwd DIR] [--port N] [--run-dir DIR] [--no-open]   # 先 stop，确认旧实例退出后才拉起；stop 失败即中止
+  dashboard restart [--cwd DIR] [--port N] [--run-dir DIR] [--no-open] [--local-only] [--lan-host IP]   # 先 stop，确认旧实例退出后才拉起；stop 失败即中止
   runs diagnose <runId> [--run-dir DIR] [--format json]
   runs delivery <runId> [--run-dir DIR] [--cwd DIR] [--format json] [--wait-ms N]   # 交付状态查询（只读，--wait-ms 为有界等待）；--cwd 指定仓库根（缺省 WAO_TARGET_CWD，再当前目录）供主分支 WAO-Adopted-From 采纳查询
   runs delivery <runId> --accept|--reject --reason-file FILE [--run-dir DIR] [--format json]

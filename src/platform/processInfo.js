@@ -222,10 +222,14 @@ export function startMarkerToMs(marker, { platform = process.platform, io = NODE
   return boot === null ? Number.NaN : linuxStartMs(boot, marker);
 }
 
-// /proc/net/tcp：本地地址是 "<IP>:<端口>" 的十六进制（127.0.0.1 写作 0100007F），
-// 状态 0A = 监听，第 10 列是 socket 的 inode。
-function linuxListenerPids(port, io) {
-  const local = `0100007F:${port.toString(16).toUpperCase().padStart(4, "0")}`;
+// /proc/net/tcp：本地地址是 "<IP>:<端口>" 的十六进制（127.0.0.1 写作 0100007F，
+// 0.0.0.0 写作 00000000），状态 0A = 监听，第 10 列是 socket 的 inode。
+const LINUX_LISTEN_HEX = Object.freeze({ "127.0.0.1": "0100007F", "0.0.0.0": "00000000" });
+// 监听探针只认这两个绑定地址；别的值一律 null（查不出，fail-closed）。
+export const LISTENER_BIND_HOSTS = Object.freeze(["127.0.0.1", "0.0.0.0"]);
+
+function linuxListenerPids(port, io, bindHost = "127.0.0.1") {
+  const local = `${LINUX_LISTEN_HEX[bindHost]}:${port.toString(16).toUpperCase().padStart(4, "0")}`;
   const sockets = new Set();
   for (const line of String(io.readFile("/proc/net/tcp", "utf8")).split("\n")) {
     const fields = line.trim().split(/\s+/);
@@ -244,10 +248,15 @@ function linuxListenerPids(port, io) {
 }
 
 // lsof 查无结果：退出码 1、两路输出都空。其它失败读作"查不出"。
-function lsofListenerPids(port, execFileFn) {
+// -Fpn 字段输出：p<pid> 起一段，随后每个 socket 一行 n<地址>:<端口>。-i4TCP 严格限定
+// IPv4 TCP——纯 IPv6 通配监听（[::]:port）不会混进来被误报成 IPv4 的 0.0.0.0。
+// 地址命中绑定口径（0.0.0.0 → "*:<port>" 或 "0.0.0.0:<port>"；127.0.0.1 → "127.0.0.1:<port>"）
+// 才收这个 pid。正常退出且解析到了有效的 p/n 行、但没有任何行命中目标 bindHost →
+// []（确定无人在此口径监听）；只在报错或输出完全为空/无法解析时返回 null（查不出）。
+function lsofListenerPids(port, execFileFn, bindHost = "127.0.0.1") {
   return new Promise((resolve) => {
     execFileFn(
-      "/usr/sbin/lsof", ["-nP", `-iTCP:${port}`, "-sTCP:LISTEN", "-Fp"],
+      "/usr/sbin/lsof", ["-nP", `-i4TCP:${port}`, "-sTCP:LISTEN", "-Fpn"],
       { timeout: QUERY_TIMEOUT_MS },
       (error, stdout, stderr) => {
         if (error) {
@@ -255,21 +264,42 @@ function lsofListenerPids(port, execFileFn) {
           resolve(nothing ? [] : null);
           return;
         }
-        const pids = [...String(stdout ?? "").matchAll(/^p(\d+)$/gm)].map((match) => Number(match[1]));
-        resolve(pids.length > 0 ? pids : null);
+        const matched = [];
+        let sawSection = false;
+        let current = null;
+        for (const line of String(stdout ?? "").split("\n")) {
+          if (/^p\d+$/.test(line)) {
+            sawSection = true;
+            current = Number(line.slice(1));
+            continue;
+          }
+          if (current === null || !line.startsWith("n")) continue;
+          const name = /(?:^|:)(?:\*|0\.0\.0\.0|127\.0\.0\.1):(\d+)$/.exec(line.slice(1));
+          if (name === null || Number(name[1]) !== port) continue;
+          const host = name[0].slice(0, -name[1].length - 1);
+          const hit = bindHost === "0.0.0.0" ? host === "*" || host === "0.0.0.0" : host === "127.0.0.1";
+          if (hit && !matched.includes(current)) matched.push(current);
+        }
+        resolve(sawSection ? matched : null); // 有可解析的段而零命中 = 确定没人（[]）；读不出 = null
       },
     );
   });
 }
 
 /**
- * Linux / macOS 上监听 <port> 的 pid（Linux 只看 127.0.0.1）：没人监听 → []；有人监听
- * 但找不到持有者，或读不了 → null。Windows 那份在 dashboardWinFacts.js。
+ * Linux / macOS 上监听 <bindHost>:<port> 的 pid（Linux 只认 127.0.0.1 与 0.0.0.0 两个
+ * 绑定口径）：没人监听 → []；有人监听但找不到持有者，读不了，或 bindHost 不是
+ * 127.0.0.1 / 0.0.0.0、或端口不在 1..65535 → null。Windows 那份在 dashboardWinFacts.js。
+ *
+ * @param {number} port
+ * @param {{platform?: string, bindHost?: "127.0.0.1"|"0.0.0.0", execFileFn?: Function, io?: object}} [opts]
  */
-export async function readListenerPids(port, { platform = process.platform, execFileFn, io = NODE_IO } = {}) {
+export async function readListenerPids(port, { platform = process.platform, bindHost = "127.0.0.1", execFileFn, io = NODE_IO } = {}) {
   try {
-    if (platform === "linux") return linuxListenerPids(port, io);
-    if (platform === "darwin") return await lsofListenerPids(port, execFileFn ?? execFile);
+    if (!Number.isInteger(port) || port < 1 || port > 65535) return null; // 平台层也校验端口（调用方各有各的入口）
+    if (bindHost !== "127.0.0.1" && bindHost !== "0.0.0.0") return null;
+    if (platform === "linux") return linuxListenerPids(port, io, bindHost);
+    if (platform === "darwin") return await lsofListenerPids(port, execFileFn ?? execFile, bindHost);
     return null;
   } catch {
     return null;

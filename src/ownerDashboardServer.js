@@ -1,30 +1,33 @@
 // src/ownerDashboardServer.js
 //
-// M12-8C Package C: ownerDashboardServer — a LOOPBACK-ONLY, read-only HTTP
-// boundary that lets a local trusted Owner client observe worker runs in real
-// time WITHOUT increasing Lead context cost. It is facts-only: it NEVER stops /
-// retries / continues / repackages / decides, and performs NO semantic judgment.
-// Every endpoint projects a bounded, read-only view of the Owner read model
-// (which reuses the SINGLE application SSOTs).
+// M12-8C Package C: ownerDashboardServer — a read-only HTTP boundary for the local
+// trusted Owner client to observe worker runs in real time WITHOUT increasing Lead
+// context cost. It is facts-only: it NEVER stops / retries / continues / repackages /
+// decides, and performs NO semantic judgment. Every endpoint projects a bounded,
+// read-only view of the Owner read model (which reuses the SINGLE application SSOTs).
 //
 // Trust boundary (enforced fail-closed, in order):
-//   - Bind EXACTLY to 127.0.0.1 — any other host is rejected BEFORE listen.
+//   - LAN 批前只绑 127.0.0.1；LAN 批起 createOwnerDashboardServer({ lan: true }) 双开：
+//     本机 127.0.0.1 免密 + 局域网 0.0.0.0 带口令锁（缺省 lan: false，库级调用与既有
+//     单测保持只绑本机的 fail-closed 形态）。
 //   - Port 0 (ephemeral) or an integer in 1024..65535 — anything else rejected
 //     BEFORE listen.
-//   - EVERY request — data, static page, /health — must carry a Host of exactly
-//     127.0.0.1:<the port this server answers on>; anything else (a DNS-rebinding
-//     request carries the attacker's domain) is the fixed 401. This is the ONE
-//     request-level guard (guardRequest). The only other answer: a page entry asked
-//     for as localhost:<port> is a fixed redirect to the 127.0.0.1 page.
+//   - EVERY request — data, static page, /health — must pass the ONE request-level
+//     guard (guardRequest):
+//       · lan:false：Host 必须恰好是 127.0.0.1:<port>（DNS-rebinding 带来的攻击者域名
+//         在这里被拒 401）；请求带 socket 时还要求 remoteAddress 回环。
+//       · lan:true 拆两条路径：Host 127.0.0.1:<port> → socket 两端回环才算本机免密；
+//         其余 Host → 必须有合法 socket 与非空 remoteAddress，且是 "<局域网 IPv4>:
+//         <port>"（端口精确字符串相等，拒前导零）并命中本机网卡集合（5 秒 TTL 快照）
+//         或显式 lanHost——真实局域网主机由此连入，域名与其他写法一律 401。
 //   - EVERY /api/* data route additionally requires: when the browser sent
-//     Sec-Fetch-Site it must be same-origin (a cross-site <img>/<script>/form, or
-//     cross-origin script, is refused). The static /v2 page and its assets accept
-//     a bookmark / address-bar navigation (Sec-Fetch-Site: none), but still check
-//     the Host. There is NO credential at all (batch 272): any local browser can
-//     open the page and read the data — the accepted exposure is that other
-//     Windows accounts and sandboxed programs on the same computer can read it too.
-//   - GET only — every other method → 405 (Allow: GET). No CORS opt-in: OPTIONS
-//     is NOT preflight-handled and never sets Access-Control-Allow-*.
+//     Sec-Fetch-Site it must be same-origin. lan:true 下，非真本机的 API 请求还要带
+//     有效的 wao_dash_sid 会话 Cookie（POST /api/auth 用口令或一次性票据换）；
+//     /health 与 /api/lan 只对真本机可见。口令、票据、会话全部只存于 serve 进程内存，
+//     不落盘、不进环境变量/命令行/URL——看板重启即全部失效。
+//   - GET only（lan:true 下唯一例外：POST /api/auth）— every other method → 405.
+//     No CORS opt-in: OPTIONS is NOT preflight-handled and never sets
+//     Access-Control-Allow-*.
 //   - No client-supplied runDir / host. Server-owned paths are bound at
 //     construction from the trusted process config, never from a query.
 //   - Strict query bounds + closed-set parameters (project / days / runId / filter /
@@ -190,8 +193,11 @@
 // the Owner worker detail (ownerWorkerDetail), activity
 // projection (ownerWorkerActivity), the Activity event stream (ownerWorkerStream), artifact reader
 // (ownerArtifact), the History period aggregation (ownerPeriod.PERIOD_DAYS + ownerPeriod), the quota board's all-empty answer (quotaBoard.EMPTY_QUOTA_BOARD),
-// the project slug shape (projectBuckets.SAFE_BUCKET_SLUG_RE) and the runId
-// validator (delivery.isValidRunId). No second copy of any closed set lives here.
+// the project slug shape (projectBuckets.SAFE_BUCKET_SLUG_RE), the runId
+// validator (delivery.isValidRunId), the LAN address selection (platform/lanAddress:
+// isValidLanIpv4 + selectLanAddresses) and the LAN credential store
+// (application/dashboardLanAuth: createLanAuth + LAN_BODY_MAX_BYTES + LAN_COOKIE_NAME).
+// No second copy of any closed set lives here.
 
 import http from "node:http";
 import { randomBytes } from "node:crypto";
@@ -231,22 +237,38 @@ import { readVerificationGateFact, readVerificationWaiterFact } from "./applicat
 // 车道页的额度面：没配注册表时 /api/quota 的固定空应答（形状的唯一出处）。
 import { EMPTY_QUOTA_BOARD } from "./application/quotaBoard.js";
 import { SAFE_BUCKET_SLUG_RE } from "./projectBuckets.js";
+// LAN 批（第 1A 批）：多网卡选址在 shared 平台层；口令/票据/会话在 application 层。
+// 凭据（口令、票据、会话）全部只在进程内存里（createLanAuth），绝不落盘、不进
+// 环境变量、不进 URL、不进任何记录或日志。
+import { isValidLanIpv4, selectLanAddresses } from "./platform/lanAddress.js";
+import {
+  LAN_BODY_MAX_BYTES,
+  LAN_COOKIE_NAME,
+  createLanAuth,
+} from "./application/dashboardLanAuth.js";
 
 const LOOPBACK_HOST = "127.0.0.1";
+const LAN_BIND_HOST = "0.0.0.0";
 const PORT_MIN = 1024;
 const PORT_MAX = 65535;
 // Batch 140c: how often the Owner read model is refreshed (default), and the
 // row cap of /api/workers (the response says truncated:true when exceeded).
 const DEFAULT_REFRESH_INTERVAL_MS = 5000;
 const WORKERS_ROWS_MAX = 500;
+// LAN 批：网卡读数的缓存冷却期——Host 白名单未命中时至少隔这么久才再读一次系统
+// 接口表（防高频 syscall DoS），命中时直接用缓存。
+const LAN_ADDR_COOLDOWN_MS = 5000;
+// LAN 批：局域网 SSE 的会话周期复核周期（会话过期/重启后旧会话 → 断流）。
+const LAN_STREAM_RECHECK_MS = 5000;
 
-// The complete configuration surface (145a + 145b + 272 + the quota board): the legacy-only
-// knobs are gone. An unknown key must fail closed — a test or caller that still passes
-// workspaceRoot / knownAgentIds / getOwnerRunsFn / getOwnerActivityFn / summaryCache / token /
-// linkKeyFile / codesDir / generation would otherwise be silently ignored.
+// The complete configuration surface (145a + 145b + 272 + the quota board + LAN):
+// the legacy-only knobs are gone. An unknown key must fail closed — a test or caller
+// that still passes workspaceRoot / knownAgentIds / getOwnerRunsFn / getOwnerActivityFn /
+// summaryCache / token / linkKeyFile cannot be silently ignored.
 const CONFIG_KEYS = Object.freeze(new Set([
   "runDir", "env", "host", "port", "randomBytesFn", "nowFn", "loadAssetFn",
   "createReadModelFn", "createWorkerStreamsFn", "refreshIntervalMs", "quotaBoard",
+  "lan", "lanHost", "networkInterfacesFn",
 ]));
 
 /**
@@ -424,20 +446,63 @@ function sendRedirect(res, location) {
 }
 
 /**
- * 272: the ONE request-level guard, run for every route before anything else is answered. Order:
- *   1. Host must be exactly 127.0.0.1:<the port this server answers on> — a DNS-rebinding request
- *      carries the attacker's domain and is refused (401);
- *   2. a DATA route that carried Sec-Fetch-Site must be same-origin (a cross-site <img>/<script>/
- *      cross-origin script / form is refused; a client that sends no Fetch Metadata passes). The
- *      static page accepts a bookmark / address-bar navigation (Sec-Fetch-Site: none).
- * There is no credential: a local browser opens the page and reads the data directly (the accepted
- * exposure is documented in the header). Returns true when the request may continue.
+ * 272 + LAN 批：对每条路由最先运行的请求级守卫。返回 true 表示请求可以继续。
+ *
+ * lan: false（缺省，fail-closed 的既有口径）：
+ *   1. Host 必须恰好是 127.0.0.1:<本服务应答的端口>（DNS 重绑定请求带攻击者的
+ *      域名，在这里被拒 401）；
+ *   2. 请求带 socket 与 remoteAddress 时仍要求回环（真 socket 的核验；旧测试的
+ *      无 socket 假 req 保持既有行为）；
+ *   3. 数据路由上 Sec-Fetch-Site 存在时必须 same-origin。
+ *
+ * lan: true（局域网双开）拆成两条明确的路径：
+ *   1. 本机路径：Host === "127.0.0.1:<port>" → 必须 socket 级真本机核验
+ *      （remoteAddress 与 localAddress 归一化后都是回环；缺 socket/缺地址一律 401，
+ *      防止非回环客户端伪造 Host: 127.0.0.1:<port> 骗到本机免密、/health 或 /api/lan）；
+ *   2. 局域网路径（其余 Host）：必须存在合法 req.socket 与非空 remoteAddress（缺了仍
+ *      fail-closed 401——这是唯一"这条连接确实来自某台主机"的凭证），Host 必须是
+ *      "<局域网 IPv4>:<port>"——端口段精确字符串等于 String(port)（拒绝 08080 一类
+ *      前导零写法），IPv4 命中本机当前网卡集合（5 秒 TTL 快照）或显式配置的 lanHost；
+ *      一切域名（hostname）与其他写法 → 401。局域网路径不要求 socket 回环（它本来就
+ *      不是回环——这正是真实局域网手机/主机连入的唯一通道）。
+ *   数据路由上 Sec-Fetch-Site 存在时必须 same-origin。局域网 API 的 Cookie 会话门在
+ *   路由层（本机免密、非本机要票），见 guardLanApi。
  */
 function guardRequest(ctx, req, res, dataRoute) {
   const port = ctx.effectivePort();
-  if (port === null || req.headers.host !== `127.0.0.1:${port}`) {
-    sendJson(res, 401, ERR.unauthorized);
-    return false;
+  if (ctx.lan !== true) {
+    if (port === null || req.headers.host !== `127.0.0.1:${port}`) {
+      sendJson(res, 401, ERR.unauthorized);
+      return false;
+    }
+    if (socketLoopbackVerdict(req, false) === false) {
+      sendJson(res, 401, ERR.unauthorized);
+      return false;
+    }
+  } else {
+    if (port === null) {
+      sendJson(res, 401, ERR.unauthorized);
+      return false;
+    }
+    const host = req.headers.host;
+    if (host === `127.0.0.1:${port}`) {
+      // 本机路径：只有 socket 两端都是回环才免密（非回环伪造本机 Host 在这里被拒）。
+      if (socketLoopbackVerdict(req, true) !== true) {
+        sendJson(res, 401, ERR.unauthorized);
+        return false;
+      }
+    } else {
+      // 局域网路径：先要"这条连接真的来自某台主机"，再看 Host 白名单。
+      if (!hasRemoteSocket(req)) {
+        sendJson(res, 401, ERR.unauthorized); // 缺 socket/缺地址：fail-closed
+        return false;
+      }
+      const match = LAN_HOST_RE.exec(typeof host === "string" ? host : "");
+      if (match === null || match[2] !== String(port) || !ctx.lanSetHas(match[1])) {
+        sendJson(res, 401, ERR.unauthorized); // 域名、前导零端口、错端口、不在网卡集合上的地址
+        return false;
+      }
+    }
   }
   if (dataRoute) {
     const site = req.headers["sec-fetch-site"];
@@ -447,6 +512,175 @@ function guardRequest(ctx, req, res, dataRoute) {
     }
   }
   return true;
+}
+
+// 局域网 Host 白名单的形状：<IPv4>:<port>——一切域名在这里就拒掉。
+const LAN_HOST_RE = /^(\d{1,3}(?:\.\d{1,3}){3}):(\d+)$/;
+
+/** "这条连接确实来自某台主机"的最低凭证：合法 socket + 非空 remoteAddress。 */
+function hasRemoteSocket(req) {
+  const socket = req.socket;
+  if (socket === null || typeof socket !== "object") return false;
+  return typeof socket.remoteAddress === "string" && socket.remoteAddress.length > 0;
+}
+
+/** "IPv4-mapped IPv6" 归一化：去 ::ffff: 前缀；不是字符串给 null。 */
+const normalizeRemoteIp = (value) => (typeof value === "string" ? value.replace(/^::ffff:/i, "") : null);
+const isLoopbackIp = (ip) => ip === "127.0.0.1" || ip === "::1";
+
+/**
+ * socket 级回环核验：
+ *   - 无 socket / 缺地址 → null（"核验不了"；lan:true 按非本机处理，lan:false 放行
+ *     既有行为——旧测试的假 req 没有 socket）；
+ *   - remoteAddress 不是回环 → false；
+ *   - requireLocal 为真（lan:true）时 localAddress 也必须是回环 → 其余 true。
+ */
+function socketLoopbackVerdict(req, requireLocal) {
+  const socket = req.socket;
+  if (socket === null || typeof socket !== "object") return null;
+  const remote = normalizeRemoteIp(socket.remoteAddress);
+  if (remote === null || !isLoopbackIp(remote)) return false;
+  if (requireLocal) {
+    const local = normalizeRemoteIp(socket.localAddress);
+    if (local === null || !isLoopbackIp(local)) return false;
+  }
+  return true;
+}
+
+/** 真本机请求（lan:true）：socket 两端回环且 Host 是 127.0.0.1:<port>。 */
+function isLocalRequest(ctx, req) {
+  const port = ctx.effectivePort();
+  if (port === null) return false;
+  if (req.headers.host !== `127.0.0.1:${port}`) return false;
+  if (ctx.lan !== true) return true; // lan:false 的 Host 守卫已在 guardRequest 完成
+  return socketLoopbackVerdict(req, true) === true;
+}
+
+/**
+ * 从 Cookie 头里取 wao_dash_sid 的值（形状校验交给 validateSession）。扫描全部段，
+ * 同名 Cookie 出现多次一律 null（fail-closed——拒绝任何含糊的解析顺序依赖）。
+ */
+function lanCookieTokenOf(req) {
+  const header = req.headers.cookie;
+  if (typeof header !== "string") return null;
+  let found = null;
+  let hits = 0;
+  for (const part of header.split(";")) {
+    const eq = part.indexOf("=");
+    if (eq < 0) continue;
+    if (part.slice(0, eq).trim() !== LAN_COOKIE_NAME) continue;
+    hits += 1;
+    found = part.slice(eq + 1).trim();
+  }
+  return hits === 1 ? found : null;
+}
+
+/**
+ * 局域网 API 门（全部只读数据/图片/SSE 路由共用）：真本机照旧免密；非本机必须带
+ * 有效 wao_dash_sid 会话 Cookie，否则固定 401（绝不泄露口令或票据的存在性）。
+ * Sec-Fetch-Site 已由 guardRequest 核验。
+ */
+function guardLanApi(ctx, req, res, isLocal) {
+  if (ctx.lan !== true || isLocal) return true;
+  return ctx.lanAuth.validateSession(lanCookieTokenOf(req)) ? true : (sendJson(res, 401, ERR.unauthorized), false);
+}
+
+/**
+ * LAN 批：读 /api/auth 的请求体（有界 + 有时限制）。累计字节一超过 limit 就**立刻**
+ * cleanup 并 resolve null（绝不等慢速/chunked 流的 end——那会让恶意客户端用慢速流把
+ * handler 挂住）；读取全程另有 5 秒硬超时（unref 定时器），aborted/close/error 同样
+ * 立即收口。超限后的响应带 connection: close（见 serveLanAuth），未读完的正文由
+ * Node 在响应结束后断开连接，不再消费。
+ */
+function readBoundedBody(req, limit, timeoutMs = 5000) {
+  return new Promise((resolveBody) => {
+    const chunks = [];
+    let size = 0;
+    let settled = false;
+    let timer = null;
+    const cleanup = () => {
+      req.off("data", onData);
+      req.off("end", onEnd);
+      req.off("aborted", onAbort);
+      req.off("close", onAbort);
+      req.off("error", onAbort);
+      if (timer !== null) clearTimeout(timer);
+    };
+    const settle = (value) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      resolveBody(value);
+    };
+    const onData = (chunk) => {
+      size += chunk.length;
+      if (size > limit) {
+        settle(null); // 超限：立刻收口，不再等流
+        return;
+      }
+      chunks.push(chunk);
+    };
+    const onEnd = () => settle(size > limit ? null : Buffer.concat(chunks));
+    const onAbort = () => settle(null);
+    req.on("data", onData);
+    req.on("end", onEnd);
+    req.on("aborted", onAbort);
+    req.on("close", onAbort);
+    req.on("error", onAbort);
+    timer = setTimeout(() => settle(null), timeoutMs);
+    if (typeof timer.unref === "function") timer.unref();
+  });
+}
+
+/**
+ * LAN 批：POST /api/auth（仅 lan: true 且原始路径恰为 /api/auth 时存在）。
+ * Content-Type 必须是 application/json（允许带 ; charset=utf-8）；闭集 JSON
+ * {"passcode": "…"} 或 {"ticket": "…"}（二选一）；口令错、票据过期/重放、限流都统一
+ * 401（不区分原因）；成功 200 {ok:true} + Set-Cookie 会话。按归一化客户端 IP 限流。
+ * Content-Type 不合法或正文超限/超时给固定 400 并附 connection: close（未读完的
+ * 正文不再消费，响应结束后由 Node 断开连接——绝不挂起）。
+ */
+const LAN_AUTH_CONTENT_TYPE_RE = /^application\/json(?:\s*;\s*charset=utf-8)?$/i;
+
+async function serveLanAuth(ctx, req, res) {
+  const contentType = req.headers["content-type"];
+  if (typeof contentType !== "string" || !LAN_AUTH_CONTENT_TYPE_RE.test(contentType.trim())) {
+    return sendJson(res, 400, ERR.bad_request, { connection: "close" });
+  }
+  const raw = await readBoundedBody(req, LAN_BODY_MAX_BYTES);
+  if (raw === null) return sendJson(res, 400, ERR.bad_request, { connection: "close" });
+  let parsed;
+  try {
+    parsed = JSON.parse(raw.toString("utf8"));
+  } catch {
+    return sendJson(res, 400, ERR.bad_request);
+  }
+  if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) return sendJson(res, 400, ERR.bad_request);
+  const keys = Object.keys(parsed);
+  if (keys.length !== 1) return sendJson(res, 400, ERR.bad_request);
+  const [field] = keys;
+  if (field !== "passcode" && field !== "ticket") return sendJson(res, 400, ERR.bad_request);
+  const value = parsed[field];
+  if (typeof value !== "string") return sendJson(res, 400, ERR.bad_request);
+  const ip = normalizeRemoteIp(req.socket?.remoteAddress);
+  if (ip === null) return sendJson(res, 401, ERR.unauthorized);
+  if (ctx.lanAuth.isLimited(ip)) {
+    const retry = ctx.lanAuth.retryAfterSeconds(ip);
+    return sendJson(res, 429, { error: "too_many_requests" }, { "retry-after": String(retry) });
+  }
+  const ok = field === "passcode" ? ctx.lanAuth.validatePasscode(value) : ctx.lanAuth.consumeTicket(value);
+  if (!ok) {
+    ctx.lanAuth.registerFailure(ip);
+    return sendJson(res, 401, ERR.unauthorized);
+  }
+  ctx.lanAuth.clearFailures(ip);
+  let session;
+  try {
+    session = ctx.lanAuth.issueSession();
+  } catch {
+    return sendJson(res, 500, ERR.internal); // 随机源坏了：固定 500，绝不下发弱凭据
+  }
+  return sendJson(res, 200, { ok: true }, { "set-cookie": ctx.lanAuth.sessionCookie(session.token) });
 }
 
 // Reject unknown keys AND repeated keys (strict, no reflection).
@@ -1015,7 +1249,7 @@ function parseWorkerStreamQuery(sp) {
   return query;
 }
 
-async function serveWorkerStream(ctx, res, sp) {
+async function serveWorkerStream(ctx, res, sp, isLocal = true, lanSessionToken = null) {
   const query = parseOrAnswer(sp, res, parseWorkerStreamQuery);
   if (query === null) return;
   const pub = ctx.published();
@@ -1039,7 +1273,15 @@ async function serveWorkerStream(ctx, res, sp) {
     // could not be located or read (nothing about why crosses the boundary). gone: the client left
     // while the transcript was being read — there is nobody to answer. Anything else (the hub
     // filled up or closed meanwhile, the service shut down): retry later.
-    if (opened.ok) return;
+    // LAN 批：流**真的开了**（ok 且响应还活着）才把这条流的会话登记进周期复核——open
+    // 失败（not_found/满员/关停中）或响应已经结束/销毁的，不留登记残留（会话过期掐断
+    // 的复核只看活流）。真本机的流不进这个登记。
+    if (opened.ok) {
+      if (ctx.lan === true && !isLocal && res.destroyed !== true && res.writableEnded !== true) {
+        ctx.trackLanStream(res, lanSessionToken);
+      }
+      return;
+    }
     if (opened.reason === "gone") return;
     if (opened.reason === "not_found") return sendJson(res, 404, ERR.not_found);
     return sendJson(res, 503, ERR.unavailable);
@@ -1144,12 +1386,6 @@ const isV2RawPath = (path) => /^\/+v2(?:$|[\/\\]|%5c)/i.test(path);
 
 function createHandler(ctx) {
   return async function handler(req, res) {
-    // Method-first: GET only. Every other method (incl. OPTIONS) → 405, with NO
-    // CORS opt-in. Evaluated before any routing so no method reveals routes.
-    if (req.method !== "GET") {
-      return sendJson(res, 405, ERR.method_not_allowed, { allow: "GET" });
-    }
-
     let u;
     try {
       u = new URL(req.url || "/", "http://127.0.0.1");
@@ -1157,20 +1393,47 @@ function createHandler(ctx) {
       return sendJson(res, 400, ERR.bad_request);
     }
     const sp = u.searchParams;
+    const rawPath = rawPathOf(req);
     const dataRoute = u.pathname.startsWith("/api/");
-
-    // "localhost" is what people type: a page entry opened that way goes to the one real address. The
-    // target is fixed and nothing else is served under that name (data stays 401 below).
-    const port = ctx.effectivePort();
-    if (port !== null && req.headers.host === `localhost:${port}` && PAGE_ENTRIES.has(rawPathOf(req))) {
-      return sendRedirect(res, `http://127.0.0.1:${port}/v2/`);
+    // LAN 批：POST /api/auth 是全站唯一的非 GET 路由（仅 lan: true 且**原始路径**恰为
+    // /api/auth；lan:false 时全站 GET only，POST 照旧 405 Allow: GET）。归一化后才落到
+    // /api/auth 的写法（/v2/../api/auth、//api/auth）不算——认证入口不收非规范路径。
+    const authPath = u.pathname === "/api/auth" && rawPath === "/api/auth";
+    const authPost = req.method === "POST" && ctx.lan === true && authPath;
+    // Method-first（URL 解析之后即可判定；解析失败已是固定 400，不泄露路由）。
+    if (req.method !== "GET" && !authPost) {
+      return sendJson(res, 405, ERR.method_not_allowed, {
+        allow: ctx.lan === true && authPath ? "POST" : "GET",
+      });
     }
 
-    // 272: the ONE request-level guard for EVERY route (static page, /health, data and the retired
-    // redirect): strict Host (a DNS-rebinding request carries the attacker's domain here and is
-    // refused; unknown port — not listening yet, or no explicit port — means fail closed) plus, on
-    // data routes only, Sec-Fetch-Site when present (same-origin only). There is no credential.
+    // "localhost" is what people type: a page entry opened that way goes to the one real address. The
+    // target is fixed and nothing else is served under that name (data stays 401 below). LAN 模式下
+    // 这条跳转同样要求 socket 级真本机核验——非本机的 localhost Host 一律落到守卫的 401。
+    const port = ctx.effectivePort();
+    if (port !== null && req.headers.host === `localhost:${port}` && PAGE_ENTRIES.has(rawPath)) {
+      if (ctx.lan !== true || socketLoopbackVerdict(req, true) === true) {
+        return sendRedirect(res, `http://127.0.0.1:${port}/v2/`);
+      }
+    }
+
+    // The ONE request-level guard for EVERY route (static page, /health, data and the retired
+    // redirect): lan:false strict loopback Host + socket 回环（有 socket 时）+ 数据路由的
+    // Sec-Fetch-Site；lan:true 分本机路径（双回环 + 127.0.0.1 Host）与局域网路径
+    // （非空 remoteAddress + 局域网 Host 白名单）两条。
     if (!guardRequest(ctx, req, res, dataRoute)) return undefined;
+
+    // 真本机 = socket 两端回环（lan:true）且 Host 恰好是 127.0.0.1:<port>。/health、
+    // /api/lan 与全部 API 的免密门都读这一个判定。
+    const isLocal = isLocalRequest(ctx, req);
+
+    // LAN 批：口令/票据换会话（本机调用它也没关系——拿到的是又一枚会话）。
+    if (authPost) return serveLanAuth(ctx, req, res);
+
+    // LAN 批：/api/auth 只说 POST。GET（lan:false 时整个路由不存在，落到底部 404）。
+    if (ctx.lan === true && authPath) {
+      return sendJson(res, 405, ERR.method_not_allowed, { allow: "POST" });
+    }
 
     // Package D: the fixed dashboard assets. A bookmark or an address-bar navigation
     // (Sec-Fetch-Site: none) opens the page; the pathname is matched against a
@@ -1183,14 +1446,41 @@ function createHandler(ctx) {
     // "//v2/../index.html", "//v2/../health"). Whenever the raw path is under /v2 (one or more leading
     // slashes), or the collapsed path is a /v2 asset, the raw path must equal the collapsed one —
     // otherwise the fixed 404. This runs BEFORE /health and the redirect.
-    if (isV2RawPath(rawPathOf(req)) || (asset && isV2Path(u.pathname))) {
-      if (rawPathOf(req) !== u.pathname) return sendJson(res, 404, ERR.not_found);
+    if (isV2RawPath(rawPath) || (asset && isV2Path(u.pathname))) {
+      if (rawPath !== u.pathname) return sendJson(res, 404, ERR.not_found);
     }
 
     if (u.pathname === "/health") {
       // 145b：health 带上实例 nonce——复用检查用它核对“这个端口上就是记录里那个实例”。
-      // 无凭据、GET、固定形状；nonce 不是秘密。
+      // 无凭据、GET、固定形状；nonce 不是秘密。LAN 模式下仅真本机可见。
+      if (ctx.lan === true && !isLocal) return sendJson(res, 401, ERR.unauthorized);
       return sendJson(res, 200, { status: "ok", nonce: ctx.nonce });
+    }
+
+    // LAN 批：本机的连接信息（局域网地址、备选网卡、口令、一枚新的一次性票据）。
+    // 仅真本机可读；非本机一律 401（绝不泄露口令或票据）。
+    if (u.pathname === "/api/lan") {
+      if (!isLocal) return sendJson(res, 401, ERR.unauthorized);
+      if (ctx.lan !== true) {
+        return sendJson(res, 200, { enabled: false, bindHost: LOOPBACK_HOST, lanHost: null, port, candidates: [] });
+      }
+      let ticket;
+      try {
+        ticket = ctx.lanAuth.issueTicket();
+      } catch {
+        return sendJson(res, 500, ERR.internal); // 随机源坏了：固定 500，不发弱票据
+      }
+      const facts = ctx.lanFacts();
+      return sendJson(res, 200, {
+        enabled: true,
+        bindHost: LAN_BIND_HOST,
+        lanHost: facts.primary,
+        port,
+        candidates: facts.candidates,
+        passcode: ctx.lanAuth.passcode,
+        ticket: ticket.ticket,
+        expiresAt: ticket.expiresAt,
+      });
     }
 
     // Batch 145a: the retired legacy entry redirects to the one page.
@@ -1203,11 +1493,14 @@ function createHandler(ctx) {
       return sendAsset(res, asset);
     }
 
+    // LAN 批：局域网 API 门（/api/auth 与 /api/lan 上面已各自处理）。
+    if (dataRoute && !guardLanApi(ctx, req, res, isLocal)) return undefined;
+
     // Batch 141c: the Activity tab's timeline page and one event's full text.
     if (u.pathname === "/api/worker/activity") return serveWorkerActivity(ctx, res, sp);
     if (u.pathname === "/api/worker/event") return serveWorkerEvent(ctx, res, sp);
     // Batch 144: the Activity tab's event stream.
-    if (u.pathname === "/api/worker/stream") return serveWorkerStream(ctx, res, sp);
+    if (u.pathname === "/api/worker/stream") return serveWorkerStream(ctx, res, sp, isLocal, isLocal ? null : lanCookieTokenOf(req));
 
     // Batch 141a: one worker's detail and one image of its current delivery.
     if (u.pathname === "/api/worker") return serveWorker(ctx, res, sp);
@@ -1228,20 +1521,30 @@ function createHandler(ctx) {
 }
 
 /**
- * Construct the loopback Owner dashboard HTTP boundary. Validates host + port
+ * Construct the Owner dashboard HTTP boundary. Validates host + port
  * BEFORE listen so a misconfiguration throws synchronously rather than binding
- * to an unsafe interface.
+ * to an unsafe interface. 缺省（lan: false）仍是只绑 127.0.0.1 的本机观察边界，
+ * 既有单测与库级调用保持 fail-closed；lan: true 时只允许绑显式 IPv4 "0.0.0.0"
+ * （不要绑未指定地址，避免 Linux 落入 /proc/net/tcp6），局域网请求过 Host 白名单
+ * 与 Cookie 会话门，本机请求照旧免密。
  *
  * @param {object} config
  * @param {string} config.runDir — server-owned runs/ directory (trusted)
  * @param {object} [config.env] — server-owned env for the secret redactor. When
  *   OMITTED (production) the service+projector fall through to process.env; when
  *   PROVIDED it overrides exactly (deterministic tests). Never defaulted to {}.
- * @param {string} [config.host="127.0.0.1"] — must be exactly 127.0.0.1
+ * @param {string} [config.host] — lan:false 只允许 127.0.0.1（缺省）；lan:true 只
+ *   允许 "0.0.0.0"（缺省）
+ * @param {boolean} [config.lan=false] — 双开局域网监听与口令锁（缺省 false：纯本机）
+ * @param {string|null} [config.lanHost] — 显式局域网地址（--lan-host）；合法的非回环
+ *   IPv4；只许配 lan:true。缺省时局域网地址从网卡动态选址
+ * @param {Function} [config.networkInterfacesFn] — 注入 os.networkInterfaces 读数
+ *   （测试）；缺省读真实网卡表，结果缓存 + 5 秒冷却刷新
  * @param {number} [config.port=0] — 0 (ephemeral) or integer 1024..65535
  * @param {Function} [config.randomBytesFn] — injectable entropy source
  *   `(size:number) => Buffer|Uint8Array` for tests; default crypto.randomBytes.
- *   Used for the instance nonce (16 bytes → 32 lowercase hex); output is validated fail-closed.
+ *   Used for the instance nonce (16 bytes → 32 lowercase hex) and — 仅 lan:true —
+ *   the LAN passcode / tickets / sessions; output is validated fail-closed.
  * @param {Function} [config.nowFn] — clock (ms) for liveness (testing)
  * @param {Function} [config.loadAssetFn] — injectable fixed-asset loader
  *   `(name:string) => Buffer|Uint8Array|string` for tests; default reads the
@@ -1281,14 +1584,33 @@ export function createOwnerDashboardServer(config) {
   }
   const {
     runDir, env,
-    host = LOOPBACK_HOST, port,
+    host, port,
     randomBytesFn, nowFn, loadAssetFn,
     createReadModelFn, createWorkerStreamsFn, refreshIntervalMs, quotaBoard,
+    lan, lanHost, networkInterfacesFn,
   } = config;
 
-  // Reject any non-loopback host BEFORE listen.
-  if (host !== LOOPBACK_HOST) {
+  // LAN 开关：缺省 false（既有库级调用 fail-closed 只绑本机）。开了就只许绑 0.0.0.0。
+  if (lan !== undefined && typeof lan !== "boolean") throw new TypeError("invalid lan: must be a boolean");
+  const lanMode = lan === true;
+  const resolvedHost = host ?? (lanMode ? LAN_BIND_HOST : LOOPBACK_HOST);
+  if (lanMode) {
+    if (resolvedHost !== LAN_BIND_HOST) {
+      throw new Error(`invalid host: LAN mode binds only to ${LAN_BIND_HOST}`);
+    }
+  } else if (resolvedHost !== LOOPBACK_HOST) {
     throw new Error(`invalid host: owner dashboard binds only to ${LOOPBACK_HOST}`);
+  }
+  // 显式 lanHost 只在 LAN 模式下有意义；形状按 isValidLanIpv4 fail-closed。
+  const explicitLanHost = lanMode && lanHost !== undefined && lanHost !== null ? lanHost : null;
+  if (lanHost !== undefined && lanHost !== null && !lanMode) {
+    throw new TypeError("invalid lanHost: lanHost requires lan: true");
+  }
+  if (explicitLanHost !== null && (typeof explicitLanHost !== "string" || !isValidLanIpv4(explicitLanHost))) {
+    throw new TypeError("invalid lanHost: a LAN IPv4 address is required");
+  }
+  if (networkInterfacesFn !== undefined && typeof networkInterfacesFn !== "function") {
+    throw new TypeError("invalid networkInterfacesFn: must be a function");
   }
 
   // Port: undefined → default 0 (ephemeral); else 0 or integer 1024..65535.
@@ -1343,6 +1665,67 @@ export function createOwnerDashboardServer(config) {
     // Batch 141c: the processed full texts of /api/worker/event (bounded by bytes, LRU, keyed by the
     // transcript's content hash — a changed transcript never serves a stale text).
     fullTextCache: createFullTextCache(),
+    // LAN 批：监听模式事实（guard/isLocal/Host 白名单与 /api/lan 都读）。
+    lan: lanMode,
+    bindHost: resolvedHost,
+  };
+
+  // LAN 批：口令/票据/会话。只在 lan: true 时构造——lan:false 的既有测试对
+  // randomBytesFn 的调用次数断言不受影响（构造本身不发生，随机源零调用）。
+  // 全部凭据只活在本进程内存里：进程退出 = 口令刷新 + 旧会话全部失效。
+  ctx.lanAuth = lanMode ? createLanAuth({ randomBytesFn, nowFn: ctxNow }) : null;
+
+  // LAN 批：网卡读数快照，统一按 5 秒 TTL 刷新——/api/lan 的 facts、Host 白名单的
+  // 命中与未命中全部走这一份。既有“至多 5 秒一次 syscall”的 DoS 防护，又保证换网
+  // （切 Wi-Fi）后最多 5 秒旧 IP 出白名单、/api/lan 吐新地址。显式 lanHost 永远在
+  // 集合里并固定 primary（自动选址不写死，随快照更新）。
+  let lanState = null;
+  const readLanFacts = () => {
+    const selection = selectLanAddresses({
+      networkInterfacesFn,
+      ...(explicitLanHost !== null ? { preferredHost: explicitLanHost } : {}),
+    });
+    const set = new Set(selection.candidates.map((candidate) => candidate.address));
+    if (explicitLanHost !== null) set.add(explicitLanHost);
+    lanState = {
+      at: ctxNow(),
+      primary: explicitLanHost ?? selection.primary,
+      candidates: selection.candidates,
+      set,
+    };
+    return lanState;
+  };
+  const lanFactsWithinTtl = () => {
+    if (lanState === null || ctxNow() - lanState.at >= LAN_ADDR_COOLDOWN_MS) return readLanFacts();
+    return lanState;
+  };
+  ctx.lanFacts = lanFactsWithinTtl;
+  ctx.lanSetHas = (ip) => (typeof ip === "string" ? lanFactsWithinTtl().set.has(ip) : false);
+
+  // LAN 批：局域网 SSE 的会话周期复核。serveWorkerStream 在通过 Cookie 门后调用，
+  // 把"这条流的会话"显式登记（res → token；不回读请求头）。每 5 秒复核一次：
+  // 会话过期 → 掐断这条流（服务器 close 本来就先断全部流再关 socket）。
+  const lanStreams = new Map();
+  let streamReaper = null;
+  ctx.trackLanStream = (res, token) => {
+    if (ctx.lanAuth === null || res === null || typeof res !== "object" || typeof token !== "string") return;
+    lanStreams.set(res, token);
+    try {
+      res.once("close", () => lanStreams.delete(res));
+    } catch {
+      lanStreams.delete(res);
+    }
+    if (streamReaper === null) {
+      streamReaper = setInterval(() => {
+        for (const [tracked, sessionToken] of lanStreams) {
+          if (!ctx.lanAuth.validateSession(sessionToken)) {
+            lanStreams.delete(tracked);
+            try { tracked.destroy(); } catch { /* 已断 */ }
+          }
+        }
+      }, LAN_STREAM_RECHECK_MS);
+      if (typeof streamReaper.unref === "function") streamReaper.unref();
+    }
   };
 
   // runId → snapshot row, built once per publication (the snapshot object is the key).
@@ -1551,7 +1934,9 @@ export function createOwnerDashboardServer(config) {
         };
         server.once("error", onError);
         server.once("listening", onListening);
-        server.listen(resolvedPort, LOOPBACK_HOST);
+        // LAN 模式绑定显式 0.0.0.0（不绑未指定地址，避免 Linux 落入 /proc/net/tcp6）；
+        // 缺省仍是 127.0.0.1。
+        server.listen(resolvedPort, resolvedHost);
       });
       // Settles either way and never rejects: close() awaits this before deciding
       // whether there is a socket to shut (a failed listen must not hang close).
@@ -1570,6 +1955,15 @@ export function createOwnerDashboardServer(config) {
       // They are long-lived responses: left open they would hold server.close() below forever,
       // and their watchers and timers would keep working while the socket is still up.
       ctx.streams.closeAll();
+      // LAN 批：停掉会话周期复核并掐断登记中的局域网流（凭据只活在内存里，关停即清）。
+      if (streamReaper !== null) {
+        clearInterval(streamReaper);
+        streamReaper = null;
+      }
+      for (const tracked of [...lanStreams.keys()]) {
+        try { tracked.destroy(); } catch { /* 已断 */ }
+      }
+      lanStreams.clear();
       // 第 240b 批：停掉读模型的后台祖先作业——关停后不再起新的 merge-base，在途的子进程照常收尾。
       // 读模型没有 close（旧注入缝）时什么也不做；它自己抛错也不能挡住关停。
       try {
