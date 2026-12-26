@@ -249,24 +249,26 @@ button:focus-visible, input:focus-visible, select:focus-visible {
 .icon-btn {
   display: grid;
   place-items: center;
-  width: 40px;
-  height: 40px;
+  width: 32px;
+  height: 32px;
   border: 1.5px solid var(--line2);
   background: var(--surf);
   color: var(--mute);
-  font-size: 16px;
+  font-size: 15px;
 }
 
 .icon-btn:hover { color: var(--fg); border-color: var(--mute); }
 
-/* 访问与扫码批：顶栏的一键"连接"入口（局域网事实可用时才画，⋯ 前）。码形 + 短词；
-   560px 以下词走 .sr-only 的几何藏起来（可访问名由 aria-label 说出，不随宽度变）。 */
+/* 访问与扫码批：顶栏的一键"连接"入口（局域网事实可用时才画，⋯ 前）。高度与边框与
+   右侧 .icon-btn（32×32）严格齐平、紧凑精致；560px 以下缩成 32×32 纯图标方块。 */
 .top-access-btn {
   display: inline-flex;
   flex: none;
   align-items: center;
+  justify-content: center;
   gap: 6px;
   height: 32px;
+  min-width: 32px;
   padding: 0 10px;
   border: 1.5px solid var(--line2);
   background: var(--surf);
@@ -277,7 +279,7 @@ button:focus-visible, input:focus-visible, select:focus-visible {
 .qr-glyph { width: 14px; height: 14px; flex: none; }
 
 @media (max-width: 560px) {
-  .top-access-btn { padding: 0 8px; }
+  .top-access-btn { width: 32px; padding: 0; }
   .top-access-label {
     position: absolute;
     width: 1px;
@@ -2241,8 +2243,8 @@ dialog.qr-dialog::backdrop {
   min-width: 0;
 }
 
-.qr-head { display: flex; align-items: center; gap: 10px; padding-right: 36px; }
-.qr-x { position: absolute; top: 8px; right: 8px; }
+.qr-head { display: flex; align-items: center; gap: 10px; }
+.qr-x { margin-left: auto; flex: none; }
 
 .qr-title { margin: 0; font: 700 17px/23px var(--font); }
 /* 开合徽章：本机 + 局域网（金）对照仅本机（灰）；状态不靠颜色独扛，词就在徽章里。 */
@@ -2258,8 +2260,8 @@ dialog.qr-dialog::backdrop {
 .badge-lan { color: var(--accent); border-color: var(--accent-line); background: var(--accent-soft); }
 .badge-local { color: var(--mute); border-color: var(--line2); }
 
-/* 两列：左码右连接信息；窄弹窗叠成一列。 */
-.qr-body { display: grid; grid-template-columns: 236px minmax(0, 1fr); gap: 14px; align-items: start; }
+/* 两列：左码右连接信息，垂直居中对齐（两侧高度天然接近，底部无空洞）；窄屏叠成一列。 */
+.qr-body { display: grid; grid-template-columns: 232px minmax(0, 1fr); gap: 16px; align-items: center; }
 @media (max-width: 620px) {
   .qr-body { grid-template-columns: 1fr; }
 }
@@ -2279,7 +2281,7 @@ dialog.qr-dialog::backdrop {
 
 .qr-none { margin: 0; padding: 12px; color: var(--mute); font: 400 13px/19px var(--font); text-align: center; }
 .qr-scan { margin: 0; color: var(--mute); font: 400 12.5px/18px var(--font); }
-.qr-refresh { min-height: 32px; }
+.qr-refresh { min-height: 36px; }
 
 /* --local-only 的说明卡：说清现状，把开启命令连同复制按钮一起给到手边。 */
 .qr-local-card {
@@ -2306,21 +2308,104 @@ dialog.qr-dialog::backdrop {
 .qr-card-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .qr-lab { color: var(--mute); font: 600 11px/15px var(--font); letter-spacing: 0.08em; text-transform: uppercase; }
 .qr-url { font: 400 13px/18px var(--mono); overflow-wrap: anywhere; }
-.qr-passcode { font: 700 16px/22px var(--mono); letter-spacing: 0.1em; }
-.qr-pass-hint { margin: 0; color: var(--mute); font: 400 12px/17px var(--font); }
+.qr-hint { margin: 0; color: var(--mute); font: 400 12px/17px var(--font); }
+.qr-hint-warn { color: var(--warn); }
 
-/* 网卡切换：网卡名 · 地址；选中的一枚是实心金。 */
-.qr-nets { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
-.qr-net {
-  padding: 5px 10px;
-  min-height: 32px;
+/* 切换网络：自定义下拉（暗金小框徽标 内网/外网/虚拟 + 网卡名与 IP + 简短备注），左对齐无折行混乱。 */
+.qr-net-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 2px;
+  padding-top: 8px;
+  border-top: 1px solid var(--line);
+}
+.qr-net-lab { flex: none; white-space: nowrap; }
+.qr-net-dd { position: relative; flex: 1 1 auto; min-width: 0; }
+
+.qr-net-trigger {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-height: 34px;
+  padding: 4px 8px;
   color: var(--fg);
   background: var(--surf);
   border: 1.5px solid var(--line2);
-  font: 600 12px/16px var(--mono);
+  text-align: left;
   cursor: pointer;
 }
-.qr-net[aria-pressed="true"] { color: var(--on-accent); background: var(--accent); border-color: var(--accent); }
+.qr-net-trigger:hover,
+.qr-net-trigger[aria-expanded="true"] { border-color: var(--accent); }
+
+.qr-net-tag {
+  flex: none;
+  padding: 1px 6px;
+  border: 1px solid var(--accent-line);
+  background: var(--accent-soft);
+  color: var(--accent);
+  font: 600 10.5px/15px var(--font);
+  letter-spacing: 0.06em;
+  white-space: nowrap;
+}
+.qr-net-text {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font: 500 12.5px/18px var(--mono);
+}
+.qr-net-caret { flex: none; color: var(--mute); font-size: 11px; }
+
+.qr-net-menu {
+  position: absolute;
+  top: calc(100% + 4px);
+  left: 0;
+  right: 0;
+  z-index: 15;
+  display: flex;
+  flex-direction: column;
+  background: var(--surf);
+  border: 1.5px solid var(--accent-line);
+}
+.qr-net-opt {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  width: 100%;
+  padding: 8px 10px;
+  border: 0;
+  border-bottom: 1px solid var(--line);
+  background: transparent;
+  color: var(--fg);
+  text-align: left;
+  cursor: pointer;
+}
+.qr-net-opt:last-child { border-bottom: 0; }
+.qr-net-opt:hover { background: var(--accent-soft); }
+.qr-net-opt[aria-selected="true"] { background: var(--accent-soft); }
+.qr-net-opt-top { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.qr-net-opt-name {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font: 500 12px/17px var(--mono);
+}
+.qr-net-opt-note {
+  padding-left: 2px;
+  color: var(--mute);
+  font: 400 11.5px/16px var(--font);
+}
+
+/* 备用口令卡：横向紧凑单行，左码右复制，保持右侧整体与左侧二维码齐平。 */
+.qr-pass-card { flex-direction: row; align-items: center; justify-content: space-between; gap: 12px; }
+.qr-pass-meta { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+.qr-pass-row { display: flex; flex-wrap: wrap; align-items: baseline; gap: 10px; }
+.qr-passcode { font: 700 15px/20px var(--mono); letter-spacing: 0.08em; }
 
 /* 一键复制：图标（复用 .copy-ico / .copied 的金底对勾）+ 短词；命中区 68×32，反馈期间不禁用。 */
 .qr-copy {

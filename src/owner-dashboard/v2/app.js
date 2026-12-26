@@ -76,7 +76,7 @@ const freshUi = () => ({ legacyOpen: { wait: false }, startingOpen: false, folds
 const freshSui = () => ({ tab: null, filesOpen: false, imageOpen: null, briefOpen: {}, copy: null, eventCopy: null });
 /** The LAN side's own state（二维码批 + 访问与扫码批）：解锁页 + 扫码弹窗 + 一键复制的反馈。
  *  locked 时轮询与活动流都停。localUrl 是本机地址的兜底拼法（/api/lan 没给端口时用页面来源）。 */
-const freshLan = (localUrl = null) => ({ available: false, open: false, busy: false, error: false, data: null, selectedIp: null, copy: null, localUrl });
+const freshLan = (localUrl = null) => ({ available: false, open: false, busy: false, error: false, data: null, selectedIp: null, copy: null, localUrl, netMenu: false });
 /** /api/lan 的答案 → 弹窗用的连接事实：只收已知字段，缺的落 null/[]（候选带网卡名 iface）。 */
 const lanFactsOf = (body) => ({
   enabled: body.enabled === true,
@@ -181,8 +181,23 @@ async function boot() {
   // 不需要再猜是谁关的。程序化 qrClose 已先把 state.lan.open 改成 false，这里就只是幂等兜底。
   qrEl.addEventListener("close", () => {
     qrEl.returnValue = "";
-    if (state.lan.open !== true) return;
-    state.lan = { ...state.lan, open: false, busy: false };
+    if (state.lan.open !== true && state.lan.netMenu !== true) return;
+    state.lan = { ...state.lan, open: false, busy: false, netMenu: false };
+    render();
+  });
+  // 下拉菜单开着时按 Esc 只收下拉，不误关整个模态框（原生 dialog 走 cancel 事件）。
+  qrEl.addEventListener("cancel", (event) => {
+    if (state.lan.netMenu !== true) return;
+    event.preventDefault();
+    state.lan = { ...state.lan, netMenu: false };
+    render();
+  });
+  // 弹窗内部点到网络下拉之外，收起网络下拉。
+  qrEl.addEventListener("click", (event) => {
+    if (state.lan.netMenu !== true) return;
+    const target = event.target;
+    if (typeof target?.closest === "function" && target.closest(".qr-net-dd") !== null) return;
+    state.lan = { ...state.lan, netMenu: false };
     render();
   });
   // Safari 还不认 closedby="any" 时的兜底：按下与抬起都落在对话框外才算"点外关闭"
@@ -892,29 +907,37 @@ async function boot() {
       state.auth = { locked: true, submitting: false, error, value: state.auth?.value ?? "" };
       render();
     },
-    /** ⋯ 菜单的"手机扫码"：关菜单、开弹窗并立刻取最新连接事实（新票据 + 候选网卡）。 */
+    /** 顶栏一键入口：关菜单、开弹窗并立刻取最新连接事实（新票据 + 候选网卡）。 */
     async openQrModal() {
       state.menu = false;
-      state.lan = { ...state.lan, open: true, busy: true, error: false };
+      state.lan = { ...state.lan, open: true, busy: true, error: false, netMenu: false };
       render();
       await qrFetch();
     },
-    /** 多网卡切换：换选中的候选地址（二维码与明文网址跟着换）。 */
+    /** 展开/收起"切换网络"自定义下拉。 */
+    qrToggleNetMenu(open) {
+      const next = typeof open === "boolean" ? open : state.lan.netMenu !== true;
+      if (state.lan.netMenu === next) return;
+      state.lan = { ...state.lan, netMenu: next };
+      render();
+    },
+    /** 多网卡切换：换选中的候选地址（二维码、明文网址与左上角状态徽章跟着换），并收起下拉。 */
     qrPickIp(address) {
-      if (typeof address !== "string" || address === state.lan.selectedIp) return;
-      state.lan = { ...state.lan, selectedIp: address };
+      if (typeof address !== "string") return;
+      if (address === state.lan.selectedIp && state.lan.netMenu !== true) return;
+      state.lan = { ...state.lan, selectedIp: address, netMenu: false };
       render();
     },
     /** "刷新二维码"：重调 /api/lan 签发一枚新的一次性票据。 */
     async qrRefresh() {
       if (state.lan.busy === true) return;
-      state.lan = { ...state.lan, busy: true, error: false };
+      state.lan = { ...state.lan, busy: true, error: false, netMenu: false };
       render();
       await qrFetch();
     },
     qrClose() {
       if (state.lan.open !== true) return;
-      state.lan = { ...state.lan, open: false, busy: false };
+      state.lan = { ...state.lan, open: false, busy: false, netMenu: false };
       render();
     },
     /**
@@ -1020,7 +1043,8 @@ async function boot() {
       // 拦下 keydown 的默认行为，对话框反而不关了）；假环境（无 showModal）退回手动关。
       if (typeof qrEl.showModal !== "function" && event.key === "Escape") {
         event.preventDefault();
-        actions.qrClose();
+        if (state.lan.netMenu === true) actions.qrToggleNetMenu(false);
+        else actions.qrClose();
       }
       return;
     }

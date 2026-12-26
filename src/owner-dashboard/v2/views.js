@@ -280,16 +280,6 @@ function topbarNodes(vm, lang, actions, theme, menuOpen, extra) {
       langButton("zh", "中", lang, actions),
       h("span", { class: "menu-lab", text: t(lang, "menu.theme") }),
       themeButton(theme, lang, actions),
-      // 访问与扫码批：本机打开且 /api/lan 答过话时，⋯ 菜单多一项"访问地址与扫码"。
-      extra?.lanAvailable === true
-        ? h("button", {
-          type: "button",
-          class: "menu-item",
-          "data-fk": "qr",
-          on: { click: () => actions.openQrModal() },
-          text: t(lang, "menu.qr"),
-        })
-        : null,
     )
     : null;
   return [
@@ -298,7 +288,7 @@ function topbarNodes(vm, lang, actions, theme, menuOpen, extra) {
       { class: "top" },
       h("span", { class: "brand" }, h("span", { text: "Agent Union" }), h("small", { class: "brand-sub", text: t(lang, "top.brandSub") })),
       h("span", { class: `fresh fresh-${vm.freshness.kind}`, role: "status", text: freshnessLabel(vm.freshness, lang) }),
-      // 一键入口就在 ⋯ 前（局域网事实可用时）；菜单里还有同名一项，两个入口开同一个弹窗。
+      // 一键入口就在 ⋯ 前（局域网事实可用时）；不再在 ⋯ 菜单里重复放一项，入口唯一。
       extra?.lanAvailable === true ? accessButtonNode(lang, actions) : null,
       h("button", {
         type: "button",
@@ -456,8 +446,8 @@ const RESTART_CMD = "wao dashboard restart";
 /** 这次复制反馈属于哪个按钮（field 对得上才算；copy 为 null/缺字段时没有反馈）。 */
 const qrCopyStateOf = (qr, field) => (qr?.copy !== null && qr?.copy !== undefined && typeof qr?.copy === "object" && qr.copy.field === field ? qr.copy : null);
 
-/** 一键复制按钮：图标 + 短词（复制/已复制/复制失败），aria-label 说出复制的是哪一项。 */
-function qrCopyButton(field, text, lang, actions, qr) {
+/** 一键复制按钮：图标 + 短词（复制/复制免密链接/已复制/复制失败），aria-label 说出复制的是哪一项。 */
+function qrCopyButton(field, text, lang, actions, qr, idleKey = "qr.copy") {
   const copy = qrCopyStateOf(qr, field);
   const copied = copy?.result === "ok";
   return h("button", {
@@ -468,7 +458,7 @@ function qrCopyButton(field, text, lang, actions, qr) {
     on: { click: () => actions.qrCopy(field, text) },
   },
     h("span", { class: "copy-ico", "aria-hidden": "true" }),
-    h("span", { class: "qr-copy-word", text: copied ? t(lang, "qr.copied") : copy?.result === "fail" ? t(lang, "qr.copyFail") : t(lang, "qr.copy") }),
+    h("span", { class: "qr-copy-word", text: copied ? t(lang, "qr.copied") : copy?.result === "fail" ? t(lang, "qr.copyFail") : t(lang, idleKey) }),
   );
 }
 
@@ -481,6 +471,10 @@ function qrLiveWord(qr, lang) {
   return base + (copy.seq % 2 === 1 ? "" : "\u00A0");
 }
 
+/** 网卡类别归一到闭集（physical=内网 / tunnel=外网 / virtual=虚拟）；展示顺序：内网 → 外网 → 虚拟。 */
+const NET_KIND_ORDER = Object.freeze({ physical: 0, tunnel: 1, virtual: 2 });
+const netKindOf = (kind) => (kind === "physical" || kind === "tunnel" ? kind : "virtual");
+
 function qrShellNodes(lang, qr, actions, qrTools) {
   const data = qr.data;
   const hasFacts = data !== null && data !== undefined && typeof data === "object";
@@ -490,12 +484,30 @@ function qrShellNodes(lang, qr, actions, qrTools) {
     ? httpUrl("127.0.0.1", port)
     : typeof qr.localUrl === "string" && qr.localUrl !== "" ? qr.localUrl : null;
   const lanUrl = enabled && typeof qr.selectedIp === "string" ? httpUrl(qr.selectedIp, port) : null;
+  const lanQuickUrl = enabled ? qrScanUrl(qr) : null;
+  const hasQuickTicket = lanQuickUrl !== null && lanQuickUrl.includes("#code=");
   const passcode = hasFacts && typeof data.passcode === "string" ? data.passcode : "";
-  // 候选网卡：线上形状是 {address, iface, kind,...}；address 必有，iface 缺了就只写地址（防御）。
+  // 候选网卡：线上形状是 {address, iface, kind,...}；按 内网 → 外网 → 虚拟 排序，常用在前、虚拟在后。
   const candidates = hasFacts && Array.isArray(data.candidates)
-    ? data.candidates.filter((entry) => entry !== null && typeof entry === "object" && typeof entry.address === "string")
+    ? data.candidates
+      .filter((entry) => entry !== null && typeof entry === "object" && typeof entry.address === "string")
+      .map((entry, idx) => ({ ...entry, kind: netKindOf(entry.kind), _idx: idx }))
+      .sort((a, b) => (NET_KIND_ORDER[a.kind] - NET_KIND_ORDER[b.kind]) || (a._idx - b._idx))
     : [];
+  const selectedEntry = candidates.find((entry) => entry.address === qr.selectedIp) ?? candidates[0] ?? null;
+  const selectedKind = enabled && selectedEntry !== null ? selectedEntry.kind : null;
+  const badgeKey = !enabled
+    ? "qr.badge.local"
+    : selectedKind === "physical"
+      ? "qr.badge.physical"
+      : selectedKind === "tunnel"
+        ? "qr.badge.tunnel"
+        : selectedKind === "virtual"
+          ? "qr.badge.virtual"
+          : "qr.badge.none";
+  const badgeClass = enabled && selectedKind !== null ? "qr-badge badge-lan" : "qr-badge badge-local";
   const nicLabel = (entry) => (typeof entry.iface === "string" && entry.iface !== "" ? `${entry.iface} · ${entry.address}` : entry.address);
+  const netMenuOpen = qr.netMenu === true && candidates.length > 1;
   const svg = enabled && qr.busy !== true ? qrSvgNode(qrTools, qr, lang) : null;
   // 码框：白底黑码 SVG 占满；忙/无地址时同一格框里放一句话，高度绝不跳。
   const frameBody = svg !== null
@@ -505,38 +517,67 @@ function qrShellNodes(lang, qr, actions, qrTools) {
       : qr.error === true && !hasFacts
         ? t(lang, "qr.unavailable")
         : t(lang, "qr.none") })];
+  const netDropdown = candidates.length > 1 && selectedEntry !== null
+    ? h("div", { class: "qr-net-row" },
+      h("span", { class: "qr-lab qr-net-lab", text: t(lang, "qr.nets") }),
+      h("div", { class: "qr-net-dd" },
+        h("button", {
+          type: "button",
+          class: "qr-net-trigger",
+          "aria-haspopup": "listbox",
+          "aria-expanded": netMenuOpen ? "true" : "false",
+          "data-fk": "qr-net-trigger",
+          on: { click: () => actions.qrToggleNetMenu(!netMenuOpen) },
+        },
+          h("span", { class: "qr-net-tag", text: t(lang, `qr.kind.${selectedEntry.kind}`) }),
+          h("span", { class: "qr-net-text", text: nicLabel(selectedEntry) }),
+          h("span", { class: "qr-net-caret", "aria-hidden": "true", text: "▾" }),
+        ),
+        netMenuOpen
+          ? h("div", { class: "qr-net-menu", role: "listbox", "aria-label": t(lang, "qr.nets") },
+            candidates.map((entry) => h("button", {
+              type: "button",
+              role: "option",
+              class: "qr-net-opt",
+              "aria-selected": entry.address === qr.selectedIp ? "true" : "false",
+              "data-fk": `qr-net:${entry.address}`,
+              on: { click: () => actions.qrPickIp(entry.address) },
+            },
+              h("span", { class: "qr-net-opt-top" },
+                h("span", { class: "qr-net-tag", text: t(lang, `qr.kind.${entry.kind}`) }),
+                h("span", { class: "qr-net-opt-name", text: nicLabel(entry) }),
+              ),
+              h("span", { class: "qr-net-opt-note", text: t(lang, `qr.kindNote.${entry.kind}`) }),
+            )),
+          )
+          : null,
+      ),
+    )
+    : null;
   const lanCard = h("div", { class: "qr-card" },
     h("div", { class: "qr-card-head" },
       h("span", { class: "qr-lab", text: t(lang, "qr.address") }),
-      lanUrl !== null ? qrCopyButton("lan", lanUrl, lang, actions, qr) : null,
+      lanUrl !== null ? qrCopyButton("lan", lanQuickUrl ?? lanUrl, lang, actions, qr, hasQuickTicket ? "qr.copyQuick" : "qr.copy") : null,
     ),
     h("code", { class: "qr-url", "data-fk": "qr-val:lan", "data-ref": "qr-val:lan", text: lanUrl ?? "—" }),
-    candidates.length > 1
-      ? h("div", { class: "qr-nets" },
-        h("span", { class: "qr-lab", text: t(lang, "qr.nets") }),
-        candidates.map((entry) => h("button", {
-          type: "button",
-          class: "qr-net",
-          "aria-pressed": entry.address === qr.selectedIp ? "true" : "false",
-          "data-fk": `qr-net:${entry.address}`,
-          on: { click: () => actions.qrPickIp(entry.address) },
-          text: nicLabel(entry),
-        })),
-      )
-      : null,
+    hasQuickTicket ? h("p", { class: "qr-hint", text: t(lang, "qr.lanQuickHint") }) : null,
+    netDropdown,
+    selectedKind === "virtual" ? h("p", { class: "qr-hint qr-hint-warn", text: t(lang, "qr.kindNote.virtual") }) : null,
   );
-  const passcodeCard = h("div", { class: "qr-card" },
-    h("div", { class: "qr-card-head" },
-      h("span", { class: "qr-lab", text: t(lang, "qr.passcode") }),
-      passcode !== "" ? qrCopyButton("passcode", passcode, lang, actions, qr) : null,
+  const passcodeCard = h("div", { class: "qr-card qr-pass-card" },
+    h("div", { class: "qr-pass-meta" },
+      h("div", { class: "qr-pass-row" },
+        h("span", { class: "qr-lab", text: t(lang, "qr.passcode") }),
+        h("code", { class: "qr-passcode", "data-fk": "qr-val:passcode", "data-ref": "qr-val:passcode", text: passcode === "" ? "—" : passcode }),
+      ),
+      h("p", { class: "qr-hint", text: t(lang, "qr.passHint") }),
     ),
-    h("code", { class: "qr-passcode", "data-fk": "qr-val:passcode", "data-ref": "qr-val:passcode", text: passcode === "" ? "—" : passcode }),
-    h("p", { class: "qr-pass-hint", text: t(lang, "qr.passHint") }),
+    passcode !== "" ? qrCopyButton("passcode", passcode, lang, actions, qr) : null,
   );
   return [h("div", { class: "qr-shell" },
     h("div", { class: "qr-head" },
       h("h1", { class: "qr-title", id: "qr-title", text: t(lang, "qr.title") }),
-      h("span", { class: enabled ? "qr-badge badge-lan" : "qr-badge badge-local", text: t(lang, enabled ? "qr.badge.lan" : "qr.badge.local") }),
+      h("span", { class: badgeClass, "data-fk": "qr-badge", text: t(lang, badgeKey) }),
       h("button", {
         type: "button",
         class: "qr-x icon-btn",
@@ -605,11 +646,11 @@ export function renderQrModal(root, lang, qr, actions, qrTools = null) {
   const open = qr !== null && typeof qr === "object" && qr.open === true;
   const hasFacts = open && qr.data !== null && typeof qr.data === "object";
   const factsKey = hasFacts
-    ? `${qr.selectedIp ?? ""}|${typeof qr.data.port === "number" ? qr.data.port : ""}|${typeof qr.data.ticket === "string" ? qr.data.ticket : ""}|${typeof qr.data.passcode === "string" ? qr.data.passcode : ""}|${Array.isArray(qr.data.candidates) ? qr.data.candidates.map((entry) => `${entry?.address ?? ""}:${entry?.iface ?? ""}`).join(",") : ""}|${typeof qr.localUrl === "string" ? qr.localUrl : ""}`
+    ? `${qr.selectedIp ?? ""}|${typeof qr.data.port === "number" ? qr.data.port : ""}|${typeof qr.data.ticket === "string" ? qr.data.ticket : ""}|${typeof qr.data.passcode === "string" ? qr.data.passcode : ""}|${Array.isArray(qr.data.candidates) ? qr.data.candidates.map((entry) => `${entry?.address ?? ""}:${entry?.iface ?? ""}:${entry?.kind ?? ""}`).join(",") : ""}|${typeof qr.localUrl === "string" ? qr.localUrl : ""}`
     : "";
   const copy = qr !== null && typeof qr === "object" && qr.copy !== null && typeof qr.copy === "object" ? qr.copy : null;
   const copyKey = copy === null ? "" : `${copy.field}:${copy.result}:${copy.seq ?? 0}`;
-  const signature = JSON.stringify(["qr2", lang, open, qr?.busy === true, qr?.error === true, hasFacts && qr.data.enabled === true, factsKey, copyKey, qrTools !== null]);
+  const signature = JSON.stringify(["qr3", lang, open, qr?.busy === true, qr?.error === true, qr?.netMenu === true, hasFacts && qr.data.enabled === true, factsKey, copyKey, qrTools !== null]);
   const isDialog = String(root?.tagName ?? root?.tag ?? "").toUpperCase() === "DIALOG";
   mount(root, signature, () => {
     if (!open) return [];
