@@ -265,22 +265,23 @@ function lsofListenerPids(port, execFileFn, bindHost = "127.0.0.1") {
           return;
         }
         const matched = [];
-        let sawSection = false;
+        let sawAddress = false;
         let current = null;
         for (const line of String(stdout ?? "").split("\n")) {
           if (/^p\d+$/.test(line)) {
-            sawSection = true;
             current = Number(line.slice(1));
             continue;
           }
           if (current === null || !line.startsWith("n")) continue;
-          const name = /(?:^|:)(?:\*|0\.0\.0\.0|127\.0\.0\.1):(\d+)$/.exec(line.slice(1));
+          const addr = line.slice(1);
+          if (addr.length > 0) sawAddress = true;
+          const name = /(?:^|:)(?:\*|0\.0\.0\.0|127\.0\.0\.1):(\d+)$/.exec(addr);
           if (name === null || Number(name[1]) !== port) continue;
           const host = name[0].slice(0, -name[1].length - 1);
           const hit = bindHost === "0.0.0.0" ? host === "*" || host === "0.0.0.0" : host === "127.0.0.1";
           if (hit && !matched.includes(current)) matched.push(current);
         }
-        resolve(sawSection ? matched : null); // 有可解析的段而零命中 = 确定没人（[]）；读不出 = null
+        resolve(sawAddress ? matched : null); // 至少解析出一条地址记录才允许报零匹配（[]）；不完整输出保留 null
       },
     );
   });

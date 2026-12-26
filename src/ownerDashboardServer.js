@@ -1696,7 +1696,9 @@ export function createOwnerDashboardServer(config) {
     return lanState;
   };
   const lanFactsWithinTtl = () => {
-    if (lanState === null || ctxNow() - lanState.at >= LAN_ADDR_COOLDOWN_MS) return readLanFacts();
+    if (lanState === null) return readLanFacts();
+    const elapsed = ctxNow() - lanState.at;
+    if (elapsed < 0 || elapsed >= LAN_ADDR_COOLDOWN_MS) return readLanFacts();
     return lanState;
   };
   ctx.lanFacts = lanFactsWithinTtl;

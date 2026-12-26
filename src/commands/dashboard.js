@@ -133,6 +133,7 @@ function coercePort(options) {
   if (options.port === undefined || options.port === null || options.port === true) return undefined;
   const n = Number(options.port);
   if (!Number.isInteger(n)) throw new Error("--port must be an integer");
+  if (n !== 0 && (n < 1024 || n > 65535)) throw new Error("--port must be 0 or an integer in 1024..65535");
   return n;
 }
 
@@ -149,6 +150,9 @@ function coerceLanOptions(options, args) {
   }
   if (Array.isArray(args) && args.some((a) => typeof a === "string" && a.startsWith("--local-only="))) {
     throw new Error("--local-only 不带值；要纯本机监听请只写 --local-only");
+  }
+  if (Array.isArray(args) && args.some((a) => typeof a === "string" && a.startsWith("--lan-host="))) {
+    throw new Error("--lan-host 请用空格传值（例如 --lan-host 192.168.1.10）");
   }
   const localOnly = options.localOnly === true;
   const raw = options.lanHost;

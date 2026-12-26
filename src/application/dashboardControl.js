@@ -646,7 +646,7 @@ export async function dashboardStop({ runDir, stateRoot, io }) {
   // 出口——`wao dashboard` 已提示 restart，restart 的 stop 阶段必须停得掉它。记录
   // 是严格 v3 形状且运行目录一致时，按旧记录自己的代际/nonce 照常写停机请求；
   // 其余形状不对的记录照旧拒绝。
-  let inst = read.record;
+  let inst = read.record !== null && read.record.runDir === runDir ? read.record : null;
   if (inst === null && isValidLegacyV3Instance(raw) && raw.runDir === runDir) {
     inst = { generation: raw.generation, nonce: raw.nonce };
   }
@@ -670,7 +670,10 @@ export async function dashboardStop({ runDir, stateRoot, io }) {
  *   lanHost: string|null, portChanged: boolean, buildNote: string}>}
  */
 export async function dashboardRestart({ runDir, stateRoot, port, localOnly, lanHost, io }) {
-  // LAN 批：监听口径先过共用校验，再去 stop——矛盾/非法参数绝不误停运行中实例。
+  // LAN 批：监听口径与端口范围先过校验，再去 stop——矛盾/越界参数绝不误停运行中实例。
+  if (port !== undefined && (!Number.isInteger(port) || port < 0 || port > 65535 || (port !== 0 && port < 1024))) {
+    throw new RangeError("--port must be 0 or an integer in 1024..65535");
+  }
   const mode = resolveListenMode({ localOnly, lanHost });
   const stopped = await dashboardStop({ runDir, stateRoot, io });
   if (stopped.outcome === "timeout") {
