@@ -8,7 +8,7 @@
 import { test, after } from "node:test";
 import assert from "node:assert/strict";
 import { appendFileSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
-import { createHash } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import { basename, dirname, join } from "node:path";
 import { createRequire, syncBuiltinESMExports } from "node:module";
@@ -162,6 +162,23 @@ test("执行：两条待删分支互相覆盖同一提交 → 都进 bundle，�
   assert.equal(git(["log", "-1", "--format=%s", "refs/heads/wao/run_ca"], freshRepo), "add shared.txt", "历史完整可读");
   // 记录：bundle sha256 与文件吻合。
   assert.equal(readFileSync(join(result.preserveDir, "bundle-sha256.txt"), "utf8").trim(), result.bundleSha256);
+});
+
+test("执行：bundleSha256 与盘上 branches.bundle 的 SHA-256 一致（流式哈希等价，跨多块内容）", async () => {
+  const s = await scenario();
+  const wt = s.wt("run_sha");
+  // 高熵大 blob：bundle 实打实跨多个流块（默认 64KiB），非对齐长度压在块边界上。
+  commitIn(wt, "blob-a.bin", randomBytes(3 * 1024 * 1024 + 123));
+  commitIn(wt, "blob-b.bin", randomBytes(2 * 1024 * 1024 + 7));
+  s.accepted("run_sha", wt);
+  const { result } = await s.planAndApply();
+  assert.ok(!result.refused, `不应拒绝：${result.refused}`);
+  assert.equal(outcomeOf(result, "delete_branch", "run_sha").outcome, "deleted");
+  const bundleBytes = readFileSync(join(result.preserveDir, "branches.bundle"));
+  assert.ok(bundleBytes.length > 1024 * 1024, `前置：bundle 真的大（实测 ${bundleBytes.length} 字节）`);
+  const wholeFileSha = createHash("sha256").update(bundleBytes).digest("hex");
+  assert.equal(result.bundleSha256, wholeFileSha, "流式哈希值与整读哈希一致");
+  assert.equal(readFileSync(join(result.preserveDir, "bundle-sha256.txt"), "utf8").trim(), wholeFileSha, "落盘记录同样吻合");
 });
 
 test("执行：预检之后、CAS 删除之前 ref 被推进 → update-ref -d 拒删", async () => {

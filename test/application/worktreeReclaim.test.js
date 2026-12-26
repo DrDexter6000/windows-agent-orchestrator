@@ -6,7 +6,7 @@
 
 import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
-import { appendFileSync, cpSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, writeFileSync, rmSync, rmdirSync, utimesSync } from "node:fs";
+import { appendFileSync, cpSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, statSync, writeFileSync, rmSync, rmdirSync, utimesSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { symlinkSync } from "node:fs";
 import { createRequire, syncBuiltinESMExports } from "node:module";
@@ -17,8 +17,10 @@ import { execFileSync, spawn } from "node:child_process";
 import {
   planWorktreeReclaim, computeTreeFingerprint, inspectLineageClone, untrackedIgnoredManifest, RECENT_BOUND_EVENT_MS,
   GIT_READ_CONCURRENCY, RECLAIM_FACTS_CACHE_FILE, REF_ROOT_MAX_FILE_BYTES, RECLAIM_KEEP_REASONS,
+  buildTranscriptFacts,
 } from "../../src/application/worktreeReclaim.js";
 import { indexInventoryUnreliable, pathPresent, splitIndexInventory } from "../../src/isolation.js";
+import { fileNameKey } from "../../src/platform/sameDirectory.js";
 import { worktreeCommand } from "../../src/commands/worktree.js";
 import { closeRunLineage } from "../../src/application/lineageClose.js";
 import { createReclaimOccupancyGate } from "../../src/run/worktreeOccupancy.js";
@@ -3156,6 +3158,82 @@ test("TD-404 第二步：转录事实缓存只加速——命中/追加失效/�
   // 6) 删掉缓存文件：结果不变。
   rmSync(cachePath, { force: true });
   assert.deepEqual(await planNow(), appendedNoCache, "删除缓存文件后计划结果不变");
+});
+
+// ============================================================================
+// OOM 回归（大批清退 4GB 堆崩溃）：批量普查不得把全库事件数组钉在 readMemo
+// 里；readFn 的 memo 按 LRU 有界。
+// ============================================================================
+
+test("OOM 回归：批量普查（factsCache: false）事实准确，且不把扫描过的转录预钉进 readMemo", async () => {
+  const s = await scenario();
+  s.seed("run_memo_root", cleanRunEvents({ repo: s.repo, wt: s.repo, branch: "wao/run_memo_root" }));
+  s.seed("run_memo_member", memberRunEvents({ repo: s.repo, wt: null, branch: "wao/run_memo_member", rootRunId: "run_memo_root" }));
+  const plainPath = s.seed("run_memo_plain", [{ type: "run.state_change", from: null, to: "completed", reason: "done" }]);
+  const rootPath = join(s.runDir, "run_memo_root.jsonl");
+  const memberPath = join(s.runDir, "run_memo_member.jsonl");
+
+  const t = await buildTranscriptFacts(s.runDir, { factsCache: false });
+  // 普查准确：fileFacts / fileStamps / byRoot / byDeclaredReal 都按盘面事实来。
+  assert.equal(t.poison, null);
+  assert.equal(t.enumerationIncomplete, false);
+  const rootFacts = t.fileFacts.get(rootPath);
+  assert.equal(rootFacts.ok, true);
+  assert.equal(rootFacts.state, "completed");
+  assert.equal(rootFacts.declaredPath, s.repo);
+  assert.deepEqual(rootFacts.roots, ["run_memo_root"]);
+  assert.deepEqual(t.fileFacts.get(memberPath).roots, ["run_memo_member", "run_memo_root"], "成员绑定线系根");
+  const st = statSync(plainPath);
+  assert.deepEqual(t.fileStamps.get(plainPath), { size: st.size, mtimeMs: st.mtimeMs });
+  assert.deepEqual(t.byRoot.get("run_memo_root").map((f) => f.name).sort(),
+    ["run_memo_member.jsonl", "run_memo_root.jsonl"], "byRoot 收根自身与成员");
+  assert.deepEqual(t.byDeclaredReal.get(fileNameKey(realpathSync(s.repo))), ["run_memo_root"], "声明工作树 realpath 索引照常折叠");
+
+  // 关键回归：批量普查不把 events 预装进 readMemo（旧实现全库预装 = OOM 来路）。
+  // 可观察证明——普查返回后改盘，readFn 必须读到新盘面：
+  // 1) 追加事件后 readFn 看得到追加（预装的话会返回旧数组）；
+  appendFileSync(plainPath, `${JSON.stringify({
+    ts: OLD_TS, seq: 99, runId: "run_memo_plain", agentId: "coder_hq", type: "run.lineage_closed",
+  })}\n`, "utf8");
+  const fresh = await t.readFn(plainPath);
+  assert.equal(fresh.ok, true);
+  assert.equal(fresh.events.length, 2);
+  assert.equal(fresh.events.at(-1).type, "run.lineage_closed", "普查后 readFn 现读盘面（未预装）");
+  // 2) 删掉文件后 readFn 报不可读（预装的话会返回 ok:true 的旧事件）。
+  rmSync(rootPath);
+  assert.deepEqual(await t.readFn(rootPath), { ok: false }, "删盘后 readFn 现读报不可读（未预装）");
+});
+
+test("OOM 回归：readFn memo 按 maxReadMemo LRU 有界——命中刷新新近度、逐出最旧、cap<=0 不 memo", async () => {
+  const s = await scenario();
+  const ids = ["run_lru_a", "run_lru_b", "run_lru_c"];
+  const paths = new Map(ids.map((id) => [id, s.seed(id, [
+    { type: "run.state_change", from: null, to: "completed", reason: "done" },
+  ])]));
+  const t = await buildTranscriptFacts(s.runDir, { factsCache: false, maxReadMemo: 2 });
+  const readFn = t.readFn;
+  await readFn(paths.get("run_lru_a"));
+  await readFn(paths.get("run_lru_b")); // memo = [a, b]（a 最旧）
+  await readFn(paths.get("run_lru_a")); // 命中刷新新近度 → memo = [b, a]
+  await readFn(paths.get("run_lru_c")); // 插入逐出最旧的 b → memo = [a, c]
+
+  // 命中证明：删盘后 a/c 仍命中 memo 返回旧值——命中刷新过新近度的 a 没被逐出
+  // （没有刷新逻辑的 FIFO 会错逐 a）。
+  rmSync(paths.get("run_lru_a"));
+  rmSync(paths.get("run_lru_c"));
+  assert.equal((await readFn(paths.get("run_lru_a"))).ok, true, "a 留在 memo（命中刷新过新近度）");
+  assert.equal((await readFn(paths.get("run_lru_c"))).ok, true, "c 留在 memo");
+  // 逐出证明：b 已被逐出，删盘后现读报不可读。
+  rmSync(paths.get("run_lru_b"));
+  assert.deepEqual(await readFn(paths.get("run_lru_b")), { ok: false }, "最旧的 b（未刷新过新近度）被逐出：现读盘面");
+
+  // cap<=0：完全不 memo——两次读之间删盘，第二次必须现读报不可读。
+  const s0 = await scenario();
+  const p0 = s0.seed("run_lru_zero", [{ type: "run.state_change", from: null, to: "completed", reason: "done" }]);
+  const t0 = await buildTranscriptFacts(s0.runDir, { maxReadMemo: 0 });
+  assert.equal((await t0.readFn(p0)).ok, true);
+  rmSync(p0);
+  assert.deepEqual(await t0.readFn(p0), { ok: false }, "cap<=0 不 memo：删盘后现读");
 });
 
 // ============================================================================

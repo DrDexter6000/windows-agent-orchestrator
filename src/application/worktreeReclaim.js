@@ -95,8 +95,8 @@
 
 import { execFile, execFileSync, spawn } from "node:child_process";
 import {
-  constants as fsConstants, copyFileSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync,
-  realpathSync, renameSync, rmSync, rmdirSync, statSync, writeFileSync,
+  constants as fsConstants, copyFileSync, createReadStream, existsSync, lstatSync, mkdirSync, readdirSync,
+  readFileSync, realpathSync, renameSync, rmSync, rmdirSync, statSync, writeFileSync,
 } from "node:fs";
 import { createHash } from "node:crypto";
 import { basename, dirname, join, relative, resolve, sep } from "node:path";
@@ -231,6 +231,17 @@ export const RECENT_ACTIVITY_IGNORED_EVENT_TYPES = Object.freeze([
 
 function sha256Hex(input) {
   return createHash("sha256").update(input).digest("hex");
+}
+
+/** 流式哈希整个文件（bundle 可能大到整读会撑爆堆——恒定内存，值与整读一致）。 */
+function sha256FileHex(filePath) {
+  return new Promise((resolveHash, rejectHash) => {
+    const hash = createHash("sha256");
+    const stream = createReadStream(filePath);
+    stream.on("data", (chunk) => hash.update(chunk));
+    stream.on("error", rejectHash);
+    stream.on("end", () => resolveHash(hash.digest("hex")));
+  });
 }
 
 function gitText(args, cwd) {
@@ -731,7 +742,8 @@ function writeReclaimFactsCache(runDirAbs, entries) {
  *   fileFacts     path → per-file 事实（声明绑定、线系归属、终态/活动时刻/裁决/
  *                 打包/闭态等精简事实；刷新时未变的文件直接沿用）
  *   readFn        path → Promise<{ok, events}>——**按需**读完整事件（线系枚举与
- *                 被取代派生要完整事件；只对这些少数文件读盘）
+ *                 被取代派生要完整事件；只对这些少数文件读盘；memo 按 LRU 有界，
+ *                 maxReadMemo 条、默认 64——批量普查不预装，读后即放）
  * 毒化面 poison（全局拒绝全部线系枚举）：任一转录不可读、或归档枚举 skipped
  *（含归档根读不出）——文件内容未知时无法判定它属于哪条线系，只能全局保守，
  * 与 lineageClose 全量候选集下的行为一致。孪生状态冲突**不进全局毒化**：两份
@@ -745,7 +757,7 @@ function writeReclaimFactsCache(runDirAbs, entries) {
  * 缓存不存完整事件、也从不改变任何判定：删掉缓存只会让计划多做几遍解析。
  * apply 不带这个选项——执行前复核始终现读磁盘。
  */
-export async function buildTranscriptFacts(runDirAbs, { factsCache = false } = {}) {
+export async function buildTranscriptFacts(runDirAbs, { factsCache = false, maxReadMemo = 64 } = {}) {
   // 第 120 批续修（N1/R1）：先严格枚举。桶/存储根读不出时严格枚举抛出——退回
   // 非严格清单（计划其余逻辑保持 b120 之前的样子），并记下"枚举不完整"：
   // 派生读器据此不出任何"被取代"依据（看不全清单时不能断言谱系里没有环），
@@ -765,19 +777,32 @@ export async function buildTranscriptFacts(runDirAbs, { factsCache = false } = {
   const cached = factsCache && !enumerationIncomplete ? loadReclaimFactsCache(runDirAbs) : null;
   let cacheDirty = factsCache && cached === null;
   const cacheEntries = new Map();
-  const readMemo = new Map(); // 已现读的文件（命中缓存的不装）
+  // 完整事件的 memo 按 LRU 有界（默认 64 条；批量普查不预装——几千份转录的
+  // 事件数组全钉在堆上就是 OOM 的来路）。cap<=0 完全不 memo。
+  const readMemo = new Map();
   const inFlight = new Map(); // 在途读（同一路径并发请求只解析一次）
+  const memoizeRead = (path, value) => {
+    if (!(maxReadMemo > 0)) return;
+    if (readMemo.has(path)) readMemo.delete(path);
+    else if (readMemo.size >= maxReadMemo) readMemo.delete(readMemo.keys().next().value);
+    readMemo.set(path, value);
+  };
   const readFn = (path) => {
-    if (readMemo.has(path)) return Promise.resolve(readMemo.get(path));
+    if (readMemo.has(path)) {
+      const hit = readMemo.get(path);
+      readMemo.delete(path);
+      readMemo.set(path, hit); // 命中刷新 LRU 新近度
+      return Promise.resolve(hit);
+    }
     if (!inFlight.has(path)) {
       const task = (async () => {
         try {
           const value = { ok: true, events: await readTranscript(path) };
-          readMemo.set(path, value);
+          memoizeRead(path, value);
           return value;
         } catch {
           const value = { ok: false };
-          readMemo.set(path, value);
+          memoizeRead(path, value);
           return value;
         } finally {
           inFlight.delete(path);
@@ -818,7 +843,8 @@ export async function buildTranscriptFacts(runDirAbs, { factsCache = false } = {
     } catch {
       continue; // 读不出：不缓存（下次仍要现读，毒化面照旧）
     }
-    readMemo.set(f.path, { ok: true, events });
+    // 事件不进 memo（有界面只归 readFn；批量普查派生完事实即放——全量预装会把
+    // 几 GB 的事件数组钉在堆上直到扫描结束）。
     const facts = deriveFileFacts(f, events);
     fileFacts.set(f.path, facts);
     if (factsCache) {
@@ -3348,7 +3374,7 @@ export async function applyWorktreeReclaim({
         return { refused: "bundle_heads_mismatch", countsBefore, detail: i.branch };
       }
     }
-    bundleSha256 = sha256Hex(readFileSync(bundlePath));
+    bundleSha256 = await sha256FileHex(bundlePath);
   }
 
   // ── 事实索引（apply 全程一份：普查级缓存——线系候选集 byRoot、当前成员
